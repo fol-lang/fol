@@ -4,7 +4,7 @@
 use super::super::emit::{inst1, label_item};
 use super::code::{Code, Op};
 use super::ssa::Loop;
-use asma::ir::{DataItem, FunctionItem, Operand};
+use asma::ir::{DataItem, FunctionItem, Module, Operand};
 use std::ops::Range;
 
 /// The distance of the borders that a jump must not cross or end at.
@@ -190,6 +190,39 @@ fn is_jump(item: &FunctionItem) -> bool {
     matches!(item, FunctionItem::Inst(inst) if inst.mnemonic.starts_with('j'))
 }
 
+/// Fills the room before the borders of a routine with long instructions.
+pub fn fill_borders(items: &mut Vec<FunctionItem>) {
+    if let Ok((filled, _)) = spread_jumps(items.clone(), &[]) {
+        *items = filled;
+    }
+}
+
+/// Starts the routines of an assembly file where the borders inside them hold.
+pub fn keep_borders(module: &mut Module) {
+    const WIDEST: u64 = 4096;
+    let start = module.arch.code_alignment();
+    for section in &mut module.sections {
+        let items = section.functions.iter().flat_map(|one| &one.items);
+        let borders = items.filter_map(|item| match item {
+            FunctionItem::Align { bytes, .. } => Some(*bytes),
+            _ => None,
+        });
+        let fits = |bytes: &u64| bytes.is_power_of_two() && *bytes <= WIDEST;
+        let widest = borders.filter(fits).max().unwrap_or(0);
+        for function in &mut section.functions {
+            if widest > start {
+                let span = None;
+                function.items.push(FunctionItem::Align {
+                    bytes: widest,
+                    span,
+                });
+            }
+            fill_borders(&mut function.items);
+        }
+        section.align = section.align.max(widest);
+    }
+}
+
 /// Keeps the jumps in the given parts of a routine off the borders. Tells
 /// before which of the old items something was put.
 pub fn spread_jumps(
@@ -204,12 +237,12 @@ pub fn spread_jumps(
             spans.push((at - usize::from(joined), at + 1));
         }
     }
-    if spans.is_empty() {
-        return Ok((items, Vec::new()));
-    }
     let borders = items.iter().enumerate();
     let borders = borders.filter(|(_, item)| matches!(item, FunctionItem::Align { .. }));
     spans.extend(borders.map(|(at, _)| (at, at + 1)));
+    if spans.is_empty() {
+        return Ok((items, Vec::new()));
+    }
     spans.sort_unstable();
     let labels: Vec<String> = (0..2 * spans.len())
         .map(|at| format!(".Lplace_{at}"))
@@ -233,15 +266,14 @@ pub fn spread_jumps(
     }
     let (_, places) = offsets(marked, labels.iter())?;
     let mut fill: Vec<(usize, FunctionItem)> = Vec::new();
+    let mut rooms: Vec<(usize, usize)> = Vec::new();
     let mut shift = 0;
     for (at, &(first, _)) in spans.iter().enumerate() {
         let (start, end) = (places[2 * at] as usize, places[2 * at + 1] as usize);
         let now = start + shift;
         if let FunctionItem::Align { bytes, .. } = &items[first] {
-            let next = now.next_multiple_of(*bytes as usize);
-            if next > now {
-                fill.push((first, filler(next - now)));
-            }
+            let next = now.next_multiple_of((*bytes).max(1) as usize);
+            rooms.push((first, next - now));
             shift = next - end;
             continue;
         }
@@ -251,15 +283,68 @@ pub fn spread_jumps(
             shift += room;
         }
     }
+    settle_rooms(&items, &fill, &mut rooms)?;
+    let is_open = |&&(_, bytes): &&(usize, usize)| bytes > 0;
+    let rooms = rooms.iter().filter(is_open);
+    fill.extend(rooms.map(|&(at, bytes)| (at, filler(bytes))));
+    fill.sort_by_key(|&(at, _)| at);
+    let moved = fill.iter().map(|&(at, _)| at).collect();
+    Ok((filled(&items, &fill), moved))
+}
+
+/// The items with others put before some of them.
+fn filled(items: &[FunctionItem], fill: &[(usize, FunctionItem)]) -> Vec<FunctionItem> {
     let mut out = Vec::with_capacity(items.len() + fill.len());
-    let mut fill = fill.into_iter().peekable();
-    let mut moved = Vec::new();
-    for (at, item) in items.into_iter().enumerate() {
-        if let Some((_, filler)) = fill.next_if(|(place, _)| *place == at) {
-            out.push(filler);
-            moved.push(at);
+    let mut fill = fill.iter().peekable();
+    for (at, item) in items.iter().enumerate() {
+        while let Some((_, filler)) = fill.next_if(|(place, _)| *place == at) {
+            out.push(filler.clone());
         }
-        out.push(item);
+        out.push(item.clone());
     }
-    Ok((out, moved))
+    out
+}
+
+/// Fits the room before each border to what lies before it, since jumps get
+/// longer when something is put between them and their targets.
+fn settle_rooms(
+    items: &[FunctionItem],
+    fill: &[(usize, FunctionItem)],
+    rooms: &mut [(usize, usize)],
+) -> Result<(), String> {
+    const ROUNDS: usize = 4;
+    let labels: Vec<String> = (0..2 * rooms.len())
+        .map(|at| format!(".Lroom_{at}"))
+        .collect();
+    for _ in 0..ROUNDS {
+        let ends = rooms.iter().zip(labels.chunks(2));
+        let ends = ends.map(|(&(at, _), labels)| (at + 1, label_item(labels[1].clone())));
+        let mut all: Vec<(usize, FunctionItem)> = ends.collect();
+        all.extend_from_slice(fill);
+        for (&(at, bytes), labels) in rooms.iter().zip(labels.chunks(2)) {
+            if bytes > 0 {
+                all.push((at, filler(bytes)));
+            }
+            all.push((at, label_item(labels[0].clone())));
+        }
+        all.sort_by_key(|&(at, _)| at);
+        let end = all.partition_point(|&(at, _)| at < items.len());
+        let last = all.split_off(end);
+        let mut trial = filled(items, &all);
+        trial.extend(last.into_iter().map(|(_, item)| item));
+        let (_, places) = offsets(trial, labels.iter())?;
+        let mut settled = true;
+        for (room, ends) in rooms.iter_mut().zip(places.chunks(2)) {
+            let FunctionItem::Align { bytes, .. } = &items[room.0] else {
+                continue;
+            };
+            let missing = (ends[1] - ends[0]) as usize;
+            settled &= missing == 0;
+            room.1 = (room.1 + missing) % (*bytes).max(1) as usize;
+        }
+        if settled {
+            break;
+        }
+    }
+    Ok(())
 }

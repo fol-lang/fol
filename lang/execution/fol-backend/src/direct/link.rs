@@ -792,7 +792,11 @@ fn assemble_standalone_asm_objects(
                 ));
             }
         };
-        let obj_bytes = asma::assemble_source_to_object(&src, target_spec).map_err(|e| {
+        let object = match target_spec {
+            TargetSpec::X86_64_LINUX_ELF => super::x86_64::assemble_file(&src),
+            _ => asma::assemble_source_to_object(&src, target_spec),
+        };
+        let obj_bytes = object.map_err(|e| {
             BackendError::new(
                 BackendErrorKind::EmissionFailure,
                 format!("failed to assemble '{}': {e}", asm_path.display()),

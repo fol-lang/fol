@@ -4,6 +4,8 @@ mod ahead;
 #[cfg(test)]
 mod aliasing;
 mod alloc;
+#[cfg(test)]
+mod borders;
 mod bounds;
 mod bytes;
 mod carry;
@@ -39,6 +41,7 @@ use asma::ir::FunctionItem;
 use code::decode;
 pub use code::{CallShape, Class, Frame};
 pub use inline::InlineBody;
+pub use place::{fill_borders, keep_borders};
 pub use region::{Kind, Region, Shape};
 use std::collections::HashMap;
 use std::sync::OnceLock;

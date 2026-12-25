@@ -24,6 +24,7 @@ use super::layout::{
 use super::translate::boundary::{CBoundary, CShape, CValue};
 use super::translate::{translate_to_aarch64, Ordering};
 use crate::{BackendConfig, BackendError, BackendErrorKind, BackendResult, BackendSession};
+use asma::diag::AsmaError;
 use asma::ir::{AbiParam, AbiSignature, AbiType, DataItem, Function, Module, Operand, Section};
 use asma::syntax::BodyParseContext;
 use asma::target::{Arch, CallingConv, TargetSpec};
@@ -1639,9 +1640,24 @@ fn build_native_asm_function(
                 format!("failed to assemble inline asm '{}': {error}", routine.name),
             )
         })?;
+    if ctx.arch == Arch::X86_64 {
+        machine::fill_borders(&mut func.items);
+    }
     func.export = export;
     func.allow_unsaved = spec.allow_unsaved;
     Ok(func)
+}
+
+/// Assembles a file into an object.
+pub fn assemble_file(source: &str) -> Result<Vec<u8>, AsmaError> {
+    let mut module = asma::syntax::parse_module(source)?;
+    let report = asma::analyze::analyze_module(&module);
+    if report.has_errors() {
+        return Err(AsmaError::Diagnostics(report.diagnostics));
+    }
+    machine::keep_borders(&mut module);
+    let assembled = asma::assemble_module(&module)?;
+    asma::object::emit_object(&assembled, TargetSpec::X86_64_LINUX_ELF)
 }
 
 pub fn make_asma_function(
