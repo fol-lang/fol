@@ -104,6 +104,11 @@ path = "test/native_runtime_str.rs"
 name = "syntax_fuzz"
 path = "test/syntax_fuzz.rs"
 
+# The value of an expression in every position of a program.
+[[test]]
+name = "syntax_values"
+path = "test/syntax_values.rs"
+
 # The elementary functions of the runtime against the standard library by
 # distance in units in the last place, and its generated tables.
 [[test]]
