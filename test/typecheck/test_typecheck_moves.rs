@@ -141,11 +141,13 @@ fn an_arm_looks_at_a_payload_until_it_takes_it() {
             &format!("{when} {{ on(i) {{ if(i.n == 2) {{ eat([mov]i); return 1; }} else {{}}; }} * {{}} }}; when({place}) {LOOK}"),
             &format!("{when} {{ on(i) {{ var n: int = i.n; {place} = nil; }} * {{}} }};"),
             &format!("{when} {{ on(i) {{ when({place}) {TAKE} }} * {{}} }};"),
+            &format!("{when} {{ on(i) {{ loop(k < 3) {{ var n: int = i.n; {place} = nil; if(n == 2) {{ return 1; }} else {{ break; }}; }}; }} * {{}} }};"),
         ]);
         assert_refused(&[
             (&format!("{when} {TAKE} when({place}) {LOOK}"), "to keep it, pass '[cln]i' on in the arm"),
             (&format!("{when} {{ on(i) {{ if(i.n == 2) {{ eat([mov]i); }} else {{}}; }} * {{}} }}; when({place}) {LOOK}"), "use of moved"),
             (&format!("{when} {{ on(i) {{ {place} = nil; var n: int = i.n; }} * {{}} }};"), "is inaccessible while borrowed; 'i' holds a borrow of it"),
+            (&format!("{when} {{ on(i) {{ loop(k < 3) {{ var n: int = i.n; {place} = nil; }}; }} * {{}} }};"), "is inaccessible while borrowed; 'i' holds a borrow of it"),
             (&format!("{when} {{ on(i) {{ eat([mov]i); eat([mov]i); }} * {{}} }};"), "use of moved binding 'i'"),
             (&format!("{when} {{ on(i) {{ eat(i); }} * {{}} }};"), "must state its operation"),
         ]);
