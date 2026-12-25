@@ -177,9 +177,14 @@ fn a_failed_open_reaches_fol_as_a_failure() {
         "use std: pkg = {\"std\"};\n\
          use sq: pkg = {\"sq\"};\n\
          \n\
+         pro[] fails(path: str[bor]): bol = {\n\
+         \x20   var db: sq::sqlite3 = sq::sqlite3_open([bor]path) || return true;\n\
+         \x20   sq::sqlite3_close([mov]db);\n\
+         \x20   return false;\n\
+         };\n\
          pro[] main(): int = {\n\
          \x20   var bad: str = \"/fol-nonexistent-dir/db.sqlite\";\n\
-         \x20   var failed: bol = check(sq::sqlite3_open([bor]bad));\n\
+         \x20   var failed: bol = fails([bor]bad);\n\
          \x20   when(failed) {\n\
          \x20       case(true) { std::io::echo_int(3); }\n\
          \x20       * { std::io::echo_int(0); }\n\
