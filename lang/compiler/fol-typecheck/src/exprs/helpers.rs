@@ -1940,6 +1940,8 @@ pub(crate) fn ensure_assignable_target(
             }
             if !binding_is_mutable_by_name(typed, resolved, source_unit_id, scope_id, &binding_name)
             {
+                let action = format!("assign into field '{field}'");
+                reject_change_of_loop_copy(resolved, symbol, &binding_name, &action)?;
                 if binding_name == "self" {
                     return Err(TypecheckError::new(
                         TypecheckErrorKind::Unsupported,
@@ -2022,6 +2024,8 @@ pub(crate) fn ensure_assignable_target(
             }
             if !binding_is_mutable_by_name(typed, resolved, source_unit_id, scope_id, &binding_name)
             {
+                let action = "assign into an element";
+                reject_change_of_loop_copy(resolved, symbol, &binding_name, action)?;
                 return Err(TypecheckError::new(
                     TypecheckErrorKind::InvalidInput,
                     format!(
@@ -2327,18 +2331,7 @@ pub(crate) fn resolve_container_method_receiver(
                 ),
             ));
         }
-        if symbol
-            .and_then(|symbol| resolved.symbol(symbol))
-            .is_some_and(|symbol| symbol.kind == SymbolKind::LoopBinder)
-        {
-            return Err(TypecheckError::new(
-                TypecheckErrorKind::InvalidInput,
-                format!(
-                    "cannot '.{method}' through '{binding_name}', which holds a copy of each \
-                     element; change the container by index, or a 'var[mut]' copy"
-                ),
-            ));
-        }
+        reject_change_of_loop_copy(resolved, symbol, &binding_name, &format!("'.{method}'"))?;
         if !binding_is_mutable_by_name(typed, resolved, source_unit_id, scope_id, &binding_name) {
             return Err(TypecheckError::new(
                 TypecheckErrorKind::InvalidInput,
@@ -2453,6 +2446,28 @@ pub(crate) fn resolve_container_method_receiver(
         binding_name,
         family,
     })
+}
+
+/// Refuses to change what a loop variable holds.
+fn reject_change_of_loop_copy(
+    resolved: &ResolvedProgram,
+    symbol: Option<SymbolId>,
+    name: &str,
+    action: &str,
+) -> Result<(), TypecheckError> {
+    let is_loop_variable = symbol
+        .and_then(|symbol| resolved.symbol(symbol))
+        .is_some_and(|symbol| symbol.kind == SymbolKind::LoopBinder);
+    if !is_loop_variable {
+        return Ok(());
+    }
+    Err(TypecheckError::new(
+        TypecheckErrorKind::InvalidInput,
+        format!(
+            "cannot {action} through '{name}', which holds a copy of each element; change the \
+             container by index, or a 'var[mut]' copy"
+        ),
+    ))
 }
 
 fn binding_is_mutable_by_name(

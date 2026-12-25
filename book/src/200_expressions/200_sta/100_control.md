@@ -135,3 +135,21 @@ loop( x in array ){
     // implementation
 }
 ```
+
+The loop variable holds a copy of each element, so writing to a field or an
+element of it is refused. Change the container by index, or copy the variable
+into a `var[mut]` binding:
+
+```fol
+typ Row: rec = { marks: vec[int] };
+
+pro[] clear(rows: vec[Row]): vec[Row] = {
+    var[mut] cleared: vec[Row] = rows;
+    var[mut] index: int = 0;
+    loop (index < .len(cleared)) {
+        cleared[index].marks[0] = 0;
+        index = index + 1;
+    };
+    return cleared;
+};
+```
