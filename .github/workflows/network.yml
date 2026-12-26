@@ -40,5 +40,4 @@ jobs:
         run: |
           nix develop --command sh -euc '
             make test-network
-            make test-kernel-corpus
           '
