@@ -74,7 +74,7 @@ pro[] main(): int / str = {
     // `const char *` into memory SQLite owns and reuses on its next call; FOL
     // is handed a copy, so nothing here points into the connection.
     var wrong: str = "SELECT FROM";
-    var refused: bol = check(sq::sqlite3_prepare_v2([bor]db, [bor]wrong, -1));
+    var refused: bol = is_refused([bor]db, [bor]wrong);
     when(refused) {
         case(true) { std::io::echo_str(sq::sqlite3_errmsg([bor]db)); }
         * { std::io::echo_str("a broken statement was accepted"); }
@@ -84,6 +84,14 @@ pro[] main(): int / str = {
     sq::sqlite3_close([mov]db);
     std::io::echo_int(7);
     return 0;
+};
+
+// Whether SQLite refuses a statement. One that it accepts is a resource like
+// any other, so it is finalized before the answer is given.
+pro[] is_refused(db: sq::sqlite3[bor], sql: str[bor]): bol = {
+    var st: sq::sqlite3_stmt = sq::sqlite3_prepare_v2([bor]db, [bor]sql, -1) || return true;
+    sq::sqlite3_finalize([mov]st);
+    return false;
 };
 
 // Two domains in one call. `db` is lent for the duration; `st` is a new linear

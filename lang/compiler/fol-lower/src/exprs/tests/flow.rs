@@ -541,7 +541,7 @@ fn when_expression_lowering_stores_branch_values_into_one_join_local() {
         fol_testkit::TempFixture::new("fol_lower_when_expr").with_file("fol_lower_when_expr.fol");
     std::fs::write(
         &fixture,
-        "var yes: int = 1;\nvar no: int = 2;\nfun[] main(flag: bol): non = {\n    when(flag) {\n        case(true) { yes }\n        * { no }\n    }\n};",
+        "var yes: int = 1;\nvar no: int = 2;\nfun[] main(flag: bol): int = {\n    return when(flag) {\n        is (true) { yes }\n        * { no }\n    };\n};",
     )
     .expect("should write lowering when-expression fixture");
 
@@ -579,7 +579,15 @@ fn when_expression_lowering_stores_branch_values_into_one_join_local() {
     stored_join_locals.dedup_by_key(|local| local.0);
 
     assert_eq!(stored_join_locals.len(), 1);
-    assert_eq!(routine.body_result, Some(stored_join_locals[0]));
+    assert!(
+        routine.blocks.iter().any(|block| {
+            block.terminator
+                == Some(LoweredTerminator::Return {
+                    value: Some(stored_join_locals[0]),
+                })
+        }),
+        "the join local should be the returned value"
+    );
     assert!(
         routine
             .blocks
@@ -638,8 +646,17 @@ fn when_statement_lowering_keeps_a_four_block_shape_for_case_default_fallthrough
             .and_then(|block| block.terminator.clone()),
         Some(LoweredTerminator::Branch {
             condition: crate::LoweredLocalId(1),
-            then_block: crate::LoweredBlockId(2),
-            else_block: crate::LoweredBlockId(3),
+            then_block: crate::LoweredBlockId(1),
+            else_block: crate::LoweredBlockId(2),
+        })
+    );
+    assert_eq!(
+        routine
+            .blocks
+            .get(crate::LoweredBlockId(1))
+            .and_then(|block| block.terminator.clone()),
+        Some(LoweredTerminator::Jump {
+            target: crate::LoweredBlockId(3),
         })
     );
     assert_eq!(
@@ -648,7 +665,7 @@ fn when_statement_lowering_keeps_a_four_block_shape_for_case_default_fallthrough
             .get(crate::LoweredBlockId(2))
             .and_then(|block| block.terminator.clone()),
         Some(LoweredTerminator::Jump {
-            target: crate::LoweredBlockId(1),
+            target: crate::LoweredBlockId(3),
         })
     );
     assert_eq!(
@@ -656,17 +673,8 @@ fn when_statement_lowering_keeps_a_four_block_shape_for_case_default_fallthrough
             .blocks
             .get(crate::LoweredBlockId(3))
             .and_then(|block| block.terminator.clone()),
-        Some(LoweredTerminator::Jump {
-            target: crate::LoweredBlockId(1),
-        })
-    );
-    assert_eq!(
-        routine
-            .blocks
-            .get(crate::LoweredBlockId(1))
-            .and_then(|block| block.terminator.clone()),
         Some(LoweredTerminator::Return {
-            value: Some(crate::LoweredLocalId(5)),
+            value: Some(crate::LoweredLocalId(4)),
         })
     );
 }
@@ -677,7 +685,7 @@ fn when_expression_lowering_keeps_branch_default_and_join_block_shape() {
         .with_file("fol_lower_when_expr_shape.fol");
     std::fs::write(
         &fixture,
-        "var yes: int = 1;\nvar no: int = 2;\nfun[] main(flag: bol): non = {\n    when(flag) {\n        case(true) { yes }\n        * { no }\n    }\n};",
+        "var yes: int = 1;\nvar no: int = 2;\nfun[] main(flag: bol): int = {\n    return when(flag) {\n        is (true) { yes }\n        * { no }\n    };\n};",
     )
     .expect("should write lowering when-expression shape fixture");
 
@@ -738,9 +746,10 @@ fn when_expression_lowering_keeps_branch_default_and_join_block_shape() {
             .blocks
             .get(crate::LoweredBlockId(1))
             .and_then(|block| block.terminator.clone()),
-        Some(LoweredTerminator::Return { value: None })
+        Some(LoweredTerminator::Return {
+            value: Some(crate::LoweredLocalId(3))
+        })
     );
-    assert_eq!(routine.body_result, Some(crate::LoweredLocalId(3)));
 }
 
 #[test]
@@ -1440,6 +1449,7 @@ fn diverging_dfr_body_does_not_double_terminate_enclosing_return() {
                 value: None,
             }],
             false,
+            Vec::new(),
         )
         .expect("register diverging defer");
 

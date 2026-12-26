@@ -28,12 +28,16 @@ always type `fol`; it forwards `code`/`work`/`pack`/`tool` commands to the
 right engine and handles `fol self …` itself.
 
 ```console
-$ VERSION=0.7.17  # newest tag at https://github.com/fol-lang/fol/releases
+$ VERSION=0.8.0  # newest tag at https://github.com/fol-lang/fol/releases
 $ curl -fL -o ~/.local/bin/fol \
     "https://github.com/fol-lang/fol/releases/download/v$VERSION/fol-v$VERSION-x86_64-linux"
 $ chmod +x ~/.local/bin/fol
 $ export FOL_HOME="$HOME/.fol"     # add to your shell profile
 ```
+
+Building a FOL program needs a C compiler driver to link with (`cc`, or the one
+`CC` names) and `ar`. It does not need a Rust toolchain: `folc` generates
+machine code itself.
 
 Toolchains, packages, and configuration live under `FOL_HOME`. Without the
 variable, `fol` falls back to `<project>/.fol/toolchain`, keeping everything
@@ -42,17 +46,17 @@ instructions.
 
 ```
 $FOL_HOME/
-├── toolchains/v0.7.17/{folc, std/, runtime/}  ← immutable, self-contained units
-├── toolchains/dev.toml                        ← a linked source checkout
-├── pkg/                                       ← shared package store (read-only to builds)
-└── config                                     ← default toolchain
+├── toolchains/v0.8.0/{folc, std/}  ← immutable, self-contained units
+├── toolchains/dev.toml              ← a linked source checkout
+├── pkg/                             ← shared package store (read-only to builds)
+└── config                           ← default toolchain
 ```
 
 ### Nix
 
 The repository is a flake, so using the compiler needs no checkout, no
-`FOL_HOME`, and no separately installed Rust or C toolchain — `rustc` and a
-linker are wrapped into the binaries, because a FOL build shells out to both.
+`FOL_HOME`, and no separately installed C toolchain — a C compiler and
+binutils are wrapped into the binaries, because a FOL build links with them.
 
 ```console
 $ nix run github:fol-lang/fol -- code run   # compile and run a package
@@ -105,7 +109,7 @@ fol.url = "git+file:///home/you/src/fol?ref=develop";
 #### Outputs
 
 ```text
-packages.default   the toolchain: folc, fol, std/, runtime/   (= packages.fol)
+packages.default   the toolchain: folc, fol, std/             (= packages.fol)
 apps.default       fol                                        (= apps.fol)
 apps.folc          the compiler engine binary directly
 checks.fol         builds and verifies the toolchain
@@ -118,10 +122,9 @@ Linux only (`x86_64-linux`, `aarch64-linux`).
 #### What the derivation contains
 
 ```text
-$out/bin/folc      the compiler, wrapped with rustc, gcc, clang, binutils, pkg-config, tree-sitter
+$out/bin/folc      the compiler, wrapped with gcc, clang, binutils, pkg-config, tree-sitter
 $out/bin/fol       the toolchain manager, wrapped the same way
 $out/bin/std/      the standard library, as FOL source
-$out/bin/runtime/  the fol-runtime crate source, compiled on every FOL build
 ```
 
 That is the layout `fol self install` produces, so a nix-installed compiler
@@ -134,10 +137,10 @@ One pin is deliberate and load-bearing. The package is built through
 interop crates require 1.89 and nixpkgs' default is older — a package built by
 a different compiler than `make verify` proves would not be the same build.
 The package builds with `--features tree-sitter` and wraps the pinned
-`tree-sitter` CLI alongside the Rust and C toolchains.
+`tree-sitter` CLI alongside the C toolchain.
 
-`doCheck` is off: the suite drives `rustc`, a C toolchain, `tree-sitter`, and
-real filesystem fixtures. `make verify` inside `nix develop` is that gate.
+`doCheck` is off: the suite drives a C toolchain, `tree-sitter`, and real
+filesystem fixtures. `make verify` inside `nix develop` is that gate.
 
 A project pins its language version on the first comment line of `build.fol`:
 
@@ -150,7 +153,7 @@ Selection order is `+<toolchain>` argument → `FOL_TOOLCHAIN` env → the
 is exactly one. A pinned version that is not installed
 is **fetched automatically** from the GitHub release
 (`fol-compiler-and-lib-v<version>-<target>.tar.gz`, containing exactly
-`folc` + `std/` + `runtime/`; Linux-only: `x86_64-linux`, `aarch64-linux`).
+`folc` + `std/`; Linux-only: `x86_64-linux`, `aarch64-linux`).
 Downloads are checksum-verified against the release's `SHA256SUMS-<target>`
 before they are unpacked, and installs are atomic:
 
@@ -241,7 +244,7 @@ explicitly for `core`; omitting it selects the default `memo` mode:
 As a Rust-oriented mental model, `core` is the FOL-source analogue of
 `#![no_std]` plus `core`, while `memo` is the analogue of `no_std` plus an
 allocator-backed `alloc` surface. This analogy describes which APIs FOL source
-may use; it does not claim that the current Rust backend emits a freestanding
+may use; it does not claim that a hosted `core` program is a freestanding
 binary.
 
 There is no third model. Hosted language API capability for `memo` artifacts

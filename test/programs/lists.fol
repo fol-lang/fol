@@ -1,0 +1,123 @@
+use std: pkg = {"std"};
+
+typ Node: rec = { value: int, next: opt @Node };
+
+typ List: rec = { head: opt @Node, size: int };
+
+typ Tree: rec = { key: int, left: opt @Tree, right: opt @Tree };
+
+fun[] push_front(list: List, value: int): List = {
+    var size: int = list.size;
+    @var node: Node = { value = value, next = [mov]list.head };
+    return { head = [mov]node, size = size + 1 };
+};
+
+fun[] sum_list(node[bor]: opt @Node): int = {
+    when (node) {
+        on (here) { return here.value + sum_list([bor]here.next); }
+        * { return 0; }
+    };
+};
+
+fun[] render(node[bor]: opt @Node): str = {
+    when (node) {
+        on (here) { return std::fmt::int_to_str(here.value) + " -> " + render([bor]here.next); }
+        * { return "end"; }
+    };
+};
+
+fun[] reverse_list(list: List): List = {
+    var[mut] rest: opt @Node = [mov]list.head;
+    var[mut] done: opt @Node = nil;
+    var[mut] going: bol = true;
+    while (going) {
+        when ([mov]rest) {
+            on (node) {
+                rest = [mov]node.next;
+                @var moved: Node = { value = node.value, next = [mov]done };
+                done = [mov]moved;
+            }
+            * { going = false; rest = nil; }
+        };
+    };
+    return { head = [mov]done, size = list.size };
+};
+
+fun[] insert(tree: opt @Tree, key: int): @Tree = {
+    when ([mov]tree) {
+        on (node) {
+            var here: int = node.key;
+            if (key < here) {
+                @var changed: Tree = { key = here, left = insert([mov]node.left, key), right = [mov]node.right };
+                return [mov]changed;
+            };
+            @var changed: Tree = { key = here, left = [mov]node.left, right = insert([mov]node.right, key) };
+            return [mov]changed;
+        }
+        * {
+            @var leaf: Tree = { key = key, left = nil, right = nil };
+            return [mov]leaf;
+        }
+    };
+};
+
+pro[] walk(tree[bor]: opt @Tree, out[mut, bor]: vec[int]): non = {
+    when (tree) {
+        on (node) {
+            walk([bor]node.left, out);
+            out.push(node.key);
+            walk([bor]node.right, out);
+        }
+        * {}
+    };
+    return;
+};
+
+fun[] height(tree[bor]: opt @Tree): int = {
+    when (tree) {
+        on (node) {
+            var left: int = height([bor]node.left);
+            var right: int = height([bor]node.right);
+            if (left > right) { return left + 1; };
+            return right + 1;
+        }
+        * { return 0; }
+    };
+};
+
+fun[] contains(tree[bor]: opt @Tree, key: int): bol = {
+    when (tree) {
+        on (node) {
+            if (node.key == key) { return true; };
+            if (key < node.key) { return contains([bor]node.left, key); };
+            return contains([bor]node.right, key);
+        }
+        * { return false; }
+    };
+};
+
+pro[] main(): int = {
+    var none: List = { head = nil, size = 0 };
+    var one: List = push_front([mov]none, 5);
+    var two: List = push_front([mov]one, 4);
+    var list: List = push_front([mov]two, 3);
+    std::io::echo_str(render([bor]list.head));
+    std::io::echo_int(sum_list([bor]list.head));
+    var turned: List = reverse_list([mov]list);
+    std::io::echo_str(render([bor]turned.head));
+    std::io::echo_int(turned.size);
+
+    var[mut] root: opt @Tree = nil;
+    for (key in { 50, 30, 70, 20, 40, 60, 80, 10, 45 }) {
+        root = insert([mov]root, key);
+    };
+    var[mut] keys: vec[int] = {};
+    walk([bor]root, [mut, bor]keys);
+    std::io::echo_bool(std::vecs::is_sorted(keys));
+    for (key in keys) { std::io::write(std::fmt::int_to_str(key) + " "); };
+    std::io::write("\n");
+    std::io::echo_int(height([bor]root));
+    std::io::echo_bool(contains([bor]root, 45));
+    std::io::echo_bool(contains([bor]root, 46));
+    return .len(keys) - 9;
+};

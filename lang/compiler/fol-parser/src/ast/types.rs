@@ -289,6 +289,15 @@ impl BindingPattern {
             }
         }
     }
+
+    /// The syntax id of the first name.
+    pub fn syntax_id(&self) -> Option<SyntaxNodeId> {
+        match self {
+            BindingPattern::Name(_, syntax_id) => *syntax_id,
+            BindingPattern::Rest(_) => None,
+            BindingPattern::Sequence(parts) => parts.iter().find_map(BindingPattern::syntax_id),
+        }
+    }
 }
 
 /// Function/Procedure parameters
@@ -558,6 +567,19 @@ pub enum WhenCase {
     },
 }
 
+impl WhenCase {
+    pub fn body(&self) -> &[AstNode] {
+        match self {
+            Self::Case { body, .. }
+            | Self::Is { body, .. }
+            | Self::In { body, .. }
+            | Self::Has { body, .. }
+            | Self::Of { body, .. }
+            | Self::On { body, .. } => body,
+        }
+    }
+}
+
 /// Loop condition types
 #[derive(Debug, Clone, PartialEq)]
 pub enum LoopCondition {
@@ -570,6 +592,26 @@ pub enum LoopCondition {
         iterable: Box<AstNode>,
         condition: Option<Box<AstNode>>,
     },
+}
+
+impl LoopCondition {
+    /// Whether the condition is the literal `true`.
+    pub fn is_always_true(&self) -> bool {
+        let Self::Condition(condition) = self else {
+            return false;
+        };
+        let mut condition = condition.as_ref();
+        while let AstNode::Commented { node, .. } = condition {
+            condition = node;
+        }
+        matches!(condition, AstNode::Literal(super::Literal::Boolean(true)))
+    }
+
+    /// Whether a loop with this condition and `body` never falls through: the
+    /// condition always holds and no `break` leaves the loop.
+    pub fn never_ends(&self, body: &[AstNode]) -> bool {
+        self.is_always_true() && !body.iter().any(AstNode::breaks_loop)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -615,6 +657,7 @@ pub struct RollingBinding {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordInitField {
+    pub syntax_id: Option<SyntaxNodeId>,
     pub name: String,
     pub value: AstNode,
 }

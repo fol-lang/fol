@@ -5,7 +5,7 @@ use crate::{
 use fol_parser::ast::{AstNode, SyntaxNodeId, SyntaxOrigin};
 use fol_resolver::{ReferenceKind, ResolvedProgram, ScopeId, SourceUnitId, SymbolId, SymbolKind};
 use fol_types::{FloatWidth, IntWidth};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{ErrorCallMode, TypeContext, TypedExpr};
 
@@ -440,7 +440,9 @@ pub(crate) fn type_contains_fin(typed: &TypedProgram, type_id: CheckedTypeId) ->
                     .any(|variant| contains(typed, *variant, visiting)),
                 Some(CheckedType::Array { element_type, .. })
                 | Some(CheckedType::Vector { element_type })
-                | Some(CheckedType::Sequence { element_type }) => {
+                | Some(CheckedType::Sequence { element_type })
+                | Some(CheckedType::Channel { element_type })
+                | Some(CheckedType::ChannelReceiver { element_type }) => {
                     contains(typed, *element_type, visiting)
                 }
                 Some(CheckedType::Set { member_types })
@@ -455,9 +457,11 @@ pub(crate) fn type_contains_fin(typed: &TypedProgram, type_id: CheckedTypeId) ->
                 }) => {
                     contains(typed, *key_type, visiting) || contains(typed, *value_type, visiting)
                 }
-                Some(CheckedType::Optional { inner }) | Some(CheckedType::Owned { inner }) => {
-                    contains(typed, *inner, visiting)
-                }
+                Some(
+                    CheckedType::Optional { inner }
+                    | CheckedType::Owned { inner }
+                    | CheckedType::Error { inner: Some(inner) },
+                ) => contains(typed, *inner, visiting),
                 _ => false,
             }
         };
@@ -465,6 +469,227 @@ pub(crate) fn type_contains_fin(typed: &TypedProgram, type_id: CheckedTypeId) ->
     }
 
     contains(typed, type_id, &mut BTreeSet::new())
+}
+
+/// The types whose values are stored directly inside a value of `type_id`.
+fn nested_types(typed: &TypedProgram, type_id: CheckedTypeId) -> Vec<CheckedTypeId> {
+    match typed.type_table().get(type_id) {
+        Some(CheckedType::Declared { symbol, args, .. }) => args
+            .iter()
+            .copied()
+            .chain(
+                typed
+                    .typed_symbol(*symbol)
+                    .and_then(|symbol| symbol.declared_type),
+            )
+            .collect(),
+        Some(CheckedType::Record { fields }) => fields.values().copied().collect(),
+        Some(CheckedType::Entry { variants }) => variants.values().flatten().copied().collect(),
+        Some(
+            CheckedType::Set { member_types }
+            | CheckedType::Relation {
+                columns: member_types,
+            },
+        ) => member_types.clone(),
+        Some(CheckedType::Map {
+            key_type,
+            value_type,
+        }) => vec![*key_type, *value_type],
+        Some(CheckedType::Eventual {
+            value_type,
+            error_type,
+        }) => std::iter::once(*value_type).chain(*error_type).collect(),
+        Some(CheckedType::Error { inner }) => inner.iter().copied().collect(),
+        Some(
+            CheckedType::Array { element_type, .. }
+            | CheckedType::Vector { element_type }
+            | CheckedType::Sequence { element_type }
+            | CheckedType::Channel { element_type }
+            | CheckedType::ChannelSender { element_type }
+            | CheckedType::ChannelReceiver { element_type },
+        ) => vec![*element_type],
+        Some(
+            CheckedType::Optional { inner }
+            | CheckedType::Owned { inner }
+            | CheckedType::Borrowed { inner, .. }
+            | CheckedType::Pointer { target: inner, .. },
+        ) => vec![*inner],
+        Some(
+            CheckedType::ForeignHandle { .. } | CheckedType::Builtin(_) | CheckedType::Routine(_),
+        )
+        | None => Vec::new(),
+    }
+}
+
+/// The kinds of value that may not be handed to another thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CrossingBlocker {
+    Fin,
+    Generic,
+    Borrowed,
+    SharedPointer,
+    Routine,
+}
+
+impl CrossingBlocker {
+    /// The refused values as they are named inside another sentence.
+    pub(crate) fn contents(self) -> &'static str {
+        match self {
+            Self::Fin => "a 'fin' value",
+            Self::Generic => "a generic value",
+            Self::Borrowed => "borrowed values",
+            Self::SharedPointer => "shared Rc pointers",
+            Self::Routine => "a routine value",
+        }
+    }
+
+    /// The whole refusal: what cannot cross, why, and what to write instead.
+    pub(crate) fn refusal(self) -> &'static str {
+        match self {
+            Self::Fin => "a 'fin' value cannot cross a spawn or async task boundary because it is not 'send': its finalizer belongs to the thread that owns the value; keep it here and pass the plain data the task needs",
+            Self::Generic => "a generic value crosses a spawn or async thread boundary only with a thread-safety promise; declare the parameter as '(T: send)' so every call site is checked, or use a concrete thread-safe value",
+            Self::Borrowed => "borrowed values cannot cross a spawn or async thread boundary because the owner may be gone while the task still runs; pass an owned value with '[cpy]', '[cln]' or '[mov]'",
+            Self::SharedPointer => "values containing shared Rc pointers cannot cross a spawn or async thread boundary because their reference count is not synchronized; use 'ptr[shared, sync, T]', or pass the plain data",
+            Self::Routine => "a routine value cannot cross a spawn or async thread boundary because what it captured belongs to this thread; spawn a named routine directly and pass it the data",
+        }
+    }
+}
+
+/// The first part of `type_id` that keeps its values on their own thread,
+/// looking through every type a value can be stored in.
+pub(crate) fn crossing_blocker(
+    typed: &TypedProgram,
+    type_id: CheckedTypeId,
+) -> Option<CrossingBlocker> {
+    fn find(
+        typed: &TypedProgram,
+        type_id: CheckedTypeId,
+        visited: &mut BTreeSet<CheckedTypeId>,
+    ) -> Option<CrossingBlocker> {
+        if !visited.insert(type_id) {
+            return None;
+        }
+        if typed.type_claims_fin(type_id) {
+            return Some(CrossingBlocker::Fin);
+        }
+        if let Some(apparent) = typed.apparent_type_override(type_id) {
+            return find(typed, apparent, visited);
+        }
+        match typed.type_table().get(type_id)? {
+            CheckedType::Borrowed { .. } => return Some(CrossingBlocker::Borrowed),
+            CheckedType::Routine(_) => return Some(CrossingBlocker::Routine),
+            CheckedType::Pointer {
+                sync: false,
+                shared,
+                weak,
+                ..
+            } if *shared || *weak => return Some(CrossingBlocker::SharedPointer),
+            _ => {}
+        }
+        nested_types(typed, type_id)
+            .into_iter()
+            .find_map(|nested| find(typed, nested, visited))
+    }
+
+    if crate::decls::checked_type_contains_unsendable_generic_param(typed, type_id) {
+        return Some(CrossingBlocker::Generic);
+    }
+    find(typed, type_id, &mut BTreeSet::new())
+}
+
+/// The operator that makes a second value of `type_id`, if the type allows one.
+fn duplicate_operator(typed: &TypedProgram, type_id: CheckedTypeId) -> Option<&'static str> {
+    use super::operators::generic_parameter_missing_capability as missing;
+    if typed.type_resolves_to_lin(type_id) {
+        return None;
+    }
+    let copies = missing(typed, type_id, "copy").is_none()
+        && crate::decls::type_lacks_copy(typed, type_id) == Ok(false)
+        && crate::decls::type_is_nominal_aggregate_lacking_copy(typed, type_id) == Ok(false);
+    let clones = missing(typed, type_id, "clone").is_none()
+        && crate::decls::type_lacks_clone(typed, type_id) == Ok(false);
+    copies.then_some("[cpy]").or(clones.then_some("[cln]"))
+}
+
+/// What to write at the move at `origin` so that `symbol` keeps its value.
+pub(crate) fn way_to_keep(
+    typed: &TypedProgram,
+    symbol: SymbolId,
+    origin: &SyntaxOrigin,
+) -> Option<String> {
+    let name = super::bindings::owner_name(typed.resolved(), symbol);
+    match typed.move_way(origin)? {
+        crate::model::MoveWay::Taken(payload) => {
+            let taken = super::bindings::owner_name(typed.resolved(), payload);
+            let type_id = typed.payload_view(payload)?.payload;
+            match duplicate_operator(typed, type_id) {
+                Some(operator) => Some(format!("pass '{operator}{taken}' on in the arm")),
+                None if payload == symbol => None,
+                None => Some(format!("only look at '{taken}' in the arm")),
+            }
+        }
+        crate::model::MoveWay::Stated => {
+            let declared = typed.typed_symbol(symbol)?.declared_type?;
+            let operator = duplicate_operator(typed, declared)?;
+            Some(format!("pass '{operator}{name}' instead of '[mov]{name}'"))
+        }
+    }
+}
+
+/// What to write at the move at `origin` so that a field of `symbol` keeps its
+/// value.
+pub(crate) fn way_to_keep_field(
+    typed: &TypedProgram,
+    symbol: SymbolId,
+    origin: &SyntaxOrigin,
+) -> Option<String> {
+    let crate::model::MoveWay::Taken(payload) = typed.move_way(origin)? else {
+        return None;
+    };
+    way_to_keep(typed, symbol, origin).filter(|_| payload != symbol)
+}
+
+/// The message for a use of the field `place` of `symbol` after the move at `origin`.
+pub(crate) fn moved_field_message(
+    typed: &TypedProgram,
+    symbol: SymbolId,
+    place: &str,
+    origin: &SyntaxOrigin,
+) -> String {
+    match way_to_keep_field(typed, symbol, origin) {
+        Some(keep) => format!("use of moved field '{place}'; to keep it, {keep}"),
+        None => format!("use of moved field '{place}'"),
+    }
+}
+
+/// The message for a use of `symbol` after the move at `origin`.
+pub(crate) fn moved_binding_message(
+    typed: &TypedProgram,
+    symbol: SymbolId,
+    name: &str,
+    origin: &SyntaxOrigin,
+) -> String {
+    let on_heap = typed
+        .typed_symbol(symbol)
+        .and_then(|symbol| symbol.declared_type)
+        .and_then(|type_id| typed.type_table().get(type_id))
+        .is_some_and(|found| {
+            matches!(
+                found,
+                CheckedType::Owned { .. }
+                    | CheckedType::Pointer {
+                        shared: false,
+                        weak: false,
+                        raw: false,
+                        ..
+                    }
+            )
+        });
+    let kind = if on_heap { "heap-owned " } else { "" };
+    match way_to_keep(typed, symbol, origin) {
+        Some(keep) => format!("use of moved {kind}binding '{name}'; to keep it, {keep}"),
+        None => format!("use of moved {kind}binding '{name}'"),
+    }
 }
 
 /// Whether `type_id` stores a `fin` value *inside* another value — a record
@@ -516,7 +741,9 @@ pub(crate) fn type_has_nested_fin(typed: &TypedProgram, type_id: CheckedTypeId) 
                 }
                 Some(CheckedType::Array { element_type, .. })
                 | Some(CheckedType::Vector { element_type })
-                | Some(CheckedType::Sequence { element_type }) => {
+                | Some(CheckedType::Sequence { element_type })
+                | Some(CheckedType::Channel { element_type })
+                | Some(CheckedType::ChannelReceiver { element_type }) => {
                     let element_type = *element_type;
                     return !typed.type_resolves_to_fin(element_type)
                         && type_contains_fin(typed, element_type);
@@ -538,7 +765,11 @@ pub(crate) fn type_has_nested_fin(typed: &TypedProgram, type_id: CheckedTypeId) 
                         !typed.type_resolves_to_fin(*part) && type_contains_fin(typed, *part)
                     });
                 }
-                Some(CheckedType::Optional { inner }) | Some(CheckedType::Owned { inner }) => {
+                Some(
+                    CheckedType::Optional { inner }
+                    | CheckedType::Owned { inner }
+                    | CheckedType::Error { inner: Some(inner) },
+                ) => {
                     let inner = *inner;
                     return !typed.type_resolves_to_fin(inner) && type_contains_fin(typed, inner);
                 }
@@ -550,6 +781,69 @@ pub(crate) fn type_has_nested_fin(typed: &TypedProgram, type_id: CheckedTypeId) 
     walk(typed, type_id, &mut BTreeSet::new())
 }
 
+/// Whether a value of `type_id` holds a `fin` value behind a shared or weak
+/// pointer.
+fn type_shares_fin(typed: &TypedProgram, type_id: CheckedTypeId) -> bool {
+    fn shares(
+        typed: &TypedProgram,
+        type_id: CheckedTypeId,
+        visited: &mut BTreeSet<CheckedTypeId>,
+    ) -> bool {
+        if !visited.insert(type_id) {
+            return false;
+        }
+        if let Some(apparent) = typed.apparent_type_override(type_id) {
+            return shares(typed, apparent, visited);
+        }
+        let parts: Vec<CheckedTypeId> = match typed.type_table().get(type_id) {
+            Some(CheckedType::Pointer { raw: true, .. }) => return false,
+            Some(CheckedType::Pointer {
+                target,
+                shared,
+                weak,
+                ..
+            }) => {
+                if (*shared || *weak) && type_contains_fin(typed, *target) {
+                    return true;
+                }
+                vec![*target]
+            }
+            Some(CheckedType::Declared { symbol, args, .. }) => typed
+                .typed_symbol(*symbol)
+                .and_then(|symbol| symbol.declared_type)
+                .into_iter()
+                .chain(args.iter().copied())
+                .collect(),
+            Some(CheckedType::Record { fields }) => fields.values().copied().collect(),
+            Some(CheckedType::Entry { variants }) => variants.values().flatten().copied().collect(),
+            Some(CheckedType::Set { member_types }) => member_types.clone(),
+            Some(CheckedType::Map {
+                key_type,
+                value_type,
+            }) => vec![*key_type, *value_type],
+            Some(
+                CheckedType::Array {
+                    element_type: inner,
+                    ..
+                }
+                | CheckedType::Vector {
+                    element_type: inner,
+                }
+                | CheckedType::Sequence {
+                    element_type: inner,
+                }
+                | CheckedType::Optional { inner }
+                | CheckedType::Owned { inner }
+                | CheckedType::Error { inner: Some(inner) },
+            ) => vec![*inner],
+            _ => Vec::new(),
+        };
+        parts.into_iter().any(|part| shares(typed, part, visited))
+    }
+
+    typed.has_fin_types() && shares(typed, type_id, &mut BTreeSet::new())
+}
+
 /// Reject a storage position that would swallow a nested `fin` value. Silently
 /// skipping a finalizer is worse than refusing the program: the source reads as
 /// if the resource is released (V3_MEM §6).
@@ -559,11 +853,39 @@ pub(crate) fn reject_nested_fin_storage(
     origin: Option<SyntaxOrigin>,
     subject: &str,
 ) -> Result<(), TypecheckError> {
-    if !type_has_nested_fin(typed, type_id) {
+    let message = if type_shares_fin(typed, type_id) {
+        format!(
+            "{subject} holds a 'fin' value behind a shared pointer in '{}'; its finalizer would never run, because no single scope owns a shared value — own it through 'ptr[T]' or a plain binding, and lend it with '[bor]'",
+            describe_type(typed, type_id)
+        )
+    } else if type_has_nested_fin(typed, type_id) {
+        format!(
+            "{subject} holds a 'fin' value buried inside '{}'; a 'fin' binding, record field, or container *element* is finalized at scope exit, but reaching one nested deeper than that — inside a container's element, an entry variant, or a generic argument — would need a per-element walk the compiler cannot emit, so the finalizer would never run — hold the 'fin' value directly, or give it its own binding and transfer it with '[mov]'",
+            describe_type(typed, type_id)
+        )
+    } else {
+        return Ok(());
+    };
+    Err(match origin {
+        Some(origin) => {
+            TypecheckError::with_origin(TypecheckErrorKind::Unsupported, message, origin)
+        }
+        None => TypecheckError::new(TypecheckErrorKind::Unsupported, message),
+    })
+}
+
+/// Refuse a mutex around a value that owns a finalizer.
+pub(crate) fn reject_fin_in_mutex(
+    typed: &TypedProgram,
+    type_id: CheckedTypeId,
+    origin: Option<SyntaxOrigin>,
+    name: &str,
+) -> Result<(), TypecheckError> {
+    if !type_contains_fin(typed, type_id) {
         return Ok(());
     }
     let message = format!(
-        "{subject} holds a 'fin' value buried inside '{}'; a 'fin' binding, record field, or container *element* is finalized at scope exit, but reaching one nested deeper than that — inside a container's element, an entry variant, or a generic argument — would need a per-element walk the compiler cannot emit, so the finalizer would never run — hold the 'fin' value directly, or give it its own binding and transfer it with '[mov]'",
+        "mutex '{name}' cannot guard '{}', because a 'fin' value is finalized by the one binding that owns it, while a mutex is shared by all its handles; keep the 'fin' value in a binding of its own and guard the plain data",
         describe_type(typed, type_id)
     );
     Err(match origin {
@@ -587,7 +909,7 @@ pub(crate) fn reject_recoverable_plain_use(
 ) -> Result<(), TypecheckError> {
     let usage = usage.into();
     let message = format!(
-        "{usage} cannot use '/ ErrorType' routine results as plain values; handle them immediately with '||' or check(...), or use err[...] when you need a storable value"
+        "{usage} cannot use '/ ErrorType' routine results as plain values; handle them immediately with '||' or check(...)"
     );
     Err(match origin {
         Some(origin) => {
@@ -994,114 +1316,6 @@ pub(crate) fn origin_for(
     resolved.syntax_index().origin(syntax_id).cloned()
 }
 
-/// Recover the resolver-created Block scope for an inline statement body
-/// (a `when` case body or default body). The resolver creates these scopes
-/// anonymously, so they are located through the references recorded inside
-/// the body; bodies that declare bindings are found via the declared symbol's
-/// scope instead.
-pub(crate) fn inline_body_block_scope(
-    resolved: &ResolvedProgram,
-    source_unit_id: SourceUnitId,
-    parent_scope_id: ScopeId,
-    body: &[AstNode],
-) -> Option<ScopeId> {
-    let mut syntax_ids = BTreeSet::new();
-    for node in body {
-        collect_syntax_ids(node, &mut syntax_ids);
-    }
-
-    let direct_child_below_parent = |mut scope_id: ScopeId| -> Option<ScopeId> {
-        loop {
-            let parent = resolved.scope(scope_id)?.parent?;
-            if parent == parent_scope_id {
-                return Some(scope_id);
-            }
-            scope_id = parent;
-        }
-    };
-
-    let mut candidate_scopes = BTreeSet::new();
-    for reference in syntax_ids
-        .iter()
-        .flat_map(|syntax_id| resolved.references_at(*syntax_id))
-    {
-        if reference.source_unit != source_unit_id {
-            continue;
-        }
-        let Some(body_scope_id) = direct_child_below_parent(reference.scope) else {
-            continue;
-        };
-        if resolved
-            .scope(body_scope_id)
-            .is_some_and(|scope| scope.kind == fol_resolver::ScopeKind::Block)
-        {
-            candidate_scopes.insert(body_scope_id);
-        }
-    }
-
-    // A body's own bindings pin its scope even when nothing references them.
-    // Bind through the declaration's exact syntax origin: sibling bodies may
-    // legally declare the same name, so descendant name searches are
-    // inherently ambiguous here.
-    for node in body {
-        let (name, kind, syntax_id) = match node {
-            AstNode::VarDecl {
-                name, syntax_id, ..
-            } => (name.as_str(), SymbolKind::ValueBinding, *syntax_id),
-            AstNode::LabDecl {
-                name, syntax_id, ..
-            } => (name.as_str(), SymbolKind::LabelBinding, *syntax_id),
-            _ => continue,
-        };
-        let Some(declaration_origin) =
-            syntax_id.and_then(|syntax_id| resolved.syntax_index().origin(syntax_id))
-        else {
-            continue;
-        };
-        for symbol in resolved.symbols.iter() {
-            if symbol.source_unit != source_unit_id
-                || symbol.kind != kind
-                || symbol.name != name
-                || symbol.origin.as_ref() != Some(declaration_origin)
-            {
-                continue;
-            }
-            let Some(body_scope_id) = direct_child_below_parent(symbol.scope) else {
-                continue;
-            };
-            if resolved
-                .scope(body_scope_id)
-                .is_some_and(|scope| scope.kind == fol_resolver::ScopeKind::Block)
-            {
-                candidate_scopes.insert(body_scope_id);
-            }
-        }
-    }
-
-    // A nested construct that owns a scope -- a `dfr`/`edf` body, a loop, an
-    // inner block -- pins the enclosing body just as well as a binding does:
-    // walking up from its scope lands on the body's own block scope. Without
-    // this, an arm whose only statement is `dfr { ... }` looks scopeless, falls
-    // back to the parent, and the deferred block is then rejected for belonging
-    // to a scope that is not its parent.
-    for syntax_id in &syntax_ids {
-        let Some(nested_scope_id) = resolved.scope_for_syntax(*syntax_id) else {
-            continue;
-        };
-        let Some(body_scope_id) = direct_child_below_parent(nested_scope_id) else {
-            continue;
-        };
-        if resolved
-            .scope(body_scope_id)
-            .is_some_and(|scope| scope.kind == fol_resolver::ScopeKind::Block)
-        {
-            candidate_scopes.insert(body_scope_id);
-        }
-    }
-
-    single_scope(candidate_scopes)
-}
-
 pub(crate) fn loop_body_scope(
     resolved: &ResolvedProgram,
     syntax_id: Option<SyntaxNodeId>,
@@ -1128,14 +1342,6 @@ pub(crate) fn loop_body_scope(
         ));
     }
     Ok(scope_id)
-}
-
-fn single_scope(scopes: BTreeSet<ScopeId>) -> Option<ScopeId> {
-    if scopes.len() == 1 {
-        scopes.into_iter().next()
-    } else {
-        None
-    }
 }
 
 pub(crate) fn collect_syntax_ids(node: &AstNode, syntax_ids: &mut BTreeSet<SyntaxNodeId>) {
@@ -1407,7 +1613,34 @@ pub(crate) fn nominal_aggregate(
     }
 }
 
-fn same_assignment_type(
+/// The declared type that a type name or an alias of it stands for. A generic
+/// type has none, its arguments are not part of the name.
+pub(crate) fn declared_type_of_name(
+    typed: &mut TypedProgram,
+    symbol_id: SymbolId,
+) -> Option<CheckedTypeId> {
+    let symbol = typed.typed_symbol(symbol_id)?;
+    match symbol.kind {
+        SymbolKind::Type if symbol.generic_params.is_empty() => {
+            let name = typed.resolved().symbol(symbol_id)?.name.clone();
+            Some(typed.type_table_mut().intern(CheckedType::Declared {
+                symbol: symbol_id,
+                name,
+                kind: crate::DeclaredTypeKind::Type,
+                args: Vec::new(),
+            }))
+        }
+        SymbolKind::Alias => symbol.declared_type.filter(|target| {
+            matches!(
+                typed.type_table().get(*target),
+                Some(CheckedType::Declared { .. })
+            )
+        }),
+        _ => None,
+    }
+}
+
+pub(crate) fn same_assignment_type(
     typed: &TypedProgram,
     expected: CheckedTypeId,
     actual: CheckedTypeId,
@@ -1448,7 +1681,47 @@ pub(crate) fn describe_type(typed: &TypedProgram, type_id: CheckedTypeId) -> Str
     // Render every type through the shared renderer so diagnostics read as
     // FOL surface syntax (`int`, `bol`, `vec[int]`, `Point`) rather than the
     // internal Rust `Debug` form (`Builtin(Int)`, `Vector { element_type: .. }`).
+    let shape = typed.type_table().get(type_id);
+    if matches!(
+        shape,
+        Some(CheckedType::Entry { .. } | CheckedType::Record { .. })
+    ) {
+        if let Some(name) = declared_name_of_shape(typed, type_id) {
+            return name;
+        }
+    }
     typed.type_table().render_type(type_id)
+}
+
+/// The name of the one type declaration that has this record or entry shape.
+fn declared_name_of_shape(typed: &TypedProgram, shape: CheckedTypeId) -> Option<String> {
+    let resolved = typed.resolved();
+    let mut names = typed
+        .all_typed_symbols()
+        .filter(|symbol| symbol.declared_type == Some(shape))
+        .filter_map(|symbol| resolved.symbol(symbol.symbol_id))
+        .filter(|symbol| symbol.kind == SymbolKind::Type)
+        .map(|symbol| symbol.name.clone());
+    names.next().filter(|_| names.next().is_none())
+}
+
+/// Whether two operands with the shapes `left_shape` and `right_shape` have the
+/// same type; entries of one shape differ when their declarations do.
+pub(crate) fn same_operand_type(
+    typed: &TypedProgram,
+    (left, left_shape): (CheckedTypeId, CheckedTypeId),
+    (right, right_shape): (CheckedTypeId, CheckedTypeId),
+) -> Result<bool, TypecheckError> {
+    if left_shape != right_shape {
+        return Ok(false);
+    }
+    if matches!(
+        typed.type_table().get(left_shape),
+        Some(CheckedType::Entry { .. })
+    ) {
+        return same_assignment_type(typed, left, right);
+    }
+    Ok(true)
 }
 
 pub(crate) fn is_equality_type(typed: &TypedProgram, type_id: CheckedTypeId) -> bool {
@@ -1546,6 +1819,18 @@ pub(crate) fn unwind_place_path<'a>(node: &'a AstNode) -> Option<(String, Vec<Pl
 pub(crate) fn walk_place_path_type(
     typed: &TypedProgram,
     root_name: &str,
+    root: CheckedTypeId,
+    steps: &[PlaceStep<'_>],
+    context_label: &str,
+) -> Result<CheckedTypeId, TypecheckError> {
+    let place = declared_place_type(typed, root_name, root, steps, context_label)?;
+    apparent_type_id(typed, place)
+}
+
+/// The type of a place as its holder declares it.
+pub(crate) fn declared_place_type(
+    typed: &TypedProgram,
+    root_name: &str,
     mut current: CheckedTypeId,
     steps: &[PlaceStep<'_>],
     context_label: &str,
@@ -1563,7 +1848,10 @@ pub(crate) fn walk_place_path_type(
                 let Some(field_type) = fields.get(*field).copied() else {
                     return Err(TypecheckError::new(
                         TypecheckErrorKind::InvalidInput,
-                        format!("'{root_name}' does not expose a field named '{field}'"),
+                        format!(
+                            "'{root_name}' does not expose a field named '{field}'{}",
+                            known_names_hint(field, "fields", fields.keys().cloned().collect())
+                        ),
                     ));
                 };
                 current = field_type;
@@ -1605,7 +1893,7 @@ pub(crate) fn walk_place_path_type(
             },
         }
     }
-    apparent_type_id(typed, current)
+    Ok(current)
 }
 
 pub(crate) fn ensure_assignable_target(
@@ -1640,6 +1928,8 @@ pub(crate) fn ensure_assignable_target(
                     SymbolKind::Capture,
                     SymbolKind::DestructureBinding,
                     SymbolKind::ValueBinding,
+                    SymbolKind::LoopBinder,
+                    SymbolKind::RollingBinder,
                     SymbolKind::Parameter,
                 ],
             );
@@ -1661,6 +1951,8 @@ pub(crate) fn ensure_assignable_target(
             }
             if !binding_is_mutable_by_name(typed, resolved, source_unit_id, scope_id, &binding_name)
             {
+                let action = format!("assign into field '{field}'");
+                reject_change_of_loop_copy(resolved, symbol, &binding_name, &action)?;
                 if binding_name == "self" {
                     return Err(TypecheckError::new(
                         TypecheckErrorKind::Unsupported,
@@ -1708,6 +2000,8 @@ pub(crate) fn ensure_assignable_target(
                     SymbolKind::Capture,
                     SymbolKind::DestructureBinding,
                     SymbolKind::ValueBinding,
+                    SymbolKind::LoopBinder,
+                    SymbolKind::RollingBinder,
                     SymbolKind::Parameter,
                 ],
             );
@@ -1741,6 +2035,8 @@ pub(crate) fn ensure_assignable_target(
             }
             if !binding_is_mutable_by_name(typed, resolved, source_unit_id, scope_id, &binding_name)
             {
+                let action = "assign into an element";
+                reject_change_of_loop_copy(resolved, symbol, &binding_name, action)?;
                 return Err(TypecheckError::new(
                     TypecheckErrorKind::InvalidInput,
                     format!(
@@ -1762,39 +2058,40 @@ pub(crate) fn ensure_assignable_target(
                 &prefix_steps,
                 "indexed assignment",
             )?;
-            let element_type =
-                match typed.type_table().get(container_type) {
-                    Some(CheckedType::Array { element_type, .. })
-                    | Some(CheckedType::Vector { element_type }) => *element_type,
-                    Some(CheckedType::Sequence { .. }) => {
-                        return Err(TypecheckError::new(
-                            TypecheckErrorKind::Unsupported,
-                            "'seq[T]' is the persistent linked-list family; positional in-place \
-                         writes are not part of its contract — use 'vec[T]'",
-                        ))
-                    }
-                    Some(CheckedType::Map { .. }) => return Err(TypecheckError::new(
+            let element_type = match typed.type_table().get(container_type) {
+                Some(CheckedType::Array { element_type, .. })
+                | Some(CheckedType::Vector { element_type }) => *element_type,
+                Some(CheckedType::Sequence { .. }) => {
+                    return Err(TypecheckError::new(
                         TypecheckErrorKind::Unsupported,
-                        "map elements cannot be assigned; adding or replacing a key is container \
-                         growth, which is not implemented",
-                    )),
-                    Some(CheckedType::Set { .. }) => {
-                        return Err(TypecheckError::new(
-                            TypecheckErrorKind::Unsupported,
-                            "'set[...]' is the tuple-member form, where each position has its own \
+                        "'seq[T]' is the persistent linked-list family; positional in-place \
+                         writes are not part of its contract — use 'vec[T]'",
+                    ))
+                }
+                Some(CheckedType::Map { .. }) => {
+                    return Err(TypecheckError::new(
+                        TypecheckErrorKind::Unsupported,
+                        "map elements cannot be assigned; '.insert(key, value)' adds a key or \
+                         replaces its value",
+                    ))
+                }
+                Some(CheckedType::Set { .. }) => {
+                    return Err(TypecheckError::new(
+                        TypecheckErrorKind::Unsupported,
+                        "'set[...]' is the tuple-member form, where each position has its own \
                          type; positional assignment into a set is not defined",
-                        ))
-                    }
-                    _ => {
-                        return Err(TypecheckError::new(
-                            TypecheckErrorKind::InvalidInput,
-                            format!(
-                                "indexed assignment requires an 'arr[T,N]' or 'vec[T]' binding, \
+                    ))
+                }
+                _ => {
+                    return Err(TypecheckError::new(
+                        TypecheckErrorKind::InvalidInput,
+                        format!(
+                            "indexed assignment requires an 'arr[T,N]' or 'vec[T]' binding, \
                              but '{binding_name}' is not one"
-                            ),
-                        ))
-                    }
-                };
+                        ),
+                    ))
+                }
+            };
             // A container's `fin` elements are finalized by a scope-exit walk,
             // so an element replaced in place would never have its finalizer
             // run -- the source would read as if the resource was released.
@@ -1881,6 +2178,8 @@ fn ensure_binding_reassignable(
             SymbolKind::DestructureBinding,
             SymbolKind::ValueBinding,
             SymbolKind::LabelBinding,
+            SymbolKind::LoopBinder,
+            SymbolKind::RollingBinder,
             SymbolKind::Parameter,
         ],
     )
@@ -1981,6 +2280,8 @@ pub(crate) fn resolve_container_method_receiver(
             SymbolKind::Capture,
             SymbolKind::DestructureBinding,
             SymbolKind::ValueBinding,
+            SymbolKind::LoopBinder,
+            SymbolKind::RollingBinder,
             SymbolKind::Parameter,
         ],
     );
@@ -1991,27 +2292,25 @@ pub(crate) fn resolve_container_method_receiver(
     // already invalidated.
     if let Some(symbol) = symbol {
         if let Some(move_origin) = typed.moved_binding_origin(symbol).cloned() {
-            let move_only = typed
-                .typed_symbol(symbol)
-                .and_then(|symbol| symbol.declared_type)
-                .is_some_and(|type_id| {
-                    super::bindings::ownership_moves_on_transfer(typed, type_id)
-                });
-            let message = if move_only {
-                format!("use of moved heap-owned binding '{binding_name}'")
-            } else {
-                format!("use of moved binding '{binding_name}'")
-            };
+            if let Some(error) = typed.repeated_move_error(symbol, None, &move_origin, None) {
+                return Err(error);
+            }
+            let message = moved_binding_message(typed, symbol, &binding_name, &move_origin);
             return Err(TypecheckError::new(TypecheckErrorKind::Ownership, message)
                 .with_related_origin(move_origin, "ownership moved here"));
         }
         if let Some(field) = &through_field {
             if let Some(field_origin) = typed.moved_field_origin(symbol, field).cloned() {
-                return Err(TypecheckError::new(
-                    TypecheckErrorKind::Ownership,
-                    format!("use of moved field '{binding_name}.{field}'"),
-                )
-                .with_related_origin(field_origin, "field moved here"));
+                let used = None;
+                if let Some(error) =
+                    typed.repeated_move_error(symbol, Some(field), &field_origin, used)
+                {
+                    return Err(error);
+                }
+                let place = format!("{binding_name}.{field}");
+                let message = moved_field_message(typed, symbol, &place, &field_origin);
+                return Err(TypecheckError::new(TypecheckErrorKind::Ownership, message)
+                    .with_related_origin(field_origin, "field moved here"));
             }
         }
         if let Some(borrow) = typed.active_borrow_for_owner(symbol).cloned() {
@@ -2042,6 +2341,7 @@ pub(crate) fn resolve_container_method_receiver(
                 ),
             ));
         }
+        reject_change_of_loop_copy(resolved, symbol, &binding_name, &format!("'.{method}'"))?;
         if !binding_is_mutable_by_name(typed, resolved, source_unit_id, scope_id, &binding_name) {
             return Err(TypecheckError::new(
                 TypecheckErrorKind::InvalidInput,
@@ -2158,6 +2458,28 @@ pub(crate) fn resolve_container_method_receiver(
     })
 }
 
+/// Refuses to change what a loop variable holds.
+fn reject_change_of_loop_copy(
+    resolved: &ResolvedProgram,
+    symbol: Option<SymbolId>,
+    name: &str,
+    action: &str,
+) -> Result<(), TypecheckError> {
+    let is_loop_variable = symbol
+        .and_then(|symbol| resolved.symbol(symbol))
+        .is_some_and(|symbol| symbol.kind == SymbolKind::LoopBinder);
+    if !is_loop_variable {
+        return Ok(());
+    }
+    Err(TypecheckError::new(
+        TypecheckErrorKind::InvalidInput,
+        format!(
+            "cannot {action} through '{name}', which holds a copy of each element; change the \
+             container by index, or a 'var[mut]' copy"
+        ),
+    ))
+}
+
 fn binding_is_mutable_by_name(
     typed: &TypedProgram,
     resolved: &ResolvedProgram,
@@ -2175,6 +2497,8 @@ fn binding_is_mutable_by_name(
             SymbolKind::DestructureBinding,
             SymbolKind::ValueBinding,
             SymbolKind::LabelBinding,
+            SymbolKind::LoopBinder,
+            SymbolKind::RollingBinder,
             SymbolKind::Parameter,
         ],
     )
@@ -2209,15 +2533,295 @@ pub(crate) fn invalid_binary_operator_error(
     left: CheckedTypeId,
     right: CheckedTypeId,
 ) -> TypecheckError {
-    TypecheckError::new(
-        TypecheckErrorKind::InvalidInput,
-        format!(
-            "binary operator '{:?}' is not valid for '{}' and '{}'",
-            op,
-            describe_type(typed, left),
-            describe_type(typed, right)
-        ),
+    let mut message = format!(
+        "operator '{}' does not work on '{}' and '{}'",
+        binary_operator_text(op),
+        describe_type(typed, left),
+        describe_type(typed, right)
+    );
+    if let Some(advice) = binary_operator_advice(typed, op, left, right) {
+        message.push_str("; ");
+        message.push_str(&advice);
+    }
+    TypecheckError::new(TypecheckErrorKind::InvalidInput, message)
+}
+
+/// The ending of a message about the unknown `name`: the closest known name,
+/// or else all of a few known names.
+pub(crate) fn known_names_hint(name: &str, plural: &str, known: Vec<String>) -> String {
+    if let Some(closest) = fol_resolver::closest_name(name, known.iter().cloned()) {
+        return format!("; did you mean '{closest}'?");
+    }
+    if known.is_empty() || known.len() > 8 {
+        return String::new();
+    }
+    format!("; its {plural} are '{}'", known.join("', '"))
+}
+
+/// The message for a field that a record type does not have.
+pub(crate) fn unknown_field_message(
+    typed: &TypedProgram,
+    record: CheckedTypeId,
+    field: &str,
+    fields: &BTreeMap<String, CheckedTypeId>,
+) -> String {
+    format!(
+        "'{}' does not expose a field named '{field}'{}",
+        describe_type(typed, record),
+        known_names_hint(field, "fields", fields.keys().cloned().collect())
     )
+}
+
+/// The type inside an expected `opt` or `err` when it is the type `entry`.
+pub(crate) fn shell_payload_of_shape(
+    typed: &TypedProgram,
+    expected: CheckedTypeId,
+    entry: CheckedTypeId,
+) -> Result<Option<CheckedTypeId>, TypecheckError> {
+    let Some(inner) = super::literals::expected_shell_payload(typed, Some(expected)) else {
+        return Ok(None);
+    };
+    Ok(same_assignment_type(typed, inner, entry)?.then_some(inner))
+}
+
+/// The instance of the generic type `symbol_id` that a destination asks for.
+pub(crate) fn expected_instance(
+    typed: &TypedProgram,
+    symbol_id: fol_resolver::SymbolId,
+    expected: Option<CheckedTypeId>,
+) -> Option<CheckedTypeId> {
+    let expected = super::literals::expected_shell_payload(typed, expected)?;
+    match typed.type_table().get(expected) {
+        Some(CheckedType::Declared { symbol, args, .. })
+            if *symbol == symbol_id && !args.is_empty() =>
+        {
+            Some(expected)
+        }
+        _ => None,
+    }
+}
+
+/// The message for a variant that an entry type does not have.
+pub(crate) fn unknown_variant_message(
+    typed: &TypedProgram,
+    entry: CheckedTypeId,
+    variant: &str,
+    variants: &BTreeMap<String, Option<CheckedTypeId>>,
+) -> String {
+    format!(
+        "entry type '{}' does not expose a variant named '{variant}'{}",
+        describe_type(typed, entry),
+        known_names_hint(variant, "variants", variants.keys().cloned().collect())
+    )
+}
+
+/// Whether an argument for a slot of type `slot` is a number, truth, character
+/// or text that is only read out of places, so that it is done with them
+/// before the call starts.
+pub(crate) fn is_plain_read(typed: &TypedProgram, slot: CheckedTypeId, arg: &AstNode) -> bool {
+    use crate::BuiltinType as Builtin;
+    let is_lent = matches!(
+        typed.type_table().get(slot),
+        Some(CheckedType::Borrowed { .. })
+    );
+    let value = apparent_type_id(typed, slot)
+        .ok()
+        .and_then(|slot| typed.type_table().get(slot));
+    let is_plain = matches!(
+        value,
+        Some(CheckedType::Builtin(
+            Builtin::Int(_) | Builtin::Float(_) | Builtin::Bool | Builtin::Char(_) | Builtin::Str
+        ))
+    );
+    !is_lent && is_plain && only_reads(arg)
+}
+
+/// Whether an expression reads places and calls no routine.
+pub fn only_reads(node: &AstNode) -> bool {
+    use fol_parser::ast::{BinaryOperator, UnaryOperator};
+    match strip_comments(node) {
+        AstNode::Literal(_) | AstNode::Identifier { .. } => true,
+        AstNode::NamedArgument { value, .. } => only_reads(value),
+        AstNode::FieldAccess { object, .. } => only_reads(object),
+        AstNode::IndexAccess { container, index } => only_reads(container) && only_reads(index),
+        AstNode::UnaryOp { op, operand } => {
+            matches!(op, UnaryOperator::Neg | UnaryOperator::Not) && only_reads(operand)
+        }
+        AstNode::BinaryOp { op, left, right } => {
+            !matches!(op, BinaryOperator::Pipe | BinaryOperator::PipeOr)
+                && only_reads(left)
+                && only_reads(right)
+        }
+        AstNode::FunctionCall {
+            surface: fol_parser::ast::CallSurface::DotIntrinsic,
+            args,
+            ..
+        } => args.iter().all(only_reads),
+        _ => false,
+    }
+}
+
+/// Whether an operand is a literal, a negated number, or arithmetic on number
+/// literals. Such an operand takes its type from the place it is used in.
+pub fn is_constant_operand(node: &AstNode) -> bool {
+    matches!(strip_comments(node), AstNode::Literal(_)) || is_number_constant(node)
+}
+
+fn is_number_constant(node: &AstNode) -> bool {
+    use fol_parser::ast::{Literal, UnaryOperator};
+    match strip_comments(node) {
+        AstNode::Literal(Literal::Integer(_) | Literal::Float(_)) => true,
+        AstNode::UnaryOp {
+            op: UnaryOperator::Neg,
+            operand,
+        } => is_number_constant(operand),
+        AstNode::BinaryOp { op, left, right } => {
+            is_arithmetic(op) && is_number_constant(left) && is_number_constant(right)
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn is_arithmetic(op: &fol_parser::ast::BinaryOperator) -> bool {
+    use fol_parser::ast::BinaryOperator as Op;
+    matches!(
+        op,
+        Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Pow
+    )
+}
+
+/// The spelling of a binary operator in source.
+pub(crate) fn binary_operator_text(op: &fol_parser::ast::BinaryOperator) -> &'static str {
+    use fol_parser::ast::BinaryOperator as Op;
+    match op {
+        Op::Add => "+",
+        Op::Sub => "-",
+        Op::Mul => "*",
+        Op::Div => "/",
+        Op::Mod => "%",
+        Op::Pow => "^",
+        Op::Eq => "==",
+        Op::Ne => "!=",
+        Op::Lt => "<",
+        Op::Le => "<=",
+        Op::Gt => ">",
+        Op::Ge => ">=",
+        Op::And => "and",
+        Op::Or => "or",
+        Op::Xor => "xor",
+        Op::In => "in",
+        Op::Has => "has",
+        Op::Is => "is",
+        Op::Pipe => "|",
+        Op::PipeOr => "||",
+    }
+}
+
+/// What to write instead of an operator that does not take its operands.
+fn binary_operator_advice(
+    typed: &TypedProgram,
+    op: &fol_parser::ast::BinaryOperator,
+    left: CheckedTypeId,
+    right: CheckedTypeId,
+) -> Option<String> {
+    use crate::BuiltinType;
+    use fol_parser::ast::BinaryOperator as Op;
+    let apparent = |type_id| {
+        let inner = super::bindings::owned_or_borrowed_inner(typed, type_id);
+        apparent_type_id(typed, inner)
+            .ok()
+            .and_then(|type_id| typed.type_table().get(type_id))
+    };
+    let (left_shape, right_shape) = (apparent(left)?, apparent(right)?);
+    let either = |test: &dyn Fn(&CheckedType) -> bool| test(left_shape) || test(right_shape);
+    let is_generic = |shape: &CheckedType| {
+        matches!(
+            shape,
+            CheckedType::Declared {
+                kind: crate::DeclaredTypeKind::GenericParameter,
+                ..
+            }
+        )
+    };
+    let equality = matches!(op, Op::Eq | Op::Ne);
+    let comparison = equality || matches!(op, Op::Lt | Op::Le | Op::Gt | Op::Ge);
+    if matches!(op, Op::And | Op::Or | Op::Xor) {
+        return Some("it takes two 'bol' values".to_string());
+    }
+    if either(&|shape| {
+        matches!(
+            shape,
+            CheckedType::Optional { .. } | CheckedType::Error { .. }
+        )
+    }) {
+        return Some(
+            "take the value out first with 'when (shell) { on (value) { ... } * { ... } }'"
+                .to_string(),
+        );
+    }
+    if either(&is_generic) {
+        return Some(if comparison {
+            "a generic type can be compared when its parameter is declared as '(T: ord)'"
+                .to_string()
+        } else {
+            "a generic type has no arithmetic; take the operation as a routine parameter"
+                .to_string()
+        });
+    }
+    match (left_shape, right_shape) {
+        (CheckedType::Builtin(BuiltinType::Int(_)), CheckedType::Builtin(BuiltinType::Int(_)))
+            if left_shape != right_shape =>
+        {
+            Some(
+                "integer widths never mix; convert one side with '.widen(...)' or '.narrow(...)'"
+                    .to_string(),
+            )
+        }
+        (
+            CheckedType::Builtin(BuiltinType::Int(_)),
+            CheckedType::Builtin(BuiltinType::Float(_)),
+        )
+        | (
+            CheckedType::Builtin(BuiltinType::Float(_)),
+            CheckedType::Builtin(BuiltinType::Int(_)),
+        ) => Some("convert the integer with '.int_to_flt(...)'".to_string()),
+        (
+            CheckedType::Builtin(BuiltinType::Char(_)),
+            CheckedType::Builtin(BuiltinType::Char(_)),
+        ) if *op == Op::Add => Some("turn one side into text with '.chr_to_str(...)'".to_string()),
+        (CheckedType::Builtin(BuiltinType::Bool), CheckedType::Builtin(BuiltinType::Bool))
+            if comparison =>
+        {
+            Some("'bol' values have no order".to_string())
+        }
+        (CheckedType::Entry { .. }, CheckedType::Entry { .. })
+            if comparison && !same_assignment_type(typed, left, right).unwrap_or(true) =>
+        {
+            Some("an entry compares only with values of its own type".to_string())
+        }
+        (CheckedType::Entry { .. }, CheckedType::Entry { .. }) if comparison && !equality => {
+            Some("the variants of an entry have no order".to_string())
+        }
+        (CheckedType::Record { .. }, CheckedType::Record { .. }) if comparison => {
+            Some("compare the fields of the records".to_string())
+        }
+        (
+            CheckedType::Array { .. }
+            | CheckedType::Vector { .. }
+            | CheckedType::Sequence { .. }
+            | CheckedType::Set { .. }
+            | CheckedType::Map { .. },
+            CheckedType::Array { .. }
+            | CheckedType::Vector { .. }
+            | CheckedType::Sequence { .. }
+            | CheckedType::Set { .. }
+            | CheckedType::Map { .. },
+        ) if comparison => Some("compare the elements of the containers".to_string()),
+        (CheckedType::Routine(_), CheckedType::Routine(_)) if comparison => {
+            Some("routines cannot be compared".to_string())
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn invalid_unary_operator_error(
@@ -2225,14 +2829,34 @@ pub(crate) fn invalid_unary_operator_error(
     op: &fol_parser::ast::UnaryOperator,
     operand: CheckedTypeId,
 ) -> TypecheckError {
-    TypecheckError::new(
-        TypecheckErrorKind::InvalidInput,
-        format!(
-            "unary operator '{:?}' is not valid for '{}'",
-            op,
-            describe_type(typed, operand)
-        ),
-    )
+    let mut message = format!(
+        "operator '{}' does not work on '{}'",
+        unary_operator_text(op),
+        describe_type(typed, operand)
+    );
+    let unsigned = apparent_type_id(typed, operand).is_ok_and(|apparent| {
+        matches!(
+            typed.type_table().get(apparent),
+            Some(CheckedType::Builtin(crate::BuiltinType::Int(width))) if !width.is_signed()
+        )
+    });
+    if unsigned && *op == fol_parser::ast::UnaryOperator::Neg {
+        message.push_str("; an unsigned type has no negative values");
+    }
+    TypecheckError::new(TypecheckErrorKind::InvalidInput, message)
+}
+
+/// The spelling of a unary operator in source.
+pub(crate) fn unary_operator_text(op: &fol_parser::ast::UnaryOperator) -> &'static str {
+    use fol_parser::ast::UnaryOperator as Op;
+    match op {
+        Op::Neg => "-",
+        Op::Not => "not",
+        Op::Ref => "[ref]",
+        Op::Deref => "[drf]",
+        Op::GiveBack => "[end]",
+        Op::Unwrap => "[]",
+    }
 }
 
 pub(crate) fn unsupported_binary_surface(

@@ -64,9 +64,9 @@ The closest Rust analogy is:
 | `fol_model = "memo"` plus bundled `standard` | hosted Rust with `std` | `memo` plus shipped hosted FOL APIs |
 
 This is a capability analogy, not a target selection. `core` means that the FOL program has no
-source-visible heap surface. The compiler, linker, frontend, generated process
-entry adapter, and current Rust backend may still use build-host facilities as
-implementation substrate. That substrate is not made available to FOL source.
+source-visible heap surface. The compiler, linker, frontend, and the entry code
+of a hosted program may still use operating-system facilities as implementation
+substrate. That substrate is not made available to FOL source.
 
 Recommended style:
 
@@ -107,9 +107,9 @@ var image = graph.add_exe({
 });
 ```
 
-Build with `fol code build` inside the pinned Nix shell. Supported profiles
-are `debug` and `release-safe`; the entry is a parameterless procedure
-returning `non` without a recoverable error. The output roles
+Build with `fol code build`; `folc` links the image itself, so no Arm toolchain
+is needed. Supported profiles are `debug` and `release-safe`; the entry is a
+parameterless procedure returning `non` without a recoverable error. The output roles
 `firmware-image` and `link-map` identify the paired ARM ELF and map. The board
 owns reset, the memory layout, SysTick, and UART0. Board images do not link
 the hosted runtime and cannot be run or installed as host executables.
@@ -200,9 +200,7 @@ The arena holds at most 3,145,728 words. Shrinking does not reduce
 the Wasm memory page counter. A runtime assertion failure traps; the
 host must treat the instance as failed rather than continuing with
 partially updated state. Native linkage, install directives and the
-Linux C ABI are not part of the browser contract. See the [Rust Wasm
-target](https://doc.rust-lang.org/rustc/platform-support/wasm32-unknown-unknown.html)
-and the [WebAssembly memory grow intrinsic](https://doc.rust-lang.org/stable/core/arch/wasm32/fn.memory_grow.html).
+Linux C ABI are not part of the browser contract.
 
 ## Artifact source scopes
 
@@ -521,41 +519,38 @@ Implemented today:
 - routed `run` / `test` accept host-compatible `core` and `memo` artifacts
   without bundled `std`; the dependency is required only when source uses its
   hosted APIs
-- emitted Rust imports the matching internal runtime module
-- public `fol_model = "memo"` currently maps to the internal heap runtime
-  module `fol_runtime::memo`
+- every hosted artifact links the same runtime library, whatever its tier
 - packages import bundled `std` only through explicit internal dependency
   declaration
 
-## Runtime export contract
+## The runtime library
 
-The backend should treat the three runtime modules as intentionally different
-public surfaces.
+Hosted programs link one runtime library, written in assembly and embedded in
+`folc`. It holds what generated code calls rather than expands in place:
 
-Executable entry and recoverable process-outcome adaptation are backend-only
-substrate shared by every tier. The generated wrapper calls the separate
-`fol_runtime::process` adapter directly; `core`, `memo`, and `std` do not
-re-export it as source-language capability.
+- allocation, strings, dynamic containers, relations, and reference counts
+- formatting, elementary functions, and Unicode tables
+- faults, unwind tables, and backtraces
+- OS-thread tasks, channels, selection, mutexes, and eventuals
+- console, file, network, process, and time services
 
-- `fol_runtime::core`
-  - no heap-backed types
-  - no source-visible hosted hooks like `.echo(...)`
-  - executable wrappers may pair it with `fol_runtime::process`
-- internal heap runtime module
-  - heap-backed strings and dynamic containers
-  - still no source-visible hosted hooks like `.echo(...)`
-  - executable wrappers may pair it with `fol_runtime::process`
-- `fol_runtime::std`
-  - hosted hooks such as `.echo(...)`
-  - OS-thread spawn, channels, selection, mutex, and eventual support
-  - memo-tier heap types re-exported for host artifacts
+The library has no tiers of its own. A tier is checked on FOL source, before
+code generation: `core` source cannot reach a heap-backed value, and neither
+`core` nor unhosted `memo` source can reach a hosted hook such as `.echo(...)`,
+even though the library implements both. The linker takes from the archive only
+what a program refers to, and a program that refers to none of it does not carry
+it.
 
-Backend authors should not import a wider tier than the lowered artifact
-actually requires. `core` emission should stay `core`-only. `memo` emission
-currently routes through the internal heap runtime module and must not silently
-widen to `std`. `std` is the only tier whose source may reach hosted language
-APIs. Backend process entry and frontend host-tool launching are orthogonal to
-that source-language gate.
+Executable entry and recoverable process outcomes are handled by entry code the
+backend emits for every tier. Neither that code nor frontend host-tool launching
+is source-language capability.
+
+A fault in any task of an ordinary program ends the whole program with exit
+status 101. Inside an exported C routine it becomes the routine's
+[panic status](../950_interop/_index.md#what-crosses) instead.
+
+Board images and browser modules do not link this library. They fault by
+trapping, as described with each target above.
 
 ## Editor note
 

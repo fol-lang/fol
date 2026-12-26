@@ -185,5 +185,9 @@ mod lexer_comments_tests;
 mod lexer_performance_tests;
 
 #[cfg(test)]
+#[path = "test_lexer_syntax.rs"]
+mod lexer_syntax_tests;
+
+#[cfg(test)]
 #[path = "test_lexer_errors.rs"]
 mod lexer_error_tests;

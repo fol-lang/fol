@@ -67,7 +67,7 @@ impl std::fmt::Display for MaterializeError {
             }
             Self::Locked { path } => write!(
                 f,
-                "another build is materializing this plan (lock held at {})",
+                "another build of this package is still running (it holds '{}')",
                 path.display()
             ),
             Self::DeclaredOutputMissing { action, path } => write!(
@@ -120,10 +120,13 @@ impl Drop for MaterializeLock {
 
 impl MaterializeLock {
     pub fn acquire(root: &Path, plan_identity: &str) -> Result<Self, MaterializeError> {
-        io("creating the lock directory", fs::create_dir_all(root))?;
+        io(
+            &format!("creating the build directory '{}'", root.display()),
+            fs::create_dir_all(root),
+        )?;
         let path = root.join(format!("{plan_identity}.lock"));
         let mut file = io(
-            "opening the materialization lock",
+            &format!("opening the build lock '{}'", path.display()),
             fs::OpenOptions::new()
                 .read(true)
                 .write(true)
@@ -147,6 +150,24 @@ impl MaterializeLock {
         let _ = file.seek(std::io::SeekFrom::Start(0));
         let _ = writeln!(file, "{}", std::process::id());
         Ok(Self { _file: file })
+    }
+}
+
+/// How long a build waits for another one that holds a lock it needs.
+const LOCK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Repeats `operation` for as long as another build holds its lock.
+pub fn wait_while_locked<T>(
+    mut operation: impl FnMut() -> Result<T, MaterializeError>,
+) -> Result<T, MaterializeError> {
+    let started = std::time::Instant::now();
+    loop {
+        match operation() {
+            Err(MaterializeError::Locked { .. }) if started.elapsed() < LOCK_PATIENCE => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            finished => return finished,
+        }
     }
 }
 
@@ -1378,7 +1399,7 @@ mod escape_and_concurrency_tests {
         struct Failing;
         impl ActionExecutor for Failing {
             fn compile(&mut self, _artifact: &str, _staging: &Path) -> Result<(), String> {
-                Err("rustc said no".to_string())
+                Err("the compiler said no".to_string())
             }
             fn codegen(
                 &mut self,
@@ -1414,7 +1435,7 @@ mod escape_and_concurrency_tests {
             matches!(error, MaterializeError::DelegatedActionFailed { .. }),
             "expected a delegated failure, got: {error}"
         );
-        assert!(error.to_string().contains("rustc said no"));
+        assert!(error.to_string().contains("the compiler said no"));
         assert!(!published.exists(), "nothing may be published");
     }
 

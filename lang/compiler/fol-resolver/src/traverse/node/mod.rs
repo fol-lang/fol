@@ -65,7 +65,7 @@ pub fn traverse_node(
 ) -> Result<(), ResolverError> {
     // Traversal recurses with the AST; grow the stack in segments so deep
     // (but legal) nesting cannot overflow small worker-thread stacks.
-    fol_stack::maybe_grow(256 * 1024, 4 * 1024 * 1024, || {
+    let found = fol_stack::maybe_grow(256 * 1024, 4 * 1024 * 1024, || {
         traverse_node_inner(
             session,
             program,
@@ -75,7 +75,23 @@ pub fn traverse_node(
             is_top_level_node,
             routine_context,
         )
-    })
+    });
+    note_failure(session, found)
+}
+
+/// Collects a failure so that the traversal goes on behind it. Ghost and proof
+/// code hands it to its caller.
+fn note_failure(
+    session: &mut ResolverSession,
+    found: Result<(), ResolverError>,
+) -> Result<(), ResolverError> {
+    match found {
+        Err(error) if session.ghost_depth == 0 => {
+            session.failures.push(error);
+            Ok(())
+        }
+        other => other,
+    }
 }
 
 fn traverse_node_inner(
@@ -332,7 +348,7 @@ fn traverse_node_inner(
                 *syntax_id,
                 origin,
             );
-            ghost_lenient(session, found)?;
+            ghost_lenient(session, found);
         }
         AstNode::QualifiedIdentifier { path } => {
             let found = record_qualified_identifier_reference(
@@ -342,7 +358,7 @@ fn traverse_node_inner(
                 path,
                 session.ghost_depth == 0,
             );
-            ghost_lenient(session, found)?;
+            ghost_lenient(session, found);
         }
         AstNode::BinaryOp { left, right, .. } => {
             traverse_node(
@@ -423,7 +439,7 @@ fn traverse_node_inner(
                     *syntax_id,
                     origin,
                 );
-                ghost_lenient(session, found)?;
+                ghost_lenient(session, found);
             }
             for type_arg in type_args {
                 types::resolve_type_reference(
@@ -458,7 +474,7 @@ fn traverse_node_inner(
                 path,
                 session.ghost_depth == 0,
             );
-            ghost_lenient(session, found)?;
+            ghost_lenient(session, found);
             for type_arg in type_args {
                 types::resolve_type_reference(
                     session,
@@ -1054,6 +1070,7 @@ fn traverse_node_inner(
                 )?;
                 let select_scope = program.add_scope(ScopeKind::Block, scope_id, source_unit_id);
                 program.record_scope_for_syntax(arm.binding_syntax_id, select_scope);
+                program.record_body_scope(&arm.body, select_scope);
                 let binding_origin = arm
                     .binding_syntax_id
                     .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
@@ -1085,6 +1102,7 @@ fn traverse_node_inner(
             if let Some(default) = default {
                 let default_scope = program.add_scope(ScopeKind::Block, scope_id, source_unit_id);
                 program.record_scope_for_syntax(*syntax_id, default_scope);
+                program.record_body_scope(default, default_scope);
                 for statement in default {
                     traverse_node(
                         session,
@@ -1166,17 +1184,13 @@ fn traverse_node_inner(
                 }
             }
             with_ghost_depth(session, node.is_erased_declaration(), |session| {
-                for generic in generics {
-                    for constraint in &generic.constraints {
-                        types::resolve_type_reference(
-                            session,
-                            program,
-                            source_unit_id,
-                            type_scope,
-                            constraint,
-                        )?;
-                    }
-                }
+                types::resolve_generic_bounds(
+                    session,
+                    program,
+                    source_unit_id,
+                    type_scope,
+                    generics,
+                )?;
                 for contract in explicit_contracts {
                     types::resolve_contract_reference(
                         session,
@@ -1254,16 +1268,21 @@ fn traverse_node_inner(
             path_type,
             import_target,
             path_segments,
+            syntax_id,
             ..
         } => {
             if !is_top_level_node {
-                let symbol_id = insert_local_symbol(
+                let origin = syntax_id
+                    .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
+                    .cloned();
+                let symbol_id = insert_local_symbol_with_origin(
                     program,
                     source_unit_id,
                     scope_id,
                     name,
                     SymbolKind::ImportAlias,
                     format!("symbol#{}", fol_types::canonical_identifier_key(name)),
+                    origin,
                 )?;
                 let import_id = insert_import_record(
                     program,
@@ -1286,13 +1305,9 @@ fn traverse_node_inner(
 /// Keeps a reference failure, except inside ghost or proof code, where a name
 /// that does not resolve (a prelude lemma, a constructor path) is left for the
 /// elaborator, which reports it as V1007 when it is unknown there too.
-fn ghost_lenient<T>(
-    session: &ResolverSession,
-    found: Result<T, ResolverError>,
-) -> Result<(), ResolverError> {
-    match found {
-        Err(_) if session.ghost_depth > 0 => Ok(()),
-        other => other.map(|_| ()),
+fn ghost_lenient<T>(session: &mut ResolverSession, found: Result<T, ResolverError>) {
+    if session.ghost_depth == 0 {
+        session.failures.extend(found.err());
     }
 }
 
@@ -1324,6 +1339,7 @@ pub fn traverse_block_body(
 ) -> Result<(), ResolverError> {
     let block_scope = program.add_scope(ScopeKind::Block, parent_scope, source_unit_id);
     program.record_scope_for_syntax(syntax_id, block_scope);
+    program.record_body_scope(statements, block_scope);
     for statement in statements {
         traverse_node(
             session,

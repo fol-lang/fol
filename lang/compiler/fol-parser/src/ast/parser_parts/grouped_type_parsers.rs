@@ -53,14 +53,7 @@ impl AstParser {
                 "Grouped type declarations exceeded parser limit".to_string(),
             )
         } else {
-            ParseError {
-                kind: ParseErrorKind::Syntax,
-                message: "Grouped type declarations exceeded parser limit".to_string(),
-                file: None,
-                line: 0,
-                column: 0,
-                length: 0,
-            }
+            ParseError::at_end("Grouped type declarations exceeded parser limit".to_string())
         };
         Err(error)
     }

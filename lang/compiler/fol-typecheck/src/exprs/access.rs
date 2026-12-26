@@ -33,7 +33,12 @@ fn reject_moved_field_projection(
         return Ok(());
     };
     if let Some(move_origin) = typed.moved_field_origin(symbol, field).cloned() {
-        let message = format!("use of moved field '{name}.{field}'");
+        let used = node_origin(resolved, object);
+        if let Some(error) = typed.repeated_move_error(symbol, Some(field), &move_origin, used) {
+            return Err(error);
+        }
+        let place = format!("{name}.{field}");
+        let message = super::helpers::moved_field_message(typed, symbol, &place, &move_origin);
         let mut error = node_origin(resolved, object).map_or_else(
             || TypecheckError::new(TypecheckErrorKind::Ownership, message.clone()),
             |origin| {
@@ -44,6 +49,43 @@ fn reject_moved_field_projection(
         return Err(error);
     }
     Ok(())
+}
+
+/// Refuse a receiver that stays where it is while an argument of the same call
+/// has moved it or the field that holds it.
+pub(crate) fn reject_moved_place(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    receiver: &AstNode,
+) -> Result<(), TypecheckError> {
+    let Some(symbol) = super::bindings::borrow_source_symbol(resolved, receiver) else {
+        return Ok(());
+    };
+    let name = resolved
+        .symbol(symbol)
+        .map(|symbol| symbol.name.as_str())
+        .unwrap_or_default();
+    let whole = typed.moved_binding_origin(symbol).map(|origin| {
+        let message = super::helpers::moved_binding_message(typed, symbol, name, origin);
+        (message, origin)
+    });
+    let part = || match super::bindings::borrow_source_field(receiver) {
+        Some(field) => typed.moved_field_origin(symbol, field).map(|origin| {
+            let place = format!("{name}.{field}");
+            let message = super::helpers::moved_field_message(typed, symbol, &place, origin);
+            (message, origin)
+        }),
+        None => typed.first_moved_field(symbol).map(|(field, origin)| {
+            let message =
+                format!("use of partially moved binding '{name}'; field '.{field}' was moved");
+            (message, origin)
+        }),
+    };
+    let Some((message, origin)) = whole.or_else(part) else {
+        return Ok(());
+    };
+    let error = with_node_origin(resolved, receiver, TypecheckErrorKind::Ownership, message);
+    Err(error.with_related_origin(origin.clone(), "moved by an argument of the same call"))
 }
 
 /// Uniform inner-place access `container[]` (V3_MEM §3.3): reads the payload of
@@ -82,9 +124,20 @@ pub(crate) fn type_inner_place_access(
             TypecheckErrorKind::Ownership,
             "a weak pointer 'ptr[weak, T]' cannot be accessed directly; upgrade it with '[upg]' to 'opt[ptr[shared, T]]' first",
         )),
-        Some(CheckedType::Pointer { target, .. }) => Ok(TypedExpr::value(*target)),
-        Some(CheckedType::Optional { inner }) => Ok(TypedExpr::value(*inner)),
-        Some(CheckedType::Error { inner: Some(inner) }) => Ok(TypedExpr::value(*inner)),
+        Some(CheckedType::Pointer { target, .. }) => {
+            let target = *target;
+            if super::bindings::ownership_moves_on_transfer(typed, target) {
+                super::bindings::intern_views(typed, container_type, target);
+            }
+            Ok(TypedExpr::value(target))
+        }
+        Some(CheckedType::Optional { inner } | CheckedType::Error { inner: Some(inner) }) => {
+            let inner = *inner;
+            if super::bindings::ownership_moves_on_transfer(typed, inner) {
+                super::bindings::intern_views(typed, container_type, inner);
+            }
+            Ok(TypedExpr::value(inner))
+        }
         Some(CheckedType::Error { inner: None }) => Err(with_node_origin(
             resolved,
             container,
@@ -105,17 +158,17 @@ pub(crate) fn type_inner_place_access(
 /// `Some` only when the identifier resolves to a type whose entry exposes
 /// `field` as a variant — never for an arbitrary same-named type, so a genuine
 /// field read on an instance is never redirected.
-fn shadowed_entry_type(
+pub(super) fn shadowed_entry_type(
     typed: &TypedProgram,
     resolved: &ResolvedProgram,
     context: TypeContext,
     object: &AstNode,
     field: &str,
-) -> Option<crate::CheckedTypeId> {
+) -> Option<(fol_resolver::SymbolId, crate::CheckedTypeId)> {
     let AstNode::Identifier { name, .. } = strip_comments(object) else {
         return None;
     };
-    let declared = [
+    let symbol_id = [
         fol_resolver::SymbolKind::Type,
         fol_resolver::SymbolKind::Alias,
     ]
@@ -128,12 +181,13 @@ fn shadowed_entry_type(
             name,
             kind,
         )
-    })
-    .and_then(|symbol| typed.typed_symbol(symbol))
-    .and_then(|symbol| symbol.declared_type)?;
+    })?;
+    let declared = typed.typed_symbol(symbol_id)?.declared_type?;
     let apparent = apparent_type_id(typed, declared).ok()?;
     match typed.type_table().get(apparent) {
-        Some(CheckedType::Entry { variants }) if variants.contains_key(field) => Some(apparent),
+        Some(CheckedType::Entry { variants }) if variants.contains_key(field) => {
+            Some((symbol_id, apparent))
+        }
         _ => None,
     }
 }
@@ -180,6 +234,10 @@ pub(crate) fn type_field_access(
         super::TypeContext {
             allow_mutex_handle: direct_mutex.is_some(),
             field_projection_root: true,
+            reads_unlent_field: super::bindings::borrow_source_symbol(resolved, object)
+                .filter(|_| context.lends_place)
+                .filter(|_| matches!(strip_comments(object), AstNode::Identifier { .. }))
+                .is_some_and(|owner| typed.active_borrow_of_field(owner, Some(field)).is_none()),
             ..context
         },
         object,
@@ -194,15 +252,11 @@ pub(crate) fn type_field_access(
     let object_type = object_expr.required_value(format!(
         "field access '.{field}' does not have a typed receiver"
     ))?;
-    if matches!(strip_comments(object), AstNode::FieldAccess { .. })
+    if !context.lends_place
+        && matches!(strip_comments(object), AstNode::FieldAccess { .. })
         && super::bindings::ownership_moves_on_transfer(typed, object_type)
     {
-        return Err(with_node_origin(
-            resolved,
-            object,
-            TypecheckErrorKind::Ownership,
-            "nested field access through a move-only intermediate is not supported; partial moves are not supported",
-        ));
+        return Err(super::places::unread_part(resolved, object, field));
     }
     let resolved_type = apparent_type_id(typed, object_type)?;
     // A record TYPE reference is not a value: `Point.x` must reject at the
@@ -212,13 +266,14 @@ pub(crate) fn type_field_access(
         typed.type_table().get(resolved_type),
         Some(CheckedType::Record { .. })
     ) {
-        if let AstNode::Identifier {
-            syntax_id: Some(object_syntax),
-            name,
-        } = strip_comments(object)
-        {
+        let named = match strip_comments(object) {
+            AstNode::Identifier { name, syntax_id } => Some((name.clone(), *syntax_id)),
+            AstNode::QualifiedIdentifier { path } => Some((path.joined(), path.syntax_id())),
+            _ => None,
+        };
+        if let Some((name, Some(object_syntax))) = named {
             let names_type_symbol = resolved
-                .references_at(*object_syntax)
+                .references_at(object_syntax)
                 .next()
                 .and_then(|reference| reference.resolved)
                 .and_then(|symbol| resolved.symbol(symbol))
@@ -245,14 +300,33 @@ pub(crate) fn type_field_access(
     // that is right; but when the value has no such field and a TYPE of that
     // name exposes it as a member, the author meant the type. Falling back only
     // in that order keeps `node.field` on a real instance untouched.
-    let resolved_type = shadowed_entry_type(typed, resolved, context, object, field)
+    let shadowed = shadowed_entry_type(typed, resolved, context, object, field).filter(|_| {
+        !matches!(
+            typed.type_table().get(resolved_type),
+            Some(CheckedType::Record { .. }) | Some(CheckedType::Entry { .. })
+        )
+    });
+    let resolved_type = shadowed.map_or(resolved_type, |(_, entry)| entry);
+    let entry_name = shadowed.map(|(symbol, _)| symbol).or_else(|| {
+        let syntax_id = match strip_comments(object) {
+            AstNode::Identifier { syntax_id, .. } => *syntax_id,
+            AstNode::QualifiedIdentifier { path } => path.syntax_id(),
+            _ => None,
+        }?;
+        resolved
+            .references_at(syntax_id)
+            .next()
+            .and_then(|reference| reference.resolved)
+    });
+    let object_type = entry_name
         .filter(|_| {
-            !matches!(
+            matches!(
                 typed.type_table().get(resolved_type),
-                Some(CheckedType::Record { .. }) | Some(CheckedType::Entry { .. })
+                Some(CheckedType::Entry { .. })
             )
         })
-        .unwrap_or(resolved_type);
+        .and_then(|symbol| super::helpers::declared_type_of_name(typed, symbol))
+        .unwrap_or(object_type);
     match typed.type_table().get(resolved_type) {
         Some(CheckedType::Record { fields }) => fields
             .get(field)
@@ -263,22 +337,42 @@ pub(crate) fn type_field_access(
             .ok_or_else(|| {
                 TypecheckError::new(
                     TypecheckErrorKind::InvalidInput,
-                    format!("record receiver does not expose a field named '{field}'"),
+                    super::helpers::unknown_field_message(typed, object_type, field, fields),
                 )
             }),
         Some(CheckedType::Entry { variants }) => {
+            if let AstNode::Identifier { name, syntax_id } = strip_comments(object) {
+                let is_generic = syntax_id
+                    .and_then(|syntax_id| resolved.references_at(syntax_id).next())
+                    .and_then(|reference| reference.resolved)
+                    .and_then(|symbol_id| typed.typed_symbol(symbol_id))
+                    .is_some_and(|symbol| {
+                        symbol.kind == fol_resolver::SymbolKind::Type
+                            && !symbol.generic_params.is_empty()
+                    });
+                if is_generic {
+                    return Err(with_node_origin(
+                        resolved,
+                        object,
+                        TypecheckErrorKind::InvalidInput,
+                        format!(
+                            "a variant of the generic type '{name}' is written '{name}::{field}'"
+                        ),
+                    ));
+                }
+            }
             if !variants.contains_key(field) {
                 return Err(TypecheckError::new(
                     TypecheckErrorKind::InvalidInput,
-                    format!("entry receiver does not expose a variant named '{field}'"),
+                    super::helpers::unknown_variant_message(typed, object_type, field, variants),
                 ));
             }
             let payload = variants.get(field).copied().flatten();
-            let has_default = typed.entry_layout(resolved_type).is_none_or(|layout| {
+            let has_default = typed.entry_layout(object_type).is_none_or(|layout| {
                 layout
                     .iter()
                     .find(|v| v.name == field)
-                    .is_none_or(|v| v.has_default)
+                    .is_none_or(|v| v.default.is_some())
             });
             if payload.is_some() && !has_default {
                 return Err(with_node_origin(
@@ -299,11 +393,27 @@ pub(crate) fn type_field_access(
             // inference and ordinary assignability both need.
             if let Some(expected_type) = expected_type {
                 let expected_apparent = apparent_type_id(typed, expected_type)?;
-                if expected_apparent == resolved_type {
-                    return Ok(TypedExpr::value(expected_type)
+                if super::helpers::same_assignment_type(typed, expected_type, object_type)? {
+                    let owned = matches!(
+                        typed.type_table().get(expected_type),
+                        Some(CheckedType::Owned { .. })
+                    );
+                    return Ok(
+                        TypedExpr::value(if owned { object_type } else { expected_type })
+                            .with_optional_effect(object_expr.recoverable_effect),
+                    );
+                }
+                if let Some(inner) =
+                    super::helpers::shell_payload_of_shape(typed, expected_type, object_type)?
+                {
+                    return Ok(TypedExpr::value(inner)
                         .with_optional_effect(object_expr.recoverable_effect));
                 }
-                if let Some(payload) = variants.get(field).copied().flatten() {
+                let expects_entry = matches!(
+                    typed.type_table().get(expected_apparent),
+                    Some(CheckedType::Entry { .. })
+                );
+                if let Some(payload) = payload.filter(|_| !expects_entry) {
                     return Ok(TypedExpr::value(payload)
                         .with_optional_effect(object_expr.recoverable_effect));
                 }
@@ -318,6 +428,35 @@ pub(crate) fn type_field_access(
             ),
         )),
     }
+}
+
+/// Rejects a literal index that no element of a fixed-size array has.
+fn reject_index_outside_array(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    container_type: crate::CheckedTypeId,
+    container: &AstNode,
+    index: &AstNode,
+) -> Result<(), TypecheckError> {
+    let Some(CheckedType::Array {
+        size: Some(size), ..
+    }) = typed.type_table().get(container_type)
+    else {
+        return Ok(());
+    };
+    let Some(value) = super::literals::bare_integer_literal(strip_comments(index)) else {
+        return Ok(());
+    };
+    if usize::try_from(value).is_ok_and(|value| value < *size) {
+        return Ok(());
+    }
+    let last = size.saturating_sub(1);
+    Err(with_node_origin(
+        resolved,
+        container,
+        TypecheckErrorKind::InvalidInput,
+        format!("index {value} is outside an array of {size} elements, whose last index is {last}"),
+    ))
 }
 
 fn direct_mutex_identifier(
@@ -369,8 +508,17 @@ pub(crate) fn type_index_access(
         | Some(CheckedType::Set { .. }) => Some(typed.builtin_types().int),
         _ => None,
     };
-    let index_raw =
-        super::type_node_with_expectation(typed, resolved, context, index, expected_index_type)?;
+    let index_context = super::TypeContext {
+        lends_place: false,
+        ..context
+    };
+    let index_raw = super::type_node_with_expectation(
+        typed,
+        resolved,
+        index_context,
+        index,
+        expected_index_type,
+    )?;
     let index_expr = plain_value_expr(
         typed,
         context,
@@ -380,7 +528,9 @@ pub(crate) fn type_index_access(
     )?;
     let index_type =
         index_expr.required_value("index access does not have a typed index expression")?;
-    reject_move_only_index_projection(typed, resolved, container, container_type, "receiver")?;
+    if !context.lends_place {
+        reject_move_only_index_projection(typed, resolved, container, container_type, "receiver")?;
+    }
     reject_move_only_index_projection(typed, resolved, index, index_type, "key")?;
     let merged_effect = merge_recoverable_effects(
         typed,
@@ -401,9 +551,10 @@ pub(crate) fn type_index_access(
                 typed.builtin_types().int,
                 index_type,
                 "container index".to_string(),
-                None,
+                node_origin(resolved, index),
             )?;
-            reject_move_only_index_result(typed, resolved, container, index, element_type)?;
+            reject_index_outside_array(typed, resolved, resolved_type, container, index)?;
+            reject_move_only_index_result(typed, resolved, context, container, element_type)?;
             Ok(TypedExpr::value(element_type).with_optional_effect(merged_effect))
         }
         Some(CheckedType::Map {
@@ -412,8 +563,14 @@ pub(crate) fn type_index_access(
         }) => {
             let key_type = *key_type;
             let value_type = *value_type;
-            ensure_assignable(typed, key_type, index_type, "map key".to_string(), None)?;
-            reject_move_only_index_result(typed, resolved, container, index, value_type)?;
+            ensure_assignable(
+                typed,
+                key_type,
+                index_type,
+                "map key".to_string(),
+                node_origin(resolved, index),
+            )?;
+            reject_move_only_index_result(typed, resolved, context, container, value_type)?;
             Ok(TypedExpr::value(value_type).with_optional_effect(merged_effect))
         }
         Some(CheckedType::Set { member_types }) => {
@@ -422,11 +579,11 @@ pub(crate) fn type_index_access(
                 typed.builtin_types().int,
                 index_type,
                 "set index".to_string(),
-                None,
+                node_origin(resolved, index),
             )?;
             let result_type = type_set_index_access(typed, member_types, index)?;
             if let Some(result_type) = result_type {
-                reject_move_only_index_result(typed, resolved, container, index, result_type)?;
+                reject_move_only_index_result(typed, resolved, context, container, result_type)?;
             }
             Ok(TypedExpr::maybe_value(result_type).with_optional_effect(merged_effect))
         }
@@ -465,20 +622,14 @@ fn reject_move_only_index_projection(
 fn reject_move_only_index_result(
     typed: &TypedProgram,
     resolved: &ResolvedProgram,
+    context: TypeContext,
     container: &AstNode,
-    index: &AstNode,
     result_type: crate::CheckedTypeId,
 ) -> Result<(), TypecheckError> {
-    if !super::bindings::ownership_moves_on_transfer(typed, result_type) {
+    if context.lends_place || !super::bindings::ownership_moves_on_transfer(typed, result_type) {
         return Ok(());
     }
-    let message = "move-only indexed projection cannot be read; partial moves are not supported and clone-based reads would duplicate ownership";
-    Err(node_origin(resolved, container)
-        .or_else(|| node_origin(resolved, index))
-        .map_or_else(
-            || TypecheckError::new(TypecheckErrorKind::Ownership, message),
-            |origin| TypecheckError::with_origin(TypecheckErrorKind::Ownership, message, origin),
-        ))
+    Err(super::places::unread_element(resolved, container))
 }
 
 pub(crate) fn type_slice_access(

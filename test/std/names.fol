@@ -1,0 +1,48 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] main(): int = {
+    var ts: vec[str] = {"", "/", "a/", ".", "..", "a/..", "a/.", "/..", "...", "a", "a/b.c", ".x"};
+    var[mut] i: int = 0;
+    loop (i < .len(ts)) {
+        s(ts[i], std::path::with_extension(ts[i], "md") + " | " + std::path::with_extension(ts[i], "") + " | " + std::path::file_stem(ts[i]));
+        i = i + 1;
+    };
+    return 0;
+};

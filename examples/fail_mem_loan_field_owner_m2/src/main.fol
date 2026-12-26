@@ -1,0 +1,13 @@
+typ Job: rec = { input: int };
+typ View: rec = { job: Job[bor] };
+
+fun consume(job: Job): int = {
+    return job.input;
+};
+
+fun[] main(): int = {
+    var job: Job = { input = 7 };
+    var view: View = { job = [bor]job };
+    var input: int = consume([mov]job);
+    return input + view.job.input;
+};

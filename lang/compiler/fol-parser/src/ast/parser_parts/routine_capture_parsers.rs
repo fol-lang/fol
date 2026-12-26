@@ -16,14 +16,7 @@ impl AstParser {
                         format!("Duplicate capture name '{}'", capture.name),
                     )
                 } else {
-                    ParseError {
-                        kind: ParseErrorKind::Syntax,
-                        message: format!("Duplicate capture name '{}'", capture.name),
-                        file: None,
-                        line: 0,
-                        column: 0,
-                        length: 0,
-                    }
+                    ParseError::at_end(format!("Duplicate capture name '{}'", capture.name))
                 };
                 return Err(error);
             }
@@ -174,14 +167,7 @@ impl AstParser {
                 "Routine capture parsing exceeded safety bound".to_string(),
             )
         } else {
-            ParseError {
-                kind: ParseErrorKind::Syntax,
-                message: "Routine capture parsing exceeded safety bound".to_string(),
-                file: None,
-                line: 0,
-                column: 0,
-                length: 0,
-            }
+            ParseError::at_end("Routine capture parsing exceeded safety bound".to_string())
         };
         Err(error)
     }

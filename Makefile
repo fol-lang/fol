@@ -19,7 +19,7 @@ $(info Project: $(PROJECT_NAME))
 $(info Version: $(CURRENT_VERSION))
 $(info ------------------------------------------)
 
-.PHONY: build b compile c fmt f fmt-changed fmt-check lint run r test t test-crates test-editor test-fol test-integration test-network test-kernel-corpus print-version tree tree-test tree-check book-check interop-check interop-locked test-interop test-build-actions test-native abi-check test-v4-c test-v4-c-import test-v4-c-handle test-v4-c-callback test-v4-c-out-record test-v4-c-versioned test-v4-c-jansson test-v4-c-math test-v4-c-buffer test-v4-doc-matrix test-v4-c-shapes test-v4-c-zlib test-v4-c-sqlite test-v4-c-lua test-v4-c-expat test-v4-linear test-v4-sanitize test-v4-sanitize-export test-v4-sanitize-import test-v4-c-platform test-v4-c-roundtrip test-v4-c-release test-logic test-kernel test-proof verify verify-all help h clean docs release
+.PHONY: build b compile c fmt f fmt-changed fmt-check lint run r test t test-crates test-editor test-fol test-integration test-network test-kernel-corpus print-version tree tree-test tree-check book-check interop-check interop-locked test-interop test-build-actions test-native abi-check test-v4-c test-v4-c-import test-v4-c-handle test-v4-c-callback test-v4-c-out-record test-v4-c-versioned test-v4-c-jansson test-v4-c-math test-v4-c-buffer test-v4-doc-matrix test-v4-c-shapes test-v4-c-zlib test-v4-c-sqlite test-v4-c-lua test-v4-c-expat test-v4-linear test-v4-sanitize test-v4-sanitize-export test-v4-sanitize-import test-v4-c-platform test-v4-c-roundtrip test-v4-c-release test-v4-c-cortex-m test-logic test-kernel test-proof verify verify-all help h clean docs release
 
 # Resolved rather than hard-coded: NixOS has no /bin/bash, and the dev shell's
 # bash is the one every recipe expects.
@@ -137,7 +137,7 @@ test-musl-import-libc:
 
 .PHONY: test-socket-bytes
 test-socket-bytes:
-	@timeout --kill-after=2s 60s cargo test -p fol-runtime --test socket_bytes
+	@timeout --kill-after=2s 60s cargo test -p fol --test native_runtime_posix -- sockets:: _sockets unread_peers datagrams streams_match
 
 .PHONY: test-field-width
 test-field-width:
@@ -150,8 +150,8 @@ test-target-facts:
 
 .PHONY: test-freestanding-runtime
 test-freestanding-runtime:
-	@bash tools/test-freestanding-runtime.sh
-	@cargo test -p fol-runtime --lib
+	@cargo test -p fol-backend --lib direct::runtime_archive
+	@cargo test -p fol-frontend --test board_image
 
 .PHONY: test-board-image
 test-board-image:
@@ -233,14 +233,15 @@ test-v4-c-import:
 	@cargo test -p fol --test v4_c_import -- --nocapture
 
 # The logicals gate: the 60,000-case differential suite (semi-naive against the
-# naive reference), the runtime cross-checks, and the end-to-end suite --
-# generated rule sets compiled by folc and answered against the reference --
-# with the compiled 10,000-edge transitive-closure budget, all in release. The
-# acceptance programs under test/logic run with `make test`.
+# naive reference) and the end-to-end suite -- generated rule sets compiled by
+# folc and answered against the reference -- with the compiled 10,000-edge
+# transitive-closure budget, all in release. The acceptance programs under
+# test/logic run with `make test`.
 test-logic:
 	@set -eu; \
 		FOL_LOGIC_CASES=10000 FOL_LOGIC_CASE_OFFSET=0 cargo test --release -p fol-logic; \
-		cargo test --release -p fol-runtime --test logic -- --nocapture; \
+		cargo test --release -p fol --test native_runtime_logic -- --nocapture; \
+		cargo test --release -p fol --test native_runtime_containers -- recursions; \
 		FOL_LOGIC_E2E_CASES=40 cargo test --release -p fol --test v5_logic -- --nocapture
 
 .PHONY: test-logic-campaign test-logic-rule-shard
@@ -274,44 +275,33 @@ test-proof-cache:
 
 .PHONY: test-process-input
 test-process-input:
-	@cargo test -p fol-runtime --test process_input
+	@cargo test -p fol --test native_runtime_posix -- runs_match denied_children long_pipelines input_lines
 
-.PHONY: test-process-input-musl
-test-process-input-musl:
-	@cargo test -p fol-runtime --test process_input --target x86_64-unknown-linux-musl
-
-.PHONY: test-child-lifecycle test-child-lifecycle-musl
 .PHONY: test-file-stream-errors
 test-file-stream-errors:
-	@cargo test -p fol-runtime --test file_stream_errors
+	@cargo test -p fol --test native_runtime_posix -- file_ files:: descriptors_match
 
-.PHONY: test-process-pipes-runtime test-process-pipes-musl test-process-pipes test-process-pipe-purity
+.PHONY: test-process-pipes-runtime test-process-pipes test-process-pipe-purity
 test-process-pipe-purity:
 	@cargo test -p fol-typecheck process_pipe_intrinsics_are_procedural_not_pure
 
 test-process-pipes-runtime:
-	@cargo test -p fol-runtime --test process_pipes --test file_stream_errors -- --test-threads=1
-
-test-process-pipes-musl:
-	@cargo test -p fol-runtime --test process_pipes --test file_stream_errors --target x86_64-unknown-linux-musl -- --test-threads=1
+	@cargo test -p fol --test native_runtime_posix -- _pipelines failed_starts extended_children descriptors_match
 
 test-process-pipes: test-process-pipes-runtime
-	@cargo test -p fol-runtime --lib process_pipe
 	@cargo test -p fol-intrinsics
 	@cargo test -p fol-typecheck process_pipe
 	@cargo test --test integration process_pipes_compile_and_preserve_binary_data
 
+.PHONY: test-child-lifecycle
 test-child-lifecycle:
-	@cargo test -p fol-runtime --test child_lifecycle -- --test-threads=1
-
-test-child-lifecycle-musl:
-	@cargo test -p fol-runtime --test child_lifecycle --target x86_64-unknown-linux-musl -- --test-threads=1
+	@cargo test -p fol --test native_runtime_posix -- child_races child_states children_match _groups
 
 .PHONY: test-string-byte
 test-string-byte:
 	@cargo test -p fol-lower string_byte_observation
 	@cargo test -p fol-backend string_byte_observation
-	@cargo test -p fol-runtime string_byte_observation
+	@cargo test -p fol --test native_runtime_str indexed_text_routines_match
 	@cargo test --test integration -- string_byte_observation_preserves_order_and_large_scans
 
 .PHONY: test-mutex-scope
@@ -423,6 +413,11 @@ test-v4-c-platform:
 test-v4-c-roundtrip:
 	@cargo test -p fol --test v4_c_roundtrip -- --nocapture
 
+# A FOL library linked into C firmware for Cortex-M. Needs an Arm C compiler and
+# qemu-system-arm.
+test-v4-c-cortex-m:
+	@cargo test -p fol --test v4_c_cortex_m -- --nocapture
+
 # M9's release lane: pack an installed prefix into an archive, extract it in a
 # clean directory, and build C consumers against only what came out of it.
 test-v4-c-release:
@@ -456,7 +451,7 @@ print-version:
 t: test
 
 # Every gate once: `test`, plus the lanes whose binaries `test` does not run.
-verify: fmt-check lint test test-logic test-v4-sanitize interop-check test-interop tree-check book-check test-freestanding-runtime
+verify: fmt-check lint test test-logic test-v4-sanitize interop-check test-interop tree-check book-check
 
 verify-all: verify test-network test-kernel-corpus
 
@@ -484,7 +479,7 @@ help:
 	@echo "  interop-check Verify the sibling lock and compile the H7 integration"
 	@echo "  interop-locked Require exact clean sibling revisions and remotes"
 	@echo "  test-interop Run the required Linux/GCC H7 link-and-run smoke"
-	@echo "  test-freestanding-runtime Check freestanding runtime compilation without std"
+	@echo "  test-freestanding-runtime Check the runtime archive and the board programs"
 	@echo "  test-logic   Run the logicals differential, end-to-end, and closure-budget suites"
 	@echo "  test-kernel  Run the proof-kernel corpus, negative, and fuzz gate"
 	@echo "  test-proof   Run the prover's core, automation, lia, and negative corpora"

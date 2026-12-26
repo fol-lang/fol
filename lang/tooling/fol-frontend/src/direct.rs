@@ -2,9 +2,7 @@ use crate::{
     FrontendArtifactKind, FrontendArtifactSummary, FrontendCommandResult, FrontendConfig,
     FrontendError, FrontendErrorKind, FrontendResult, OutputMode,
 };
-use fol_backend::{
-    emit_backend_artifact, summarize_emitted_artifact, BackendConfig, BackendMode, BackendSession,
-};
+use fol_backend::{emit_backend_artifact, BackendArtifact, BackendConfig, BackendSession};
 use fol_diagnostics::{DiagnosticLocation, DiagnosticReport, OutputFormat};
 use fol_lower::{render_lowered_workspace, LoweredWorkspace, Lowerer};
 use fol_package::{PackageConfig, PackageSession};
@@ -26,7 +24,6 @@ pub struct DirectCompileConfig {
 pub enum DirectCompileMode {
     Auto {
         dump_lowered: bool,
-        emit_rust: bool,
         keep_build_dir: bool,
     },
     Check,
@@ -36,9 +33,6 @@ pub enum DirectCompileMode {
     Run {
         keep_build_dir: bool,
         args: Vec<String>,
-    },
-    EmitRust {
-        keep_build_dir: bool,
     },
     EmitLowered,
 }
@@ -98,7 +92,6 @@ pub fn run_direct_compile(
         .to_string();
     let total_steps = match config.mode {
         DirectCompileMode::Check | DirectCompileMode::EmitLowered => 5,
-        DirectCompileMode::EmitRust { .. } => 6,
         _ => 8,
     };
     let progress = crate::progress::BuildProgress::start(
@@ -140,6 +133,83 @@ pub fn run_direct_compile(
     )
 }
 
+/// Writes the lowered form of the input to its snapshot file and adds it to the
+/// result, with its text as the payload of human-readable output.
+fn write_lowered_snapshot(
+    config: &DirectCompileConfig,
+    frontend_config: &FrontendConfig,
+    lowered: &LoweredWorkspace,
+    result: &mut FrontendCommandResult,
+) -> FrontendResult<()> {
+    let lowered_root = frontend_config
+        .working_directory
+        .join("target")
+        .join("lowered");
+    std::fs::create_dir_all(&lowered_root).map_err(|error| {
+        FrontendError::new(
+            FrontendErrorKind::CommandFailed,
+            format!(
+                "failed to create lowered output root '{}': {error}",
+                lowered_root.display()
+            ),
+        )
+    })?;
+    let stem = Path::new(&config.input)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("input");
+    let snapshot_path = lowered_root.join(format!("{stem}.lowered.txt"));
+    let text = render_lowered_workspace(lowered);
+    crate::fetch::write_file_atomically(&snapshot_path, &text).map_err(|error| {
+        FrontendError::new(
+            FrontendErrorKind::CommandFailed,
+            format!(
+                "failed to write lowered snapshot '{}': {error}",
+                snapshot_path.display()
+            ),
+        )
+    })?;
+    result.artifacts.push(FrontendArtifactSummary::new(
+        FrontendArtifactKind::LoweredSnapshot,
+        "lowered-snapshot",
+        Some(snapshot_path),
+    ));
+    if frontend_config.output.mode != OutputMode::Json {
+        result.payload = Some(text);
+    }
+    Ok(())
+}
+
+/// Adds a compiled program, and its kept build directory, to the result.
+fn push_program(
+    result: &mut FrontendCommandResult,
+    artifact: BackendArtifact,
+) -> FrontendResult<()> {
+    let BackendArtifact::CompiledBinary {
+        build_dir,
+        binary_path,
+    } = artifact
+    else {
+        return Err(FrontendError::new(
+            FrontendErrorKind::Internal,
+            "direct compilation cannot select a board or browser product",
+        ));
+    };
+    if let Some(build_dir) = build_dir {
+        result.artifacts.push(FrontendArtifactSummary::new(
+            FrontendArtifactKind::BuildDirectory,
+            "build-directory",
+            Some(PathBuf::from(build_dir)),
+        ));
+    }
+    result.artifacts.push(FrontendArtifactSummary::new(
+        FrontendArtifactKind::Binary,
+        "binary",
+        Some(PathBuf::from(binary_path)),
+    ));
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn finalize_direct_compile(
     config: &DirectCompileConfig,
@@ -161,46 +231,12 @@ fn finalize_direct_compile(
     let result: FrontendResult<FrontendCommandResult> = match &config.mode {
         DirectCompileMode::Auto {
             dump_lowered,
-            emit_rust,
             keep_build_dir,
         } => {
             let mut result =
                 FrontendCommandResult::new("compile", format!("compiled {}", config.input));
             if *dump_lowered {
-                let lowered_root = frontend_config
-                    .working_directory
-                    .join("target")
-                    .join("lowered");
-                std::fs::create_dir_all(&lowered_root).map_err(|error| {
-                    FrontendError::new(
-                        FrontendErrorKind::CommandFailed,
-                        format!(
-                            "failed to create lowered output root '{}': {error}",
-                            lowered_root.display()
-                        ),
-                    )
-                })?;
-                let stem = Path::new(&config.input)
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("input");
-                let snapshot_path = lowered_root.join(format!("{stem}.lowered.txt"));
-                std::fs::write(&snapshot_path, render_lowered_workspace(&lowered)).map_err(
-                    |error| {
-                        FrontendError::new(
-                            FrontendErrorKind::CommandFailed,
-                            format!(
-                                "failed to write lowered snapshot '{}': {error}",
-                                snapshot_path.display()
-                            ),
-                        )
-                    },
-                )?;
-                result.artifacts.push(FrontendArtifactSummary::new(
-                    FrontendArtifactKind::LoweredSnapshot,
-                    "lowered-snapshot",
-                    Some(snapshot_path),
-                ));
+                write_lowered_snapshot(config, frontend_config, &lowered, &mut result)?;
                 result.summary = format!("emitted lowered snapshot for {}", config.input);
                 Ok(result)
             } else if lowered.entry_candidates().is_empty() {
@@ -218,11 +254,6 @@ fn finalize_direct_compile(
                             &BackendConfig {
                                 machine_target: machine_target.clone(),
                                 build_profile: backend_profile_for_direct_compile(frontend_config),
-                                mode: if *emit_rust {
-                                    BackendMode::EmitSource
-                                } else {
-                                    BackendMode::BuildArtifact
-                                },
                                 fol_model,
                                 keep_build_dir: *keep_build_dir || frontend_config.keep_build_dir,
                                 sanitizers,
@@ -237,40 +268,10 @@ fn finalize_direct_compile(
                 })?;
                 let timing = progress.finish();
 
-                result.summary = summarize_emitted_artifact(&artifact);
+                result.summary = artifact.summary();
                 append_axiom_lines(&mut result.summary, &axiom_lines);
                 result = result.with_timing(timing);
-                match artifact {
-                    fol_backend::BackendArtifact::FirmwareImage { .. }
-                    | fol_backend::BackendArtifact::BrowserModule { .. } => {
-                        return Err(FrontendError::new(
-                            FrontendErrorKind::Internal,
-                            "direct compilation cannot select a board or browser product",
-                        ));
-                    }
-                    fol_backend::BackendArtifact::RustSourceCrate { root, .. } => {
-                        result.artifacts.push(FrontendArtifactSummary::new(
-                            FrontendArtifactKind::EmittedRust,
-                            "emitted-rust",
-                            Some(PathBuf::from(root)),
-                        ));
-                    }
-                    fol_backend::BackendArtifact::CompiledBinary {
-                        crate_root,
-                        binary_path,
-                    } => {
-                        result.artifacts.push(FrontendArtifactSummary::new(
-                            FrontendArtifactKind::EmittedRust,
-                            "backend-crate",
-                            Some(PathBuf::from(crate_root)),
-                        ));
-                        result.artifacts.push(FrontendArtifactSummary::new(
-                            FrontendArtifactKind::Binary,
-                            "binary",
-                            Some(PathBuf::from(binary_path)),
-                        ));
-                    }
-                }
+                push_program(&mut result, artifact)?;
                 Ok(result)
             }
         }
@@ -288,49 +289,15 @@ fn finalize_direct_compile(
             Ok(result)
         }
         DirectCompileMode::EmitLowered => {
-            let lowered_root = frontend_config
-                .working_directory
-                .join("target")
-                .join("lowered");
-            std::fs::create_dir_all(&lowered_root).map_err(|error| {
-                FrontendError::new(
-                    FrontendErrorKind::CommandFailed,
-                    format!(
-                        "failed to create lowered output root '{}': {error}",
-                        lowered_root.display()
-                    ),
-                )
-            })?;
-            let stem = Path::new(&config.input)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("input");
-            let snapshot_path = lowered_root.join(format!("{stem}.lowered.txt"));
-            std::fs::write(&snapshot_path, render_lowered_workspace(&lowered)).map_err(
-                |error| {
-                    FrontendError::new(
-                        FrontendErrorKind::CommandFailed,
-                        format!(
-                            "failed to write lowered snapshot '{}': {error}",
-                            snapshot_path.display()
-                        ),
-                    )
-                },
-            )?;
             let mut result = FrontendCommandResult::new(
                 "emit lowered",
                 format!("emitted lowered snapshot for {}", config.input),
             );
-            result.artifacts.push(FrontendArtifactSummary::new(
-                FrontendArtifactKind::LoweredSnapshot,
-                "lowered-snapshot",
-                Some(snapshot_path),
-            ));
+            write_lowered_snapshot(config, frontend_config, &lowered, &mut result)?;
             Ok(result)
         }
         DirectCompileMode::Build { keep_build_dir }
-        | DirectCompileMode::Run { keep_build_dir, .. }
-        | DirectCompileMode::EmitRust { keep_build_dir } => {
+        | DirectCompileMode::Run { keep_build_dir, .. } => {
             if lowered.entry_candidates().is_empty() {
                 return Err(FrontendError::new(
                     FrontendErrorKind::InvalidInput,
@@ -341,10 +308,6 @@ fn finalize_direct_compile(
             let sanitizers = crate::compile::requested_sanitizers(frontend_config)?;
             let backend_session = BackendSession::new(lowered);
             let output_root = frontend_config.working_directory.join("target");
-            let backend_mode = match config.mode {
-                DirectCompileMode::EmitRust { .. } => BackendMode::EmitSource,
-                _ => BackendMode::BuildArtifact,
-            };
             let artifact = crate::progress::with_active_progress(progress.handle(), || {
                 crate::progress::with_backend_progress(&stem, || {
                     emit_backend_artifact(
@@ -352,7 +315,6 @@ fn finalize_direct_compile(
                         &BackendConfig {
                             machine_target: machine_target.clone(),
                             build_profile: backend_profile_for_direct_compile(frontend_config),
-                            mode: backend_mode,
                             fol_model,
                             keep_build_dir: *keep_build_dir || frontend_config.keep_build_dir,
                             sanitizers,
@@ -367,85 +329,24 @@ fn finalize_direct_compile(
             })?;
             let timing = progress.finish();
 
-            match (&config.mode, artifact) {
-                (
-                    DirectCompileMode::EmitRust { .. },
-                    fol_backend::BackendArtifact::RustSourceCrate { root, .. },
-                ) => {
-                    let mut result = FrontendCommandResult::new(
-                        "emit rust",
-                        format!("emitted Rust backend for {}", config.input),
-                    )
-                    .with_timing(timing);
-                    append_axiom_lines(&mut result.summary, &axiom_lines);
-                    result.artifacts.push(FrontendArtifactSummary::new(
-                        FrontendArtifactKind::EmittedRust,
-                        "emitted-rust",
-                        Some(PathBuf::from(root)),
-                    ));
-                    Ok(result)
-                }
-                (
-                    DirectCompileMode::Build { .. },
-                    fol_backend::BackendArtifact::CompiledBinary {
-                        crate_root,
-                        binary_path,
-                    },
-                ) => {
-                    let mut result = FrontendCommandResult::new(
-                        "build",
-                        summarize_emitted_artifact(&fol_backend::BackendArtifact::CompiledBinary {
-                            crate_root: crate_root.clone(),
-                            binary_path: binary_path.clone(),
-                        }),
-                    )
-                    .with_timing(timing);
-                    append_axiom_lines(&mut result.summary, &axiom_lines);
-                    result.artifacts.push(FrontendArtifactSummary::new(
-                        FrontendArtifactKind::EmittedRust,
-                        "backend-crate",
-                        Some(PathBuf::from(crate_root)),
-                    ));
-                    result.artifacts.push(FrontendArtifactSummary::new(
-                        FrontendArtifactKind::Binary,
-                        "binary",
-                        Some(PathBuf::from(binary_path)),
-                    ));
-                    Ok(result)
-                }
+            let mut result = match (&config.mode, &artifact) {
                 (
                     DirectCompileMode::Run { args, .. },
-                    fol_backend::BackendArtifact::CompiledBinary {
-                        crate_root,
-                        binary_path,
-                    },
+                    BackendArtifact::CompiledBinary { binary_path, .. },
                 ) => {
                     crate::process::run_child(
-                        Path::new(&binary_path),
+                        Path::new(binary_path),
                         args,
                         frontend_config.output.mode == OutputMode::Json,
                     )?;
-                    let mut result =
-                        FrontendCommandResult::new("run", format!("ran {}", binary_path))
-                            .with_timing(timing);
-                    append_axiom_lines(&mut result.summary, &axiom_lines);
-                    result.artifacts.push(FrontendArtifactSummary::new(
-                        FrontendArtifactKind::EmittedRust,
-                        "backend-crate",
-                        Some(PathBuf::from(crate_root)),
-                    ));
-                    result.artifacts.push(FrontendArtifactSummary::new(
-                        FrontendArtifactKind::Binary,
-                        "binary",
-                        Some(PathBuf::from(binary_path)),
-                    ));
-                    Ok(result)
+                    FrontendCommandResult::new("run", format!("ran {binary_path}"))
                 }
-                _ => Err(FrontendError::new(
-                    FrontendErrorKind::Internal,
-                    "direct compile mode received an unexpected backend artifact",
-                )),
+                _ => FrontendCommandResult::new("build", artifact.summary()),
             }
+            .with_timing(timing);
+            append_axiom_lines(&mut result.summary, &axiom_lines);
+            push_program(&mut result, artifact)?;
+            Ok(result)
         }
     };
     result.map(|command_result| command_result.with_diagnostics(preserved_diagnostics))
@@ -517,24 +418,8 @@ fn emit_direct_compile_outcome(
                     }
                 }
                 OutputMode::Human | OutputMode::Plain => {
-                    if matches!(
-                        config.mode,
-                        DirectCompileMode::EmitLowered
-                            | DirectCompileMode::Auto {
-                                dump_lowered: true,
-                                ..
-                            }
-                    ) {
-                        if let Some(path) = result
-                            .artifacts
-                            .iter()
-                            .find(|artifact| artifact.kind == FrontendArtifactKind::LoweredSnapshot)
-                            .and_then(|artifact| artifact.path.as_ref())
-                        {
-                            if let Ok(text) = std::fs::read_to_string(path) {
-                                let _ = writeln!(stdout, "{text}");
-                            }
-                        }
+                    if let Some(text) = &result.payload {
+                        let _ = writeln!(stdout, "{text}");
                     }
                     let _ = writeln!(stdout, "{}", result.summary);
                     if !matches!(
@@ -600,11 +485,14 @@ fn compile_file_with_axioms(
 ) -> Result<LoweredWorkspace, ()> {
     let path = Path::new(file_path);
     if !path.exists() {
-        diagnostics.add_coded_error(
+        let mut missing = fol_diagnostics::Diagnostic::error(
             FrontendErrorKind::CommandFailed.diagnostic_code(),
             format!("File not found: {}", file_path),
-            None,
         );
+        if path.extension().is_none() && path.components().count() == 1 {
+            missing = missing.with_help(crate::cli::advice::unknown_command_note(file_path));
+        }
+        diagnostics.add_diagnostic(missing);
         return Err(());
     }
 

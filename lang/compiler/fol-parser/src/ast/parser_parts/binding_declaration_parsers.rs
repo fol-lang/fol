@@ -7,8 +7,9 @@ impl AstParser {
         token: &fol_lexer::lexer::stage3::element::Element,
     ) -> Result<AstNode, ParseError> {
         let raw = token.con().trim();
-        let wrap_err =
-            |error: ParseError| -> ParseError { ParseError::from_token(token, error.to_string()) };
+        let wrap_err = |error: ParseError| -> ParseError {
+            ParseError::from_token_with_kind(token, error.kind(), error.to_string())
+        };
 
         match token.key() {
             fol_lexer::token::KEYWORD::Literal(LITERAL::CookedQuoted)
@@ -93,14 +94,7 @@ impl AstParser {
                     format!("Unexpected EOF after '{}' declaration", keyword),
                 )
             } else {
-                ParseError {
-                    kind: ParseErrorKind::Syntax,
-                    message: format!("Unexpected EOF after '{}' declaration", keyword),
-                    file: None,
-                    line: 0,
-                    column: 0,
-                    length: 0,
-                }
+                ParseError::at_end(format!("Unexpected EOF after '{}' declaration", keyword))
             };
             return Err(error);
         }
@@ -141,6 +135,8 @@ impl AstParser {
                 }
             }
 
+            let has_type = type_hint.is_some();
+            let has_value = !values.is_empty();
             if is_destructuring {
                 nodes.push(self.build_destructure_binding_node(
                     options.clone(),
@@ -154,24 +150,17 @@ impl AstParser {
                     .into_iter()
                     .map(|pattern| match pattern {
                         BindingPattern::Name(name, syntax_id) => Ok((name, syntax_id)),
-                        other => {
+                        _ => {
                             let error = if let Ok(token) = tokens.curr(false) {
                                 ParseError::from_token_with_kind(
                                     &token,
                                     ParseErrorKind::Unsupported,
-                                    format!("Unsupported plain binding pattern: {other:?}"),
+                                    "This plain binding takes names only".to_string(),
                                 )
                             } else {
-                                ParseError {
-                                    kind: ParseErrorKind::Unsupported,
-                                    message: format!(
-                                        "Unsupported plain binding pattern: {other:?}"
-                                    ),
-                                    file: None,
-                                    line: 0,
-                                    column: 0,
-                                    length: 0,
-                                }
+                                ParseError::at_end(
+                                    "This plain binding takes names only".to_string(),
+                                )
                             };
                             Err(error)
                         }
@@ -205,6 +194,18 @@ impl AstParser {
                 let _ = tokens.bump();
                 self.skip_layout(tokens)?;
                 continue;
+            }
+            if !has_value && Self::continues_line(tokens, &next) {
+                let message = if next.key().is_literal() {
+                    Some("Expected '=' in front of the value")
+                } else if !has_type && next.key().is_ident() {
+                    Some("Expected ':' in front of the type")
+                } else {
+                    None
+                };
+                if let Some(message) = message {
+                    return Err(ParseError::from_token(&next, message.to_string()));
+                }
             }
 
             completed = true;
@@ -407,14 +408,7 @@ impl AstParser {
                         "Binding value count must match declared names or provide a single shared value".to_string(),
                     )
                 } else {
-                    ParseError {
-                        kind: ParseErrorKind::Syntax,
-                        message: "Binding value count must match declared names or provide a single shared value".to_string(),
-                        file: None,
-                        line: 0,
-                        column: 0,
-                        length: 0,
-                    }
+                    ParseError::at_end("Binding value count must match declared names or provide a single shared value".to_string())
                 };
                 return Err(error);
             }
@@ -448,14 +442,9 @@ impl AstParser {
                     "Destructuring bindings require exactly one source value".to_string(),
                 )
             } else {
-                ParseError {
-                    kind: ParseErrorKind::Syntax,
-                    message: "Destructuring bindings require exactly one source value".to_string(),
-                    file: None,
-                    line: 0,
-                    column: 0,
-                    length: 0,
-                }
+                ParseError::at_end(
+                    "Destructuring bindings require exactly one source value".to_string(),
+                )
             };
             return Err(error);
         }

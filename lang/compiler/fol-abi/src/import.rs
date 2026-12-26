@@ -59,20 +59,20 @@ pub struct ImportedRoutine {
     /// set is what says which parameters are handles at all; the domain each
     /// belongs to was measured from the header.
     pub handle_borrows: std::collections::BTreeSet<String>,
-    /// Pointer parameters FOL does not pass and the adapter nulls.
+    /// Pointer parameters FOL does not pass and the generated call nulls.
     ///
     /// Interface, not provenance: a caller's arity depends on it, exactly as
     /// it does on a paired buffer.
     pub pass_null: std::collections::BTreeSet<String>,
     /// The owned buffer domain this routine produces or consumes.
     ///
-    /// A producer's result is memory FOL must not free itself, so the adapter
-    /// validates it, copies it, and calls the domain's release before
+    /// A producer's result is memory FOL must not free itself, so the generated
+    /// call validates it, copies it, and calls the domain's release before
     /// returning. A consumer exists only to be that release.
     pub owned_buffer: Option<crate::annotation::OwnedBufferUse>,
     /// The symbol that releases this routine's owned buffer.
     ///
-    /// Resolved from the domain at bind time so the adapter never re-searches
+    /// Resolved from the domain at bind time so the generated call never re-searches
     /// an overlay it no longer has.
     pub owned_destroy: Option<String>,
     /// The handle domain whose user data this routine installs, when it is a
@@ -81,23 +81,22 @@ pub struct ImportedRoutine {
     /// program to call, only rendered for the call sites that install.
     pub context_setter_for: Option<String>,
     /// Whether the C result is a function pointer, handed back as an address
-    /// token. It is `Option<fn>` in the raw crate, which casts to a raw
-    /// pointer -- but through `map_or`, not the plain `as` a real pointer uses.
+    /// token.
     pub result_is_function_pointer: bool,
     /// The record parameter whose kept callbacks this routine releases, when
     /// the overlay declared one (`releases_kept`).
     pub releases_kept: Option<String>,
     /// The record field this routine reads through its borrowed handle, when
     /// it is a getter a domain's `fields` declared rather than a provider
-    /// symbol. No C function stands behind it: the adapter reads the field.
+    /// symbol. No C function stands behind it: the generated call reads the field.
     pub field_read: Option<FieldRead>,
     /// The output buffer whose written count the provider reports through a
     /// pointer (`written_buffer`), with the capacity it needs.
     pub written: Option<crate::annotation::WrittenBuffer>,
-    /// Record parameters handed a derived record, which the adapter casts to
+    /// Record parameters handed a derived record, which the generated call casts to
     /// the base the provider declares (`upcast`).
     pub upcasts: std::collections::BTreeSet<String>,
-    /// The struct of callbacks this routine takes, built by the adapter from
+    /// The struct of callbacks this routine takes, built by the generated call from
     /// the callback parameters that stand in for its fields.
     pub callback_table: Option<CallbackTable>,
     /// The header location, for diagnostics and navigation.
@@ -105,7 +104,7 @@ pub struct ImportedRoutine {
 }
 
 /// A struct of callbacks the caller fills (`FT_Outline_Funcs`), which the
-/// adapter builds from the closures FOL passes.
+/// generated call builds from the closures FOL passes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallbackTable {
     /// The C parameter the table's address is passed as.
@@ -285,7 +284,7 @@ impl ImportedRoutine {
     /// Whether FOL mounts this routine under a name a program can call.
     ///
     /// A buffer domain's release is not one. FOL never owns the provider's
-    /// memory -- the adapter copies out of it and releases it before
+    /// memory -- the generated call copies out of it and releases it before
     /// returning -- so a FOL program has nothing to release and no address to
     /// release it with.
     pub fn is_mountable(&self) -> bool {
@@ -294,14 +293,6 @@ impl ImportedRoutine {
                 .owned_buffer
                 .as_ref()
                 .is_some_and(|use_| use_.role == crate::annotation::BufferRole::Consumes)
-    }
-
-    /// Whether the adapter renders a safe function for this routine.
-    ///
-    /// Everything mounted is rendered, and so is a context setter: a program
-    /// cannot call it, but the call site that installs a kept callback does.
-    pub fn renders_adapter(&self) -> bool {
-        self.is_mountable() || self.context_setter_for.is_some()
     }
 
     /// Parameters a FOL caller passes, in order.
@@ -319,7 +310,7 @@ impl ImportedRoutine {
         let lengths = self.buffer_length_indices();
         let sl_lengths = self.string_list_length_indices();
         // An owned buffer's length and capacity are reported *by* the
-        // provider, so a FOL caller has nothing to pass: the adapter supplies
+        // provider, so a FOL caller has nothing to pass: the generated call supplies
         // the storage and reads them back.
         let reported = self.owned_length_index();
         let capacity = self.owned_capacity_index();

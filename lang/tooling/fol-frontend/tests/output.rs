@@ -25,7 +25,7 @@ fn plain_mode_command_summaries_stay_script_friendly() {
 
     assert!(rendered.contains("command: build"));
     assert!(rendered.contains("summary: built 1 workspace package(s) into"));
-    assert!(rendered.contains("emitted-rust:"));
+    assert!(rendered.contains("build-directory:"));
     assert!(rendered.contains("binary:"));
     assert!(!rendered.contains('\u{1b}'));
 

@@ -236,44 +236,14 @@ impl AstParser {
             return self.parse_assignment_stmt(tokens);
         }
 
-        if (AstParser::token_can_be_logical_name(&key) || key.is_textual_literal())
-            && (self.lookahead_is_call(tokens) || self.lookahead_is_method_call(tokens))
-        {
-            return self.parse_call_stmt(tokens);
-        }
-
-        if matches!(key, KEYWORD::Symbol(SYMBOL::Dot)) && self.lookahead_is_dot_builtin_call(tokens)
-        {
-            let node = self.parse_dot_builtin_call_expr(tokens)?;
-            self.consume_optional_semicolon(tokens)?;
-            return Ok(node);
-        }
-
-        if (matches!(
-            key,
-            KEYWORD::Symbol(SYMBOL::RoundO) | KEYWORD::Symbol(SYMBOL::Dot)
-        ) || AstParser::token_can_be_logical_name(&key)
-            || key.is_textual_literal())
-            && self
-                .lookahead_is_general_invoke(tokens, matches!(key, KEYWORD::Symbol(SYMBOL::RoundO)))
-        {
-            return self.parse_invoke_stmt(tokens);
-        }
-
         if matches!(
-            token.key(),
+            key,
             KEYWORD::Keyword(BUILDIN::Panic)
                 | KEYWORD::Keyword(BUILDIN::Report)
                 | KEYWORD::Keyword(BUILDIN::Check)
                 | KEYWORD::Keyword(BUILDIN::Assert)
         ) {
-            if matches!(
-                self.next_significant_key_from_window(tokens),
-                Some(KEYWORD::Symbol(SYMBOL::RoundO))
-            ) {
-                return self.parse_logical_or_expression(tokens);
-            }
-            return self.parse_builtin_call_stmt(tokens);
+            return self.parse_builtin_call_stmt(tokens, 1);
         }
 
         self.parse_logical_or_expression(tokens)

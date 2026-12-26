@@ -11,7 +11,7 @@ Every executable `V2` language slice must land with:
 - resolver coverage in `test/resolver`
 - typecheck coverage in `test/typecheck`
 - lowering coverage in `lang/compiler/fol-lower`
-- backend or emitted-Rust coverage in `test/integration_tests`
+- backend or generated-code coverage in `test/integration_tests`
 - compile-and-run app or example coverage in `test/apps` or `test/integration_tests`
 
 The current canonical roots for the shipped `V2` matrix are:

@@ -1,0 +1,107 @@
+use std: pkg = {"std"};
+
+// Tests for zero that lead to one place, truths and lengths that lie where
+// other variants keep numbers, and loops that start in the middle.
+
+typ Modes: rec = {
+    one: bol, two: bol, three: bol, need: int, state: int, small: u8, cells: vec[int],
+};
+
+typ Part: ent = {
+    con Truth: bol;
+    con Number: int;
+    con Cells: vec[int];
+    con Name: str;
+    con Nothing;
+};
+
+fun[] quiet(m[bor]: Modes): int = {
+    if (m.one or m.two or m.three) { return 1; };
+    if (m.need != 0 or m.state != 0) { return 2; };
+    if (m.small != 0 or m.need != 0) { return 3; };
+    return 4;
+};
+
+fun[] whole(m[bor]: Modes): int = {
+    if (m.one and m.two and m.three) { return 1; };
+    if (m.one and m.need != 0) { return 2; };
+    if (not m.one and not m.two) { return 3; };
+    return 4;
+};
+
+fun[] mixed(m[bor]: Modes, wide: int): int = {
+    var[mut] found: int = wide;
+    if (m.small == 0) { if (wide == 0) { if (not m.three) { found = 77; }; }; };
+    if (.bit_and(wide, 4) == 0 and .bit_and(wide, 2) == 0) { found = found + 100; };
+    return found;
+};
+
+fun[] weigh(part[bor]: Part, more: bol): int = {
+    when (part) {
+        is (Part::Truth(set)) { if (set and more) { return 1; }; return 2; }
+        is (Part::Number(number)) { if (number == 1) { return 3; }; return number / 3; }
+        is (Part::Cells(cells)) { if (.len(cells) >= 0) { return 1000 + .len(cells); }; return 5; }
+        is (Part::Name(name)) { return 2000 + .len(name); }
+        is (Part::Nothing) { return 6; }
+    };
+};
+
+pro[] asked(m[mut, bor]: Modes, turns: int): int = {
+    var[mut] sum: int = 0;
+    var[mut] turn: int = 0;
+    loop (turn < turns) {
+        if (m.one) { sum = sum + 1; m.two = not m.two; };
+        if (m.two) { sum = sum + 10; if (turn % 3 == 0) { m.one = not m.one; }; };
+        if (m.one) { sum = sum + 100; };
+        if (not m.one and m.two) { m.three = not m.three; m.need = m.need + 1; };
+        if (m.three) { turn = turn + 1; } else { sum = sum + m.need; };
+        turn = turn + 1;
+    };
+    return sum;
+};
+
+fun[] walked(cells[bor]: vec[int]): int = {
+    var[mut] place: int = 0;
+    var[mut] sum: int = 0;
+    loop (true) {
+        if (place >= .len(cells)) { break; };
+        var cell: int = cells[place];
+        place = place + 1;
+        if (cell % 5 != 0) {
+            sum = sum * 3 % 10007 + cell;
+            if (sum == 9999) { return -1; };
+        };
+    };
+    return sum;
+};
+
+pro[] main(): int = {
+    var[mut] bits: int = 0;
+    loop (bits < 64) {
+        var[mut] small: u8 = 0;
+        if (bits >= 32) { small = 128; };
+        var[mut] m: Modes = {
+            one = .bit_and(bits, 1) != 0, two = .bit_and(bits, 2) != 0,
+            three = .bit_and(bits, 4) != 0, need = .bit_and(bits, 8) * 536870912,
+            state = .bit_and(bits, 16), small = small,
+            cells = { bits, 5, 7 },
+        };
+        .echo(quiet([bor]m) * 10 + whole([bor]m));
+        .echo(mixed([bor]m, .bit_and(bits, 7)) + mixed([bor]m, 0) * 1000);
+        .echo(asked([mut, bor]m, 9));
+        .echo(walked([bor]m.cells));
+        bits = bits + 1;
+    };
+    var parts: vec[Part] = {
+        Part::Truth(true), Part::Truth(false), Part::Number(-9), Part::Number(1),
+        Part::Number(9223372036854775807), Part::Cells({ 4, 5 }), Part::Cells({}),
+        Part::Name("name"), Part::Nothing,
+    };
+    var[mut] place: int = 0;
+    loop (place < .len(parts)) {
+        .echo(weigh([bor]parts[place], true));
+        .echo(weigh([bor]parts[place], place > 0));
+        place = place + 1;
+    };
+    return 0;
+};

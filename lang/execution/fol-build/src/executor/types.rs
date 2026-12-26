@@ -141,4 +141,5 @@ pub(super) struct HelperRoutine {
     pub(super) body: Vec<fol_parser::ast::AstNode>,
     pub(super) module_prefix: String,
     pub(super) module_aliases: std::collections::BTreeMap<String, String>,
+    pub(super) syntax: std::sync::Arc<fol_parser::ast::SyntaxIndex>,
 }

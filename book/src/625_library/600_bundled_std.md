@@ -54,7 +54,7 @@ build.add_dep({
 
 Implementation split:
 
-- `core` and `memo` remain compiler/runtime capability layers in Rust
+- `core` and `memo` remain capability tiers the compiler enforces
 - `std` is the importable bundled library and should grow mostly in FOL
 
 ## What the dependency changes
@@ -122,7 +122,7 @@ The **std root** (where the `standard` package's sources live):
 1. an explicit `--std-root` flag or `FOL_STD_ROOT`
 2. a `std_root` declared in `fol.work.yaml`
 3. **`std/` next to the running `folc` binary** — the installed toolchain
-   layout (`$FOL_HOME/toolchains/vX.X.X/{folc, std/, runtime/}`) managed by
+   layout (`$FOL_HOME/toolchains/vX.X.X/{folc, std/}`) managed by
    `fol self`, which makes a released toolchain fully self-contained
 4. the source-tree path compiled into dev builds (`lang/library/std`)
 
@@ -132,8 +132,8 @@ through, has its own chain — explicit → declared → `<project>/.fol/pkg` �
 unless they actually contain packages. `.fol/pkg` belongs to *that* chain, not
 to std-root resolution.
 
-The `runtime/` crate sources the backend compiles emitted Rust against follow
-the same binary-relative rule as std. See the book's Toolchain Management
+The runtime library has no root to resolve: it is embedded in `folc`. See the
+book's Toolchain Management
 chapter for the full `fol` / `folc` split and the release asset contract.
 
 ## Shipped Modules
@@ -142,20 +142,20 @@ The bundled standard library ships 26 modules under `lang/library/std/`
 (`fmt` uses `fmt/root.fol` as its entry file; the remaining modules use `lib.fol`):
 
 - `std::chars` — ASCII and Unicode character classification and conversion
-- `std::codec` — hex and Base64 encoding and decoding
+- `std::codec` — hex and Base64 encoding and decoding, and CRC-32
 - `std::csv` — RFC 4180 CSV parsing and encoding
 - `std::fmt` — number and text formatting (`fmt/root.fol`)
 - `std::fs` — files, paths, streaming handles, and directory listing
 - `std::grid` — 2D grid indexing and neighborhood helpers
-- `std::hash` — CRC-32 and SHA-256 hashing
-- `std::heap` — binary min/max heap helpers over vectors
+- `std::hash` — SHA-256 and FNV-1a hashing
+- `std::heap` — binary min-heap helpers over vectors
 - `std::io` — standard output/error helpers and raw key input
 - `std::iter` — slice, filter, map, and fold helpers over vectors
 - `std::json` — flat JSON escaping, scanning, and key-value helpers
 - `std::jsondoc` — arena-backed nested JSON parser and path queries
 - `std::maps` — map construction and lookup utilities
 - `std::math` — integer/float math, bit operations, and rationals
-- `std::nums` — clamping, sign, gcd/lcm, and numeric parsing helpers
+- `std::nums` — clamping, sign, gcd/lcm, powers, and overflow-reporting sums
 - `std::os` — arguments, environment, child processes, and sockets
 - `std::path` — POSIX path joining, splitting, and normalization
 - `std::proof` — reusable proof lemmas for standard-library routines

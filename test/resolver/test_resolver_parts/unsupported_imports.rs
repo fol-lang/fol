@@ -4,9 +4,11 @@ use std::fs;
 
 #[test]
 fn test_resolver_rejects_non_location_import_kinds_explicitly() {
-    let fixtures = [
-        ("unsupported_mod", "mod", "use fmt: mod = {\"core::fmt\"};\n"),
-    ];
+    let fixtures = [(
+        "unsupported_mod",
+        "mod",
+        "use fmt: mod = {\"core::fmt\"};\n",
+    )];
 
     for (label, kind, source) in fixtures {
         let temp_root = unique_temp_root(label);
@@ -28,7 +30,7 @@ fn test_resolver_rejects_non_location_import_kinds_explicitly() {
                 .any(|error| error.kind() == ResolverErrorKind::Unsupported
                     && error
                         .to_string()
-                        .contains(&format!("resolver does not support '{kind}' imports yet"))),
+                        .contains(&format!("'{kind}' imports are not supported yet"))),
             "Resolver should report unsupported import kinds explicitly for fixture {} and mention the exact source kind",
             label
         );

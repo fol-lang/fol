@@ -1,0 +1,117 @@
+use std: pkg = {"std"};
+
+typ Job: rec = { id: int, text: str };
+typ Result: rec = { id: int, length: int, words: int, worker: int };
+typ Tally: rec = { jobs: int, chars: int };
+
+fun[] words_in(text: str): int = {
+    return .len(std::strn::split(text, " "));
+};
+
+pro[] take_job(jobs: mux[vec[Job]]): opt[Job] = {
+    var[mut, bor] list: vec[Job] = ([bor]jobs).lock();
+    return list.pop();
+};
+
+pro[] add_job(jobs: mux[vec[Job]], job: Job): int = {
+    var[mut, bor] list: vec[Job] = ([bor]jobs).lock();
+    list.push(job);
+    return .len(list);
+};
+
+pro[] worker(number: int, jobs: mux[vec[Job]], results: chn[tx, Result], tally: mux[Tally]): non = {
+    loop (true) {
+        var next: opt[Job] = take_job(jobs);
+        when (next) {
+            on (job) {
+                var result: Result = {
+                    id = job.id, length = .len(job.text), words = words_in(job.text), worker = number,
+                };
+                tally.lock();
+                tally.jobs = tally.jobs + 1;
+                tally.chars = tally.chars + .len(job.text);
+                tally.unlock();
+                result | results;
+            }
+            * { return; }
+        };
+    };
+    return;
+};
+
+fun[] slow_square(value: int): int / str = {
+    if (value == 13) { report "unlucky"; };
+    var[mut] sum: int = 0;
+    var[mut] step: int = 0;
+    while (step < value) { sum = sum + value; step = step + 1; };
+    return sum;
+};
+
+pro[] numbers(from: int, count: int, out: chn[tx, int]): non = {
+    var[mut] sent: int = 0;
+    while (sent < count) { from + sent | out; sent = sent + 1; };
+    return;
+};
+
+pro[] texts(out: chn[tx, str]): non = {
+    "x" | out;
+    "yy" | out;
+    return;
+};
+
+pro[] run_jobs(pending: mux[vec[Job]], tally: mux[Tally]): int = {
+    for (id in std::vecs::range_int(0, 40)) {
+        add_job(pending, { id = id, text = std::strn::trim(std::strn::repeat("ab ", id % 5 + 1)) });
+    };
+    var results: chn[Result];
+    for (number in std::vecs::range_int(0, 4)) {
+        [>]worker(number, pending, results[tx], tally);
+    };
+    var[mut] seen: vec[bol] = std::vecs::fill(40, false);
+    var[mut] words: int = 0;
+    var[mut] chars: int = 0;
+    var[mut] count: int = 0;
+    while (count < 40) {
+        var got: Result = results[rx][];
+        assert not seen[got.id], "every job runs once";
+        seen[got.id] = true;
+        words = words + got.words;
+        chars = chars + got.length;
+        count = count + 1;
+    };
+    std::io::echo_int(words);
+    std::io::echo_int(chars);
+    tally.lock();
+    std::io::echo_int(tally.jobs * 1000 + tally.chars);
+    tally.unlock();
+    return count;
+};
+
+pro[] main(): int = {
+    var jobs: vec[Job] = {};
+    var nothing: Tally = { jobs = 0, chars = 0 };
+    std::io::echo_int(run_jobs([mov]jobs, [mov]nothing));
+
+    var first = slow_square(12) | async;
+    var second = slow_square(13) | async;
+    var one: int = first | await || 0;
+    var two: int = second | await || on (reason) { std::io::echo_str(reason); 1; };
+    std::io::echo_int(one + two);
+
+    var counts: chn[int];
+    var names: chn[str];
+    [>]numbers(10, 5, counts[tx]);
+    [>]texts(names[tx]);
+    var[mut] sum: int = 0;
+    var[mut] length: int = 0;
+    var[mut] events: int = 0;
+    while (events < 7) {
+        select {
+            when counts as value { sum = sum + value; }
+            when names as name { length = length + .len(name); }
+        };
+        events = events + 1;
+    };
+    std::io::echo_int(sum * 10 + length);
+    return 0;
+};

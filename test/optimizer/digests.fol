@@ -1,0 +1,16 @@
+use std: pkg = {"std"};
+
+// Each digest covers the one before it and a text that grows by a letter.
+pro[] main(): int = {
+    var[mut] digest: str = "";
+    var[mut] text: str = "";
+    var[mut] turn: int = 0;
+    loop (turn < 151) {
+        digest = std::hash::sha256_hex(digest + text);
+        text = text + "k";
+        turn = turn + 1;
+    };
+    .echo(digest);
+    if (digest == "4a3e6316665042a6e2867282167e47e76b20d05ddd407a57a51638b05f0c114a") { return 0; };
+    return 1;
+};

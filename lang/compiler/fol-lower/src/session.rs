@@ -8,7 +8,7 @@ use crate::{
 };
 use fol_resolver::PackageIdentity;
 use fol_typecheck::{BuiltinType, CheckedType, CheckedTypeId, DeclaredTypeKind};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug)]
 pub struct LoweringSession {
@@ -28,7 +28,7 @@ impl LoweringSession {
         let entry_identity = self.typed.entry_identity().clone();
         let mut packages = BTreeMap::new();
         let mut type_table = LoweredTypeTable::new();
-        let mut lowered_type_cache = BTreeMap::new();
+        let mut lowered_type_cache = TranslatedTypes::default();
         let mut next_global_index = 0;
         let mut next_routine_index = 0;
 
@@ -74,6 +74,7 @@ impl LoweringSession {
                     )
                 })
                 .collect();
+            let first_type = type_table.len();
             lowered.checked_type_map = (0..package.program.type_table().len())
                 .map(|raw_type_id| {
                     let checked_type_id = CheckedTypeId(raw_type_id);
@@ -87,6 +88,7 @@ impl LoweringSession {
                     .map(|lowered_type_id| (checked_type_id, lowered_type_id))
                 })
                 .collect::<Result<BTreeMap<_, _>, _>>()?;
+            intern_views(&mut type_table, first_type);
             exprs::pre_intern_anonymous_capture_signatures(
                 package,
                 &mut type_table,
@@ -128,10 +130,42 @@ impl LoweringSession {
             )?;
         }
 
+        for package in self.typed.packages() {
+            if let Some(lowered) = packages.get_mut(&package.identity) {
+                note_origins(package, &type_table, lowered);
+            }
+        }
+
         crate::mono::monomorphize_generic_receiver_routines(
             &mut packages,
             &mut type_table,
             &mut next_routine_index,
+            &|identity, symbol| {
+                let package = self
+                    .typed
+                    .packages()
+                    .find(|typed| typed.identity == *identity)?;
+                package.program.resolved().symbol(symbol)?.origin.clone()
+            },
+        )?;
+        crate::mono::refuse_losing_routines(
+            &packages,
+            &type_table,
+            &std::collections::BTreeSet::new(),
+        )?;
+        crate::finalize::insert_finalizers(
+            &mut packages,
+            &mut type_table,
+            &mut next_routine_index,
+            &std::collections::BTreeSet::new(),
+            &|nominal| {
+                let (root, symbol) = nominal_declaration(nominal)?;
+                let package = self
+                    .typed
+                    .packages()
+                    .find(|typed| typed.identity.canonical_root == root)?;
+                package.program.resolved().symbol(symbol)?.origin.clone()
+            },
         )?;
         prune_unused_synthetic_type_decls(&mut packages, &type_table);
 
@@ -169,7 +203,7 @@ impl LoweringSession {
     }
 }
 
-fn prune_unused_synthetic_type_decls(
+pub(crate) fn prune_unused_synthetic_type_decls(
     packages: &mut BTreeMap<PackageIdentity, LoweredPackage>,
     type_table: &LoweredTypeTable,
 ) {
@@ -350,7 +384,7 @@ fn prune_unused_synthetic_type_decls(
                     push_child(*field_ty);
                 }
             }
-            LoweredType::Entry { variants } => {
+            LoweredType::Entry { variants, .. } => {
                 for payload in variants.values().flatten() {
                     push_child(*payload);
                 }
@@ -473,40 +507,285 @@ fn build_workspace_source_map(
                 }
             }
         }
+        let routines = lowered_package
+            .routine_decls
+            .values()
+            .map(|routine| (LoweredSourceSymbol::Routine(routine.id), routine.symbol_id));
+        let globals = lowered_package.global_decls.values().map(|global| {
+            (
+                LoweredSourceSymbol::Global(global.id),
+                Some(global.symbol_id),
+            )
+        });
+        for (symbol, declared) in routines.chain(globals) {
+            let origin = declared
+                .and_then(|declared| typed_package.program.resolved().symbol(declared))
+                .and_then(|declared| declared.origin.clone());
+            if let Some(origin) = origin {
+                source_map.push(LoweredSourceMapEntry { symbol, origin });
+            }
+        }
     }
 
     source_map
 }
 
+/// The key of a declared type: the package that declares it, the declaration
+/// in that package, and its name. Every package that sees the type gets the
+/// same key.
+fn nominal_name(
+    program: &fol_typecheck::TypedProgram,
+    package: &PackageIdentity,
+    symbol: fol_resolver::SymbolId,
+    name: &str,
+) -> String {
+    let (root, declaration) = program
+        .declaration_origin(symbol)
+        .map(|origin| {
+            (
+                origin.package_identity.canonical_root.as_str(),
+                origin.foreign_symbol,
+            )
+        })
+        .unwrap_or((package.canonical_root.as_str(), symbol));
+    format!("{root}#{}::{name}", declaration.0)
+}
+
+/// The root of the declaring package and the declaration in a `nominal_name`.
+fn nominal_declaration(nominal: &str) -> Option<(&str, fol_resolver::SymbolId)> {
+    let (declaration, _) = nominal.rsplit_once("::")?;
+    let (root, symbol) = declaration.rsplit_once('#')?;
+    Some((root, fol_resolver::SymbolId(symbol.parse().ok()?)))
+}
+
+/// Notes where the generic routines of `package` and their bindings are declared.
+fn note_origins(
+    package: &fol_typecheck::TypedPackage,
+    lowered_types: &LoweredTypeTable,
+    lowered: &mut LoweredPackage,
+) {
+    let resolved = package.program.resolved();
+    let origin_of = |symbol| resolved.symbol(symbol)?.origin.clone();
+    let linear = lowered_types.has_linear();
+    for routine in lowered.routine_decls.values_mut() {
+        if !linear && !crate::mono::routine_is_generic(lowered_types, routine) {
+            continue;
+        }
+        let bindings = routine.local_symbols.iter();
+        routine.origins = crate::control::RoutineOrigins {
+            routine: routine.symbol_id.and_then(origin_of),
+            locals: bindings
+                .filter_map(|(symbol, local)| Some((*local, origin_of(*symbol)?)))
+                .collect(),
+        };
+    }
+}
+
+/// Interns the borrows through which a `when` or a comparison reads the
+/// move-only entries, options, errors and pointers from `first` on.
+fn intern_views(lowered_types: &mut LoweredTypeTable, first: usize) {
+    let moves = lowered_types.moving_types();
+    for id in (first..moves.len()).map(LoweredTypeId) {
+        let viewed = match lowered_types.get(id) {
+            Some(LoweredType::Entry {
+                nominal: Some(_), ..
+            }) => vec![id],
+            Some(LoweredType::Optional { inner } | LoweredType::Error { inner: Some(inner) }) => {
+                vec![id, *inner]
+            }
+            Some(LoweredType::Pointer { shared: false, .. }) => vec![id],
+            _ => continue,
+        };
+        if moves[id.0] {
+            for inner in viewed {
+                lowered_types.intern(LoweredType::Borrowed {
+                    inner,
+                    mutable: false,
+                });
+            }
+        }
+    }
+}
+
+/// The lowered types of the checked types so far.
+#[derive(Default)]
+struct TranslatedTypes {
+    known: BTreeMap<(PackageIdentity, CheckedTypeId), LoweredTypeId>,
+    /// The types being translated since the last record or entry began.
+    open: BTreeSet<CheckedTypeId>,
+}
+
+/// Translates a declared type whose definition is `body`. The type is known
+/// before its members are, so they can hold it.
+fn translate_declared(
+    lowered_types: &mut LoweredTypeTable,
+    cache: &mut TranslatedTypes,
+    package_identity: &PackageIdentity,
+    program: &fol_typecheck::TypedProgram,
+    checked_type_id: CheckedTypeId,
+    body: CheckedTypeId,
+) -> Result<LoweredTypeId, Vec<LoweringError>> {
+    let translate = |lowered_types: &mut LoweredTypeTable, cache: &mut _, type_id| {
+        translate_checked_type(lowered_types, cache, package_identity, program, type_id)
+    };
+    let (
+        Some(CheckedType::Declared {
+            symbol, name, args, ..
+        }),
+        Some(members),
+    ) = (
+        program.type_table().get(checked_type_id),
+        program
+            .type_table()
+            .get(body)
+            .filter(|body| matches!(body, CheckedType::Record { .. } | CheckedType::Entry { .. })),
+    )
+    else {
+        return translate(lowered_types, cache, body);
+    };
+
+    // The declaration itself has its own parameters for arguments.
+    let mut lowered_args = Vec::new();
+    for arg in args {
+        lowered_args.push(translate(lowered_types, cache, *arg)?);
+    }
+    if let (true, Some(declaration)) = (args.is_empty(), program.typed_symbol(*symbol)) {
+        for param in &declaration.generic_params {
+            if let Some(param) = program.resolved().symbol(*param) {
+                let name = param.name.clone();
+                lowered_args.push(lowered_types.intern(LoweredType::GenericParameter { name }));
+            }
+        }
+    }
+
+    let nominal = nominal_name(program, package_identity, *symbol, name);
+    note_declared_members(lowered_types, program, checked_type_id, &nominal);
+    let (declared, is_new) = lowered_types.declare(&nominal, &lowered_args);
+    cache
+        .known
+        .insert((package_identity.clone(), checked_type_id), declared);
+    if !is_new {
+        return Ok(declared);
+    }
+    let outer = std::mem::take(&mut cache.open);
+
+    let finalized = program.type_resolves_to_fin(checked_type_id);
+    if program.type_resolves_to_lin(checked_type_id) {
+        lowered_types.note_linear(&nominal);
+    }
+    let nominal = Some(nominal);
+    let definition = match members {
+        CheckedType::Entry { variants } => LoweredType::Entry {
+            variants: variants
+                .iter()
+                .map(|(name, payload)| {
+                    let payload = payload
+                        .map(|payload| translate(lowered_types, cache, payload))
+                        .transpose()?;
+                    Ok((name.clone(), payload))
+                })
+                .collect::<Result<_, Vec<LoweringError>>>()?,
+            finalized,
+            nominal,
+        },
+        CheckedType::Record { fields } => LoweredType::Record {
+            fields: fields
+                .iter()
+                .map(|(name, field)| Ok((name.clone(), translate(lowered_types, cache, *field)?)))
+                .collect::<Result<_, Vec<LoweringError>>>()?,
+            finalized,
+            nominal,
+        },
+        _ => unreachable!("only records and entries have members"),
+    };
+    lowered_types.define(declared, definition);
+    cache.open = outer;
+    Ok(declared)
+}
+
+/// Notes the declaration order and tags of the record or entry `type_id`.
+fn note_declared_members(
+    lowered_types: &mut LoweredTypeTable,
+    program: &fol_typecheck::TypedProgram,
+    type_id: fol_typecheck::CheckedTypeId,
+    nominal: &str,
+) {
+    let fields = program.record_layout(type_id).map(|fields| {
+        fields
+            .into_iter()
+            .map(|field| (field.name, 0, false))
+            .collect::<Vec<_>>()
+    });
+    let members = fields.or_else(|| {
+        let variants = program.entry_layout(type_id)?;
+        Some(
+            variants
+                .into_iter()
+                .map(|variant| (variant.name, variant.discriminant, variant.explicit))
+                .collect(),
+        )
+    });
+    let Some(members) = members else {
+        return;
+    };
+    let members = members
+        .into_iter()
+        .map(
+            |(name, discriminant, explicit)| crate::types::DeclaredMember {
+                name,
+                discriminant,
+                explicit,
+            },
+        )
+        .collect();
+    lowered_types.note_declared_members(nominal, members);
+}
+
 fn translate_checked_type(
     lowered_types: &mut LoweredTypeTable,
-    cache: &mut BTreeMap<(PackageIdentity, CheckedTypeId), Option<LoweredTypeId>>,
+    cache: &mut TranslatedTypes,
     package_identity: &PackageIdentity,
     program: &fol_typecheck::TypedProgram,
     checked_type_id: CheckedTypeId,
 ) -> Result<LoweredTypeId, Vec<LoweringError>> {
     let cache_key = (package_identity.clone(), checked_type_id);
-    match cache.get(&cache_key) {
-        Some(Some(existing)) => return Ok(*existing),
-        // Already on the stack: the type expands to itself. Recursing again is
-        // what overflowed the stack and killed the process with no diagnostic,
-        // so report it as the type error it is.
-        Some(None) => {
-            let name = match program.type_table().get(checked_type_id) {
-                Some(CheckedType::Declared { name, .. }) => format!("'{name}'"),
-                _ => format!("checked type {}", checked_type_id.0),
-            };
-            return Err(vec![LoweringError::with_kind(
-                LoweringErrorKind::InvalidInput,
-                format!(
-                    "type {name} is defined in terms of itself; a type name cannot expand to itself, directly or through a cycle"
-                ),
-            )]);
-        }
-        None => {}
+    if let Some(existing) = cache.known.get(&cache_key) {
+        return Ok(*existing);
     }
-    cache.insert(cache_key.clone(), None);
+    // The type expands to itself without a record or an entry in between.
+    if !cache.open.insert(checked_type_id) {
+        let name = match program.type_table().get(checked_type_id) {
+            Some(CheckedType::Declared { name, .. }) => format!("'{name}'"),
+            _ => format!("checked type {}", checked_type_id.0),
+        };
+        return Err(vec![LoweringError::with_kind(
+            LoweringErrorKind::InvalidInput,
+            format!(
+                "type {name} is defined in terms of itself; a type name cannot expand to itself, directly or through a cycle"
+            ),
+        )]);
+    }
+    let lowered = translate_type_shape(
+        lowered_types,
+        cache,
+        package_identity,
+        program,
+        checked_type_id,
+    );
+    cache.open.remove(&checked_type_id);
+    let lowered = lowered?;
+    cache.known.insert(cache_key, lowered);
+    Ok(lowered)
+}
 
+/// Translates a type that `translate_checked_type` does not know yet.
+fn translate_type_shape(
+    lowered_types: &mut LoweredTypeTable,
+    cache: &mut TranslatedTypes,
+    package_identity: &PackageIdentity,
+    program: &fol_typecheck::TypedProgram,
+    checked_type_id: CheckedTypeId,
+) -> Result<LoweredTypeId, Vec<LoweringError>> {
     let checked_type = program
         .type_table()
         .get(checked_type_id)
@@ -518,9 +797,17 @@ fn translate_checked_type(
             )]
         })?;
 
-    let lowered_type_id = match checked_type {
+    Ok(match checked_type {
         CheckedType::Builtin(builtin) => lowered_types.intern_builtin(lower_builtin(builtin)),
-        CheckedType::ForeignHandle { alias, domain, .. } => {
+        CheckedType::ForeignHandle {
+            alias,
+            domain,
+            released,
+            ..
+        } => {
+            if released {
+                lowered_types.note_linear_handle(&alias, &domain);
+            }
             lowered_types.intern(LoweredType::ForeignHandle { alias, domain })
         }
         CheckedType::Declared {
@@ -536,6 +823,7 @@ fn translate_checked_type(
                 let alias = binding.alias.clone();
                 let record_name = binding.name.clone();
                 let align = binding.align;
+                let field_order = binding.field_order.clone();
                 let mut fields = Vec::new();
                 if let Some(CheckedType::Record { fields: declared }) = program
                     .typed_symbol(symbol)
@@ -543,6 +831,13 @@ fn translate_checked_type(
                     .and_then(|id| program.type_table().get(id))
                     .cloned()
                 {
+                    let mut declared: Vec<_> = declared.into_iter().collect();
+                    declared.sort_by_key(|(name, _)| {
+                        field_order
+                            .iter()
+                            .position(|ordered| ordered == name)
+                            .unwrap_or(usize::MAX)
+                    });
                     for (field_name, field_type) in declared {
                         let lowered = translate_checked_type(
                             lowered_types,
@@ -554,64 +849,38 @@ fn translate_checked_type(
                         fields.push((field_name, lowered));
                     }
                 }
-                let lowered = lowered_types.intern(LoweredType::ForeignRecord {
+                return Ok(lowered_types.intern(LoweredType::ForeignRecord {
                     alias,
                     name: record_name,
                     fields,
                     align,
-                });
-                cache.insert(cache_key.clone(), Some(lowered));
-                return Ok(lowered);
+                }));
             }
             if kind == DeclaredTypeKind::GenericParameter {
-                let lowered = lowered_types.intern(LoweredType::GenericParameter { name });
-                cache.insert(cache_key.clone(), Some(lowered));
-                return Ok(lowered);
+                return Ok(lowered_types.intern(LoweredType::GenericParameter { name }));
             }
             // Apparent overrides carry the layout of generic instances and hidden imports.
             if let Some(apparent) = program.apparent_type_override(checked_type_id) {
-                let mut lowered = translate_checked_type(
-                    lowered_types,
-                    cache,
-                    package_identity,
-                    program,
-                    apparent,
-                )?;
-                if kind == DeclaredTypeKind::Type
+                return if kind == DeclaredTypeKind::Type
                     && (!args.is_empty() || program.external_declaration(symbol).is_some())
                 {
-                    if let Some(LoweredType::Record {
-                        fields,
-                        finalized,
-                        nominal: None,
-                    }) = lowered_types.get(lowered).cloned()
-                    {
-                        let mut lowered_args = Vec::new();
-                        for arg in &args {
-                            lowered_args.push(translate_checked_type(
-                                lowered_types,
-                                cache,
-                                package_identity,
-                                program,
-                                *arg,
-                            )?);
-                        }
-                        let declaring_root = program
-                            .declaration_origin(symbol)
-                            .map(|provenance| provenance.package_identity.canonical_root.clone())
-                            .unwrap_or_else(|| package_identity.canonical_root.clone());
-                        lowered = lowered_types.intern(LoweredType::Record {
-                            fields,
-                            finalized,
-                            nominal: Some(format!("{declaring_root}::{name}")),
-                        });
-                        if !lowered_args.is_empty() {
-                            lowered_types.note_record_instance(lowered, lowered_args);
-                        }
-                    }
-                }
-                cache.insert(cache_key.clone(), Some(lowered));
-                return Ok(lowered);
+                    translate_declared(
+                        lowered_types,
+                        cache,
+                        package_identity,
+                        program,
+                        checked_type_id,
+                        apparent,
+                    )
+                } else {
+                    translate_checked_type(
+                        lowered_types,
+                        cache,
+                        package_identity,
+                        program,
+                        apparent,
+                    )
+                };
             }
             let typed_symbol = program.typed_symbol(symbol);
             let runtime_type = typed_symbol
@@ -654,46 +923,14 @@ fn translate_checked_type(
                         ),
                     )]
                 })?;
-            let lowered = translate_checked_type(
+            translate_declared(
                 lowered_types,
                 cache,
                 package_identity,
                 program,
+                checked_type_id,
                 runtime_type,
-            )?;
-            // This is the only point that still knows which declaration the
-            // record came from. Without stamping it on, two declared types with
-            // the same field list intern to one id, and constraint dispatch --
-            // which matches a conformer by its receiver's lowered type -- calls
-            // whichever one it happens to find first.
-            let declaring_root = program
-                .declaration_origin(symbol)
-                .map(|provenance| provenance.package_identity.canonical_root.clone())
-                .unwrap_or_else(|| package_identity.canonical_root.clone());
-            match lowered_types.get(lowered) {
-                Some(LoweredType::Record {
-                    fields,
-                    finalized,
-                    nominal: None,
-                }) => {
-                    let (fields, finalized) = (fields.clone(), *finalized);
-                    lowered_types.intern(LoweredType::Record {
-                        fields,
-                        finalized,
-                        // Key on the package that *declares* the type, not the
-                        // one doing the lowering: an imported record must come
-                        // out as the same type in every package that sees it.
-                        nominal: Some(format!("{}::{name}", declaring_root)),
-                    })
-                }
-                // Entries keep their structural identity; the declared name is
-                // recorded beside the table so `.type_name` can report it.
-                Some(LoweredType::Entry { .. }) => {
-                    lowered_types.note_declared_entry_name(lowered, name);
-                    lowered
-                }
-                _ => lowered,
-            }
+            )?
         }
         CheckedType::Array { element_type, size } => {
             let element_type = translate_checked_type(
@@ -784,8 +1021,19 @@ fn translate_checked_type(
         }
         CheckedType::Owned { inner } => {
             let inner = match program.type_table().get(inner).cloned() {
-                Some(CheckedType::Declared { symbol, name, .. }) => lowered_types
-                    .intern(declared_reference(package_identity, program, symbol, name)),
+                Some(CheckedType::Declared {
+                    symbol,
+                    name,
+                    kind,
+                    args,
+                }) if kind != DeclaredTypeKind::GenericParameter && args.is_empty() => {
+                    lowered_types.intern(declared_reference(
+                        package_identity,
+                        program,
+                        symbol,
+                        name,
+                    ))
+                }
                 _ => {
                     translate_checked_type(lowered_types, cache, package_identity, program, inner)?
                 }
@@ -811,9 +1059,18 @@ fn translate_checked_type(
             // leave `T` for the backend to find no declaration behind.
             let target = match program.type_table().get(target).cloned() {
                 Some(CheckedType::Declared {
-                    symbol, name, kind, ..
-                }) if kind != DeclaredTypeKind::GenericParameter => lowered_types
-                    .intern(declared_reference(package_identity, program, symbol, name)),
+                    symbol,
+                    name,
+                    kind,
+                    args,
+                }) if kind != DeclaredTypeKind::GenericParameter && args.is_empty() => {
+                    lowered_types.intern(declared_reference(
+                        package_identity,
+                        program,
+                        symbol,
+                        name,
+                    ))
+                }
                 _ => {
                     translate_checked_type(lowered_types, cache, package_identity, program, target)?
                 }
@@ -874,18 +1131,7 @@ fn translate_checked_type(
         CheckedType::Optional { inner } => {
             let inner =
                 translate_checked_type(lowered_types, cache, package_identity, program, inner)?;
-            let opt_id = lowered_types.intern(LoweredType::Optional { inner });
-            if lowered_types.moves_on_transfer(inner) {
-                lowered_types.intern(LoweredType::Borrowed {
-                    inner: opt_id,
-                    mutable: false,
-                });
-                lowered_types.intern(LoweredType::Borrowed {
-                    inner,
-                    mutable: false,
-                });
-            }
-            opt_id
+            lowered_types.intern(LoweredType::Optional { inner })
         }
         CheckedType::Error { inner } => {
             let inner = inner
@@ -893,20 +1139,7 @@ fn translate_checked_type(
                     translate_checked_type(lowered_types, cache, package_identity, program, inner)
                 })
                 .transpose()?;
-            let err_id = lowered_types.intern(LoweredType::Error { inner });
-            if inner.is_some_and(|inner_id| lowered_types.moves_on_transfer(inner_id)) {
-                lowered_types.intern(LoweredType::Borrowed {
-                    inner: err_id,
-                    mutable: false,
-                });
-                if let Some(inner_id) = inner {
-                    lowered_types.intern(LoweredType::Borrowed {
-                        inner: inner_id,
-                        mutable: false,
-                    });
-                }
-            }
-            err_id
+            lowered_types.intern(LoweredType::Error { inner })
         }
         CheckedType::Record { fields } => {
             let fields = fields
@@ -922,12 +1155,11 @@ fn translate_checked_type(
                     .map(|lowered_field_type| (field_name, lowered_field_type))
                 })
                 .collect::<Result<BTreeMap<_, _>, _>>()?;
-            let finalized = program.type_resolves_to_fin(checked_type_id);
             // Structural on its own; the declaring name is attached by the
             // `Declared` arm, which is the only place that knows it.
             lowered_types.intern(LoweredType::Record {
                 fields,
-                finalized,
+                finalized: false,
                 nominal: None,
             })
         }
@@ -949,7 +1181,11 @@ fn translate_checked_type(
                         .map(|lowered_variant_type| (variant_name, lowered_variant_type))
                 })
                 .collect::<Result<BTreeMap<_, _>, _>>()?;
-            lowered_types.intern(LoweredType::Entry { variants })
+            lowered_types.intern(LoweredType::Entry {
+                variants,
+                finalized: false,
+                nominal: None,
+            })
         }
         CheckedType::Routine(signature) => {
             let params = signature
@@ -995,10 +1231,7 @@ fn translate_checked_type(
                 error_type,
             }))
         }
-    };
-
-    cache.insert(cache_key, Some(lowered_type_id));
-    Ok(lowered_type_id)
+    })
 }
 
 fn declared_reference(
@@ -1025,7 +1258,7 @@ fn lower_builtin(builtin: BuiltinType) -> LoweredBuiltinType {
         BuiltinType::Bool => LoweredBuiltinType::Bool,
         BuiltinType::Char(encoding) => LoweredBuiltinType::Char(encoding),
         BuiltinType::Str => LoweredBuiltinType::Str,
-        BuiltinType::Never => LoweredBuiltinType::Never,
+        BuiltinType::Never | BuiltinType::Nothing => LoweredBuiltinType::Never,
     }
 }
 

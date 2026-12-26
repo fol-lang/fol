@@ -1,0 +1,75 @@
+use std: pkg = {"std"};
+
+fun (Shelf[T][bor])first_label(T: clone)(place: int): str = { return self.slots[place].label; };
+
+pro (Shelf[T][mut, bor])put_at(T: clone)(place: int, item: T): non = {
+    self.slots[place].item = item;
+    return;
+};
+
+typ Shelf(T): rec = { slots: vec[Slot[T]] };
+typ Slot(T): rec = { label: str, item: T };
+std source(I): pro = { fun fetch(): I; };
+typ Crate(T)(source[T]): rec = { inside: T };
+typ Order: rec = { id: int, notes: vec[str] };
+typ Bin: rec = { counts: map[str, int], marks: vec[int] };
+
+fun (Crate[T])fetch(T)(): T = { return self.inside; };
+fun[] fetched(T: clone, S: source[T])(from: S, other: T): T = { return from.fetch(); };
+fun[] same(T)(value: T): T = { return value; };
+fun[] joined(T: clone)(left: vec[T], right: vec[T]): vec[T] = {
+    var[mut] whole: vec[T] = left;
+    for (item in right) { whole.push(item); };
+    return whole;
+};
+fun[] add_one(n: int): int = { return n + 1; };
+fun[] add_two(n: int): int = { return n + 2; };
+
+pro[] climb(limit: int): non = {
+    var[mut] step: int = 0;
+    loop (true) {
+        if (step >= limit) { std::io::echo_int(step); return; };
+        step = same(step + 1);
+    };
+};
+
+pro[] last_of(limit: int): int = {
+    var[mut] step: int = 0;
+    loop (true) {
+        when (step >= limit) { is (true) { return step; } * { step = step + 1; } };
+    };
+    return 0 - 1;
+};
+
+pro[] main(): int = {
+    var[mut] shelf: Shelf[int] = { slots = { { label = "low", item = 1 }, { label = "high", item = 2 } } };
+    shelf.put_at(1, 9);
+    std::io::echo_str(shelf.first_label(1));
+    std::io::echo_int(shelf.slots[1].item);
+
+    climb(3);
+    std::io::echo_int(last_of(4));
+
+    var orders: chn[Order];
+    var unsent: err[Order] = { id = 7, notes = { "rush", "gift" } } | orders[tx];
+    var order: Order = orders[rx][];
+    std::io::echo_str(std::strn::join(order.notes, "+"));
+
+    for (step in { add_one, add_two }) { std::io::echo_int(step(10)); };
+    var up, further = { add_one, add_two };
+    std::io::echo_int(up(further(20)));
+
+    var bins: vec[Bin] = { { counts = { { "a", 1 }, { "b", 2 } }, marks = { 4, 5 } } };
+    for (bin in bins) {
+        std::io::echo_int(.len(bin.counts.keys()));
+        std::io::echo_int(bin.counts.get("b")[]);
+    };
+
+    std::io::echo_int(.len(joined(order.notes, { "" })));
+    var small: int[i8] = 5;
+    var wide: opt[int] = .widen(small);
+    std::io::echo_int(wide[]);
+    var crate: Crate[int] = { inside = 77 };
+    std::io::echo_int(fetched(crate, 1));
+    return 0;
+};

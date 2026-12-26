@@ -1,0 +1,84 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] main(): int = {
+    var lo: int = 0 - 9223372036854775807 - 1;
+    var hi: int = 9223372036854775807;
+    if (lo > hi) {
+        n("x", hi);
+    };
+    var e: vec[int] = {};
+    var a: vec[int] = {5, 1, 5, 3, 1, lo, hi};
+    var big: vec[int] = std::sets::from_vec(a);
+    vi("A", big);
+    vi("E", std::sets::from_vec(e));
+    b("c", std::sets::contains(big, 5));
+    b("c2", std::sets::contains(big, 2));
+    b("ce", std::sets::contains(e, 2));
+    vi("i", std::sets::insert(big, 2));
+    vi("i5", std::sets::insert(big, 5));
+    vi("ie", std::sets::insert(e, 5));
+    vi("ilo", std::sets::insert(std::sets::insert(e, 5), lo));
+    vi("r", std::sets::remove(big, 5));
+    vi("r9", std::sets::remove(big, 9));
+    vi("re", std::sets::remove(e, 9));
+    var one: vec[int] = {4};
+    vi("r1", std::sets::remove(one, 4));
+    var y: vec[int] = {1, 2, 3};
+    vi("u", std::sets::union(big, y));
+    vi("ue", std::sets::union(e, y));
+    vi("ue2", std::sets::union(y, e));
+    vi("uee", std::sets::union(e, e));
+    vi("n", std::sets::intersect(big, y));
+    vi("ne", std::sets::intersect(big, e));
+    vi("d", std::sets::difference(big, y));
+    vi("de", std::sets::difference(e, y));
+    vi("d2", std::sets::difference(y, e));
+    b("s", std::sets::is_subset(one, y));
+    b("se", std::sets::is_subset(e, y));
+    b("see", std::sets::is_subset(e, e));
+    b("sx", std::sets::is_subset(y, e));
+    b("ss", std::sets::is_subset(y, y));
+    var z: vec[int] = {1, 3};
+    b("sz", std::sets::is_subset(z, y));
+    b("sr", std::sets::is_subset(y, z));
+    var tt: vec[str] = {"b", "a", "b", ""};
+    vs("T", std::sets::insert(std::sets::from_vec(tt), "aa"));
+    return 0;
+};

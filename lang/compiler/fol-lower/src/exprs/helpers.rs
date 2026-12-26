@@ -33,6 +33,18 @@ pub(crate) fn describe_unary_operator(op: &fol_parser::ast::UnaryOperator) -> &'
     }
 }
 
+/// The type of a call's result: its own, or for a call that gives nothing but
+/// can fail the empty type, whose local keeps the error.
+pub(crate) fn call_result_type(
+    typed_package: &fol_typecheck::TypedPackage,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    result_type: Option<LoweredTypeId>,
+    error_type: Option<LoweredTypeId>,
+) -> Option<LoweredTypeId> {
+    let nothing = typed_package.program.builtin_types().nothing;
+    result_type.or_else(|| error_type.and(checked_type_map.get(&nothing).copied()))
+}
+
 pub(crate) fn describe_binary_operator(op: &fol_parser::ast::BinaryOperator) -> &'static str {
     match op {
         fol_parser::ast::BinaryOperator::Add => "add",
@@ -99,7 +111,7 @@ fn entry_declares_variant(
 ) -> bool {
     matches!(
         type_table.get(lowered_type),
-        Some(crate::LoweredType::Entry { variants }) if variants.contains_key(field)
+        Some(crate::LoweredType::Entry { variants, .. }) if variants.contains_key(field)
     )
 }
 
@@ -188,12 +200,31 @@ pub(crate) fn resolve_entry_variant_target(
         return Ok(None);
     }
 
+    let resolved_symbol =
+        aliased_type_symbol(typed_package, resolved_symbol.id).unwrap_or(resolved_symbol);
     let (owning_identity, owning_symbol_id) = canonical_symbol_key(
         current_identity,
         resolved_symbol.mounted_from.as_ref(),
         resolved_symbol.id,
     );
     Ok(Some((owning_identity, owning_symbol_id, field.to_string())))
+}
+
+/// The declared type that a chain of aliases leads to.
+pub(super) fn aliased_type_symbol(
+    typed_package: &fol_typecheck::TypedPackage,
+    mut symbol_id: fol_resolver::SymbolId,
+) -> Option<&fol_resolver::ResolvedSymbol> {
+    let program = &typed_package.program;
+    let mut visited = std::collections::BTreeSet::new();
+    while visited.insert(symbol_id) {
+        let declared = program.typed_symbol(symbol_id)?.declared_type?;
+        match program.type_table().get(declared) {
+            Some(fol_typecheck::CheckedType::Declared { symbol, .. }) => symbol_id = *symbol,
+            _ => break,
+        }
+    }
+    program.resolved().symbol(symbol_id)
 }
 
 fn type_table_entry_kind(
@@ -230,7 +261,8 @@ pub(crate) fn lower_unwrap_expression(
         scope_id,
         operand,
     )?;
-    let inner_type = match type_table.get(operand.type_id) {
+    let shell_type = super::expressions::lent_type(type_table, operand.type_id);
+    let inner_type = match type_table.get(shell_type) {
         Some(crate::LoweredType::Optional { inner }) => Some(*inner),
         Some(crate::LoweredType::Error { inner }) => *inner,
         _ => None,
@@ -296,14 +328,15 @@ pub(crate) fn lower_entry_variant_access(
     // expectation (or no expectation) leaves the value as the entry, matching
     // how argument-driven generic inference bound the parameter to the entry
     // type.
-    let unwrapped_expected = expected_type.map(|mut ty| {
-        while let Some(crate::LoweredType::Owned { inner }) = type_table.get(ty) {
-            ty = *inner;
+    let stored =
+        expected_type.map(|expected| super::expressions::stored_value_type(type_table, expected));
+    let construct_entry = match stored {
+        Some(expected)
+            if decl_index.resolve_named(type_table, expected)
+                == decl_index.resolve_named(type_table, entry_variant.type_id) =>
+        {
+            true
         }
-        ty
-    });
-    let construct_entry = match unwrapped_expected {
-        Some(expected) if expected == entry_variant.type_id => true,
         None => true,
         Some(expected) => type_table.contains_generic_parameter(expected),
     };

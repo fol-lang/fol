@@ -21,7 +21,9 @@ fn frontend_run_from_args_writes_rendered_errors_without_root_duplication() {
 
     assert_eq!(code, 1);
     assert!(stdout.is_empty());
-    assert!(String::from_utf8(stderr).unwrap().contains("fol --help"));
+    assert!(String::from_utf8(stderr)
+        .unwrap()
+        .contains("fol code emit --help"));
 }
 
 #[test]

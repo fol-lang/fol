@@ -1,0 +1,32 @@
+-- stock --
+SKU-001 hammer     12.99   10 tool
+SKU-002 apple       0.45  200 food
+SKU-003 robot      39.99    3 toy
+SKU-004 saw        18.50    4 tool
+total 413.87
+refused: only 200 of apple
+refused: no such sku SKU-999
+refused: only 0 of robot
+income 145.95
+-- stock --
+SKU-001 hammer     12.99    8 tool
+SKU-002 apple       0.45  200 food
+SKU-003 robot      39.99    0 toy
+SKU-004 saw        18.50    4 tool
+total 267.92
+hammer 103.92
+apple 90.00
+saw 74.00
+robot 0.00
+2
+1
+* added hammer
+* added apple
+* added robot
+* added saw
+* took 2 hammer
+* took 3 robot
+* closed
+false
+3
+exit 0

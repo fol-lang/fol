@@ -1,0 +1,38 @@
+fun[] turned(x: int[64]): int[64] = {
+    var b0: int[64] = .shl(.bit_and(x, 255), 56);
+    var b1: int[64] = .shl(.bit_and(.shr(x, 8), 255), 48);
+    var b2: int[64] = .shl(.bit_and(.shr(x, 16), 255), 40);
+    var b3: int[64] = .shl(.bit_and(.shr(x, 24), 255), 32);
+    var b4: int[64] = .shl(.bit_and(.shr(x, 32), 255), 24);
+    var b5: int[64] = .shl(.bit_and(.shr(x, 40), 255), 16);
+    var b6: int[64] = .shl(.bit_and(.shr(x, 48), 255), 8);
+    var b7: int[64] = .bit_and(.shr(x, 56), 255);
+    return .bit_or(.bit_or(.bit_or(b0, b1), .bit_or(b2, b3)), .bit_or(.bit_or(b4, b5), .bit_or(b6, b7)));
+};
+
+fun[] half_turned(x: int[64]): int[64] = {
+    var low: int[64] = .bit_or(.shl(.bit_and(x, 255), 24), .shl(.bit_and(.shr(x, 8), 255), 16));
+    return .bit_or(low, .bit_or(.shl(.bit_and(.shr(x, 16), 255), 8), .bit_and(.shr(x, 24), 255)));
+};
+
+fun[] nearly_turned(x: int[64]): int[64] = {
+    var low: int[64] = .bit_or(.shl(.bit_and(x, 255), 24), .shl(.bit_and(.shr(x, 8), 255), 16));
+    return .bit_or(low, .bit_or(.shl(.bit_and(.shr(x, 16), 255), 8), .shr(x, 24)));
+};
+
+pro[] main(): int = {
+    var[mut] state: int[64] = 12345;
+    var[mut] sum: int[64] = 0;
+    var[mut] round: int = 0;
+    loop (round < 1000) {
+        state = .wrapping_add(.wrapping_mul(state, 6364136223846793005), 1442695040888963407);
+        sum = .bit_xor(.wrapping_mul(sum, 31), turned(state));
+        sum = .wrapping_add(sum, half_turned(state));
+        sum = .bit_xor(sum, nearly_turned(state));
+        round = round + 1;
+    };
+    .echo(sum);
+    .echo(turned(1)); .echo(turned(-2)); .echo(half_turned(1)); .echo(half_turned(-2));
+    .echo(half_turned(4311810304)); .echo(nearly_turned(-256)); .echo(turned(72623859790382856));
+    return 0;
+};

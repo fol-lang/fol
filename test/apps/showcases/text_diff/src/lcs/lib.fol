@@ -26,12 +26,8 @@ std[exp] keyed: pro = {
 
 // Edit-script opcodes, and the two marks the equality matrix is written with.
 //
-// These are routines rather than `con` bindings for two reasons. A
-// one-character literal with no expected type infers as `chr` and then refuses
-// to compare against a `str`, so the type has to be pinned somewhere; and a
-// module-level `con NAME: str = "="` type-checks but makes the backend emit a
-// Rust `char` where a string is expected, which fails to compile. A routine
-// return type pins the type and lowers correctly.
+// A one-character literal with no expected type infers as `chr`. The routine
+// return types pin these to `str`.
 fun[exp] op_keep(): str = {
     return "=";
 };
@@ -64,9 +60,7 @@ fun[exp] match_grid(T: keyed)(left: {fun (index: int): T}, rows: int, right: {fu
     var out: str = "";
     var row: int = 0;
     loop (row < rows) {
-        // Bound to `str` immediately. A local of the parameter type T that
-        // stays live across a branch inside a loop makes the backend emit Rust
-        // that does not compile.
+        // The key is read once per row.
         var left_key: str = left(row).key();
         var col: int = 0;
         loop (col < cols) {

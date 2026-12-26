@@ -100,6 +100,13 @@ pub fn editor_format_command_with_options(
     if target.is_dir() {
         return editor_format_directory_with_options(target, check, diff);
     }
+    let extension = target.extension().and_then(|extension| extension.to_str());
+    if target.is_file() && !matches!(extension, Some("fol" | "asm")) {
+        return Err(FrontendError::new(
+            FrontendErrorKind::InvalidInput,
+            format!("'{path}' is not a `.fol` or `.asm` source; it was left as it is"),
+        ));
+    }
     if check || diff {
         let result = fol_editor::format_document_check(target).map_err(lower_editor_error)?;
         if diff && result.changed {

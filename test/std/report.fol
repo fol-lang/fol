@@ -1,0 +1,90 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+typ Item: rec = { sku: str, qty: int, cents: int };
+
+fun[] load(text: str): vec[Item] = {
+    var[mut] out: vec[Item] = {};
+    var rows: vec[str] = std::csv::parse(text);
+    var[mut] i: int = 1;
+    loop (i < .len(rows)) {
+        var c: vec[str] = std::csv::parse_row(rows[i]);
+        if (.len(c) == 3) {
+            var it: Item = { sku = c[0], qty = std::strn::to_int(c[1], -1), cents = std::strn::to_int(c[2], 0) };
+            if (it.qty >= 0) {
+                out.push(it);
+            } else {
+            };
+        } else {
+        };
+        i = i + 1;
+    };
+    return out;
+};
+
+pro[] main(): int = {
+    var csv: str = "sku,qty,price\n\"nut, m3\",100,5\nbolt,x,7\n\"say \"\"hi\"\"\",3,250\nshort,1\ncafé,2,325\r\n";
+    var items: vec[Item] = load(csv);
+    var[mut] m: map[str, str] = {};
+    var[mut] total: int = 0;
+    each (it in items) {
+        total = total + it.qty * it.cents;
+        m.insert([cln]it.sku, std::fmt::with_thousands(it.qty * it.cents, ","));
+    };
+    n("total", total);
+    var js: str = std::json::encode_flat(m);
+    s("json", js);
+    var doc: std::jsondoc::Doc = std::jsondoc::parse(js);
+    var root: int = doc.root;
+    b("round", std::jsondoc::render([bor]doc, root) == js);
+    s("sha", std::hash::sha256_hex(js));
+    var log: str = "GET /a 200\nGET /b 404\nPOST /a 200\n\nbad";
+    var[mut] codes: vec[str] = {};
+    each (l in std::strn::lines(log)) {
+        var p: vec[str] = std::strn::split(l, " ");
+        if (.len(p) == 3) {
+            codes.push(p[2]);
+        } else {
+        };
+    };
+    var t: map[str, int] = std::maps::tally(codes);
+    n("200", t["200"]);
+    n("404", t["404"]);
+    return 0;
+};

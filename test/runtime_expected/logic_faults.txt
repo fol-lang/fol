@@ -1,0 +1,88 @@
+[add null]
+exit 101
+fol runtime fault: null row pointer in rel_add
+
+[add null generic]
+exit 101
+fol runtime fault: null row pointer in rel_add
+
+[bucket bounds]
+exit 101
+fol runtime fault: index out of bounds: the len is 1 but the index is 1
+
+[bucket negative]
+exit 101
+fol runtime fault: index out of bounds: the len is 1 but the index is -1
+
+[bucket row size]
+exit 101
+fol runtime fault: bucket row size mismatch
+
+[contains null key]
+exit 101
+fol runtime fault: null key pointer in rel_index_contains
+
+[corrupted slot]
+exit 101
+fol runtime fault: corrupted logic cache slot
+
+[index key alignment]
+exit 101
+fol runtime fault: invalid alignment
+
+[index row alignment]
+exit 101
+fol runtime fault: invalid alignment
+
+[insert null key]
+exit 101
+fol runtime fault: null key pointer in rel_index_insert
+
+[insert null key generic]
+exit 101
+fol runtime fault: null key pointer in rel_index_insert
+
+[insert null row]
+exit 101
+fol runtime fault: null row pointer in rel_index_insert
+
+[insert null row generic]
+exit 101
+fol runtime fault: null row pointer in rel_index_insert
+
+[lookup null key]
+exit 101
+fol runtime fault: null key pointer in rel_index_lookup
+
+[null bucket]
+exit 101
+fol runtime fault: index out of bounds: the len is 0 but the index is 3
+
+[null slot]
+exit 101
+fol runtime fault: invalid logic cache slot
+
+[relation alignment]
+exit 101
+fol runtime fault: invalid alignment
+
+[relation layout]
+exit 101
+fol runtime fault: invalid allocation layout
+
+[relation size]
+exit 101
+fol runtime fault: allocation size overflow
+
+[remove null]
+exit 101
+fol runtime fault: null row pointer in rel_remove
+
+[remove null generic]
+exit 101
+fol runtime fault: null row pointer in rel_remove
+
+[unaligned slot]
+exit 101
+fol runtime fault: invalid logic cache slot
+

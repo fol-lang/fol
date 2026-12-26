@@ -1,0 +1,54 @@
+0 U0 L0 v-1
+9 space U9 L9 v-1
+10 space U10 L10 v-1
+32 space U32 L32 v-1
+47 U47 L47 v-1
+48 digit alnum hex U48 L48 v0
+57 digit alnum hex U57 L57 v9
+58 U58 L58 v-1
+64 U64 L64 v-1
+65 alpha alnum upper hex U65 L97 v10
+70 alpha alnum upper hex U70 L102 v15
+71 alpha alnum upper U71 L103 v-1
+90 alpha alnum upper U90 L122 v-1
+91 U91 L91 v-1
+96 U96 L96 v-1
+97 alpha alnum lower hex U65 L97 v10
+102 alpha alnum lower hex U70 L102 v15
+103 alpha alnum lower U71 L103 v-1
+122 alpha alnum lower U90 L122 v-1
+127 U127 L127 v-1
+133 space U133 L133 v-1
+160 space U160 L160 v-1
+170 alpha alnum U170 L170 v-1
+178 digit alnum U178 L178 v-1
+181 alpha alnum lower U924 L181 v-1
+189 digit alnum U189 L189 v-1
+215 U215 L215 v-1
+223 alpha alnum U223 L223 v-1
+233 alpha alnum lower U201 L233 v-1
+255 alpha alnum lower U376 L255 v-1
+304 alpha alnum U304 L304 v-1
+305 alpha alnum lower U73 L305 v-1
+329 alpha alnum U329 L329 v-1
+453 alpha alnum upper lower U452 L454 v-1
+837 alpha alnum lower U921 L837 v-1
+1632 digit alnum U1632 L1632 v-1
+1637 digit alnum U1637 L1637 v-1
+1488 alpha alnum U1488 L1488 v-1
+8202 space U8202 L8202 v-1
+8203 U8203 L8203 v-1
+8232 space U8232 L8232 v-1
+8544 digit alpha alnum upper U8544 L8560 v-1
+8560 digit alpha alnum lower U8544 L8560 v-1
+9398 alpha alnum upper U9398 L9424 v-1
+12288 space U12288 L12288 v-1
+26085 alpha alnum U26085 L26085 v-1
+55295 U55295 L55295 v-1
+57344 U57344 L57344 v-1
+64257 alpha alnum U64257 L64257 v-1
+65296 digit alnum U65296 L65296 v-1
+66560 alpha alnum upper U66560 L66600 v-1
+66600 alpha alnum lower U66560 L66600 v-1
+120782 digit alnum U120782 L120782 v-1
+1114111 U1114111 L1114111 v-1

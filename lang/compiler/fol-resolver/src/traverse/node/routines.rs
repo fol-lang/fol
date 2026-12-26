@@ -25,6 +25,7 @@ pub fn declare_parameters(
 ) -> Result<(), ResolverError> {
     for param in params {
         resolve_type_reference(session, program, source_unit_id, scope, &param.param_type)?;
+        reject_names_in_default(program, param, param.default.as_ref())?;
     }
     for param in params {
         let origin = param
@@ -46,6 +47,47 @@ pub fn declare_parameters(
         )?;
     }
     Ok(())
+}
+
+/// The default of a parameter is a value that needs no name or call.
+fn reject_names_in_default(
+    program: &ResolvedProgram,
+    param: &Parameter,
+    default: Option<&AstNode>,
+) -> Result<(), ResolverError> {
+    use fol_parser::ast::CallSurface;
+    let Some(default) = default else {
+        return Ok(());
+    };
+    let used = match default {
+        AstNode::Identifier { name, .. } => Some(name.clone()),
+        AstNode::FunctionCall { name, surface, .. } if *surface != CallSurface::DotIntrinsic => {
+            Some(name.clone())
+        }
+        AstNode::QualifiedIdentifier { path } | AstNode::QualifiedFunctionCall { path, .. } => {
+            Some(path.joined())
+        }
+        _ => None,
+    };
+    if let Some(used) = used {
+        let origin = default
+            .syntax_id()
+            .or(param.syntax_id)
+            .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
+            .cloned();
+        return Err(crate::traverse::resolve::error_with_optional_origin(
+            crate::ResolverErrorKind::Unsupported,
+            format!(
+                "the default of the parameter '{}' uses '{used}'; a default can only be made of literals",
+                param.name
+            ),
+            origin,
+        ));
+    }
+    default
+        .children()
+        .into_iter()
+        .try_for_each(|child| reject_names_in_default(program, param, Some(child)))
 }
 
 fn declare_generics(
@@ -288,16 +330,13 @@ pub fn traverse_named_routine(
         .cloned();
 
     insert_generic_symbols(program, source_unit_id, routine_scope, generics)?;
-    for generic in generics {
-        for constraint in &generic.constraints {
-            if super::types::constraint_is_capability_standard(constraint) {
-                continue;
-            }
-            let constraint = fol_parser::ast::declared_standard_of_constraint(constraint)
-                .unwrap_or_else(|| constraint.clone());
-            resolve_type_reference(session, program, source_unit_id, routine_scope, &constraint)?;
-        }
-    }
+    super::types::resolve_generic_bounds(
+        session,
+        program,
+        source_unit_id,
+        routine_scope,
+        generics,
+    )?;
     if let Some(receiver_type) = receiver_type {
         resolve_type_reference(
             session,
@@ -315,6 +354,7 @@ pub fn traverse_named_routine(
             routine_scope,
             &param.param_type,
         )?;
+        reject_names_in_default(program, param, param.default.as_ref())?;
     }
     if let Some(return_type) = return_type {
         resolve_type_reference(session, program, source_unit_id, routine_scope, return_type)?;
@@ -438,6 +478,7 @@ pub fn traverse_anonymous_routine(
             routine_scope,
             &param.param_type,
         )?;
+        reject_names_in_default(program, param, param.default.as_ref())?;
     }
     if let Some(return_type) = return_type {
         resolve_type_reference(session, program, source_unit_id, routine_scope, return_type)?;
@@ -519,8 +560,7 @@ pub fn traverse_anonymous_routine(
 /// after) shadows the outer name inside the routine body, so without this
 /// reference the outer binding and its captures form disconnected symbol
 /// clusters and editor rename/references miss the capture site entirely.
-/// Resolution failures are left for typecheck to report; the reference is
-/// purely navigational.
+/// Resolution failures are left for typecheck to report.
 fn record_capture_source_reference(
     program: &mut ResolvedProgram,
     source_unit_id: SourceUnitId,
@@ -537,6 +577,8 @@ fn record_capture_source_reference(
         &capture.name,
         &[
             SymbolKind::ValueBinding,
+            SymbolKind::DestructureBinding,
+            SymbolKind::LoopBinder,
             SymbolKind::Parameter,
             SymbolKind::Capture,
         ],

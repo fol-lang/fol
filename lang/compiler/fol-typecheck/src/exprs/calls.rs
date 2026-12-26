@@ -122,7 +122,14 @@ pub(crate) fn type_dot_intrinsic_call(
     let entry = select_intrinsic(IntrinsicSurface::DotRootCall, name).map_err(|error| {
         let message = match error.kind {
             IntrinsicSelectionErrorKind::UnknownName => {
-                fol_intrinsics::unknown_intrinsic_message(error.surface, name)
+                let known = fol_intrinsics::intrinsic_registry()
+                    .iter()
+                    .filter(|entry| entry.surface == error.surface)
+                    .map(|entry| entry.name.to_string());
+                let near = fol_resolver::closest_name(name, known)
+                    .map(|near| format!("; did you mean '.{near}(...)'?"))
+                    .unwrap_or_default();
+                fol_intrinsics::unknown_intrinsic_message(error.surface, name) + &near
             }
             IntrinsicSelectionErrorKind::WrongSurface => {
                 format!("'.{name}(...)' is reserved for a different intrinsic surface")
@@ -257,16 +264,19 @@ fn type_comparison_intrinsic(
         left_apparent,
         right_apparent,
     );
-    let valid = left_apparent == right_apparent
-        && match comparison_operand_contract(entry) {
-            Some(ComparisonOperandContract::EqualityScalar) => {
-                super::helpers::is_equality_type(typed, left_apparent)
-            }
-            Some(ComparisonOperandContract::OrderedScalar) => {
-                super::helpers::is_ordered_type(typed, left_apparent)
-            }
-            None => false,
-        };
+    let valid = super::helpers::same_operand_type(
+        typed,
+        (left_type, left_apparent),
+        (right_type, right_apparent),
+    )? && match comparison_operand_contract(entry) {
+        Some(ComparisonOperandContract::EqualityScalar) => {
+            super::helpers::is_equality_type(typed, left_apparent)
+        }
+        Some(ComparisonOperandContract::OrderedScalar) => {
+            super::helpers::is_ordered_type(typed, left_apparent)
+        }
+        None => false,
+    };
     if !valid {
         let actual = format!(
             "'{}' and '{}'",
@@ -428,7 +438,10 @@ fn type_query_intrinsic(
         });
     }
 
-    let operand_raw = type_node(typed, resolved, context, &args[0])?;
+    // Only text has a length, so a literal of one letter is a `str` here.
+    let shape = matches!(strip_comments(&args[0]), AstNode::Literal(_))
+        .then_some(typed.builtin_types().str_);
+    let operand_raw = type_node_with_expectation(typed, resolved, context, &args[0], shape)?;
     let operand_expr = plain_value_expr(
         typed,
         context,
@@ -513,13 +526,15 @@ fn type_query_intrinsic(
         .with_optional_effect(operand_expr.recoverable_effect))
 }
 
+/// What a build file lacks when hosted std support is missing.
+pub(crate) const DECLARE_DEP: &str =
+    "declare build.add_dep({ alias = \"std\", source = \"internal\", target = \"standard\" })";
+
 /// The hosted-std tier is `fol_model = memo` *plus* the bundled std dependency, so
 /// the advice depends on which half is missing. On memo the model is already right
 /// and naming it as the fix sends the reader to change something correct — there is
 /// no `fol_model = "std"` to change it to.
 fn hosted_std_requirement(display: &str, model: crate::TypecheckCapabilityModel) -> String {
-    const DECLARE_DEP: &str =
-        "declare build.add_dep({ alias = \"std\", source = \"internal\", target = \"standard\" })";
     match model {
         crate::TypecheckCapabilityModel::Memo => format!(
             "'{display}' requires hosted std support; {DECLARE_DEP} (current artifact model is 'memo', which is already the right one)"
@@ -932,9 +947,16 @@ fn type_width_conversion(
         )));
     };
 
-    let Some(target) = expected_type
+    let apparent_expected = expected_type
         .and_then(|expected| apparent_type_id(typed, expected).ok())
-        .and_then(|apparent| match typed.type_table().get(apparent) {
+        .map(|apparent| match typed.type_table().get(apparent) {
+            Some(CheckedType::Optional { inner }) => {
+                apparent_type_id(typed, *inner).unwrap_or(apparent)
+            }
+            _ => apparent,
+        });
+    let Some(target) =
+        apparent_expected.and_then(|apparent| match typed.type_table().get(apparent) {
             Some(CheckedType::Builtin(crate::BuiltinType::Int(width))) => Some(*width),
             _ => None,
         })
@@ -1422,6 +1444,16 @@ fn type_check_call(
             |origin| TypecheckError::with_origin(TypecheckErrorKind::InvalidInput, message, origin),
         ));
     }
+    if observed
+        .value_type
+        .is_some_and(|type_id| typed.type_resolves_to_lin(type_id))
+    {
+        let message = "check(...) keeps only whether the call failed, so the linear resource that it gives on success would be lost; take the value, as in 'var value = call() || return ...', and release it";
+        return Err(node_origin(resolved, &args[0]).map_or_else(
+            || TypecheckError::new(TypecheckErrorKind::Ownership, message),
+            |origin| TypecheckError::with_origin(TypecheckErrorKind::Ownership, message, origin),
+        ));
+    }
 
     if let Some(syntax_id) = syntax_id {
         typed.record_node_type(
@@ -1440,6 +1472,7 @@ pub(crate) fn type_qualified_function_call(
     path: &QualifiedPath,
     type_args: &[fol_parser::ast::FolType],
     args: &[AstNode],
+    expected_type: Option<CheckedTypeId>,
 ) -> Result<TypedExpr, TypecheckError> {
     let syntax_id = path.syntax_id().ok_or_else(|| {
         TypecheckError::new(
@@ -1494,6 +1527,25 @@ pub(crate) fn type_qualified_function_call(
                     &lowered_args,
                     origin.clone(),
                 )?
+            } else if let Some(instance) =
+                super::helpers::expected_instance(typed, symbol_id, expected_type)
+            {
+                instance
+            } else if has_generic_params {
+                let owner = path.segments[..path.segments.len() - 1].join("::");
+                let error = TypecheckError::new(
+                    TypecheckErrorKind::InvalidInput,
+                    format!(
+                        "the type arguments of '{owner}' are not known here; name them as in '{}::[int](...)'",
+                        path.joined()
+                    ),
+                );
+                return Err(match origin {
+                    Some(origin) => error.with_fallback_origin(origin),
+                    None => error,
+                });
+            } else if let Some(named) = super::helpers::declared_type_of_name(typed, symbol_id) {
+                named
             } else {
                 typed
                     .typed_symbol(symbol_id)
@@ -1526,9 +1578,11 @@ pub(crate) fn type_qualified_function_call(
                 });
             };
             let Some(payload_opt) = variants.get(variant_name).copied() else {
-                let message = format!(
-                    "entry type '{}' does not expose a variant named '{variant_name}'",
-                    describe_type(typed, entry_type)
+                let message = super::helpers::unknown_variant_message(
+                    typed,
+                    entry_type,
+                    variant_name,
+                    &variants,
                 );
                 return Err(match origin {
                     Some(origin) => TypecheckError::with_origin(
@@ -1680,6 +1734,22 @@ pub(crate) fn type_method_call(
     method: &str,
     args: &[AstNode],
 ) -> Result<TypedExpr, TypecheckError> {
+    // `Type.Variant(..)` where the payload form `Type::Variant(..)` is meant.
+    if let AstNode::Identifier { name, syntax_id } = strip_comments(object) {
+        if super::references::reject_name_of_a_type(resolved, name, *syntax_id).is_err()
+            && super::access::shadowed_entry_type(typed, resolved, context, object, method)
+                .is_some()
+        {
+            return Err(with_node_origin(
+                resolved,
+                object,
+                TypecheckErrorKind::InvalidInput,
+                format!(
+                    "a variant with a payload is written with '::', as in '{name}::{method}(...)'"
+                ),
+            ));
+        }
+    }
     let mutex_receiver = (method == "lock" || method == "unlock")
         .then(|| {
             // The lock receiver may be a bare mutex identifier (`state.lock()`,
@@ -1762,7 +1832,7 @@ pub(crate) fn type_method_call(
             if let Some(active) = typed.register_mutex_guard(mutex_symbol, guard) {
                 return Err(TypecheckError::with_origin(
                     TypecheckErrorKind::InvalidInput,
-                    format!("mutex parameter '{name}' is already locked"),
+                    format!("mutex '{name}' is already locked"),
                     origin,
                 )
                 .with_related_origin(active.origin, "mutex lock acquired here"));
@@ -1772,11 +1842,9 @@ pub(crate) fn type_method_call(
             .is_none()
         {
             let message = if typed.active_mutex_guard(mutex_symbol).is_some() {
-                format!(
-                    "mutex parameter '{name}' must be unlocked in the lexical scope that acquired it"
-                )
+                format!("mutex '{name}' must be unlocked in the lexical scope that acquired it")
             } else {
-                format!("mutex parameter '{name}' is not locked")
+                format!("mutex '{name}' is not locked")
             };
             return Err(TypecheckError::with_origin(
                 TypecheckErrorKind::InvalidInput,
@@ -1813,7 +1881,11 @@ pub(crate) fn type_method_call(
     )? {
         return Ok(result);
     }
-    let receiver_raw = type_node(typed, resolved, context, object)?;
+    let receiver_context = TypeContext {
+        lends_place: true,
+        ..context
+    };
+    let receiver_raw = type_node(typed, resolved, receiver_context, object)?;
     let receiver_expr = plain_value_expr(
         typed,
         context,
@@ -1824,6 +1896,8 @@ pub(crate) fn type_method_call(
     let object_type = receiver_expr.required_value(format!(
         "method receiver for '{method}' does not have a type"
     ))?;
+    let object_type =
+        super::payloads::viewed_payload_type(typed, resolved, object).unwrap_or(object_type);
     let origin = node_origin(resolved, node).or_else(|| node_origin(resolved, object));
     let signature =
         routine_signature_for_method(typed, method, object_type, origin.clone(), node.syntax_id())?;
@@ -1850,8 +1924,11 @@ pub(crate) fn type_method_call(
                 ),
             ));
         }
+        if mutable {
+            super::places::reject_change_through(typed, resolved, object, origin.clone())?;
+        }
         if let Some(conflict) = typed
-            .active_borrow_for_owner(owner)
+            .active_borrow_of_field(owner, super::bindings::borrow_source_field(object))
             .filter(|conflict| mutable || conflict.mutable)
         {
             return Err(with_node_origin(
@@ -1866,21 +1943,15 @@ pub(crate) fn type_method_call(
     // Method syntax is value-receiver sugar: the receiver is the first value
     // passed to the routine. Record that transfer before checking the explicit
     // arguments so the same move-only binding cannot be used twice in one call.
-    //
-    // An owned generic receiver is the exception. A standard's requirement
-    // cannot declare a receiver at all, so it never asks for ownership -- yet a
-    // generic value is conservatively move-only, so counting the call as a
-    // transfer consumed the receiver on the FIRST requirement call and left any
-    // standard with two requirements unusable on one value.
-    //
-    let constraint_call = node
-        .syntax_id()
-        .is_some_and(|syntax_id| typed.is_constraint_call_site(syntax_id))
-        && !matches!(
-            typed.type_table().get(object_type),
-            Some(CheckedType::Borrowed { .. })
-        );
-    if !constraint_call && receiver_borrow.is_none() {
+    // The routine that a standard requires names no receiver. Its default body
+    // has none, and what a conformer takes is checked for each type.
+    let leaves_receiver = receiver_borrow.is_some()
+        || node
+            .syntax_id()
+            .and_then(|syntax_id| typed.method_call_target(syntax_id))
+            .is_some_and(|target| typed.is_standard_requirement(target));
+    if !leaves_receiver {
+        super::places::reject_taken_part(typed, resolved, object)?;
         super::bindings::track_value_transfer(typed, resolved, context, Some(object), object_type)?;
     }
     let (signature, arg_effect) = check_call_arguments(
@@ -1895,6 +1966,9 @@ pub(crate) fn type_method_call(
         true,
         false,
     )?;
+    if leaves_receiver && !args.is_empty() {
+        super::access::reject_moved_place(typed, resolved, object)?;
+    }
     let merged = merge_recoverable_effects(
         typed,
         origin,
@@ -2027,17 +2101,119 @@ fn routine_signature_for_symbol(
                 })?;
             Ok(signature)
         }
-        _ => Err(TypecheckError::with_origin(
-            TypecheckErrorKind::InvalidInput,
-            format!("resolved routine symbol {} is not callable", symbol_id.0),
-            origin.unwrap_or(SyntaxOrigin {
-                file: None,
-                line: 1,
-                column: 1,
-                length: 1,
-            }),
-        )),
+        _ => {
+            let kind = describe_type(typed, type_id);
+            Err(not_callable_error(resolved, symbol_id, &kind, origin))
+        }
     }
+}
+
+/// The message for a method that the type of a receiver does not have.
+fn unknown_method_message(
+    typed: &TypedProgram,
+    method: &str,
+    object_type: crate::CheckedTypeId,
+) -> Result<String, TypecheckError> {
+    let receiver = super::bindings::owned_or_borrowed_inner(typed, object_type);
+    let mut message = format!(
+        "method '{method}' is not available for the receiver type '{}'",
+        describe_type(typed, receiver)
+    );
+    let apparent = apparent_type_id(typed, receiver)?;
+    if let Some(crate::CheckedType::Record { fields }) = typed.type_table().get(apparent) {
+        if let Some(field_type) = fields.get(method) {
+            let routine_field = matches!(
+                typed
+                    .type_table()
+                    .get(apparent_type_id(typed, *field_type)?),
+                Some(crate::CheckedType::Routine(_))
+            );
+            message.push_str(&if routine_field {
+                format!("; '{method}' is a field that holds a routine: bind it to a name and call that name")
+            } else {
+                format!("; '{method}' is a field, so read it without '(...)'")
+            });
+            return Ok(message);
+        }
+    }
+    let methods = typed.all_typed_symbols().filter_map(|symbol| {
+        let owner = super::bindings::owned_or_borrowed_inner(typed, symbol.receiver_type?);
+        (owner == receiver)
+            .then(|| typed.resolved().symbol(symbol.symbol_id))
+            .flatten()
+            .map(|symbol| symbol.name.clone())
+    });
+    if let Some(closest) = fol_resolver::closest_name(method, methods) {
+        message.push_str(&format!("; did you mean '{closest}'?"));
+    }
+    Ok(message)
+}
+
+/// The error for a call whose name belongs to a value. Shows the value and the
+/// routines that it hides.
+fn not_callable_error(
+    resolved: &ResolvedProgram,
+    symbol_id: SymbolId,
+    kind: &str,
+    origin: Option<SyntaxOrigin>,
+) -> TypecheckError {
+    let Some(symbol) = resolved.symbol(symbol_id) else {
+        return internal_error("a call lost its resolved symbol", origin);
+    };
+    let message = format!(
+        "'{}' has the type '{kind}' and cannot be called",
+        symbol.name
+    );
+    let mut error = match origin.or_else(|| symbol.origin.clone()) {
+        Some(origin) => {
+            TypecheckError::with_origin(TypecheckErrorKind::InvalidInput, message, origin)
+        }
+        None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
+    };
+    if let Some(declared) = symbol.origin.clone() {
+        error = error.with_related_origin(declared, format!("'{}' is declared here", symbol.name));
+    }
+    let mut scope = resolved.scope(symbol.scope).and_then(|scope| scope.parent);
+    while let Some(current) = scope {
+        let hidden = resolved
+            .symbols_named_in_scope(current, &symbol.canonical_name)
+            .into_iter()
+            .filter(|other| other.kind == SymbolKind::Routine);
+        for routine in hidden {
+            if let Some(declared) = routine.origin.clone() {
+                let label = format!(
+                    "it hides the routine '{}': names that differ only in case or '_' are equal",
+                    routine.name
+                );
+                error = error.with_related_origin(declared, label);
+            }
+        }
+        scope = resolved.scope(current).and_then(|scope| scope.parent);
+    }
+    error
+}
+
+/// The types of a receiver and of the object it is called on, without the loan
+/// when the receiver is lent. `None` when the object cannot be lent that way: a
+/// mutable loan reborrows as a shared one, but not the other way round.
+fn lent_receiver_types(
+    typed: &TypedProgram,
+    receiver_type: crate::CheckedTypeId,
+    object_type: crate::CheckedTypeId,
+) -> Option<(crate::CheckedTypeId, crate::CheckedTypeId)> {
+    let Some(CheckedType::Borrowed {
+        inner,
+        mutable: receiver_mutable,
+        ..
+    }) = typed.type_table().get(receiver_type)
+    else {
+        return Some((receiver_type, object_type));
+    };
+    let (object_inner, object_mutable) = match typed.type_table().get(object_type) {
+        Some(CheckedType::Borrowed { inner, mutable, .. }) => (*inner, *mutable),
+        _ => (object_type, true),
+    };
+    (!receiver_mutable || object_mutable).then_some((*inner, object_inner))
 }
 
 fn routine_signature_for_method(
@@ -2077,31 +2253,16 @@ fn routine_signature_for_method(
         // `pro (Type[mut, bor])m()`) auto-borrows the object: a call `obj.m()`
         // on an owned `obj: Type` matches when the receiver's borrowed inner
         // type equals the object type (V3_MEM §4.2/§8.3).
-        if let Some(crate::CheckedType::Borrowed {
-            inner,
-            mutable: receiver_mutable,
-            ..
-        }) = typed.type_table().get(receiver_type).cloned()
-        {
-            // The object may itself be a loan -- `self` inside a
-            // `pro (T[mut, bor])` method is one. A mutable loan reborrows as a
-            // shared one, so it can call a `[bor]` method; the reverse cannot.
-            let (object_inner, object_mutable) = match typed.type_table().get(object_type) {
-                Some(crate::CheckedType::Borrowed { inner, mutable, .. }) => (*inner, *mutable),
-                _ => (object_type, true),
-            };
-            if inner == object_inner && (!receiver_mutable || object_mutable) {
-                matches.push((
-                    symbol_id,
-                    routine_signature_for_symbol(
-                        typed,
-                        typed.resolved(),
-                        symbol_id,
-                        origin.clone(),
-                    )?,
-                ));
-                continue;
-            }
+        let Some((template, object)) = lent_receiver_types(typed, receiver_type, object_type)
+        else {
+            continue;
+        };
+        if template == object {
+            matches.push((
+                symbol_id,
+                routine_signature_for_symbol(typed, typed.resolved(), symbol_id, origin.clone())?,
+            ));
+            continue;
         }
         // Try to unify the routine's generic receiver template against the
         // concrete object type. If it unifies, bind the routine generics and
@@ -2114,14 +2275,22 @@ fn routine_signature_for_method(
         }
         let Some(bindings) = crate::decls::unify_receiver_with_object(
             typed,
-            receiver_type,
-            object_type,
+            template,
+            object,
             &signature.generic_params,
         ) else {
             continue;
         };
         let instantiated =
             instantiate_generic_signature(typed, &signature, &bindings, method, origin.clone())?;
+        if let Some(CheckedType::Borrowed { mutable, .. }) = typed.type_table().get(receiver_type) {
+            let lent = CheckedType::Borrowed {
+                inner: object,
+                mutable: *mutable,
+                lifetime: None,
+            };
+            typed.type_table_mut().intern(lent);
+        }
         matches.push((symbol_id, instantiated));
         generic_receiver_matches += 1;
     }
@@ -2281,21 +2450,15 @@ fn routine_signature_for_method(
             }
             Ok(signature)
         }
-        0 => Err(origin.clone().map_or_else(
-            || {
-                TypecheckError::new(
-                    TypecheckErrorKind::InvalidInput,
-                    format!("method '{method}' is not available for the receiver type"),
-                )
-            },
-            |origin| {
-                TypecheckError::with_origin(
-                    TypecheckErrorKind::InvalidInput,
-                    format!("method '{method}' is not available for the receiver type"),
-                    origin,
-                )
-            },
-        )),
+        0 => {
+            let message = unknown_method_message(typed, method, object_type)?;
+            Err(match origin {
+                Some(origin) => {
+                    TypecheckError::with_origin(TypecheckErrorKind::InvalidInput, message, origin)
+                }
+                None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
+            })
+        }
         _ => {
             let _ = generic_receiver_matches;
             let message = format!("method '{method}' is ambiguous for the receiver type");
@@ -2307,6 +2470,69 @@ fn routine_signature_for_method(
             })
         }
     }
+}
+
+/// The type parameter that `type_id` is, if it is one.
+fn generic_symbol(typed: &TypedProgram, type_id: CheckedTypeId) -> Option<SymbolId> {
+    match typed.type_table().get(type_id)? {
+        CheckedType::Declared {
+            symbol,
+            kind: crate::DeclaredTypeKind::GenericParameter,
+            ..
+        } => Some(*symbol),
+        _ => None,
+    }
+}
+
+/// How freely the type of an argument follows the others: not at all for
+/// anything but a literal, and most of all for a single letter.
+fn literal_openness(arg: &AstNode) -> u8 {
+    match strip_comments(arg) {
+        AstNode::Literal(fol_parser::ast::Literal::Character(_)) => 3,
+        arg if is_shapeless_literal(arg) => 2,
+        arg if super::helpers::is_constant_operand(arg) => 1,
+        _ => 0,
+    }
+}
+
+/// Whether a literal has no type before something expects one.
+fn is_shapeless_literal(arg: &AstNode) -> bool {
+    matches!(
+        strip_comments(arg),
+        AstNode::ContainerLiteral { .. }
+            | AstNode::RecordInit { .. }
+            | AstNode::Literal(fol_parser::ast::Literal::Nil)
+    )
+}
+
+/// Whether a literal takes its type from a parameter that mentions type
+/// parameters. An array literal has a type of its own.
+fn literal_follows_parameter(typed: &TypedProgram, expected: CheckedTypeId, arg: &AstNode) -> bool {
+    literal_openness(arg) > 0 && generic_symbol(typed, expected).is_some()
+        || is_shapeless_literal(arg)
+            && !matches!(
+                typed.type_table().get(expected),
+                Some(CheckedType::Array { .. })
+            )
+            && crate::decls::checked_type_contains_generic_param(typed, expected)
+}
+
+/// The type that `arg` gives to a parameter: a name of a `when` arm gives the
+/// payload that it looks at, except to a parameter that borrows.
+fn given_type(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    expected: CheckedTypeId,
+    arg: &AstNode,
+    actual: CheckedTypeId,
+) -> CheckedTypeId {
+    let lends = matches!(
+        typed.type_table().get(expected),
+        Some(CheckedType::Borrowed { .. })
+    );
+    super::payloads::viewed_payload_type(typed, resolved, arg)
+        .filter(|_| !lends)
+        .unwrap_or(actual)
 }
 
 // Call checking combines a routine signature with surface-specific binding
@@ -2362,9 +2588,20 @@ pub(crate) fn check_call_arguments(
     let mut arg_effects = Vec::new();
     let mut deferred_generic_checks: Vec<(usize, bool, CheckedTypeId, Option<SyntaxOrigin>)> =
         Vec::new();
-    for (param_index, (expected, arg)) in
-        signature.params.iter().zip(ordered_args.iter()).enumerate()
-    {
+    let mut slots: Vec<_> = signature
+        .params
+        .iter()
+        .zip(ordered_args.iter())
+        .enumerate()
+        .collect();
+    // Literals take the type that the other arguments give a type parameter.
+    slots.sort_by_key(|(_, (expected, arg))| match arg {
+        BoundCallArg::Explicit(arg) if literal_follows_parameter(typed, **expected, arg) => {
+            literal_openness(arg)
+        }
+        _ => 0,
+    });
+    for (param_index, (expected, arg)) in slots {
         match arg {
             BoundCallArg::Explicit(arg) | BoundCallArg::VariadicUnpack(arg) => {
                 let contains_generics =
@@ -2379,7 +2616,13 @@ pub(crate) fn check_call_arguments(
                     ..context
                 };
                 let actual_expr = if contains_generics {
-                    type_node(typed, resolved, argument_context, arg)
+                    let shape = if literal_follows_parameter(typed, *expected, arg) {
+                        substitute_generic_type(typed, *expected, &generic_bindings, callee, None)
+                            .ok()
+                    } else {
+                        None
+                    };
+                    type_node_with_expectation(typed, resolved, argument_context, arg, shape)
                 } else {
                     type_node_with_expectation(
                         typed,
@@ -2413,6 +2656,7 @@ pub(crate) fn check_call_arguments(
                 )?;
                 let actual = actual_expr
                     .required_value(format!("argument for '{callee}' does not have a type"))?;
+                let actual = given_type(typed, resolved, *expected, arg, actual);
                 arg_effects.push(actual_expr.recoverable_effect);
                 validate_eventual_call_argument(
                     typed,
@@ -2432,7 +2676,21 @@ pub(crate) fn check_call_arguments(
                         &mut generic_bindings,
                         format!("call to '{callee}'"),
                         arg_origin.clone(),
-                    )?;
+                    )
+                    .map_err(|error| match strip_comments(arg) {
+                        AstNode::ContainerLiteral { .. } => {
+                            let element = match typed.type_table().get(actual) {
+                                Some(CheckedType::Array { element_type, .. }) => {
+                                    describe_type(typed, *element_type)
+                                }
+                                _ => "int".to_string(),
+                            };
+                            error.with_note(&format!(
+                                "; name the element type as in '{callee}::[{element}](...)', or bind the literal to a typed name first"
+                            ))
+                        }
+                        _ => error,
+                    })?;
                     deferred_generic_checks.push((param_index, false, actual, arg_origin));
                 } else {
                     ensure_assignable(
@@ -2440,8 +2698,16 @@ pub(crate) fn check_call_arguments(
                         *expected,
                         actual,
                         format!("call to '{callee}'"),
-                        origin.clone(),
-                    )?;
+                        node_origin(resolved, arg).or_else(|| origin.clone()),
+                    )
+                    .map_err(|error| {
+                        match signature.param_names.get(param_index) {
+                            Some(name) if !name.is_empty() => {
+                                error.with_note(&format!(" (parameter '{name}')"))
+                            }
+                            _ => error,
+                        }
+                    })?;
                 }
                 let extracts_sender = matches!(
                     (
@@ -2546,6 +2812,7 @@ pub(crate) fn check_call_arguments(
                     let actual = actual_expr.required_value(format!(
                         "variadic argument for '{callee}' does not have a type"
                     ))?;
+                    let actual = given_type(typed, resolved, element_type, arg, actual);
                     arg_effects.push(actual_expr.recoverable_effect);
                     validate_eventual_call_argument(
                         typed,
@@ -2721,7 +2988,11 @@ fn validate_call_site_borrows(
         let Some(CheckedType::Borrowed { mutable, .. }) = typed.type_table().get(*expected) else {
             continue;
         };
-        if let Some(owner) = borrow_from_owner(resolved, arg) {
+        let held = borrowed_place(typed, resolved, arg)
+            .filter(|(_, held_mutable)| *held_mutable || !*mutable)
+            .map(|(owner, _)| owner);
+        if let Some(owner) = borrow_from_owner(resolved, arg).or(held) {
+            let lent_field = super::bindings::borrow_source_field(arg);
             let borrow_origin = node_origin(resolved, arg)
                 .or_else(|| call_origin.clone())
                 .unwrap_or(SyntaxOrigin {
@@ -2730,19 +3001,20 @@ fn validate_call_site_borrows(
                     column: 1,
                     length: 1,
                 });
-            if let Some(conflict) = typed.active_borrow_for_owner(owner) {
+            if let Some(conflict) = typed.active_borrow_of_field(owner, lent_field) {
                 if *mutable || conflict.mutable {
                     return Err(TypecheckError::with_origin(
                         TypecheckErrorKind::BorrowConflict,
                         format!(
-                            "call to '{callee}' borrows an owner that already has an incompatible active borrow"
+                            "call to '{callee}' borrows '{}', which already has an incompatible active borrow",
+                            super::bindings::owner_name(resolved, owner)
                         ),
                         borrow_origin,
                     )
                     .with_related_origin(conflict.origin.clone(), "conflicting borrow created here"));
                 }
             }
-            transient_sources[index] = Some((owner, borrow_origin, *mutable));
+            transient_sources[index] = Some((owner, borrow_origin, *mutable, lent_field));
             continue;
         }
         if let Some((binding_symbol, binding_is_mut)) = borrow_binding_symbol(typed, resolved, arg)
@@ -2756,7 +3028,7 @@ fn validate_call_site_borrows(
                         column: 1,
                         length: 1,
                     });
-                transient_sources[index] = Some((binding_symbol, borrow_origin, *mutable));
+                transient_sources[index] = Some((binding_symbol, borrow_origin, *mutable, None));
             }
             continue;
         }
@@ -2788,21 +3060,24 @@ fn validate_call_site_borrows(
     }
 
     for (borrow_index, source) in transient_sources.iter().enumerate() {
-        let Some((owner, borrow_origin, mutable)) = source else {
+        let Some((owner, borrow_origin, mutable, field)) = source else {
             continue;
         };
-        for (arg_index, (_, arg)) in flat_args.iter().enumerate() {
+        for (arg_index, (slot, arg)) in flat_args.iter().enumerate() {
             if arg_index == borrow_index {
                 continue;
             }
-            if let Some((other_owner, other_origin, other_mutable)) = &transient_sources[arg_index]
+            if let Some((other_owner, other_origin, other_mutable, other_field)) =
+                &transient_sources[arg_index]
             {
                 if other_owner == owner {
-                    if *mutable || *other_mutable {
+                    let disjoint = field.is_some() && other_field.is_some() && field != other_field;
+                    if !disjoint && (*mutable || *other_mutable) {
                         return Err(TypecheckError::with_origin(
                             TypecheckErrorKind::BorrowConflict,
                             format!(
-                                "call to '{callee}' aliases the same owner with a mutable borrow across arguments"
+                                "call to '{callee}' aliases the same owner '{}' with a mutable borrow across arguments",
+                                super::bindings::owner_name(resolved, *owner)
                             ),
                             other_origin.clone(),
                         )
@@ -2814,7 +3089,14 @@ fn validate_call_site_borrows(
                     continue;
                 }
             }
-            if bound_arg_references_symbol(resolved, &BoundCallArg::Explicit(arg), *owner) {
+            let accessed = if super::helpers::is_plain_read(typed, *slot, arg) {
+                false
+            } else if *mutable {
+                bound_arg_references_symbol(resolved, &BoundCallArg::Explicit(arg), *owner)
+            } else {
+                references_unlent_symbol(resolved, arg, *owner)
+            };
+            if accessed {
                 return Err(TypecheckError::with_origin(
                     TypecheckErrorKind::BorrowConflict,
                     format!(
@@ -2942,10 +3224,15 @@ pub(crate) fn is_borrow_of_temporary(arg: &AstNode) -> bool {
         } if options.contains(&fol_parser::ast::OwnershipOption::Borrow) => operand.as_ref(),
         _ => return false,
     };
-    !matches!(
-        strip_comments(operand),
-        AstNode::Identifier { .. } | AstNode::FieldAccess { .. } | AstNode::IndexAccess { .. }
-    )
+    match strip_comments(operand) {
+        AstNode::Identifier { .. } | AstNode::FieldAccess { .. } | AstNode::IndexAccess { .. } => {
+            false
+        }
+        AstNode::PatternAccess { .. } => {
+            super::bindings::borrow_source_identifier(operand).is_none()
+        }
+        _ => true,
+    }
 }
 
 fn borrow_from_owner(resolved: &ResolvedProgram, arg: &AstNode) -> Option<SymbolId> {
@@ -2956,6 +3243,21 @@ fn borrow_from_owner(resolved: &ResolvedProgram, arg: &AstNode) -> Option<Symbol
             if options.contains(&fol_parser::ast::OwnershipOption::Borrow)
     );
     is_borrow.then(|| super::bindings::borrow_source_symbol(resolved, stripped))?
+}
+
+/// The root binding of an argument such as `view.item` that reads a borrow out
+/// of the value holding it, and whether that borrow is mutable.
+fn borrowed_place(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    arg: &AstNode,
+) -> Option<(SymbolId, bool)> {
+    let place = super::places::type_inside(typed, resolved, arg)?;
+    let owner = super::bindings::borrow_source_symbol(resolved, strip_comments(arg))?;
+    match typed.type_table().get(place) {
+        Some(CheckedType::Borrowed { mutable, .. }) => Some((owner, *mutable)),
+        _ => None,
+    }
 }
 
 fn borrow_binding_symbol(
@@ -3074,6 +3376,28 @@ fn bound_arg_references_symbol(
             .any(|arg| node_references_symbol(resolved, arg, symbol)),
         BoundCallArg::Default => false,
     }
+}
+
+/// Whether `node` names `symbol` anywhere but in a place that it lends
+/// read-only.
+fn references_unlent_symbol(resolved: &ResolvedProgram, node: &AstNode, symbol: SymbolId) -> bool {
+    use fol_parser::ast::OwnershipOption;
+    let node = strip_comments(node);
+    if let AstNode::OwnershipOp { options, .. } = node {
+        if options.contains(&OwnershipOption::Borrow)
+            && !options.contains(&OwnershipOption::Mutable)
+            && super::bindings::borrow_source_symbol(resolved, node) == Some(symbol)
+        {
+            return false;
+        }
+    }
+    let mut parts = false;
+    let mut accessed = false;
+    node.for_each_child(&mut |child| {
+        parts = true;
+        accessed = accessed || references_unlent_symbol(resolved, child, symbol);
+    });
+    accessed || !parts && node_references_symbol(resolved, node, symbol)
 }
 
 fn node_references_symbol(resolved: &ResolvedProgram, node: &AstNode, symbol: SymbolId) -> bool {
@@ -3710,7 +4034,7 @@ fn substitute_generic_type(
             TypecheckError::with_origin(
                 TypecheckErrorKind::Unsupported,
                 format!(
-                    "call to '{callee}' leaves generic parameter '{generic_name}' underconstrained; inference only uses call arguments, so add an argument whose type mentions '{generic_name}' or make the routine stop depending on '{generic_name}' outside the argument list"
+                    "call to '{callee}' leaves generic parameter '{generic_name}' underconstrained; inference only uses call arguments, so name the type as in '{callee}::[int](...)' or add an argument whose type mentions '{generic_name}'"
                 ),
                 origin.unwrap_or(SyntaxOrigin {
                     file: None,
@@ -3990,7 +4314,8 @@ pub(super) fn bind_call_arguments<'a>(
         .any(|arg| matches!(arg, AstNode::NamedArgument { .. }));
     if signature.params.len() != args.len() && !has_named_args && !allow_defaults {
         return Err(call_arity_error(
-            signature.params.len(),
+            signature,
+            allow_defaults,
             args.len(),
             callee,
             origin,
@@ -4006,7 +4331,8 @@ pub(super) fn bind_call_arguments<'a>(
             .any(Option::is_none)
     {
         return Err(call_arity_error(
-            signature.params.len(),
+            signature,
+            allow_defaults,
             args.len(),
             callee,
             origin,
@@ -4039,7 +4365,14 @@ pub(super) fn bind_call_arguments<'a>(
                 else {
                     return Err(TypecheckError::with_origin(
                         TypecheckErrorKind::InvalidInput,
-                        format!("call to '{callee}' does not have a parameter named '{name}'"),
+                        format!(
+                            "call to '{callee}' does not have a parameter named '{name}'{}",
+                            super::helpers::known_names_hint(
+                                name,
+                                "parameters",
+                                signature.param_names.clone()
+                            )
+                        ),
                         origin.clone().unwrap_or(SyntaxOrigin {
                             file: None,
                             line: 1,
@@ -4111,7 +4444,8 @@ pub(super) fn bind_call_arguments<'a>(
                 }
                 if next_positional >= ordered_args.len() {
                     return Err(call_arity_error(
-                        signature.params.len(),
+                        signature,
+                        allow_defaults,
                         args.len(),
                         callee,
                         origin,
@@ -4174,11 +4508,25 @@ pub(super) fn bind_call_arguments<'a>(
 }
 
 fn call_arity_error(
-    expected: usize,
+    signature: &RoutineType,
+    allow_defaults: bool,
     actual: usize,
     callee: &str,
     origin: Option<SyntaxOrigin>,
 ) -> TypecheckError {
+    let expected = signature.params.len();
+    let required = signature
+        .param_defaults
+        .iter()
+        .take(expected)
+        .rposition(Option::is_none)
+        .map_or(0, |last| last + 1);
+    let expected = if allow_defaults && !signature.param_defaults.is_empty() && required < expected
+    {
+        format!("{required} to {expected}")
+    } else {
+        expected.to_string()
+    };
     TypecheckError::with_origin(
         TypecheckErrorKind::InvalidInput,
         format!("call to '{callee}' expects {expected} args but got {actual}"),
@@ -4323,6 +4671,20 @@ pub(crate) fn symbol_type(
                     symbol.name
                 ),
                 symbol.origin.clone().unwrap_or(fallback_origin),
+            ));
+        }
+    }
+
+    if let Some(symbol) = resolved.symbol(symbol_id) {
+        let described = match symbol.kind {
+            SymbolKind::ImportAlias => Some("an imported package"),
+            _ => None,
+        };
+        if let Some(described) = described {
+            return Err(TypecheckError::with_origin(
+                TypecheckErrorKind::InvalidInput,
+                format!("'{}' is {described}, not a value", symbol.name),
+                fallback_origin,
             ));
         }
     }

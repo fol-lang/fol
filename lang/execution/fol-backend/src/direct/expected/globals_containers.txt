@@ -1,0 +1,9 @@
+exit 0, 108 + 0
+vec[]
+seq[]
+map{}
+set{}
+Level.MID
+Shelf { level: Level.MID, names: vec[], index: map{}, tags: set{} }
+nil
+0

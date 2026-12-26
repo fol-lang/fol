@@ -69,19 +69,19 @@ pub fn render_diagnostic(diagnostic: &Diagnostic) -> String {
         }
 
         if loc.line > 0 {
-            match source::load_source_line(loc) {
-                Ok(source_line) => {
+            match source::load_snippet(loc) {
+                Ok(snippet) => {
                     let line_number = loc.line.to_string();
                     let gutter_width = line_number.len();
                     output.push('\n');
                     output.push_str(&format!("  {} |", " ".repeat(gutter_width)));
                     output.push('\n');
-                    output.push_str(&format!("  {} | {}", line_number, source_line));
+                    output.push_str(&format!("  {} | {}", line_number, snippet.line));
                     output.push('\n');
                     output.push_str(&format!(
                         "  {} | {}",
                         " ".repeat(gutter_width),
-                        source::primary_underline(loc, &source_line)
+                        snippet.underline
                     ));
                     if let Some(message) = diagnostic
                         .primary_label()
@@ -128,6 +128,11 @@ pub fn render_diagnostic(diagnostic: &Diagnostic) -> String {
     for help in &diagnostic.helps {
         output.push('\n');
         output.push_str(&format!("  {} {}", "help:", help));
+    }
+
+    for suggestion in &diagnostic.suggestions {
+        output.push('\n');
+        output.push_str(&format!("  {} {}", "help:", suggestion.message));
     }
 
     output
@@ -218,7 +223,12 @@ mod tests {
             )
             .with_note("shadowed here")
             .with_help("rename the local binding")
-            .with_help("or qualify the imported name");
+            .with_help("or qualify the imported name")
+            .with_suggestion(crate::DiagnosticSuggestion {
+                message: "replace with 'other'".to_string(),
+                replacement: Some("other".to_string()),
+                location: None,
+            });
 
         let rendered = super::render_diagnostic(&diagnostic);
 
@@ -226,6 +236,7 @@ mod tests {
         assert!(rendered.contains("note: shadowed here"));
         assert!(rendered.contains("help: rename the local binding"));
         assert!(rendered.contains("help: or qualify the imported name"));
+        assert!(rendered.contains("help: replace with 'other'"));
     }
 
     #[test]

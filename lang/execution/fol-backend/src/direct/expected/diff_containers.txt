@@ -1,0 +1,22 @@
+exit 0, 76 + 0
+10
+99
+4
+6
+9
+9
+1
+5
+3
+2
+4
+hello world
+11
+true
+false
+HELLO
+hi
+a:b:c
+-42
+123
+-7

@@ -1,0 +1,17 @@
+cannot write missing/file.txt
+empty.txt...0 0 00000000
+numbers.txt.7 3 aa4c098c
+poem.txt....20 4 5be98823
+nope.txt does not exist
+20
+true
+> one two
+> three  four
+> five
+pear
+fig
+apple
+code 0 bytes 15
+7
+txt copy
+exit 0

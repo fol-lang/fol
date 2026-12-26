@@ -1,0 +1,99 @@
+// A library for C firmware: exports of every scalar and record shape, and
+// routines over a C device driver that is bundled into the archive.
+
+use dev: pkg = {"device"};
+
+con LIMIT: i32 = 77;
+
+typ[exp] point: rec = { var x: i16; var y: u8; var z: i32; };
+typ[exp] wide: rec = { var a: u8; var b: i64; var c: flt[f32]; var d: bol; };
+typ[exp] nest: rec = { var p: point; var w: wide; var last: u8; };
+
+fun[exp] step(value: u32): u32 / u8 = {
+    if (value == 0) { report 7; };
+    return value + 1;
+};
+fun[exp] flags(a: bol, b: chr, c: bol): bol = {
+    if (a and c) { return b == 'x'; };
+    return not a;
+};
+fun[exp] mix(a: i8, b: u16, c: i64, d: u8, e: i32, f: u64): i64 = {
+    var x: i64 = .widen(a);
+    var y: i64 = .widen(b);
+    var z: i64 = .widen(d);
+    var w: i64 = .widen(e);
+    return x + y * 2 + c * 3 + z * 5 + w * 7;
+};
+fun[exp] scale(a: flt[f32], b: flt[f64], c: i32): flt[f64] = { return b * 1.5 + 2.0; };
+fun[exp] turn(n: u8, w: wide, p: point): nest = {
+    var out: nest = { p = p, w = w, last = n };
+    return out;
+};
+fun[exp] pick(w: wide, code: u8): i64 / point = {
+    if (code == 9) {
+        var p: point = { x = 3, y = 4, z = 5 };
+        report p;
+    };
+    return w.b;
+};
+fun[exp] limit_minus(n: i32): i32 = { return LIMIT - n; };
+
+pro[exp] device_scalars(a: i8, b: i64): i64 = {
+    var negated: i64 = .widen(dev::device_negate(a));
+    return negated * 1000000 + dev::device_mix(a, b, 65535, 4294967295);
+};
+pro[exp] divide(a: i32, b: i32): i32 / i32 = { return dev::device_divide(a, b) || report 1000; };
+pro[exp] life(id: i32): i64 = {
+    var d: dev::device = dev::device_open(id);
+    dev::device_add([bor]d, 5000000000);
+    dev::device_add([bor]d, 1);
+    var total: i64 = dev::device_total([bor]d);
+    var kind: i64 = .widen(dev::device_kind([bor]d));
+    var number: i64 = .widen(dev::device_id([bor]d));
+    dev::device_close([mov]d);
+    return total * 1000 + kind + number;
+};
+pro[exp] try_life(id: i32): i32 / i32 = {
+    var d: dev::device = dev::device_try_open(id) || report 55;
+    var number: i32 = dev::device_id([bor]d);
+    dev::device_close([mov]d);
+    return number;
+};
+pro[exp] nested(n: i32, plus: u8): i32 = {
+    return dev::device_each(n, pro(v: i32)[n[cpy], plus[cpy]]: i32 = {
+        var more: i32 = .widen(plus);
+        return more + dev::device_each(v, fun(w: i32)[v[cpy]]: i32 = { return v * 10 + w; }) + n;
+    });
+};
+pro[exp] kept(base: i32): i32 = {
+    var a: dev::device = dev::device_open(1);
+    var b: dev::device = dev::device_open(2);
+    dev::device_on([bor]a, fun(v: i32)[base[cpy]]: i32 = { return base + v; });
+    dev::device_on([bor]b, fun(v: i32)[base[cpy]]: i32 = { return base * v; });
+    var total: i32 = dev::device_signal([bor]a, 1) + dev::device_signal([bor]b, 3) * 100;
+    dev::device_close([mov]b);
+    total = total + dev::device_signal([bor]a, 5) * 100000;
+    dev::device_close([mov]a);
+    return total;
+};
+// Each level keeps one more callback of the same call site.
+pro[exp] pile(n: i32): i32 = {
+    var a: dev::device = dev::device_open(n);
+    dev::device_on([bor]a, fun(v: i32)[n[cpy]]: i32 = { return n * 10 + v; });
+    var total: i32 = 0;
+    if (n > 1) { total = pile(n - 1); };
+    total = total + dev::device_signal([bor]a, 1);
+    dev::device_close([mov]a);
+    return total;
+};
+pro[exp] late_signal(v: i32): i32 = { return dev::device_signal_first(v); };
+pro[exp] sample(index: i64): i16 = {
+    var d: dev::device = dev::device_open(1);
+    var value: i16 = dev::device_samples_at([bor]d, index);
+    dev::device_close([mov]d);
+    return value;
+};
+pro[exp] count(code: i32): i32 / i64 = {
+    var value: i32 = dev::device_count(code) || report 9;
+    return value;
+};

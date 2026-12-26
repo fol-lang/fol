@@ -49,14 +49,6 @@ fn fake_repo(root: &Path) -> PathBuf {
     );
     write(&repo.join("lang/library/std/lib.fol"), "// staged std\n");
     write(&repo.join("lang/library/std/marker.fol"), "// marker\n");
-    write(
-        &repo.join("lang/execution/fol-runtime/Cargo.toml"),
-        "[package]\nname = \"fol-runtime\"\n",
-    );
-    write(
-        &repo.join("lang/execution/fol-runtime/src/lib.rs"),
-        "// staged runtime\n",
-    );
     repo
 }
 
@@ -310,15 +302,14 @@ fn a_failed_source_install_leaves_the_previous_toolchain_intact() {
     write(&installed.join("MARKER"), "original\n");
     let original_folc = fs::read(installed.join("folc")).expect("folc should be readable");
 
-    // Remove the runtime payload: validation must reject the tree before the
+    // Remove the std payload: validation must reject the tree before the
     // existing toolchain is touched.
-    fs::remove_dir_all(repo.join("lang/execution/fol-runtime"))
-        .expect("runtime should be removable");
+    fs::remove_dir_all(repo.join("lang/library/std")).expect("std should be removable");
     let output = install_from(&home, &root, "0.2.0", &repo);
 
-    assert_failed(&output, "installing a tree without runtime sources");
+    assert_failed(&output, "installing a tree without std");
     assert!(
-        stderr_of(&output).contains("fol-runtime"),
+        stderr_of(&output).contains("lang/library/std"),
         "the error should name the missing payload: {}",
         stderr_of(&output)
     );
@@ -513,7 +504,7 @@ fn shims(root: &Path) -> Shims {
 }
 
 impl Shims {
-    /// Build a release-shaped tarball whose root holds `{folc, std/, runtime/}`.
+    /// Build a release-shaped tarball whose root holds `{folc, std/}`.
     fn publish(&self, payload: &Path, with_sums: bool, corrupt_digest: bool) {
         let archive = self.fixtures.join("archive.tar.gz");
         let status = Command::new(real_tool("tar"))
@@ -571,8 +562,6 @@ impl Shims {
 fn payload_tree(root: &Path, complete: bool) -> PathBuf {
     let payload = root.join("payload");
     write_executable(&payload.join("folc"), "#!/bin/sh\necho fetched\n");
-    write(&payload.join("runtime/Cargo.toml"), "[package]\n");
-    write(&payload.join("runtime/src/lib.rs"), "// runtime\n");
     if complete {
         write(&payload.join("std/lib.fol"), "// std\n");
     }
@@ -592,10 +581,6 @@ fn a_verified_download_installs_and_leaves_no_archive_behind() {
     let installed = toolchain_dir(&home, "9.9.9");
     assert!(installed.join("folc").is_file(), "folc should be installed");
     assert!(installed.join("std").is_dir(), "std should be installed");
-    assert!(
-        installed.join("runtime/src/lib.rs").is_file(),
-        "runtime sources should be installed"
-    );
     assert_eq!(
         bookkeeping_entries(&home),
         Vec::<String>::new(),
@@ -612,6 +597,28 @@ fn a_verified_download_installs_and_leaves_no_archive_behind() {
         tar_argv.contains("--no-same-owner") && tar_argv.contains("--no-same-permissions"),
         "tar should be called with hardening flags: {tar_argv}"
     );
+
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Older releases carry a `runtime/` folder, which their `folc` reads.
+#[test]
+fn an_archive_with_a_runtime_folder_installs_whole() {
+    let root = temp_root("net_runtime");
+    let home = root.join("home");
+    let shims = shims(&root);
+    let payload = payload_tree(&root, true);
+    write(&payload.join("runtime/Cargo.toml"), "[package]\n");
+    write(&payload.join("runtime/src/lib.rs"), "// runtime\n");
+    shims.publish(&payload, true, false);
+
+    let output = shims.fetch_install(&home, &root, "9.9.9");
+
+    assert_succeeded(&output, "installing an older release");
+    let installed = toolchain_dir(&home, "9.9.9");
+    assert!(installed.join("folc").is_file() && installed.join("std").is_dir());
+    assert!(installed.join("runtime/Cargo.toml").is_file());
+    assert!(installed.join("runtime/src/lib.rs").is_file());
 
     fs::remove_dir_all(&root).ok();
 }
@@ -1630,7 +1637,7 @@ fn a_real_toolchain_installs_from_source_and_builds_a_project() {
         "installing the workspace's folc",
     );
     let installed = toolchain_dir(&home, version);
-    assert!(installed.join("std").is_dir() && installed.join("runtime/src/lib.rs").is_file());
+    assert!(installed.join("std").is_dir() && !installed.join("runtime").exists());
 
     let project = root.join("project");
     copy_tree(&repo.join("test/large_examples/collections"), &project);

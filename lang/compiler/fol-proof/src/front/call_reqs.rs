@@ -702,6 +702,7 @@ impl<'a> TermBuilder<'a> {
                 Term::new(TermKind::Bool(*b), Span::default())
             }
             LoweredInstrKind::LoadLocal { local: src }
+            | LoweredInstrKind::CloneLocal { local: src }
             | LoweredInstrKind::ReadBorrow { borrow: src } => self.term_for_local(*src, depth + 1),
             LoweredInstrKind::ConstructBorrow { owner, path, .. } if path.is_empty() => {
                 self.term_for_local(*owner, depth + 1)

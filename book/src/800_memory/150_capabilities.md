@@ -44,21 +44,17 @@ is structural throughout: a record or entry is ordered when its fields are.
 `flt` does **not** satisfy `ord`, because NaN compares equal to nothing and a
 total order is what the standard promises.
 
-An aggregate compares **field by field in field-NAME order, not declaration
-order.** Record types are interned structurally, and that interning normalizes
-field order so `{ a: int, b: int }` and `{ b: int, a: int }` are the same type —
-which means there is no declaration order left to compare by. A record declared
-`{ row: int, col: int }` therefore compares on `col` first:
+An aggregate compares **field by field in declaration order**: the first field
+that differs decides. A record declared `{ row: int, col: int }` compares on
+`row` first:
 
 ```fol
 typ Cell: rec = { row: int, col: int };
-// sorting these yields (2,0) before (1,3): `col` decides, not `row`
+// sorting these yields (1,3) before (2,0): `row` decides, not `col`
 ```
 
-So treat `ord` on an aggregate as "some stable total order" — enough to be a map
-key, a set member, or to deduplicate. Do not rely on it for presentation order.
-To sort records the way a reader expects, sort a vector of the field you care
-about, or give the type a field order whose names sort the way you need.
+Put the field that should lead first in the declaration, or sort by a key of
+your own when several orders are needed.
 
 Because a total order decides equality as well, a value bound by `ord` may be
 compared with `==` too. Only `ord` is needed to search a container, not `ord`

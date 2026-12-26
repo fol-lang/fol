@@ -58,9 +58,22 @@ fun[exp] is_odd(value: int): bol = {
 
 // Euclid's algorithm on absolute values, so a negative operand still yields a
 // non-negative divisor. `|b|` falls every round, which is the loop's measure.
+// The smallest `int` has no absolute value, so it is reduced by the other
+// operand first. Beside zero or itself its divisor is 2^63, which faults.
 fun[exp] gcd(left: int, right: int): int = {
-    var[mut] a: int = .abs(left);
-    var[mut] b: int = .abs(right);
+    var low: int = 0 - INT_MAX - 1;
+    var[mut] first: int = left;
+    var[mut] second: int = right;
+    if (left == low and right != low and right != 0) {
+        first = left % .abs(right);
+    } else {
+    };
+    if (right == low and left != low and left != 0) {
+        second = right % .abs(left);
+    } else {
+    };
+    var[mut] a: int = .abs(first);
+    var[mut] b: int = .abs(second);
     loop[dec = big::nat_abs(b)](b != 0) {
         var hold: int = b;
         b = a % b;

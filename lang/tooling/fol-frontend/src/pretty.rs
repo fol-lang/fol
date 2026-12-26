@@ -152,8 +152,8 @@ fn render_frame(
         where_line.cyan()
     ));
 
-    match source::load_source_line(location) {
-        Ok(source_line) => {
+    match source::load_snippet(location) {
+        Ok(snippet) => {
             let number = location.line.to_string();
             let width = number.len();
             out.push_str(&format!(
@@ -165,9 +165,9 @@ fn render_frame(
                 "{GUTTER}{} {} {}\n",
                 number.bright_black(),
                 "│".bright_black(),
-                source_line
+                snippet.line
             ));
-            let underline = source::primary_underline(location, &source_line);
+            let underline = snippet.underline.as_str();
             let carets = match severity {
                 Severity::Error => underline.red().bold(),
                 Severity::Warning => underline.yellow().bold(),
@@ -202,8 +202,8 @@ fn render_secondary(out: &mut String, location: &DiagnosticLocation, label_messa
         return;
     };
     let where_line = format!("{file}:{}:{}", location.line, location.column);
-    match source::load_source_line(location) {
-        Ok(source_line) => {
+    match source::load_snippet(location) {
+        Ok(snippet) => {
             let number = location.line.to_string();
             let width = number.len();
             out.push_str(&format!(
@@ -211,18 +211,17 @@ fn render_secondary(out: &mut String, location: &DiagnosticLocation, label_messa
                 "·".bright_black(),
                 where_line.cyan()
             ));
-            let underline = source::primary_underline(location, &source_line);
             out.push_str(&format!(
                 "{GUTTER}{} {} {}\n",
                 number.bright_black(),
                 "·".bright_black(),
-                source_line.bright_black()
+                snippet.line.as_str().bright_black()
             ));
             out.push_str(&format!(
                 "{GUTTER}{} {} {} {}\n",
                 " ".repeat(width),
                 "·".bright_black(),
-                underline.bright_blue(),
+                snippet.underline.as_str().bright_blue(),
                 message.bright_blue()
             ));
         }

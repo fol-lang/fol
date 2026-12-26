@@ -370,6 +370,298 @@ fn a_released_fol_handle_is_refused_on_every_later_use() {
     );
 }
 
+/// A thread that used a FOL library may end after the library was closed.
+#[test]
+fn threads_outlive_a_closed_fol_library() {
+    let Some(cc) = c_compiler() else {
+        fol_testkit::skip("no C compiler on PATH");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_c_handle_unload");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    let prefix = build_handle_library(fixture.path(), "add_shared_lib");
+    let library = prefix.join("lib/libv4_c_export_handle.so");
+    let prefix = build_handle_library(fixture.path(), "add_static_lib");
+    let plugin = fixture.path().join("plugin.so");
+    let archive = prefix.join("lib/libv4_c_export_handle.a");
+    run_c_compiler(
+        Command::new(&cc)
+            .args(["-shared", "-Wl,-u,fol_session_open", "-o"])
+            .args([&plugin, &archive])
+            .args(["-lpthread", "-ldl", "-lm"]),
+    );
+    let source = fixture.path().join("unload.c");
+    std::fs::write(
+        &source,
+        r#"#include <dlfcn.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+
+typedef int (*open_session)(int32_t, void **);
+static pthread_barrier_t step;
+
+static void *work(void *open) {
+    void *session = 0;
+    int status = ((open_session)open)(21, &session);
+    pthread_barrier_wait(&step);
+    pthread_barrier_wait(&step);
+    return status == 0 && session ? open : 0;
+}
+
+int main(int argc, char **argv) {
+    void *library = argc > 1 ? dlopen(argv[1], RTLD_NOW) : 0;
+    void *open = library ? dlsym(library, "fol_session_open") : 0;
+    if (!open) return 2;
+    pthread_t thread;
+    void *result = 0;
+    pthread_barrier_init(&step, 0, 2);
+    pthread_create(&thread, 0, work, open);
+    pthread_barrier_wait(&step);
+    if (dlclose(library)) return 3;
+    pthread_barrier_wait(&step);
+    pthread_join(thread, &result);
+    puts(result == open ? "ended" : "failed");
+    return 0;
+}
+"#,
+    )
+    .expect("unload.c");
+    let binary = fixture.path().join("unload");
+    run_c_compiler(
+        Command::new(&cc)
+            .args(["-std=gnu11", "-o"])
+            .args([&binary, &source])
+            .args(["-lpthread", "-ldl"]),
+    );
+    for loaded in [library, plugin] {
+        let run = Command::new(&binary)
+            .arg(&loaded)
+            .output()
+            .expect("the consumer should run");
+        assert_eq!(
+            (
+                run.status.code(),
+                String::from_utf8_lossy(&run.stdout).as_ref()
+            ),
+            (Some(0), "ended\n"),
+            "{}: {:?}",
+            loaded.display(),
+            run.status
+        );
+    }
+}
+
+fn run_c_compiler(command: &mut Command) {
+    let output = command.output().expect("the C compiler should run");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A C program may fork while its other threads use a FOL library, and its own
+/// fork handlers may use the library too.
+#[test]
+fn c_programs_that_fork_can_use_a_fol_library() {
+    let Some(cc) = c_compiler() else {
+        fol_testkit::skip("no C compiler on PATH");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_c_handle_fork");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    let prefix = build_handle_library(fixture.path(), "add_static_lib");
+    let source = fixture.path().join("fork.c");
+    std::fs::write(
+        &source,
+        r#"#include <fcntl.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include "v4_c_export_handle.h"
+
+#ifdef __x86_64__
+void fol_rt_echo_i64(int64_t value);
+#else
+static void fol_rt_echo_i64(int64_t value) { printf("%lld\n", (long long)value); }
+#endif
+
+static int use(void) {
+    fol_session_t *session = 0;
+    int32_t seed = 0;
+    return fol_session_open(21, &session) == FOL_STATUS_OK
+        && fol_session_close(session, &seed) == FOL_STATUS_OK && seed == 21;
+}
+
+static void prepare(void) { use(); }
+
+static void *print(void *unused) {
+    for (;;) fol_rt_echo_i64(1);
+    return unused;
+}
+
+static void *churn(void *unused) {
+    while (use()) {}
+    return unused;
+}
+
+int main(void) {
+    int out = dup(1);
+    dup2(open("/dev/null", O_WRONLY), 1);
+    pthread_atfork(prepare, 0, 0);
+    use();
+    pthread_t thread;
+    pthread_create(&thread, 0, print, 0);
+    pthread_create(&thread, 0, churn, 0);
+    for (int round = 0; round < 200; round++) {
+        alarm(30);
+        pid_t child = fork();
+        if (child == 0) {
+            alarm(10);
+            fol_rt_echo_i64(2);
+            _exit(!use());
+        }
+        int status = -1;
+        waitpid(child, &status, 0);
+        if (status) {
+            dprintf(out, "child %d: %x\n", round, status);
+            _exit(1);
+        }
+    }
+    dprintf(out, "forked\n");
+    _exit(0);
+}
+"#,
+    )
+    .expect("fork.c");
+    let binary = fixture.path().join("fork");
+    run_c_compiler(
+        Command::new(&cc)
+            .args(["-std=gnu11", "-I"])
+            .arg(prefix.join("include"))
+            .arg("-o")
+            .args([&binary, &source])
+            .arg(prefix.join("lib/libv4_c_export_handle.a"))
+            .args(["-lpthread", "-ldl", "-lm"]),
+    );
+    let run = Command::new(&binary)
+        .output()
+        .expect("the consumer should run");
+    assert_eq!(
+        (
+            run.status.code(),
+            String::from_utf8_lossy(&run.stdout).as_ref()
+        ),
+        (Some(0), "forked\n"),
+        "{:?}",
+        run.status
+    );
+}
+
+/// The text of a panic value is dropped when the panic is caught, and does not
+/// appear in the panics of a forked child.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn panic_texts_stay_with_their_panic() {
+    let Some(cc) = c_compiler() else {
+        fol_testkit::skip("no C compiler on PATH");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_c_panic_text");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    let prefix = build_handle_library(fixture.path(), "add_static_lib");
+    let source = fixture.path().join("panics.c");
+    std::fs::write(
+        &source,
+        r#"#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+uint8_t fol_rt_logic_attempt(void (*step)(void *), void *context);
+void fol_rt_panic_capture(void);
+void fol_rt_panic_captured(void);
+void fol_rt_write_i64(int64_t value);
+uint64_t __fol_rt_str_live(void);
+
+static void fail(void *context) {
+    fol_rt_panic_capture();
+    for (int part = 0; part < 8; part++) fol_rt_write_i64(*(int64_t *)context);
+    fol_rt_panic_captured();
+}
+
+static void *churn(void *value) {
+    for (;;) fol_rt_logic_attempt(fail, value);
+    return 0;
+}
+
+int main(void) {
+    int64_t one = 1, two = 2, own = 7;
+    for (int round = 0; round < 1000; round++) {
+        if (fol_rt_logic_attempt(fail, &own)) return 2;
+    }
+    printf("live %d\n", (int)__fol_rt_str_live());
+    fflush(stdout);
+    pthread_t thread;
+    pthread_create(&thread, 0, churn, &one);
+    pthread_create(&thread, 0, churn, &two);
+    for (int round = 0; round < 200; round++) {
+        int ends[2];
+        if (pipe(ends)) return 3;
+        pid_t child = fork();
+        if (child == 0) {
+            alarm(10);
+            dup2(ends[1], 2);
+            fail(&own);
+        }
+        close(ends[1]);
+        char text[256] = "";
+        size_t size = 0;
+        ssize_t got;
+        while ((got = read(ends[0], text + size, sizeof text - 1 - size)) > 0) size += got;
+        close(ends[0]);
+        int status = -1;
+        waitpid(child, &status, 0);
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 101
+            || strcmp(text, "fol runtime fault: 77777777\n")) {
+            printf("child %d: %x %s\n", round, status, text);
+            fflush(stdout);
+            _exit(1);
+        }
+    }
+    printf("forked\n");
+    fflush(stdout);
+    _exit(0);
+}
+"#,
+    )
+    .expect("panics.c");
+    let binary = fixture.path().join("panics");
+    run_c_compiler(
+        Command::new(&cc)
+            .args(["-std=gnu11", "-o"])
+            .args([&binary, &source])
+            .arg(prefix.join("lib/libv4_c_export_handle.a"))
+            .args(["-lpthread", "-ldl", "-lm"]),
+    );
+    let run = Command::new(&binary)
+        .output()
+        .expect("the consumer should run");
+    assert_eq!(
+        (
+            run.status.code(),
+            String::from_utf8_lossy(&run.stdout).as_ref()
+        ),
+        (Some(0), "live 0\nforked\n"),
+        "{:?}",
+        run.status
+    );
+}
+
 /// LeakSanitizer reports a handle C never releases, and nothing else.
 ///
 /// Requires leak detection: each run sets `ASAN_OPTIONS=detect_leaks=1` itself.
@@ -1135,4 +1427,682 @@ fn every_exported_library_matches_its_checked_in_abi_baseline() {
             "{example} no longer matches its ABI baseline:\n{text}"
         );
     }
+}
+
+/// Text inside records and variants crosses into FOL, a callback is lent a
+/// record with text, stored tags keep their declared C values, and a fault in a
+/// task an export awaits comes back as a status.
+#[test]
+fn text_in_aggregates_crosses_and_task_faults_stay_in_the_library() {
+    let Some(cc) = c_compiler() else {
+        fol_testkit::skip("no C compiler on PATH");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_c_aggregate_text");
+    let root = fixture.path().join("notes");
+    std::fs::create_dir_all(root.join("src")).expect("package tree");
+    std::fs::write(
+        root.join("build.fol"),
+        r#"pro[] build(): non = {
+    var build = .build();
+    build.meta({ name = "notes", version = "0.1.0", kind = "lib" });
+    build.add_dep({ alias = "std", source = "internal", target = "standard" });
+    var graph = build.graph();
+    var lib = graph.add_static_lib({ name = "notes", root = "src/lib.fol", fol_model = "memo" });
+    lib.set_abi_version({ major = 1, minor = 0 });
+    lib.add_abi_export({ routine = "weigh", symbol = "notes_weigh" });
+    lib.add_abi_export({ routine = "is_none", symbol = "notes_is_none" });
+    lib.add_abi_export({ routine = "turn", symbol = "notes_turn" });
+    lib.add_abi_export({ routine = "lend", symbol = "notes_lend" });
+    lib.add_abi_export({ routine = "share", symbol = "notes_share" });
+    graph.install(lib);
+    return;
+};
+"#,
+    )
+    .expect("build.fol should be writable");
+    std::fs::write(
+        root.join("src/lib.fol"),
+        r#"typ[exp] Note: rec = { count: int, text: str };
+typ[exp] Shape: ent = { con[tag = 4] DOT: int; con[tag = 2] BLANK; con[tag = 0] MEMO: Note; };
+typ[exp] Mark: ent = { con[tag = 4] SIZED: int; con[tag = 2] PLAIN; con[tag = 0] LAST; };
+
+fun[exp] weigh(note: Note): int = {
+    return note.count + .len(note.text);
+};
+
+fun[exp] is_none(shape: Shape): bol = {
+    var blank: Shape = Shape::BLANK;
+    return .eq(shape, blank);
+};
+
+fun[exp] turn(mark: Mark): Mark = {
+    return mark;
+};
+
+pro[exp] lend(reader: {fun (note: Note): int}): int = {
+    var note: Note = { count = 2, text = "lent" };
+    return reader([mov]note);
+};
+
+pro[] divide(total: int, parts: int): int = {
+    return total / parts;
+};
+
+pro[exp] share(total: int, parts: int): int = {
+    var pending = divide(total, parts) | async;
+    return pending | await;
+};
+"#,
+    )
+    .expect("lib.fol should be writable");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_folc"))
+        .args(["code", "build", "--package-store-root"])
+        .arg(store_root())
+        .current_dir(&root)
+        .output()
+        .expect("the build should run");
+    assert!(
+        output.status.success(),
+        "the library should build:\n{}{}",
+        strip_ansi(&String::from_utf8_lossy(&output.stdout)),
+        strip_ansi(&String::from_utf8_lossy(&output.stderr))
+    );
+    let prefix = root.join(".fol/install");
+
+    let consumer = fixture.path().join("consumer.c");
+    std::fs::write(
+        &consumer,
+        r#"#include "notes.h"
+#include <stdio.h>
+#include <string.h>
+
+static fol_str_view_t view(const char *text) {
+    fol_str_view_t out = { (const uint8_t *)text, strlen(text) };
+    return out;
+}
+
+static int64_t read_note(void *context, fol_note_t note) {
+    *(int *)context += 1;
+    return note.count * 100 + (int64_t)note.text.len + (memcmp(note.text.ptr, "lent", 4) == 0);
+}
+
+int main(void) {
+    int64_t number = 0;
+    fol_bool_t flag = 0;
+    fol_note_t note = { 5, view("abc") };
+    if (notes_weigh(note, &number) != FOL_STATUS_OK || number != 8) return 1;
+    note.text = view("\xff");
+    if (notes_weigh(note, &number) != FOL_STATUS_INVALID_ARGUMENT) return 2;
+
+    fol_shape_t shape;
+    memset(&shape, 0, sizeof shape);
+    shape.tag = 2;
+    if (notes_is_none(shape, &flag) != FOL_STATUS_OK || !flag) return 3;
+    shape.tag = 0;
+    shape.payload.MEMO.count = 1;
+    shape.payload.MEMO.text = view("memo");
+    if (notes_is_none(shape, &flag) != FOL_STATUS_OK || flag) return 4;
+    shape.payload.MEMO.text.ptr = NULL;
+    if (notes_is_none(shape, &flag) != FOL_STATUS_INVALID_ARGUMENT) return 5;
+
+    int tags[3] = { 4, 2, 0 };
+    for (int i = 0; i < 3; i++) {
+        fol_mark_t mark, back;
+        memset(&mark, 0, sizeof mark);
+        memset(&back, 0xff, sizeof back);
+        mark.tag = tags[i];
+        if (tags[i] == 4) mark.payload.SIZED = 11;
+        if (notes_turn(mark, &back) != FOL_STATUS_OK || back.tag != mark.tag) return 6;
+        if (tags[i] == 4 && back.payload.SIZED != 11) return 7;
+    }
+
+    int calls = 0;
+    if (notes_lend(read_note, &calls, &number) != FOL_STATUS_OK) return 8;
+    if (number != 205 || calls != 1) return 9;
+
+    if (notes_share(12, 4, &number) != FOL_STATUS_OK || number != 3) return 10;
+    if (notes_share(12, 0, &number) != FOL_STATUS_PANIC) return 11;
+    if (notes_share(12, 6, &number) != FOL_STATUS_OK || number != 2) return 12;
+    puts("all aggregate checks passed");
+    return 0;
+}
+"#,
+    )
+    .expect("the consumer should be writable");
+
+    let binary = fixture.path().join("notes_consumer");
+    let link = Command::new(&cc)
+        .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-I"])
+        .arg(prefix.join("include"))
+        .arg(&consumer)
+        .arg(prefix.join("lib/libnotes.a"))
+        .args(["-lpthread", "-ldl", "-lm", "-o"])
+        .arg(&binary)
+        .output()
+        .expect("the C compiler should run");
+    assert!(
+        link.status.success(),
+        "the consumer failed to link:\n{}\n{}",
+        String::from_utf8_lossy(&link.stderr),
+        std::fs::read_to_string(prefix.join("include/notes.h")).unwrap_or_default()
+    );
+    let run = Command::new(&binary)
+        .output()
+        .expect("the consumer should run");
+    assert_eq!(
+        (
+            run.status.code(),
+            String::from_utf8_lossy(&run.stdout).trim()
+        ),
+        (Some(0), "all aggregate checks passed"),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stderr),
+        "fol runtime fault: division by zero\n"
+    );
+}
+
+/// What a callback is lent is released when C returns, and an answer of C that
+/// is refused leaves the library usable.
+#[test]
+fn arguments_lent_to_a_callback_are_released_after_the_call() {
+    let Some(cc) = c_compiler() else {
+        fol_testkit::skip("no C compiler on PATH");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_c_callback_release");
+    let root = fixture.path().join("lender");
+    std::fs::create_dir_all(root.join("src")).expect("package tree");
+    std::fs::write(
+        root.join("build.fol"),
+        r#"pro[] build(): non = {
+    var build = .build();
+    build.meta({ name = "lender", version = "0.1.0", kind = "lib" });
+    var graph = build.graph();
+    var target = graph.standard_target();
+    var optimize = graph.standard_optimize();
+    var lib = graph.add_static_lib({
+        name = "lender", root = "src/lib.fol", fol_model = "memo",
+        target = target, optimize = optimize,
+    });
+    lib.set_abi_version({ major = 1, minor = 0 });
+    lib.add_abi_export({ routine = "lend_note", symbol = "lend_note" });
+    lib.add_abi_export({ routine = "lend_text", symbol = "lend_text" });
+    lib.add_abi_export({ routine = "lend_shape", symbol = "lend_shape" });
+    lib.add_abi_export({ routine = "lend_many", symbol = "lend_many" });
+    lib.add_abi_export({ routine = "ask", symbol = "lend_ask" });
+    graph.install(lib);
+    return;
+};
+"#,
+    )
+    .expect("build.fol should be writable");
+    std::fs::write(
+        root.join("src/lib.fol"),
+        r#"typ[exp] Note: rec = { count: int, text: str };
+typ[exp] Shape: ent = { con[tag = 4] DOT: int; con[tag = 0] MEMO: Note; };
+
+pro[] grown(): str = {
+    var[mut] text: str = "0123456789abcdef";
+    var[mut] turn: int = 0;
+    loop (turn < 6) { text = text + text; turn = turn + 1; };
+    return text;
+};
+
+pro[exp] lend_note(reader: {fun (note: Note): int}, n: int): int = {
+    var note: Note = { count = n, text = grown() };
+    return reader([mov]note);
+};
+
+pro[exp] lend_text(reader: {fun (text: str): int}, t: str): int = {
+    var text: str = t + "x";
+    return reader([mov]text);
+};
+
+pro[exp] lend_shape(reader: {fun (shape: Shape): int}, n: int): int = {
+    var note: Note = { count = n, text = grown() };
+    var shape: Shape = Shape::MEMO([mov]note);
+    return reader([mov]shape);
+};
+
+pro[exp] lend_many(reader: {fun (a: int, first: Note, b: int, second: str, c: int, third: Note): flt}): flt = {
+    var first: Note = { count = 1, text = grown() };
+    var third: Note = { count = 3, text = grown() };
+    var second: str = grown();
+    return reader(1, [mov]first, 2, [mov]second, 3, [mov]third);
+};
+
+pro[exp] ask(reader: {fun (note: Note): bol}): bol = {
+    var note: Note = { count = 1, text = grown() };
+    return reader([mov]note);
+};
+"#,
+    )
+    .expect("lib.fol should be writable");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_folc"))
+        .args(["code", "build", "--package-store-root"])
+        .arg(store_root())
+        .current_dir(&root)
+        .output()
+        .expect("the build should run");
+    assert!(
+        output.status.success(),
+        "the library should build:\n{}{}",
+        strip_ansi(&String::from_utf8_lossy(&output.stdout)),
+        strip_ansi(&String::from_utf8_lossy(&output.stderr))
+    );
+    let prefix = root.join(".fol/install");
+
+    let consumer = fixture.path().join("consumer.c");
+    std::fs::write(
+        &consumer,
+        r#"#include "lender.h"
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static int64_t read_note(void *context, fol_note_t note) {
+    (void)context;
+    return note.count + (int64_t)note.text.len + note.text.ptr[1023];
+}
+
+static int64_t read_text(void *context, fol_str_view_t text) {
+    (void)context;
+    return (int64_t)text.len + text.ptr[text.len - 1];
+}
+
+static int64_t read_shape(void *context, fol_shape_t shape) {
+    (void)context;
+    return shape.tag == 0 ? read_note(context, shape.payload.MEMO) : -1;
+}
+
+static double read_many(void *context, int64_t a, fol_note_t first, int64_t b,
+                        fol_str_view_t second, int64_t c, fol_note_t third) {
+    (void)context;
+    return 0.5 + (double)(a + first.count + b + (int64_t)second.len + c + third.count);
+}
+
+static fol_bool_t answer(void *context, fol_note_t note) {
+    (void)note;
+    return *(fol_bool_t *)context;
+}
+
+static long resident(void) {
+    long total = 0, pages = 0;
+    FILE *file = fopen("/proc/self/statm", "r");
+    if (!file || fscanf(file, "%ld %ld", &total, &pages) != 2) return -1;
+    fclose(file);
+    return pages * (sysconf(_SC_PAGESIZE) / 1024);
+}
+
+static int round_trip(int form) {
+    static char bytes[999];
+    int64_t number = 0;
+    double real = 0;
+    fol_bool_t flag = 1;
+    memset(bytes, 'a', sizeof bytes);
+    fol_str_view_t text = { (const uint8_t *)bytes, sizeof bytes };
+    switch (form) {
+    case 0: return lend_note(read_note, NULL, 2, &number) == FOL_STATUS_OK && number == 1026 + 'f';
+    case 1: return lend_text(read_text, NULL, text, &number) == FOL_STATUS_OK && number == 1000 + 'x';
+    case 2: return lend_shape(read_shape, NULL, 3, &number) == FOL_STATUS_OK && number == 1027 + 'f';
+    case 3: return lend_many(read_many, NULL, &real) == FOL_STATUS_OK && real == 1034.5;
+    case 4: return lend_ask(answer, &flag, &flag) == FOL_STATUS_OK && flag == 1;
+    default: flag = 7; return lend_ask(answer, &flag, &flag) == FOL_STATUS_PANIC;
+    }
+}
+
+int main(void) {
+    for (int form = 0; form < 5; form++) {
+        for (int i = 0; i < 500; i++)
+            if (!round_trip(form)) { printf("form %d failed\n", form); return 1; }
+        long before = resident();
+        for (int i = 0; i < 20000; i++)
+            if (!round_trip(form)) { printf("form %d failed\n", form); return 1; }
+        long grown = resident() - before;
+        if (grown > 4096) { printf("form %d kept %ld KiB\n", form, grown); return 1; }
+    }
+    for (int i = 0; i < 500; i++)
+        if (!round_trip(5) || !round_trip(0)) { puts("a refused answer failed"); return 1; }
+    puts("all lent arguments were released");
+    return 0;
+}
+"#,
+    )
+    .expect("the consumer should be writable");
+
+    let binary = fixture.path().join("lender_consumer");
+    let link = Command::new(&cc)
+        .args(["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-I"])
+        .arg(prefix.join("include"))
+        .arg(&consumer)
+        .arg(prefix.join("lib/liblender.a"))
+        .args(["-lpthread", "-ldl", "-lm", "-o"])
+        .arg(&binary)
+        .output()
+        .expect("the C compiler should run");
+    assert!(
+        link.status.success(),
+        "the consumer failed to link:\n{}\n{}",
+        String::from_utf8_lossy(&link.stderr),
+        std::fs::read_to_string(prefix.join("include/lender.h")).unwrap_or_default()
+    );
+    let run = Command::new(&binary)
+        .output()
+        .expect("the consumer should run");
+    assert_eq!(
+        (
+            run.status.code(),
+            String::from_utf8_lossy(&run.stdout).trim()
+        ),
+        (Some(0), "all lent arguments were released")
+    );
+}
+
+/// A fault releases the channel ends, locks and memory of the routines it leaves,
+/// in the calling thread and in tasks.
+#[test]
+fn a_contained_fault_releases_what_its_routines_own() {
+    let mut machines = Vec::new();
+    match c_compiler() {
+        Some(cc) => machines.push((cc, None, "")),
+        None => fol_testkit::skip("no C compiler on PATH"),
+    }
+    match fol_testkit::aarch64_c_compiler() {
+        Some(cc) => machines.push((cc, Some("qemu-aarch64"), ", target = \"aarch64-linux-gnu\"")),
+        None => fol_testkit::skip("no C compiler for AArch64"),
+    }
+    let exports = ["relay", "single", "tally", "refuse", "weigh", "gather"];
+    let exported: String = exports
+        .iter()
+        .map(|name| {
+            format!(
+                "    lib.add_abi_export({{ routine = \"{name}\", symbol = \"held_{name}\" }});\n"
+            )
+        })
+        .collect();
+    for (cc, emulator, target) in machines {
+        let fixture = fol_testkit::TempFixture::new("fol_v4_c_contained_cleanup");
+        let root = fixture.path().join("held");
+        std::fs::create_dir_all(root.join("src")).expect("package tree");
+        std::fs::write(
+            root.join("build.fol"),
+            format!(
+                r#"pro[] build(): non = {{
+    var build = .build();
+    build.meta({{ name = "held", version = "0.1.0", kind = "lib" }});
+    build.add_dep({{ alias = "std", source = "internal", target = "standard" }});
+    var graph = build.graph();
+    var lib = graph.add_static_lib({{ name = "held", root = "src/lib.fol", fol_model = "memo"{target} }});
+    lib.set_abi_version({{ major = 1, minor = 0 }});
+{exported}    graph.install(lib);
+    return;
+}};
+"#
+            ),
+        )
+        .expect("build.fol should be writable");
+        std::fs::write(
+            root.join("src/lib.fol"),
+            r#"use std: pkg = {"std"};
+
+typ Counter: rec = { value: int };
+typ Note: rec = { count: int, text: str };
+
+pro[] emit(line: chn[tx, int], by: int): non = {
+    var sent: err[int] = 10 / by | line;
+    return;
+};
+
+pro[exp] relay(by: int): int = {
+    var channel: chn[int];
+    [>]emit(channel[tx], by);
+    var[mut] total: int = 0;
+    for (value in channel[rx]) { total = total + value; };
+    return total;
+};
+
+pro[] emit_one(line: chn[tx, int], by: int): int = {
+    var sent: err[int] = 10 / by | line;
+    return 1;
+};
+
+pro[exp] single(by: int): int = {
+    var channel: chn[int];
+    var pending = emit_one(channel[tx], by) | async;
+    var got: opt[int] = channel[rx];
+    when (got) { on(value) { return value; } * { return 77; } };
+    return 0;
+};
+
+pro[] worker(state: mux[Counter], by: int): int = {
+    var[mut, bor] guard: Counter = ([bor]state).lock();
+    guard.value = guard.value + 100 / by;
+    return guard.value;
+};
+
+pro[] coordinate(state: mux[Counter], by: int): int = {
+    var first = worker(state, by) | async;
+    var second = worker(state, 1) | async;
+    var b: int = second | await;
+    var a: int = first | await;
+    return a + b;
+};
+
+pro[exp] tally(by: int): int = {
+    var counter: Counter = { value = 1 };
+    return coordinate([mov]counter, by);
+};
+
+pro[] eat(source: chn[rx, int], by: int): int = {
+    var got: opt[int] = source[rx];
+    return got[] / by;
+};
+
+pro[exp] refuse(by: int): int = {
+    var channel: chn[int];
+    var line: chn[tx, int] = channel[tx];
+    var receiver: chn[rx, int] = channel[rx];
+    var pending = eat([mov]receiver, by) | async;
+    var first: err[int] = 5 | line;
+    var[mut] tries: int = 0;
+    loop (tries < 1000) {
+        std::time::sleep_ms(10);
+        var again: err[int] = 6 | line;
+        when (again) { on(reason) { return 1; } * { } };
+        tries = tries + 1;
+    };
+    return 2;
+};
+
+fun[exp] weigh(text: str, by: int): int = {
+    return .len(text) / by;
+};
+
+fun[] join(note: Note, words: vec[str], by: int): int = {
+    var joined: str = note.text + words[0];
+    var measure: {fun (n: int): int} = fun(n: int)[joined[cln]]: int = {
+        var longer: str = joined + joined;
+        return .len(longer) / n;
+    };
+    return measure(by);
+};
+
+pro[exp] gather(text: str, by: int): int = {
+    var[mut] words: vec[str] = { text + "one", text + "two" };
+    var note: Note = { count = 2, text = text + "note" };
+    var total: int = join([cln]note, [cln]words, 1 + by * by);
+    when (by) { is(0) { return join([mov]note, [mov]words, by); } * { } };
+    words.insert_at(by, [mov]text);
+    return .len(words);
+};
+"#,
+        )
+        .expect("lib.fol should be writable");
+
+        let output = Command::new(env!("CARGO_BIN_EXE_folc"))
+            .args(["code", "build", "--package-store-root"])
+            .arg(store_root())
+            .current_dir(&root)
+            .output()
+            .expect("the build should run");
+        assert!(
+            output.status.success(),
+            "the library should build:\n{}{}",
+            strip_ansi(&String::from_utf8_lossy(&output.stdout)),
+            strip_ansi(&String::from_utf8_lossy(&output.stderr))
+        );
+        let prefix = root.join(".fol/install");
+
+        let consumer = fixture.path().join("consumer.c");
+        std::fs::write(
+            &consumer,
+            r#"#include "held.h"
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static long resident_kib(void) {
+    long total = 0, resident = 0;
+    FILE *file = fopen("/proc/self/statm", "r");
+    if (!file) return 0;
+    if (fscanf(file, "%ld %ld", &total, &resident) != 2) resident = 0;
+    fclose(file);
+    return resident * (sysconf(_SC_PAGESIZE) / 1024);
+}
+
+int main(void) {
+    int64_t n = -1;
+    alarm(100);
+
+    if (held_relay(5, &n) != FOL_STATUS_OK || n != 2) return 1;
+    if (held_relay(0, &n) != FOL_STATUS_OK || n != 0) return 2;
+    if (held_single(5, &n) != FOL_STATUS_OK || n != 2) return 3;
+    if (held_single(0, &n) != FOL_STATUS_OK || n != 77) return 4;
+
+    for (int i = 0; i < 200; i++)
+        if (held_tally(0, &n) != FOL_STATUS_PANIC) return 5;
+    if (held_tally(1, &n) != FOL_STATUS_OK || n != 302) return 6;
+
+    if (held_refuse(0, &n) != FOL_STATUS_OK || n != 1) return 7;
+
+    static uint8_t letters[999];
+    memset(letters, 'x', sizeof letters);
+    fol_str_view_t text = { letters, sizeof letters };
+    if (held_weigh(text, 3, &n) != FOL_STATUS_OK || n != 333) return 8;
+    if (held_gather(text, 1, &n) != FOL_STATUS_OK || n != 3) return 9;
+    long before = 0;
+    for (int i = 0; i < 22000; i++) {
+        if (i == 2000) before = resident_kib();
+        if (held_weigh(text, 0, &n) != FOL_STATUS_PANIC) return 10;
+        if (i % 4) continue;
+        if (held_gather(text, 0, &n) != FOL_STATUS_PANIC) return 11;
+        if (held_gather(text, 9, &n) != FOL_STATUS_PANIC) return 12;
+    }
+    long grown = resident_kib() - before;
+    if (grown > 4096) {
+        printf("faults leaked %ld KiB\n", grown);
+        return 13;
+    }
+    puts("all cleanup checks passed");
+    return 0;
+}
+"#,
+        )
+        .expect("the consumer should be writable");
+
+        let binary = fixture.path().join("held_consumer");
+        let link = Command::new(&cc)
+            .args(["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-I"])
+            .arg(prefix.join("include"))
+            .arg(&consumer)
+            .arg(prefix.join("lib/libheld.a"))
+            .args(["-lpthread", "-ldl", "-lm", "-o"])
+            .arg(&binary)
+            .output()
+            .expect("the C compiler should run");
+        assert!(
+            link.status.success(),
+            "the consumer failed to link:\n{}",
+            String::from_utf8_lossy(&link.stderr)
+        );
+        let mut command = match emulator {
+            Some(emulator) => {
+                let mut command = Command::new(emulator);
+                command.arg(&binary);
+                command
+            }
+            None => Command::new(&binary),
+        };
+        let run = command.output().expect("the consumer should run");
+        assert_eq!(
+            (
+                run.status.code(),
+                String::from_utf8_lossy(&run.stdout).trim()
+            ),
+            (Some(0), "all cleanup checks passed"),
+            "with {cc}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+}
+
+/// A program linked with a shared library it never calls starts without it.
+#[test]
+fn an_unused_shared_library_is_not_a_load_dependency() {
+    if c_compiler().is_none() {
+        fol_testkit::skip("no C compiler on PATH");
+        return;
+    }
+    let fixture = fol_testkit::TempFixture::new("fol_v4_c_unused_shared");
+    let root = fixture.path().join("app");
+    std::fs::create_dir_all(root.join("src")).expect("package tree");
+    std::fs::create_dir_all(root.join("lib")).expect("package tree");
+    std::fs::write(
+        root.join("build.fol"),
+        r#"pro[] build(): non = {
+    var build = .build();
+    build.meta({ name = "app", version = "0.1.0" });
+    build.add_dep({ alias = "std", source = "internal", target = "standard" });
+    var graph = build.graph();
+    var lib = graph.add_shared_lib({ name = "extra", root = "lib/lib.fol", fol_model = "memo" });
+    lib.set_abi_version({ major = 1, minor = 0 });
+    lib.add_abi_export({ routine = "one", symbol = "extra_one" });
+    var app = graph.add_exe({ name = "app", root = "src/main.fol", fol_model = "memo" });
+    app.link(lib);
+    graph.install(lib);
+    graph.install(app);
+    graph.add_run(app);
+    return;
+};
+"#,
+    )
+    .expect("build.fol should be writable");
+    std::fs::write(
+        root.join("lib/lib.fol"),
+        "fun[exp] one(): int = {\n    return 1;\n};\n",
+    )
+    .expect("lib.fol should be writable");
+    std::fs::write(
+        root.join("src/main.fol"),
+        "pro[] main(): int = {\n    .echo(\"started\");\n    return 0;\n};\n",
+    )
+    .expect("main.fol should be writable");
+    let output = Command::new(env!("CARGO_BIN_EXE_folc"))
+        .args(["code", "run", "--package-store-root"])
+        .arg(store_root())
+        .current_dir(&root)
+        .output()
+        .expect("the program should run");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && text.contains("started"),
+        "{text}{}",
+        strip_ansi(&String::from_utf8_lossy(&output.stderr))
+    );
 }

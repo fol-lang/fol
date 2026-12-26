@@ -150,7 +150,7 @@ fn a_compiler_upgrade_moves_only_the_build_fingerprint() {
     let first = AbiManifest {
         surface: surface.clone(),
         provenance: BuildProvenance {
-            compiler: "rustc 1.89.0".to_string(),
+            compiler: "folc 1.89.0".to_string(),
             runtime: "fol-runtime 0.2.6".to_string(),
             profile: "debug".to_string(),
             native_inputs: Vec::new(),
@@ -159,7 +159,7 @@ fn a_compiler_upgrade_moves_only_the_build_fingerprint() {
     let second = AbiManifest {
         surface,
         provenance: BuildProvenance {
-            compiler: "rustc 1.90.0".to_string(),
+            compiler: "folc 1.90.0".to_string(),
             ..first.provenance.clone()
         },
     };
@@ -182,7 +182,7 @@ fn native_input_order_moves_the_build_fingerprint() {
     let make = |inputs: Vec<String>| AbiManifest {
         surface: surface.clone(),
         provenance: BuildProvenance {
-            compiler: "rustc".to_string(),
+            compiler: "folc".to_string(),
             runtime: "rt".to_string(),
             profile: "debug".to_string(),
             native_inputs: inputs,
@@ -436,7 +436,7 @@ fn a_manifest_round_trips_through_its_canonical_text() {
     let manifest = AbiManifest {
         surface: surface_with(vec![routine], types),
         provenance: BuildProvenance {
-            compiler: "rustc 1.89.0".to_string(),
+            compiler: "folc 1.89.0".to_string(),
             runtime: "memo".to_string(),
             profile: "debug".to_string(),
             native_inputs: vec!["native/libwidget.a".to_string()],

@@ -150,7 +150,7 @@ bump_or_keep(a: int): int = {
 }
 
 #[test]
-fn m2_contracts_erase_identically_from_emitted_rust() {
+fn m2_contracts_erase_identically_from_the_object() {
     let with_contracts = r#"
 typ[inv = self.lo <= self.hi] Range: rec = {
     var lo: int;
@@ -192,25 +192,17 @@ fun[] main(): int = {
     let temp = fol_testkit::TempFixture::new("m2_erase_same_pkg");
     std::fs::create_dir_all(temp.path()).expect("scratch");
     let file = temp.join("main.fol");
-    let emit = |src: &str| {
+    let compile = |src: &str| {
         std::fs::write(&file, src).expect("write");
         let (_, lowered) = rsupport::front_path(&file).unwrap_or_else(|e| panic!("erase: {e}"));
         let lowered = lowered.expect("lower");
-        let session = fol_backend::BackendSession::new(lowered);
-        match fol_backend::emit_generated_crate_skeleton(&session).expect("emit") {
-            fol_backend::BackendArtifact::RustSourceCrate { files, .. } => files
-                .into_iter()
-                .filter(|f| f.path.ends_with(".rs"))
-                .map(|f| (f.path, f.contents))
-                .collect::<Vec<_>>(),
-            other => panic!("expected RustSourceCrate, got {other:?}"),
-        }
+        rsupport::object_bytes(&lowered, &fol_backend::BackendConfig::default())
     };
-    let a = emit(with_contracts);
-    let b = emit(without_contracts);
-    assert_eq!(
-        a, b,
-        "contracts and loop invariants must erase identically from emitted Rust"
+    let a = compile(with_contracts);
+    let b = compile(without_contracts);
+    assert!(
+        a == b,
+        "contracts and loop invariants must erase identically from the object"
     );
 }
 

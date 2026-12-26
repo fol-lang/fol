@@ -553,6 +553,37 @@ struct EvaluatedArtifactSourceScope {
     active_fol_model: TypecheckCapabilityModel,
 }
 
+/// Evaluates `text` as the build file of a package, whatever the file holds.
+pub(crate) fn evaluate_build_text(
+    package_root: &Path,
+    text: &str,
+) -> Result<Option<fol_package::EvaluatedBuildSource>, fol_package::BuildEvaluationError> {
+    let Some(package_root_text) = package_root.to_str() else {
+        return Ok(None);
+    };
+    let build_path = package_root.join("build.fol");
+    let mut overlay = fol_stream::SourceOverlay::new();
+    let shared: std::sync::Arc<str> = std::sync::Arc::from(text);
+    overlay.insert(build_path.clone(), std::sync::Arc::clone(&shared));
+    if let Ok(canon) = build_path.canonicalize() {
+        overlay.insert(canon, shared);
+    }
+    fol_stream::with_source_overlay(&overlay, || {
+        evaluate_build_source(
+            &BuildEvaluationRequest {
+                package_root: package_root_text.to_string(),
+                inputs: BuildEvaluationInputs {
+                    working_directory: package_root_text.to_string(),
+                    ..BuildEvaluationInputs::default()
+                },
+                operations: Vec::new(),
+            },
+            &build_path,
+            text,
+        )
+    })
+}
+
 fn recover_active_fol_model(
     package_root: &Path,
     document_path: &Path,
@@ -571,39 +602,10 @@ fn recover_active_fol_model(
             }
         },
     };
-    let Some(package_root_text) = package_root.to_str().map(str::to_string) else {
-        return ActiveFolModelInference {
-            unresolved: true,
-            ..ActiveFolModelInference::default()
-        };
-    };
-    let eval_call = || {
-        evaluate_build_source(
-            &BuildEvaluationRequest {
-                package_root: package_root_text.clone(),
-                inputs: BuildEvaluationInputs {
-                    working_directory: package_root_text.clone(),
-                    ..BuildEvaluationInputs::default()
-                },
-                operations: Vec::new(),
-            },
-            &build_path,
-            &build_source,
-        )
-    };
-    let Some(evaluated) = (if let Some(override_source) = build_source_override {
-        let mut overlay = fol_stream::SourceOverlay::new();
-        let shared: std::sync::Arc<str> = std::sync::Arc::from(override_source);
-        overlay.insert(build_path.clone(), std::sync::Arc::clone(&shared));
-        if let Ok(canon) = build_path.canonicalize() {
-            overlay.insert(canon, shared);
-        }
-        fol_stream::with_source_overlay(&overlay, eval_call)
-    } else {
-        eval_call()
-    })
-    .ok()
-    .flatten() else {
+    let Some(evaluated) = evaluate_build_text(package_root, &build_source)
+        .ok()
+        .flatten()
+    else {
         return ActiveFolModelInference {
             unresolved: true,
             ..ActiveFolModelInference::default()

@@ -22,7 +22,7 @@ fn test_function_call_with_unmatched_close_paren_argument_reports_parse_error() 
         .expect("First parser error should be ParseError");
 
     assert!(
-        first_message.contains("Unsupported expression token ')'"),
+        first_message.contains("Expected an expression, found ')'"),
         "Unmatched ')' argument should report unsupported close-paren token, got: {}",
         first_message
     );
@@ -55,7 +55,7 @@ fn test_method_call_with_unmatched_close_paren_argument_reports_parse_error() {
         .expect("First parser error should be ParseError");
 
     assert!(
-            first_message.contains("Unsupported expression token ')'"),
+            first_message.contains("Expected an expression, found ')'"),
             "Unmatched ')' in method call argument should report unsupported close-paren token, got: {}",
             first_message
         );
@@ -88,7 +88,7 @@ fn test_top_level_call_with_unmatched_close_paren_argument_reports_parse_error()
         .expect("First parser error should be ParseError");
 
     assert!(
-            first_message.contains("Unsupported expression token ')'"),
+            first_message.contains("Expected an expression, found ')'"),
             "Unmatched ')' in top-level call argument should report unsupported close-paren token, got: {}",
             first_message
         );
@@ -233,7 +233,7 @@ fn assert_first_parse_error(path: &str, expected_message_substring: &str, expect
 }
 
 const EXPECT_MISSING_CLOSE_PAREN: &str = "Expected closing ')' for parenthesized expression";
-const EXPECT_UNSUPPORTED_CLOSE_PAREN_TOKEN: &str = "Unsupported expression token ')'";
+const EXPECT_EXPRESSION_FOUND_CLOSE_PAREN: &str = "Expected an expression, found ')'";
 
 #[test]
 fn test_mixed_unmatched_open_error_matrix_representative_cases() {
@@ -299,6 +299,6 @@ fn test_mixed_unmatched_close_error_matrix_representative_cases() {
     ];
 
     for (path, line) in cases {
-        assert_first_parse_error(path, EXPECT_UNSUPPORTED_CLOSE_PAREN_TOKEN, line);
+        assert_first_parse_error(path, EXPECT_EXPRESSION_FOUND_CLOSE_PAREN, line);
     }
 }

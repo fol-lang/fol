@@ -73,7 +73,7 @@ pub(crate) fn type_identifier_reference(
                     TypecheckError::new(
                         TypecheckErrorKind::InvalidInput,
                         format!(
-                            "mutex parameter '{name}' cannot be used as an unguarded whole value; access fields after '{name}.lock()' or pass the handle to another mux[T] parameter"
+                            "mutex '{name}' cannot be used as an unguarded whole value; access fields after '{name}.lock()' or pass the handle to another mux[T] parameter"
                         ),
                     )
                 },
@@ -81,7 +81,7 @@ pub(crate) fn type_identifier_reference(
                     TypecheckError::with_origin(
                         TypecheckErrorKind::InvalidInput,
                         format!(
-                            "mutex parameter '{name}' cannot be used as an unguarded whole value; access fields after '{name}.lock()' or pass the handle to another mux[T] parameter"
+                            "mutex '{name}' cannot be used as an unguarded whole value; access fields after '{name}.lock()' or pass the handle to another mux[T] parameter"
                         ),
                         origin,
                     )
@@ -89,6 +89,10 @@ pub(crate) fn type_identifier_reference(
             ));
         }
         if let Some(move_origin) = typed.moved_binding_origin(symbol).cloned() {
+            let used = origin_for(resolved, syntax_id);
+            if let Some(error) = typed.repeated_move_error(symbol, None, &move_origin, used) {
+                return Err(error);
+            }
             let eventual = typed
                 .typed_symbol(symbol)
                 .and_then(|symbol| symbol.declared_type)
@@ -109,22 +113,7 @@ pub(crate) fn type_identifier_reference(
                 }
                 None if eventual => format!("use of moved eventual binding '{name}'"),
                 None if channel => format!("use of moved channel receiver binding '{name}'"),
-                None => {
-                    // A move-only binding (heap-owned `@var`, pointer, ...) keeps
-                    // the "heap-owned" wording; a copy-safe binding invalidated by
-                    // an explicit `[mov]` (V3_MEM §2.1) uses the generic form.
-                    let move_only = typed
-                        .typed_symbol(symbol)
-                        .and_then(|symbol| symbol.declared_type)
-                        .is_some_and(|type_id| {
-                            super::bindings::ownership_moves_on_transfer(typed, type_id)
-                        });
-                    if move_only {
-                        format!("use of moved heap-owned binding '{name}'")
-                    } else {
-                        format!("use of moved binding '{name}'")
-                    }
-                }
+                None => super::helpers::moved_binding_message(typed, symbol, name, &move_origin),
             };
             let mut error = origin_for(resolved, syntax_id).map_or_else(
                 || TypecheckError::new(TypecheckErrorKind::Ownership, message.clone()),
@@ -159,6 +148,12 @@ pub(crate) fn type_identifier_reference(
                 .first_moved_field(symbol)
                 .map(|(field, origin)| (field.clone(), origin.clone()))
             {
+                let used = origin_for(resolved, syntax_id);
+                if let Some(error) =
+                    typed.repeated_move_error(symbol, Some(&field), &field_origin, used)
+                {
+                    return Err(error);
+                }
                 let message =
                     format!("use of partially moved binding '{name}'; field '.{field}' was moved");
                 let mut error = origin_for(resolved, syntax_id).map_or_else(
@@ -175,7 +170,8 @@ pub(crate) fn type_identifier_reference(
                 return Err(error);
             }
         }
-        if let Some(borrow) = typed.active_borrow_for_owner(symbol).cloned() {
+        let lent = typed.active_borrow_for_owner(symbol).cloned();
+        if let Some(borrow) = lent.filter(|_| !context.reads_unlent_field) {
             let mut error = origin_for(resolved, syntax_id).map_or_else(
                 || {
                     TypecheckError::new(
@@ -229,6 +225,43 @@ pub(crate) fn type_identifier_reference(
     Ok(typed_expr)
 }
 
+/// Refuses a name that stands for a type or a standard where a value is needed.
+pub(crate) fn reject_name_of_a_type(
+    resolved: &ResolvedProgram,
+    name: &str,
+    syntax_id: Option<SyntaxNodeId>,
+) -> Result<(), TypecheckError> {
+    let Some(symbol) = syntax_id
+        .and_then(|syntax_id| resolved.references_at(syntax_id).next())
+        .and_then(|reference| reference.resolved)
+        .and_then(|symbol_id| resolved.symbol(symbol_id))
+    else {
+        return Ok(());
+    };
+    let last_segment = name.rsplit("::").next().unwrap_or(name);
+    if fol_types::canonical_identifier_key(&symbol.name)
+        != fol_types::canonical_identifier_key(last_segment)
+    {
+        return Ok(());
+    }
+    let described = match symbol.kind {
+        fol_resolver::SymbolKind::Type | fol_resolver::SymbolKind::Alias => "a type",
+        fol_resolver::SymbolKind::GenericParameter => "a type parameter",
+        fol_resolver::SymbolKind::Standard => "a standard",
+        _ => return Ok(()),
+    };
+    let error = TypecheckError::new(
+        TypecheckErrorKind::InvalidInput,
+        format!("'{name}' is {described}, not a value"),
+    );
+    Err(
+        match syntax_id.and_then(|syntax_id| origin_for(resolved, syntax_id)) {
+            Some(origin) => error.with_fallback_origin(origin),
+            None => error,
+        },
+    )
+}
+
 pub(crate) fn type_qualified_identifier_reference(
     typed: &mut TypedProgram,
     resolved: &ResolvedProgram,
@@ -263,18 +296,20 @@ pub(crate) fn type_qualified_identifier_reference(
             ) && fol_types::canonical_identifier_key(&symbol.name)
                 != fol_types::canonical_identifier_key(variant_name)
         }) {
-            let entry_type = typed
+            let instance = super::helpers::expected_instance(typed, symbol_id, expected_type);
+            let declared_type = typed
                 .typed_symbol(symbol_id)
-                .and_then(|symbol| symbol.declared_type)
-                .ok_or_else(|| {
-                    TypecheckError::new(
-                        TypecheckErrorKind::Internal,
-                        format!(
-                            "entry type in '{}' does not retain a checked type",
-                            path.joined()
-                        ),
-                    )
-                })?;
+                .and_then(|symbol| symbol.declared_type);
+            let named_type = super::helpers::declared_type_of_name(typed, symbol_id);
+            let entry_type = instance.or(named_type).or(declared_type).ok_or_else(|| {
+                TypecheckError::new(
+                    TypecheckErrorKind::Internal,
+                    format!(
+                        "entry type in '{}' does not retain a checked type",
+                        path.joined()
+                    ),
+                )
+            })?;
             let apparent = super::helpers::apparent_type_id(typed, entry_type)?;
             let origin = origin_for(resolved, syntax_id);
             let Some(crate::CheckedType::Entry { variants }) =
@@ -294,9 +329,11 @@ pub(crate) fn type_qualified_identifier_reference(
                 });
             };
             let Some(payload) = variants.get(variant_name).copied() else {
-                let message = format!(
-                    "entry type '{}' does not expose a variant named '{variant_name}'",
-                    super::helpers::describe_type(typed, entry_type)
+                let message = super::helpers::unknown_variant_message(
+                    typed,
+                    entry_type,
+                    variant_name,
+                    &variants,
                 );
                 return Err(match origin {
                     Some(origin) => TypecheckError::with_origin(
@@ -307,11 +344,11 @@ pub(crate) fn type_qualified_identifier_reference(
                     None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
                 });
             };
-            let has_default = typed.entry_layout(apparent).is_none_or(|layout| {
+            let has_default = typed.entry_layout(entry_type).is_none_or(|layout| {
                 layout
                     .iter()
                     .find(|v| v.name == variant_name)
-                    .is_none_or(|v| v.has_default)
+                    .is_none_or(|v| v.default.is_some())
             });
             if payload.is_some() && !has_default {
                 let message = format!(
@@ -328,10 +365,36 @@ pub(crate) fn type_qualified_identifier_reference(
                     None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
                 });
             }
+            let is_generic = typed
+                .typed_symbol(symbol_id)
+                .is_some_and(|symbol| !symbol.generic_params.is_empty());
+            if is_generic && instance.is_none() {
+                let owner = path.segments[..path.segments.len() - 1].join("::");
+                let error = TypecheckError::new(
+                    TypecheckErrorKind::InvalidInput,
+                    format!(
+                        "the type arguments of '{owner}' are not known here; store '{}' at a declared type such as '{owner}[int]' first",
+                        path.joined()
+                    ),
+                );
+                return Err(match origin {
+                    Some(origin) => error.with_fallback_origin(origin),
+                    None => error,
+                });
+            }
             let result_type = if let Some(expected_type) = expected_type {
                 let expected_apparent = super::helpers::apparent_type_id(typed, expected_type)?;
-                if expected_apparent == apparent {
+                if super::helpers::same_assignment_type(typed, expected_type, entry_type)? {
                     expected_type
+                } else if let Some(inner) =
+                    super::helpers::shell_payload_of_shape(typed, expected_type, entry_type)?
+                {
+                    inner
+                } else if matches!(
+                    typed.type_table().get(expected_apparent),
+                    Some(crate::CheckedType::Entry { .. })
+                ) {
+                    entry_type
                 } else if let Some(payload_type) = payload {
                     payload_type
                 } else {

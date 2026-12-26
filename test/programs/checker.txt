@@ -1,0 +1,13 @@
+error: unknown x
+(num -> num)
+num
+error: argument must be num, not bool
+error: num is not a function
+text
+error: right of + must be text, not num
+text
+error: left of < must be num, not bool
+error: else must be num, not text
+((num -> num) -> num)
+num
+exit 64

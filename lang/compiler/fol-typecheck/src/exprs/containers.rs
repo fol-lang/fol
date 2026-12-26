@@ -154,7 +154,10 @@ fn receiver_container_type(
         &binding_name,
         &[
             SymbolKind::Capture,
+            SymbolKind::DestructureBinding,
             SymbolKind::ValueBinding,
+            SymbolKind::LoopBinder,
+            SymbolKind::RollingBinder,
             SymbolKind::Parameter,
         ],
     )
@@ -496,6 +499,32 @@ pub(crate) fn type_container_method_call(
         typed.record_node_type(syntax_id, context.source_unit_id, result_type)?;
     }
     Ok(Some(TypedExpr::value(result_type)))
+}
+
+/// The type each argument of a container method fills, for one container type.
+pub(crate) fn container_method_params(
+    container: &CheckedType,
+    method: &str,
+) -> Vec<Option<crate::CheckedTypeId>> {
+    let (shapes, key, element) = match container {
+        CheckedType::Vector { element_type } => (vector_method(method), None, *element_type),
+        CheckedType::Map {
+            key_type,
+            value_type,
+        } => (map_method(method), Some(*key_type), *value_type),
+        _ => return Vec::new(),
+    };
+    let Some((shapes, _)) = shapes else {
+        return Vec::new();
+    };
+    shapes
+        .iter()
+        .map(|shape| match shape {
+            ArgShape::Element | ArgShape::Value => Some(element),
+            ArgShape::Key => key,
+            ArgShape::Index => None,
+        })
+        .collect()
 }
 
 /// Whether a container method mutates its receiver, so a read-only loan rules

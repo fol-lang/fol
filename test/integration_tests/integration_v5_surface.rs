@@ -45,65 +45,55 @@ fn workspace_copy(fixture: &str) -> crate::fixture::TempFixture {
     workspace
 }
 
-fn emitted_rust_sources(root: &Path) -> BTreeMap<String, Vec<u8>> {
+fn emitted_objects(root: &Path) -> BTreeMap<String, Vec<u8>> {
     let build = run_fol_in_dir(root, &["code", "build", "--keep-build-dir"]);
-    let stdout = plain_text(&build.stdout);
     assert!(
         build.status.success(),
-        "{} should build: stdout=\n{stdout}\nstderr=\n{}",
+        "{} should build: stdout=\n{}\nstderr=\n{}",
         root.display(),
+        plain_text(&build.stdout),
         plain_text(&build.stderr)
     );
-    let crate_root = stdout
-        .lines()
-        .find_map(|line| {
-            line.split("emitted-rust")
-                .nth(1)
-                .map(|rest| PathBuf::from(rest.trim()))
-        })
-        .expect("a kept build should report its emitted crate");
-
-    let mut sources = BTreeMap::new();
-    let mut pending = vec![crate_root.join("src")];
+    let mut objects = BTreeMap::new();
+    let mut pending = vec![root.join(".fol/build")];
     while let Some(dir) = pending.pop() {
-        for entry in std::fs::read_dir(&dir).expect("emitted crate should be readable") {
-            let path = entry.expect("emitted entry should be readable").path();
+        for entry in std::fs::read_dir(&dir).expect("build directory should be readable") {
+            let path = entry.expect("build entry should be readable").path();
             if path.is_dir() {
                 pending.push(path);
-            } else if path.extension().is_some_and(|ext| ext == "rs") {
-                let relative = path
-                    .strip_prefix(&crate_root)
-                    .expect("emitted file should sit under its crate")
-                    .display()
-                    .to_string();
-                sources.insert(relative, std::fs::read(&path).expect("emitted file reads"));
+            } else if path.extension().is_some_and(|ext| ext == "o") {
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                objects.insert(
+                    name,
+                    std::fs::read(&path).expect("object should be readable"),
+                );
             }
         }
     }
-    sources
+    objects
 }
 
 #[test]
-fn test_ghost_and_proof_declarations_erase_to_byte_identical_rust() {
+fn test_ghost_and_proof_declarations_erase_to_byte_identical_code() {
     let with_ghosts = workspace_copy("erasure_ghost");
     let without_ghosts = workspace_copy("erasure_plain");
 
-    let ghost_sources = emitted_rust_sources(&with_ghosts);
-    let plain_sources = emitted_rust_sources(&without_ghosts);
+    let ghost_objects = emitted_objects(&with_ghosts);
+    let plain_objects = emitted_objects(&without_ghosts);
 
     assert!(
-        !plain_sources.is_empty(),
-        "the plain program should emit Rust sources"
+        !plain_objects.is_empty(),
+        "a kept build should have objects"
     );
     assert_eq!(
-        ghost_sources.keys().collect::<Vec<_>>(),
-        plain_sources.keys().collect::<Vec<_>>(),
-        "ghost declarations must not add or remove emitted files"
+        ghost_objects.keys().collect::<Vec<_>>(),
+        plain_objects.keys().collect::<Vec<_>>(),
+        "ghost declarations must not add or remove objects"
     );
-    for (path, plain) in &plain_sources {
+    for (name, plain) in &plain_objects {
         assert!(
-            ghost_sources[path] == *plain,
-            "emitted '{path}' differs once ghost and proof declarations are added"
+            ghost_objects[name] == *plain,
+            "'{name}' differs once ghost and proof declarations are added"
         );
     }
 }
@@ -348,8 +338,10 @@ thm zz_erasure_swap(p, q: prp): p and q -> q and p = prf {
 };
 ";
 
-/// The emitted Rust of the package at `root`, or the error that stopped it.
-fn emitted_in_process(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
+/// The contents of the products of the package at `root`, or the error that
+/// stopped the build. File names carry a hash of the sources, so they are left
+/// out.
+fn built_in_process(root: &Path) -> Result<Vec<Vec<u8>>, String> {
     let discovered = fol_frontend::require_discovered_root(root).map_err(|e| format!("{e:?}"))?;
     let mut config = fol_frontend::FrontendConfig {
         working_directory: root.to_path_buf(),
@@ -360,37 +352,18 @@ fn emitted_in_process(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> 
     config.package_store_root_override = Some(repo_root().join("lang/library"));
     let workspace = fol_frontend::load_frontend_workspace(&discovered, &config)
         .map_err(|e| format!("{e:?}"))?;
-    let result =
-        fol_frontend::emit_rust_with_config(&workspace, &config).map_err(|e| format!("{e:?}"))?;
-    let mut sources = BTreeMap::new();
-    for artifact in &result.artifacts {
-        if artifact.kind != fol_frontend::FrontendArtifactKind::EmittedRust {
-            continue;
-        }
-        let Some(crate_root) = artifact.path.clone() else {
-            continue;
-        };
-        let mut pending = vec![crate_root.join("src")];
-        while let Some(dir) = pending.pop() {
-            for entry in std::fs::read_dir(&dir)
-                .expect("emitted crate reads")
-                .flatten()
-            {
-                let path = entry.path();
-                if path.is_dir() {
-                    pending.push(path);
-                } else if path.extension().is_some_and(|ext| ext == "rs") {
-                    let relative = path
-                        .strip_prefix(&crate_root)
-                        .expect("emitted file sits under its crate")
-                        .display()
-                        .to_string();
-                    sources.insert(relative, std::fs::read(&path).expect("emitted file reads"));
-                }
-            }
-        }
-    }
-    Ok(sources)
+    let request = fol_frontend::FrontendWorkspaceBuildRequest {
+        requested_step: "build".to_string(),
+        profile: fol_frontend::FrontendProfile::Debug,
+        run_args: Vec::new(),
+    };
+    let result = fol_frontend::execute_workspace_build_route(&workspace, &config, &request)
+        .map_err(|e| format!("{e:?}"))?;
+    let files = result.artifacts.iter().filter_map(|it| it.path.as_ref());
+    Ok(files
+        .filter(|path| path.is_file())
+        .map(|path| std::fs::read(path).expect("product reads"))
+        .collect())
 }
 
 /// The source file of `package` the gate appends its ghost declarations to.
@@ -410,14 +383,14 @@ fn injection_target(package: &Path) -> Option<PathBuf> {
     found.into_iter().next()
 }
 
-/// Definition of done item 2: for every example package, the emitted Rust is
+/// Definition of done item 2: for every example package, the built products are
 /// byte-identical with and without ghost and proof declarations. Each example
-/// is emitted as written and again with `INJECTED_GHOSTS` appended, at the
-/// same path, so nothing but the ghosts differs. An example that does not emit
+/// is built as written and again with `INJECTED_GHOSTS` appended, at the
+/// same path, so nothing but the ghosts differs. An example that does not build
 /// on its own (a `fail_*` program, a library without an entry, a C import
 /// whose native artifacts are built elsewhere) must fail identically.
 #[test]
-fn test_every_example_emits_byte_identical_rust_with_ghost_declarations() {
+fn test_every_example_builds_identically_with_ghost_declarations() {
     let mut examples: Vec<PathBuf> = std::fs::read_dir(repo_root().join("examples"))
         .expect("examples should be readable")
         .flatten()
@@ -439,37 +412,35 @@ fn test_every_example_emits_byte_identical_rust_with_ghost_declarations() {
             .map(|(w, chunk)| {
                 scope.spawn(move || {
                     let temp = unique_temp_root(&format!("v5_erasure_gate_{w}"));
-                    let (mut emitted, mut refused) = (0, 0);
+                    let (mut built, mut refused) = (0, 0);
                     let mut failures = Vec::new();
                     for example in chunk {
                         let name = example.file_name().unwrap().to_string_lossy().to_string();
                         let root = temp.join(&name);
                         copy_tree(&example, &root);
                         std::fs::create_dir_all(root.join(".git")).expect("marker");
-                        let plain = emitted_in_process(&root);
+                        let plain = built_in_process(&root);
                         let _ = std::fs::remove_dir_all(root.join(".fol"));
                         let target = injection_target(&root).expect("a source file");
                         let mut source = std::fs::read_to_string(&target).expect("source reads");
                         source.push_str(INJECTED_GHOSTS);
                         std::fs::write(&target, source).expect("source writes");
-                        match (plain, emitted_in_process(&root)) {
-                            (Ok(a), Ok(b)) if a == b && !a.is_empty() => emitted += 1,
-                            (Ok(_), Ok(_)) => {
-                                failures.push(format!("{name}: emitted Rust differs"))
-                            }
+                        match (plain, built_in_process(&root)) {
+                            (Ok(a), Ok(b)) if a == b && !a.is_empty() => built += 1,
+                            (Ok(_), Ok(_)) => failures.push(format!("{name}: a product differs")),
                             (Err(a), Err(b)) if a == b => refused += 1,
                             (Err(a), Err(b)) => {
                                 failures.push(format!("{name}: the failure changed:\n{a}\n{b}"))
                             }
                             (Ok(_), Err(e)) => {
-                                failures.push(format!("{name}: no longer emits with ghosts: {e}"))
+                                failures.push(format!("{name}: no longer builds with ghosts: {e}"))
                             }
                             (Err(e), Ok(_)) => {
-                                failures.push(format!("{name}: emits only with ghosts: {e}"))
+                                failures.push(format!("{name}: builds only with ghosts: {e}"))
                             }
                         }
                     }
-                    (emitted, refused, failures)
+                    (built, refused, failures)
                 })
             })
             .collect();
@@ -478,7 +449,7 @@ fn test_every_example_emits_byte_identical_rust_with_ghost_declarations() {
             .map(|h| h.join().expect("worker"))
             .collect()
     });
-    let emitted: usize = results.iter().map(|r| r.0).sum();
+    let built: usize = results.iter().map(|r| r.0).sum();
     let refused: usize = results.iter().map(|r| r.1).sum();
     let failures: Vec<String> = results.into_iter().flat_map(|r| r.2).collect();
     assert!(
@@ -486,14 +457,10 @@ fn test_every_example_emits_byte_identical_rust_with_ghost_declarations() {
         "erasure gate failures:\n{}",
         failures.join("\n")
     );
-    assert_eq!(
-        emitted + refused,
-        examples.len(),
-        "every example is compared"
-    );
+    assert_eq!(built + refused, examples.len(), "every example is compared");
     assert!(
-        emitted >= 120,
-        "only {emitted} of {} examples emitted Rust to compare",
+        built >= 120,
+        "only {built} of {} examples built products to compare",
         examples.len()
     );
 }

@@ -1,0 +1,163 @@
+use std: pkg = {"std"};
+
+typ Token: ent = {
+    var Number: int = 0;
+    var Word: str = "";
+    var End;
+};
+
+typ Slot()(fin): rec = { id: int };
+
+pro (Slot)finalize(): non = {
+    std::io::echo_str("free " + std::fmt::int_to_str(self.id));
+    return;
+};
+
+fun[] first_square_over(limit: int): int = {
+    var[mut] side: int = 0;
+    loop (true) {
+        side = side + 1;
+        if (side * side > limit) { return side * side; };
+    };
+};
+
+fun[] gcd(left: int, right: int): int = {
+    var[mut] a: int = left;
+    var[mut] b: int = right;
+    while ((true)) {
+        if (b == 0) { return a; };
+        var rest: int = a % b;
+        a = b;
+        b = rest;
+    };
+};
+
+fun[] skip_spaces(line: str, from: int): int = {
+    var[mut] spot: int = from;
+    loop (true) {
+        if (spot >= .len(line)) { break; };
+        if (not .chr_is_space(.str_char(line, spot))) { break; };
+        spot = spot + 1;
+    };
+    return spot;
+};
+
+fun[] next_token(line: str, from: int): Token = {
+    var[mut] spot: int = skip_spaces(line, from);
+    if (spot >= .len(line)) { return Token::End; };
+    var[mut] word: str = "";
+    var[mut] numeric: bol = true;
+    loop (true) {
+        when (spot >= .len(line)) {
+            is (true) {
+                if (numeric) { return Token::Number(std::strn::to_int(word, 0)); };
+                return Token::Word(word);
+            }
+            * {
+                var letter: chr = .str_char(line, spot);
+                if (not .chr_is_digit(letter)) { numeric = false; };
+                word = word + .chr_to_str(letter);
+                spot = spot + 1;
+            }
+        };
+    };
+};
+
+fun[] describe(token: Token): str = {
+    when (token) {
+        is (Token::Number(value)) { return "number " + std::fmt::int_to_str(value); }
+        is (Token::Word(text)) { return "word " + text; }
+        is (Token::End) { loop (true) { return "end"; }; }
+    };
+};
+
+fun[] position(T: clone)(items: vec[T], fits: {fun (item: T): bol}): int / str = {
+    var[mut] spot: int = 0;
+    loop (true) {
+        if (spot == .len(items)) { report "missing after " + std::fmt::int_to_str(spot); };
+        if (fits([cln]items[spot])) { return spot; };
+        spot = spot + 1;
+    };
+};
+
+pro[] countdown(from: int): non / str = {
+    var[mut] left: int = from;
+    loop (true) {
+        var slot: Slot = { id = left };
+        if (left == 0) { report "liftoff"; };
+        left = left - 1;
+        for (step in { 1, 2, 3 }) { if (step == 2) { break; }; };
+    };
+};
+
+pro[] reuse(limit: int): Slot = {
+    var kept: Slot = { id = 100 };
+    var[mut] spot: int = 0;
+    loop (true) {
+        var tried: Slot = { id = spot };
+        dfr { std::io::echo_str("tried"); };
+        if (spot == limit) { return [mov]kept; };
+        spot = spot + 1;
+    };
+};
+
+pro[] stop(reason: str): nev = {
+    loop (true) { panic reason; };
+};
+
+pro[] level(name: str): int = {
+    var found: int = when (name) {
+        is ("low") { 1; }
+        is ("high") { 9; }
+        is ("none") { stop("no level"); }
+        * { var[mut] size: int = 0; loop (true) { size = size + 1; if (size >= .len(name)) { return size * 100; }; }; }
+    };
+    return found;
+};
+
+fun[] recovered(items: vec[str], wanted: str): int = {
+    var spot: int = position(items, fun (item: str)[wanted[cln]]: bol = { return item == wanted; }) || on (reason) {
+        var[mut] tries: int = 0;
+        loop (true) { tries = tries + 1; if (tries > 3) { return -tries; }; };
+    };
+    return spot;
+};
+
+fun[] apply(step: {fun (value: int): int}, value: int): int = { return step(value); };
+
+pro[] receive(): int = {
+    var numbers: chn[int];
+    var unsent: err[int] = 41 | numbers[tx];
+    loop (true) {
+        select {
+            when numbers as number { return number + 1; }
+            * { }
+        };
+    };
+};
+
+pro[] main(): int = {
+    .echo(first_square_over(50));
+    .echo(gcd(84, 36));
+    .echo(describe(next_token("  427", 0)));
+    .echo(describe(next_token(" loop", 0)));
+    .echo(describe(next_token("   ", 0)));
+    var numbers: vec[int] = { 4, 5, 6 };
+    var letters: vec[str] = { "a", "b" };
+    .echo(position(numbers, fun (item: int): bol = { return item > 5; }) || -1);
+    position(letters, fun (item: str): bol = { return item == "c"; }) || on (reason) { .echo(reason); 0; };
+    countdown(2) || on (reason) { .echo(reason); };
+    var slot: Slot = reuse(1);
+    .echo(slot.id);
+    .echo(level("high"));
+    .echo(level("middle"));
+    .echo(recovered({ "x", "y" }, "y"));
+    .echo(recovered({ "x", "y" }, "z"));
+    var stride: int = 7;
+    .echo(apply(fun (value: int)[stride[cpy]]: int = {
+        var[mut] sum: int = value;
+        loop (true) { sum = sum + stride; if (sum % 5 == 0) { return sum; }; };
+    }, 1));
+    .echo(receive());
+    loop (true) { return 0; };
+};

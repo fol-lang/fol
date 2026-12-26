@@ -1,0 +1,71 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] main(): int = {
+    var lo: int = 0 - 9223372036854775807 - 1;
+    var hi: int = 9223372036854775807;
+    if (lo > hi) {
+        n("x", hi);
+    };
+    var ls: vec[str] = {"", ",", ",,", "a", "a,", "\"a\"", "\"a", "\"a\"b", "\"a\"\"b\"", "a\"b\"c", "\"\"", "\"", "\"\"\"\"", "\"\"\"", " \"a\" ,b", "\"a,b\",\"c\"\"d\",", "\u{e9},\"\u{65e5},\"", "a\tb", "\"x\",,\"\""};
+    var[mut] i: int = 0;
+    loop (i < .len(ls)) {
+        vs(ls[i], std::csv::parse_row(ls[i]));
+        s(" re", std::csv::encode_row(std::csv::parse_row(ls[i])));
+        n(" cc", std::csv::column_count(ls[i]));
+        i = i + 1;
+    };
+    vs("p", std::csv::parse("a,b\r\nc,d\r\n"));
+    vs("p2", std::csv::parse("a\n\nb"));
+    vs("p3", std::csv::parse(""));
+    vs("p4", std::csv::parse("\r\n"));
+    vs("p5", std::csv::parse("\"a\nb\",c\n1,2"));
+    vs("p6", std::csv::parse("a\r\r\n\r"));
+    s("f", std::csv::field_at("a,b", 1, "?"));
+    s("f2", std::csv::field_at("a,b", 2, "?"));
+    s("f-", std::csv::field_at("a,b", lo, "?"));
+    s("fh", std::csv::field_at("a,b", hi, "?"));
+    var fs: vec[str] = {"", " x ", "a\nb", "a\rb", "\"", ","};
+    s("ef", std::csv::encode_row(fs));
+    vs("rt", std::csv::parse_row(std::csv::encode_row(fs)));
+    var em: vec[str] = {};
+    s("em", std::csv::encode_row(em));
+    s("e", std::csv::encode_field(""));
+    return 0;
+};

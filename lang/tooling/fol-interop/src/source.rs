@@ -318,6 +318,7 @@ pub(crate) fn scan_complete_header_with_loaders(
             }
             if roots.is_empty() {
                 return Err(InteropSourceError::NothingSelected {
+                    symbols: wanted.iter().map(ToString::to_string).collect(),
                     reasons: scan_reasons(report.package()),
                 });
             }
@@ -890,6 +891,7 @@ pub enum InteropSourceError {
     UnsupportedSelection(Vec<UnsupportedDeclaration>),
     /// The overlay named symbols, but the header declares none of them.
     NothingSelected {
+        symbols: Vec<String>,
         /// Why the scan could not model what it read, if it said.
         reasons: Vec<String>,
     },
@@ -962,9 +964,11 @@ impl std::fmt::Display for InteropSourceError {
                 "{} reported no system include roots, so there is nothing to read the host's headers from",
                 compiler.display()
             ),
-            Self::NothingSelected { reasons } => {
-                formatter.write_str(
-                    "the entry header declares none of the symbols the annotation overlay selects",
+            Self::NothingSelected { symbols, reasons } => {
+                write!(
+                    formatter,
+                    "the header declares none of the routines the import selects: '{}'",
+                    symbols.join("', '")
                 )?;
                 for reason in reasons {
                     write!(formatter, "\n  - {reason}")?;
@@ -1177,6 +1181,7 @@ fn scan_reasons(package: &parc::contract::SourcePackage) -> Vec<String> {
         .filter(|diagnostic| {
             diagnostic.completeness_impact
                 != parc::contract::DiagnosticCompletenessImpact::Informational
+                && !diagnostic.message.starts_with("macro ")
         })
         .map(|diagnostic| {
             let origin = diagnostic

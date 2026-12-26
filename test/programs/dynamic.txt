@@ -1,0 +1,10 @@
+0 
+405 compass,glucose,map,sandwich
+510 banana,compass,glucose,map,sandwich,tin
+73682
+true
+GTAB
+2 5 7 101
+1 8 28 56 70 56 28 8 1
+128
+exit 9

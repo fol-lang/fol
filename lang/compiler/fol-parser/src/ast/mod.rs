@@ -33,7 +33,7 @@ pub use visitor::AstVisitor;
 
 // Re-export modules
 pub mod parser;
-pub use parser::{AstParser, ParseError};
+pub use parser::{AstParser, ParseError, ParseErrorKind};
 
 #[cfg(test)]
 mod unit_tests {

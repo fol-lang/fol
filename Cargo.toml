@@ -20,7 +20,6 @@ default-members = [
     "lang/compiler/fol-kernel",
     "lang/compiler/fol-proof",
     "lang/execution/fol-build",
-    "lang/execution/fol-runtime",
     "lang/execution/fol-backend",
     "lang/tooling/fol-frontend",
     "lang/tooling/fol-editor",
@@ -46,7 +45,6 @@ members = [
     "lang/compiler/fol-kernel",
     "lang/compiler/fol-proof",
     "lang/execution/fol-build",
-    "lang/execution/fol-runtime",
     "lang/execution/fol-backend",
     "lang/tooling/fol-frontend",
     "lang/tooling/fol-editor",
@@ -56,7 +54,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.17"
+version = "0.8.0"
 
 [package]
 name = "fol"
@@ -84,8 +82,99 @@ test = false
 # archives to a C compiler: a failure means a library FOL claims to produce is
 # not one a consumer can link.
 [[test]]
+name = "frontend_hardening"
+path = "test/frontend_hardening.rs"
+
+[[test]]
 name = "native"
 path = "test/native_products.rs"
+
+[[test]]
+name = "native_runtime_containers"
+path = "test/native_runtime_containers.rs"
+
+# The text slice of the runtime against the standard library, routine by routine
+# through the C signatures.
+[[test]]
+name = "native_runtime_str"
+path = "test/native_runtime_str.rs"
+
+# Broken variants of the sources in the repository.
+[[test]]
+name = "syntax_fuzz"
+path = "test/syntax_fuzz.rs"
+
+# The value of an expression in every position of a program.
+[[test]]
+name = "syntax_values"
+path = "test/syntax_values.rs"
+
+# The elementary functions of the runtime against the standard library by
+# distance in units in the last place, and its generated tables.
+[[test]]
+name = "native_runtime_math"
+path = "test/native_runtime_math.rs"
+
+# Programs that have to do the same with and without the optimizer.
+[[test]]
+name = "native_optimizer"
+path = "test/native_optimizer.rs"
+
+# Types that hold more of themselves in containers.
+[[test]]
+name = "native_recursive_types"
+path = "test/native_recursive_types.rs"
+
+# Tasks, channels and mutexes in built programs.
+[[test]]
+name = "native_threads"
+path = "test/native_threads.rs"
+
+[[test]]
+name = "std_library"
+path = "test/std_library.rs"
+
+[[test]]
+name = "native_runtime_faults"
+path = "test/native_runtime_faults.rs"
+
+# Programs that move, lend and drop values, in every kind of build.
+[[test]]
+name = "native_moves"
+path = "test/native_moves.rs"
+
+# Ordinary programs with their expected output, and the messages of mistakes.
+[[test]]
+name = "native_programs"
+path = "test/native_programs.rs"
+
+[[test]]
+name = "native_runtime_logic"
+path = "test/native_runtime_logic.rs"
+
+[[test]]
+name = "native_runtime_foreign"
+path = "test/native_runtime_foreign.rs"
+
+# The concurrency slice of the runtime against a model of its handles.
+[[test]]
+name = "native_runtime_sync"
+path = "test/native_runtime_sync.rs"
+
+# The operating-system slice of the runtime against recorded results, scenario
+# by scenario in separate processes.
+[[test]]
+name = "native_runtime_posix"
+path = "test/native_runtime_posix.rs"
+
+[[test]]
+name = "native_runtime_process"
+path = "test/native_runtime_process.rs"
+
+# The heap of the runtime beside the threads of C code.
+[[test]]
+name = "native_runtime_heap"
+path = "test/native_runtime_heap.rs"
 
 # M5's scalar C export slice. Builds a FOL library, installs it, and compiles a
 # C program against the installed prefix using the generated header.
@@ -209,6 +298,11 @@ path = "test/v4_c_platform.rs"
 name = "v4_c_roundtrip"
 path = "test/v4_c_roundtrip.rs"
 
+# A FOL library linked into Cortex-M firmware, run under QEMU.
+[[test]]
+name = "v4_c_cortex_m"
+path = "test/v4_c_cortex_m.rs"
+
 # M9 release archives: pack an installed prefix, extract it in a clean
 # directory, and build C consumers against nothing but what came out.
 [[test]]
@@ -227,6 +321,10 @@ test = false
 name = "v6_asm"
 path = "test/v6_asm.rs"
 
+[[test]]
+name = "asm_verify"
+path = "test/asm_verify.rs"
+
 [dev-dependencies]
 fol-types = { path = "lang/compiler/fol-types" }
 fol-stream = { path = "lang/compiler/fol-stream" }
@@ -238,7 +336,6 @@ fol-resolver = { path = "lang/compiler/fol-resolver" }
 fol-typecheck = { path = "lang/compiler/fol-typecheck" }
 fol-intrinsics = { path = "lang/compiler/fol-intrinsics" }
 fol-editor = { path = "lang/tooling/fol-editor", features = ["tree-sitter"] }
-fol-runtime = { path = "lang/execution/fol-runtime" }
 fol-logic = { path = "lang/compiler/fol-logic" }
 fol-testkit = { path = "lang/tooling/fol-testkit" }
 fol-json = { path = "lang/compiler/fol-json" }

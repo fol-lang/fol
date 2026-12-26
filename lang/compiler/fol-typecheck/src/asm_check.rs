@@ -1,7 +1,10 @@
 use crate::{
     BuiltinType, CheckedType, CheckedTypeId, TypecheckError, TypecheckErrorKind, TypedProgram,
 };
-use asma::ir::{AbiParam, AbiSignature, AbiType};
+use asma::diag::AsmaDiag;
+use asma::ir::{
+    AbiParam, AbiSignature, AbiType, Function, FunctionItem, Instruction, Operand, RegClass,
+};
 use asma::syntax::BodyParseContext;
 use asma::target::{Arch, CallingConv};
 use fol_parser::ast::{
@@ -197,7 +200,7 @@ pub fn collect_layout_constants_in_scope(
             continue;
         };
         let ordered_fields: Vec<(String, CheckedTypeId)> = typed
-            .record_layout(decl_ty)
+            .declared_record_layout(sym.symbol_id)
             .map(|layout| {
                 layout
                     .iter()
@@ -312,31 +315,19 @@ fn type_size_align(
         return None;
     }
     let res = match typed.type_table().get(id)? {
-        CheckedType::Declared { symbol, .. } => {
-            let target = typed.typed_symbol(*symbol)?.declared_type?;
-            type_size_align(typed, target, visiting)
-        }
+        CheckedType::Declared { symbol, .. } => match typed.record_layout(id) {
+            Some(layout) => {
+                let fields = layout.iter().map(|field| field.type_id).collect::<Vec<_>>();
+                record_size_align(typed, &fields, visiting)
+            }
+            None => {
+                let target = typed.typed_symbol(*symbol)?.declared_type?;
+                type_size_align(typed, target, visiting)
+            }
+        },
         CheckedType::Record { fields } => {
-            let ordered: Vec<CheckedTypeId> = typed
-                .record_layout(id)
-                .map(|l| l.iter().map(|f| f.type_id).collect())
-                .unwrap_or_else(|| fields.values().copied().collect());
-            let mut offset = 0u64;
-            let mut max_align = 1u64;
-            for ft in ordered {
-                let (sz, al) = type_size_align(typed, ft, visiting)?;
-                max_align = max_align.max(al);
-                let rem = offset % al;
-                if rem != 0 {
-                    offset = offset.checked_add(al - rem)?;
-                }
-                offset = offset.checked_add(sz)?;
-            }
-            let rem = offset % max_align;
-            if rem != 0 {
-                offset = offset.checked_add(max_align - rem)?;
-            }
-            Some((offset, max_align))
+            let fields = fields.values().copied().collect::<Vec<_>>();
+            record_size_align(typed, &fields, visiting)
         }
         CheckedType::Array {
             element_type,
@@ -349,6 +340,30 @@ fn type_size_align(
     };
     visiting.remove(&id);
     res
+}
+
+/// The size and alignment of a record with `fields` in this order.
+fn record_size_align(
+    typed: &TypedProgram,
+    fields: &[CheckedTypeId],
+    visiting: &mut HashSet<CheckedTypeId>,
+) -> Option<(u64, u64)> {
+    let mut offset = 0u64;
+    let mut max_align = 1u64;
+    for ft in fields {
+        let (sz, al) = type_size_align(typed, *ft, visiting)?;
+        max_align = max_align.max(al);
+        let rem = offset % al;
+        if rem != 0 {
+            offset = offset.checked_add(al - rem)?;
+        }
+        offset = offset.checked_add(sz)?;
+    }
+    let rem = offset % max_align;
+    if rem != 0 {
+        offset = offset.checked_add(max_align - rem)?;
+    }
+    Some((offset, max_align))
 }
 
 /// Statically validates a standalone `.asm` module file during `folc check`.
@@ -370,6 +385,15 @@ pub fn verify_external_asm_file(
             make_err("M1001", format!("[{path}] {e}"), origin.clone())
         }
     })?;
+    for function in module.functions() {
+        if let Some(diag) = function_defect(function) {
+            return Err(make_err(
+                &diag.code,
+                format!("[{path}] {}", diag.message),
+                origin,
+            ));
+        }
+    }
     let report = asma::analyze::analyze_module(&module);
     if let Some(first_err) = report
         .diagnostics
@@ -540,6 +564,9 @@ pub fn verify_asm_decl_in_scope(
             .map_err(|e| map_asma_error(&e, arm, origin.as_ref()))?;
         func.allow_unsaved = allow_unsaved;
 
+        if let Some(diag) = function_defect(&func) {
+            return Err(map_asma_diag(&diag, arm, origin.as_ref()));
+        }
         let analysis = asma::analyze::analyze_function(&func);
         if let Some(first_err) = analysis
             .diagnostics
@@ -569,6 +596,75 @@ pub fn verify_asm_decl_in_scope(
     }
 
     Ok(())
+}
+
+/// A body without instructions, a label that stands twice, or a constant that
+/// its destination cannot hold.
+fn function_defect(function: &Function) -> Option<AsmaDiag> {
+    let mut labels = HashSet::new();
+    let mut has_code = false;
+    for item in &function.items {
+        match item {
+            FunctionItem::Label { name, span } => {
+                if !labels.insert(name) {
+                    return Some(AsmaDiag::error(
+                        "M1001",
+                        format!("label '{name}' is defined twice in '{}'", function.name),
+                        *span,
+                    ));
+                }
+            }
+            FunctionItem::Inst(instruction) => {
+                has_code = true;
+                if let Some(diag) = oversized_immediate(instruction) {
+                    return Some(diag);
+                }
+            }
+            FunctionItem::Data(_) => has_code = true,
+            FunctionItem::Align { .. } => {}
+        }
+    }
+    (!has_code).then(|| {
+        AsmaDiag::error(
+            "M2010",
+            format!(
+                "asm routine '{}' has no instructions, so a call would run whatever code follows it",
+                function.name
+            ),
+            None,
+        )
+    })
+}
+
+fn oversized_immediate(instruction: &Instruction) -> Option<AsmaDiag> {
+    const FULL_WIDTH: &[&str] = &[
+        "mov", "add", "sub", "adc", "sbb", "and", "or", "xor", "cmp", "test",
+    ];
+    if instruction.arch != Arch::X86_64 || !FULL_WIDTH.contains(&instruction.mnemonic.as_str()) {
+        return None;
+    }
+    let [destination, Operand::Imm(value)] = instruction.operands.as_slice() else {
+        return None;
+    };
+    let width = match destination {
+        Operand::Reg(register) if register.class == RegClass::Gpr => register.width,
+        Operand::Mem(address) => address.size_hint?,
+        _ => return None,
+    };
+    if !matches!(width, 8 | 16 | 32) {
+        return None;
+    }
+    let fits = *value >= -(1i64 << (width - 1)) && *value < 1i64 << width;
+    (!fits).then(|| {
+        AsmaDiag::error(
+            "M1012",
+            format!(
+                "'{}' cannot hold {value} in its {width}-bit destination",
+                instruction.mnemonic
+            ),
+            instruction.span,
+        )
+    })
 }
 
 pub fn is_known_cpu_feature(arch: Arch, feat: &str) -> bool {
@@ -660,7 +756,7 @@ fn map_asma_diag(
     let mut msg = format!(
         "[{}] {}",
         format_arm_label(&arm.arch, &arm.features),
-        diag.message
+        readable_asm_message(&diag.message)
     );
     if let Some(hint) = &diag.hint {
         msg.push_str(&format!(" ({hint})"));
@@ -668,29 +764,63 @@ fn map_asma_diag(
     make_err(&diag.code, msg, Some(loc))
 }
 
-fn canonical_asma_code(code: &str) -> &str {
-    match code {
-        "M1001" => "M1001",
-        "M1009" => "M1009",
-        "M1014" => "M1014",
-        "M1015" => "M1015",
-        "M2001" => "M2001",
-        "M2005" => "M2005",
-        "M2006" => "M2006",
-        "M2007" => "M2007",
-        "M2008" => "M2008",
-        "M2010" => "M2010",
-        "M3001" => "M3001",
-        other => other,
+/// Spells the tokens that an assembler message quotes the way a source does.
+pub fn readable_asm_message(message: &str) -> String {
+    const SIGNS: &[(&str, &str)] = &[
+        ("LParen", "`(`"),
+        ("RParen", "`)`"),
+        ("LBrace", "`{`"),
+        ("RBrace", "`}`"),
+        ("LBracket", "`[`"),
+        ("RBracket", "`]`"),
+        ("Colon", "`:`"),
+        ("Comma", "`,`"),
+        ("Semi", "`;`"),
+        ("Plus", "`+`"),
+        ("Minus", "`-`"),
+        ("Star", "`*`"),
+        ("Hash", "`#`"),
+        ("Bang", "`!`"),
+        ("Equals", "`=`"),
+        ("Arrow", "`->`"),
+        ("Newline", "the end of the line"),
+        ("Eof", "the end of the text"),
+    ];
+    for (kind, sign) in SIGNS {
+        if let Some(start) = message
+            .strip_suffix(kind)
+            .filter(|head| head.ends_with(' '))
+        {
+            return format!("{start}{sign}");
+        }
     }
+    let Some(inner) = message.strip_suffix(')') else {
+        return message.to_string();
+    };
+    for kind in [
+        "DollarIdent(",
+        "DotIdent(",
+        "AtIdent(",
+        "Ident(",
+        "Str(",
+        "Int(",
+    ] {
+        if let Some((start, token)) = inner.rsplit_once(kind) {
+            if start.ends_with(' ') {
+                return format!("{start}`{}`", token.trim_matches('"'));
+            }
+        }
+    }
+    message.to_string()
 }
 
 fn make_err(code: &str, message: String, origin: Option<SyntaxOrigin>) -> TypecheckError {
+    let message = readable_asm_message(&message);
     let err = match origin {
         Some(o) => TypecheckError::with_origin(TypecheckErrorKind::AsmDiagnostic, message, o),
         None => TypecheckError::new(TypecheckErrorKind::AsmDiagnostic, message),
     };
-    err.with_code(canonical_asma_code(code))
+    err.with_code(code)
 }
 
 #[cfg(test)]

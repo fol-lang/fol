@@ -94,8 +94,8 @@ fn test_release_workflow_ships_fetchable_toolchain_artifacts() {
         );
     }
     assert!(
-        release_workflow.contains("-C \"$STAGE\" folc std runtime"),
-        "release tarballs must hold exactly {{folc, std/, runtime/}} at the archive root for `fol self install`"
+        release_workflow.contains("-C \"$STAGE\" folc std\n"),
+        "release tarballs must hold exactly {{folc, std/}} at the archive root for `fol self install`"
     );
     for target in ["x86_64-linux", "aarch64-linux"] {
         assert!(
@@ -290,7 +290,6 @@ fn test_workspace_crates_keep_authors_metadata() {
         "lang/compiler/fol-typecheck/Cargo.toml",
         "lang/compiler/fol-lower/Cargo.toml",
         "lang/execution/fol-backend/Cargo.toml",
-        "lang/execution/fol-runtime/Cargo.toml",
         "lang/tooling/fol-editor/Cargo.toml",
         "lang/tooling/fol-frontend/Cargo.toml",
     ];

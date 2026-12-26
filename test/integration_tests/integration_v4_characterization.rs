@@ -168,13 +168,9 @@ fn library_only_graph_typechecks_even_though_it_cannot_be_built() {
     );
 }
 
-/// Two artifacts may declare the same public name. Nothing rejects it, and the
-/// evaluator's name map keeps only the last one, so `install`/`add_run` by name
-/// silently resolve to whichever was declared later while both artifacts remain
-/// in the graph under distinct positional IDs. M1's deterministic plan identity
-/// has to make this either an error or a distinction that survives.
+/// Two artifacts of one kind and one name are refused at the second one.
 #[test]
-fn two_artifacts_may_share_one_public_name_without_diagnosis() {
+fn two_artifacts_may_not_share_one_public_name() {
     let fixture = unique_temp_root("v4_same_named_artifacts");
     let root = fixture.path().join("duped");
     std::fs::create_dir_all(root.join("src")).expect("package tree should be creatable");
@@ -227,13 +223,10 @@ fn two_artifacts_may_share_one_public_name_without_diagnosis() {
         String::from_utf8_lossy(&output.stderr)
     ));
 
+    assert!(!output.status.success(), "got:\n{text}");
     assert!(
-        output.status.success(),
-        "duplicate artifact names are accepted today; got:\n{text}"
-    );
-    assert!(
-        !text.contains("found 1 error") && !text.contains("conflicts with"),
-        "a same-name diagnostic appeared; convert this test at M1:\n{text}"
+        text.contains("executable 'duped' is declared twice") && text.contains("build.fol:16:"),
+        "the second declaration should be refused at its place:\n{text}"
     );
 }
 
@@ -465,9 +458,7 @@ fn frozen_build_api_spellings_keep_their_exact_names() {
 /// M1 positive regression: an unsupported target is refused before anything is
 /// created.
 ///
-/// Letting one through used to mean an output tree, a launched `rustc`, and a
-/// raw `E0463` advising `rustup target add` -- advice this project does not
-/// follow, since `flake.nix` is the only toolchain source.
+/// The refusal names the target tier and leaves no output tree behind.
 #[test]
 fn an_experimental_target_is_refused_before_any_output_exists() {
     let fixture = unique_temp_root("v4_experimental_target");
@@ -521,12 +512,8 @@ fn an_experimental_target_is_refused_before_any_output_exists() {
 
     assert!(!output.status.success(), "got:\n{text}");
     assert!(
-        text.contains("is experimental and is not built by V4"),
+        text.contains("is known, and programs cannot be built for it yet"),
         "expected the tier diagnostic, got:\n{text}"
-    );
-    assert!(
-        !text.contains("rustup") && !text.contains("E0463"),
-        "rustc's own error leaked through, so the check ran too late:\n{text}"
     );
     assert!(
         !root.join(".fol").exists(),
@@ -590,7 +577,7 @@ fn an_experimental_target_still_typechecks() {
         "build should refuse it; got:\n{text}"
     );
     assert!(
-        text.contains("is experimental and is not built by V4"),
+        text.contains("is known, and programs cannot be built for it yet"),
         "expected the tier diagnostic, got:\n{text}"
     );
 }
@@ -659,7 +646,16 @@ fn target_precedence_prefers_cli_then_artifact_then_host() {
         let mut argv = vec!["code", "build"];
         argv.extend_from_slice(args);
         argv.extend_from_slice(&["--package-store-root", store]);
-        let output = run_fol_in_dir(root, &argv);
+        // Only the selected target matters, so the host's compiler links both.
+        let output = Command::new(env!("CARGO_BIN_EXE_folc"))
+            .args(&argv)
+            .current_dir(root)
+            .env(
+                format!("CC_{}", cross.rust_triple.replace('-', "_")),
+                std::env::var("CC").unwrap_or_else(|_| "cc".to_string()),
+            )
+            .output()
+            .expect("folc should run");
         let text = strip_ansi(&format!(
             "{}{}",
             String::from_utf8_lossy(&output.stdout),

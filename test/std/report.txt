@@ -1,0 +1,6 @@
+total=1900
+json=[{"café":"650","nut, m3":"500","say \"hi\"":"750"}]
+round=true
+sha=[983687acd52ce4402dcd868073472c9daf2538ae864b91b1f8624a73f9e62a59]
+200=2
+404=1

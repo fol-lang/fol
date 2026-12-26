@@ -485,3 +485,99 @@ fn m1_m2_term_scale_build_hierarchy_evaluates_all_thirteen_c_imports() {
     assert_eq!(gbm_overlay.handles().count(), 2);
     assert_eq!(gbm_overlay.routines().count(), 6);
 }
+
+/// Writes a package whose program links two chained static libraries.
+fn write_chain(root: &Path, extra_links: &str) {
+    let files = [
+        (
+            "build.fol",
+            format!(
+                r#"pro[] build(): non = {{
+    var build = .build();
+    build.meta({{ name = "chain", version = "0.1.0", kind = "exe" }});
+    build.add_dep({{ alias = "std", source = "internal", target = "standard" }});
+    var graph = build.graph();
+    var app = graph.add_exe({{ name = "app", root = "src/main.fol", fol_model = "memo" }});
+    var mid = graph.add_static_lib({{ name = "mid", root = "mid/lib.fol", fol_model = "memo" }});
+    var base = graph.add_static_lib({{ name = "base", root = "base/lib.fol", fol_model = "memo" }});
+    mid.link(base);
+    app.link(mid);
+{extra_links}    graph.install(app);
+    graph.install(base);
+    graph.add_run(app);
+    return;
+}};
+"#
+            ),
+        ),
+        (
+            "base/lib.fol",
+            "fun[exp] one(): int = { return 1; };\n".to_string(),
+        ),
+        (
+            "mid/lib.fol",
+            "use base: loc = {\"../base\"};\nfun[exp] two(): int = { return base::one() + 1; };\n"
+                .to_string(),
+        ),
+        (
+            "src/main.fol",
+            r#"use std: pkg = {"std"};
+use mid: loc = {"../mid"};
+pro[] main(): int = {
+    var shown: int = std::io::echo_int(mid::two() + 40);
+    return 0;
+};
+"#
+            .to_string(),
+        ),
+    ];
+    for (name, text) in files {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+}
+
+#[test]
+fn a_program_builds_the_static_libraries_it_links_first() {
+    let fixture = fol_testkit::TempFixture::new("fol_v4_static_chain");
+    write_chain(fixture.path(), "");
+    let (ok, text) = run_folc(fixture.path(), "cc", fixture.path(), None, &["code", "run"]);
+    assert!(ok, "{text}");
+    assert!(text.lines().any(|line| line == "42"), "{text}");
+    let built: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("building ")?.split(' ').next())
+        .collect();
+    assert_eq!(built, ["base", "mid", "app"]);
+
+    let (ok, text) = run_folc(
+        fixture.path(),
+        "cc",
+        fixture.path(),
+        None,
+        &["code", "build"],
+    );
+    assert!(ok, "{text}");
+    for product in ["bin/app", "lib/libbase.a"] {
+        assert!(
+            fixture.path().join(".fol/install").join(product).is_file(),
+            "{product} should be installed: {text}"
+        );
+    }
+}
+
+#[test]
+fn artifacts_that_link_each_other_are_refused() {
+    let fixture = fol_testkit::TempFixture::new("fol_v4_link_cycle");
+    write_chain(fixture.path(), "    base.link(mid);\n");
+    let (ok, text) = run_folc(
+        fixture.path(),
+        "cc",
+        fixture.path(),
+        None,
+        &["code", "build"],
+    );
+    assert!(!ok, "{text}");
+    assert!(text.contains("cycle"), "{text}");
+}

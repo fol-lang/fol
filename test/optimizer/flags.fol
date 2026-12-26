@@ -1,0 +1,38 @@
+typ Mode: rec = {
+    origin: bol,
+    wrap: bol,
+    insert: bol,
+    level: u8,
+    count: int,
+};
+
+con BASE: int = 40;
+con LIMIT: u8 = 100;
+con SCALE: int = 2654435761;
+
+fun[] weight(mode[bor]: Mode): int = {
+    if (mode.count > 3 and not mode.origin) { return 1; };
+    if (not mode.wrap and not mode.insert) { return 2; };
+    var ready: bol = not mode.insert;
+    if (ready and mode.wrap) { return 3 + mode.count; };
+    if (mode.level == 200) { return BASE; };
+    if (mode.level < LIMIT) { return BASE + 1; };
+    return 42;
+};
+
+pro[] main(): int = {
+    var[mut] code: int = 0;
+    var[mut] sum: int = 0;
+    loop (code < 256) {
+        var level: u8 = .narrow(code) || 0;
+        var mode: Mode = {
+            origin = code % 2 == 1, wrap = code / 2 % 2 == 1, insert = code / 4 % 2 == 1,
+            level = level, count = code % 11,
+        };
+        sum = (sum * 13 + weight([bor]mode) * SCALE) % 1000003;
+        if (code % 16 == 5) { .echo(sum); };
+        code = code + 1;
+    };
+    .echo(sum);
+    return 0;
+};

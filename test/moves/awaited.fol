@@ -1,0 +1,12 @@
+use std: pkg = {"std"};
+
+typ Tok()(lin): rec = { id: int };
+pro (Tok)end(): non = { .echo(self.id); return; };
+pro[] tok(id: int): Tok = { return { id = id }; };
+
+pro[] main(): int = {
+    var work: evt[Tok] = tok(5) | async;
+    var done: Tok = work | await;
+    [mov]done.end();
+    return 0;
+};

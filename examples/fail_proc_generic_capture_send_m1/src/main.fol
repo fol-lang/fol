@@ -1,7 +1,7 @@
 // A scoped task carries a `[bor]` capture as a clone, so the owner crosses the
 // boundary by value and must promise it may (V3_MEM 8.1). `clone` alone says
 // the value can be duplicated, not that the duplicate is thread-safe, so this
-// is refused here rather than in the emitted Rust.
+// is refused.
 
 use std: pkg = {"std"};
 

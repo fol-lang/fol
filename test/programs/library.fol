@@ -1,0 +1,145 @@
+use std: pkg = {"std"};
+
+typ Genre: ent = { con Novel; con Science; con Poetry; };
+typ Book: rec = { id: int, title: str, author: str, genre: Genre, year: int, copies: int };
+typ Member: rec = { name: str, loans: vec[Loan], fines: int };
+typ Loan: rec = { book: int, due: int };
+typ Failure: ent = { con NoBook: int; con NoMember: str; con NoCopies: str; con TooMany: int; con Owes: int; };
+typ Library: rec = { books: map[int, Book], members: map[str, Member], today: int, journal: vec[str] };
+
+con LIMIT: int = 2;
+con LOAN_DAYS: int = 14;
+
+fun[] explain(failure: Failure): str = {
+    when (failure) {
+        is (Failure::NoBook(id)) { return "no book " + std::fmt::int_to_str(id); }
+        is (Failure::NoMember(name)) { return "no member " + name; }
+        is (Failure::NoCopies(title)) { return "every copy of " + title + " is out"; }
+        is (Failure::TooMany(count)) { return "already " + std::fmt::int_to_str(count) + " loans"; }
+        is (Failure::Owes(cents)) { return "owes " + std::fmt::int_to_str(cents) + " cents"; }
+    };
+};
+
+fun (Library[bor])book(id: int): Book / Failure = {
+    when (self.books.get(id)) {
+        on (book) { return book; }
+        * { report Failure::NoBook(id); }
+    };
+};
+
+fun (Library[bor])member(name: str): Member / Failure = {
+    when (self.members.get(name)) {
+        on (member) { return member; }
+        * { report Failure::NoMember(name); }
+    };
+};
+
+pro (Library[mut, bor])store(book: Book): non = {
+    var old: opt[Book] = self.books.insert(book.id, book);
+    return;
+};
+
+pro (Library[mut, bor])update(member: Member): non = {
+    var old: opt[Member] = self.members.insert(member.name, member);
+    return;
+};
+
+pro (Library[mut, bor])lend_book(name: str, id: int): int / Failure = {
+    var[mut] member: Member = self.member(name) || report;
+    var[mut] book: Book = self.book(id) || report;
+    if (member.fines > 0) { report Failure::Owes(member.fines); };
+    if (.len(member.loans) >= LIMIT) { report Failure::TooMany(.len(member.loans)); };
+    if (book.copies == 0) { report Failure::NoCopies(book.title); };
+    book.copies = book.copies - 1;
+    var due: int = self.today + LOAN_DAYS;
+    member.loans.push({ book = id, due = due });
+    self.store(book);
+    self.update(member);
+    self.journal.push(name + " takes " + book.title);
+    return due;
+};
+
+pro (Library[mut, bor])take_back(name: str, id: int): int / Failure = {
+    var[mut] member: Member = self.member(name) || report;
+    var[mut] book: Book = self.book(id) || report;
+    var[mut] kept: vec[Loan] = {};
+    var[mut] fine: int = 0 - 1;
+    for (loan in member.loans) {
+        if (loan.book == id and fine < 0) {
+            fine = .max(0, self.today - loan.due) * 25;
+        } else {
+            kept.push(loan);
+        };
+    };
+    if (fine < 0) { report Failure::NoBook(id); };
+    member.loans = kept;
+    member.fines = member.fines + fine;
+    book.copies = book.copies + 1;
+    self.store(book);
+    self.update(member);
+    self.journal.push(name + " returns " + book.title);
+    return fine;
+};
+
+pro (Library[mut, bor])pay(name: str): int / Failure = {
+    var[mut] member: Member = self.member(name) || report;
+    var paid: int = member.fines;
+    member.fines = 0;
+    self.update(member);
+    return paid;
+};
+
+fun (Library[bor])search(wanted: {fun (book: Book): bol}): vec[str] = {
+    var[mut] found: vec[str] = {};
+    for (id in self.books.keys()) {
+        var book: Book = self.books[id];
+        if (wanted(book)) { found.push(book.title); };
+    };
+    return std::vecs::sort(found);
+};
+
+fun[] is_genre(book: Book, genre: Genre): bol = {
+    when (genre) {
+        is (Genre::Novel) { when (book.genre) { is (Genre::Novel) { return true; } * { return false; } }; }
+        is (Genre::Science) { when (book.genre) { is (Genre::Science) { return true; } * { return false; } }; }
+        is (Genre::Poetry) { when (book.genre) { is (Genre::Poetry) { return true; } * { return false; } }; }
+    };
+};
+
+pro[] attempt(library[mut, bor]: Library, name: str, id: int): non = {
+    var due: int = library.lend_book(name, id) || on (failure) {
+        std::io::echo_str(name + ": " + explain(failure));
+        return;
+    };
+    std::io::echo_str(name + " until day " + std::fmt::int_to_str(due));
+    return;
+};
+
+pro[] main(): int = {
+    var[mut] library: Library = { books = {}, members = {}, today = 1, journal = {} };
+    library.store({ id = 1, title = "Dune", author = "Herbert", genre = Genre::Novel, year = 1965, copies = 1 });
+    library.store({ id = 2, title = "Cosmos", author = "Sagan", genre = Genre::Science, year = 1980, copies = 2 });
+    library.store({ id = 3, title = "Ariel", author = "Plath", genre = Genre::Poetry, year = 1965, copies = 1 });
+    library.store({ id = 4, title = "Emma", author = "Austen", genre = Genre::Novel, year = 1815, copies = 3 });
+    for (name in { "ann", "ben" }) { library.update({ name = name, loans = {}, fines = 0 }); };
+    attempt([mut, bor]library, "ann", 1);
+    attempt([mut, bor]library, "ben", 1);
+    attempt([mut, bor]library, "ann", 2);
+    attempt([mut, bor]library, "ann", 4);
+    attempt([mut, bor]library, "cat", 4);
+    attempt([mut, bor]library, "ben", 9);
+    library.today = 20;
+    var fine: int = library.take_back("ann", 1) || 0 - 1;
+    std::io::echo_int(fine);
+    attempt([mut, bor]library, "ann", 4);
+    var paid: int = library.pay("ann") || 0;
+    std::io::echo_int(paid);
+    attempt([mut, bor]library, "ann", 4);
+    var again: int = library.take_back("ben", 2) || on (failure) { std::io::echo_str(explain(failure)); 0; };
+    var year: int = 1965;
+    std::io::echo_str(std::strn::join(library.search(fun (book: Book)[year[cpy]]: bol = { return book.year == year; }), ","));
+    std::io::echo_str(std::strn::join(library.search(fun (book: Book): bol = { return is_genre(book, Genre::Novel); }), ","));
+    std::io::echo_str(std::strn::join(library.search(fun (book: Book): bol = { return book.copies > 1; }), ","));
+    for (line in library.journal) { std::io::echo_str("- " + line); };
+    return .len(library.journal);
+};

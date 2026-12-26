@@ -90,6 +90,8 @@ fn size_and_align_inner(
         AbiType::Pointer { .. } | AbiType::OpaqueHandle { .. } | AbiType::Callback { .. } => {
             Ok((8, 8))
         }
+        // A string view is a pointer and a length.
+        AbiType::BorrowedString => Ok((16, 8)),
         AbiType::Array { element, len } => {
             let (elem_size, elem_align) = size_and_align_inner(table, *element, visiting)?;
             let total = elem_size.checked_mul(*len).ok_or(LayoutError::Overflow)?;

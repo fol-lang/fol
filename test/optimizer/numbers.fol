@@ -1,0 +1,75 @@
+use std: pkg = {"std"};
+
+// Lent numbers, truths, characters and texts as operands and selectors.
+
+typ Tray: rec = { count: int, cells: vec[int] };
+
+pro[] raise(p[mut, bor]: int): int = { p = p + 1; return p; };
+pro[] stir(tray[mut, bor]: Tray): int = {
+    tray.count = tray.count + 1;
+    tray.cells[0] = tray.cells[0] + 10;
+    return tray.count;
+};
+
+pro[] small(p[bor]: i32, wide[bor]: u16): int = {
+    if (p > 2) { .echo("more"); };
+    .echo(p / 2);
+    .echo(-p);
+    when(p) { is(9) { .echo("nine"); } * { .echo("other"); } };
+    when(wide + 1) { is(8) { .echo("eight"); } * { .echo("not eight"); } };
+    var word: str = when(p) { is(9) { "nine" } * { "other" } };
+    .echo(word);
+    return 0;
+};
+
+pro[] truth(p[bor]: bol, c[bor]: chr): int = {
+    if (p and not (c == 'y')) { .echo("both"); };
+    when(c) { is('x') { return 1; } * { return 2; } };
+};
+
+pro[] squares(p[mut, bor]: int): int = {
+    p = p * p - p;
+    if (p > 3 and p < p + 1) { p = -p; };
+    return p;
+};
+
+pro[] ordered(p[mut, bor]: int): int = {
+    .echo(p + raise(p));
+    .echo(p + 1 + raise(p) * 2);
+    .echo(p * 2 - raise(p) - raise(p));
+    .echo(p < raise(p));
+    .echo(p == raise(p) - 1);
+    return p;
+};
+
+pro[] inside(tray[mut, bor]: Tray): int = {
+    .echo(tray.count + stir(tray));
+    .echo(tray.cells[0] - stir(tray));
+    .echo(tray.count == stir(tray) - 1);
+    return tray.count;
+};
+
+pro[] doubles(p[mut, bor]: str): int = {
+    p = p + p + "x";
+    .echo(p == p);
+    return .len(p + p);
+};
+
+pro[] main(): int = {
+    var narrow: i32 = 9;
+    var wide: u16 = 7;
+    small([bor]narrow, [bor]wide);
+    var yes: bol = true;
+    var letter: chr = 'x';
+    .echo(truth([bor]yes, [bor]letter));
+    var[mut] number: int = 9;
+    .echo(squares([mut, bor]number));
+    number = 9;
+    .echo(ordered([mut, bor]number));
+    var[mut] tray: Tray = { count = 1, cells = {5, 6} };
+    .echo(inside([mut, bor]tray));
+    var[mut] text: str = "ab";
+    .echo(doubles([mut, bor]text));
+    .echo(text);
+    return 0;
+};

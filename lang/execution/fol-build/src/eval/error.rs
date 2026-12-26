@@ -28,6 +28,8 @@ pub struct BuildEvaluationError {
     kind: BuildEvaluationErrorKind,
     message: String,
     origin: Option<SyntaxOrigin>,
+    /// The messages of the parser, if a file did not parse.
+    syntax: Vec<Diagnostic>,
 }
 
 impl BuildEvaluationError {
@@ -36,6 +38,7 @@ impl BuildEvaluationError {
             kind,
             message: message.into(),
             origin: None,
+            syntax: Vec::new(),
         }
     }
 
@@ -48,7 +51,43 @@ impl BuildEvaluationError {
             kind,
             message: message.into(),
             origin: Some(origin),
+            syntax: Vec::new(),
         }
+    }
+
+    /// The error for a file that did not parse.
+    pub fn from_syntax(subject: &str, diagnostics: Vec<Diagnostic>) -> Self {
+        let first = diagnostics.first();
+        let cause = first.map_or("unknown parse error", |first| &first.message);
+        let message = format!("{subject} failed to parse: {cause}");
+        let origin = first
+            .and_then(Diagnostic::primary_location)
+            .map(|location| SyntaxOrigin {
+                file: location.file.as_deref().map(Into::into),
+                line: location.line,
+                column: location.column,
+                length: location.length.unwrap_or(1),
+            });
+        Self {
+            origin,
+            syntax: diagnostics,
+            ..Self::new(BuildEvaluationErrorKind::InvalidInput, message)
+        }
+    }
+
+    /// Every diagnostic behind this error.
+    pub fn diagnostics(&self) -> Vec<Diagnostic> {
+        if self.syntax.is_empty() {
+            vec![self.to_diagnostic()]
+        } else {
+            self.syntax.clone()
+        }
+    }
+
+    /// Places an error that has no origin of its own.
+    pub fn or_origin(mut self, origin: Option<SyntaxOrigin>) -> Self {
+        self.origin = self.origin.or(origin);
+        self
     }
 
     pub fn kind(&self) -> BuildEvaluationErrorKind {

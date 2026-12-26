@@ -1,0 +1,142 @@
+[crowd_exits output]
+exit 9
+err "the handler ran\n"
+[crowd_messages output]
+10 lines
+1 0b8f0d8079bda25d exit 101
+[crowd_unwraps output]
+exit 101
+err "fol runtime fault: attempted to unwrap nil shell\n"
+err "fol runtime fault: attempted to unwrap nil shell\n"
+err "fol runtime fault: attempted to unwrap nil shell\n"
+err "fol runtime fault: attempted to unwrap nil shell\n"
+err "fol runtime fault: attempted to unwrap nil shell\n"
+err "fol runtime fault: attempted to unwrap nil shell\n"
+err "fol runtime fault: attempted to unwrap nil shell\n"
+err "fol runtime fault: attempted to unwrap nil shell\n"
+err "the handler ran\n"
+[crowd_usage_invalid output]
+exit 2
+err "fol: command-line argument #1 is not a valid `bol`: `maybe`\n"
+err "fol: command-line argument #1 is not a valid `bol`: `maybe`\n"
+err "fol: command-line argument #1 is not a valid `bol`: `maybe`\n"
+err "fol: command-line argument #1 is not a valid `bol`: `maybe`\n"
+err "fol: command-line argument #1 is not a valid `bol`: `maybe`\n"
+err "fol: command-line argument #1 is not a valid `bol`: `maybe`\n"
+err "fol: command-line argument #1 is not a valid `bol`: `maybe`\n"
+err "fol: command-line argument #1 is not a valid `bol`: `maybe`\n"
+err "the handler ran\n"
+[crowd_usage_missing output]
+exit 2
+err "fol: missing command-line argument #78 for entry parameter of type `bol`\n"
+err "fol: missing command-line argument #78 for entry parameter of type `bol`\n"
+err "fol: missing command-line argument #78 for entry parameter of type `bol`\n"
+err "fol: missing command-line argument #78 for entry parameter of type `bol`\n"
+err "fol: missing command-line argument #78 for entry parameter of type `bol`\n"
+err "fol: missing command-line argument #78 for entry parameter of type `bol`\n"
+err "fol: missing command-line argument #78 for entry parameter of type `bol`\n"
+err "fol: missing command-line argument #78 for entry parameter of type `bol`\n"
+err "the handler ran\n"
+[entropy_bytes output]
+exit 101
+err "fol runtime fault: no entropy source available\n"
+[entropy_flt output]
+exit 101
+err "fol runtime fault: no entropy source available\n"
+[entropy_int output]
+exit 101
+err "fol runtime fault: no entropy source available\n"
+[exit_-1 output]
+exit 255
+out "beforeatexit ran\n"
+[exit_0 output]
+exit 0
+out "beforeatexit ran\n"
+[exit_256 output]
+exit 0
+out "beforeatexit ran\n"
+[exit_7 output]
+exit 7
+out "beforeatexit ran\n"
+[exit_big output]
+exit 5
+out "beforeatexit ran\n"
+[exit_min output]
+exit 0
+out "beforeatexit ran\n"
+[handlers_blocked_writer output]
+exit 6
+err "the first handler ran\n"
+err "the last handler ran\n"
+err "text the C library buffered\n"
+[handlers_closed_pipe output]
+exit 0
+err "the first handler ran\n"
+err "the last handler ran\n"
+err "text the C library buffered\n"
+[handlers_exit output]
+exit 4
+out "printed by a handler\n"
+out "without an end"
+err "the first handler ran\n"
+err "the last handler ran\n"
+err "text the C library buffered\n"
+[handlers_invalid output]
+exit 2
+out "printed by a handler\n"
+out "without an end"
+err "fol: command-line argument #1 is not a valid `bol`: `maybe`\n"
+err "the first handler ran\n"
+err "the last handler ran\n"
+err "text the C library buffered\n"
+[handlers_message output]
+exit 101
+out "printed by a handler\n"
+out "without an end"
+err "fol runtime fault: stop\n"
+err "the first handler ran\n"
+err "the last handler ran\n"
+err "text the C library buffered\n"
+[handlers_missing output]
+exit 2
+out "printed by a handler\n"
+out "without an end"
+err "fol: missing command-line argument #18446744073709551615 for entry parameter of type `bol`\n"
+err "the first handler ran\n"
+err "the last handler ran\n"
+err "text the C library buffered\n"
+[handlers_retained output]
+exit 101
+out "<and this>printed by a handler\n"
+out "without an end"
+err "fol runtime fault: stop\n"
+err "the first handler ran\n"
+err "the last handler ran\n"
+err "text the C library buffered\n"
+[handlers_unbuffered output]
+exit 5
+out "printed at once\n"
+[handlers_unwrap output]
+exit 101
+out "printed by a handler\n"
+out "without an end"
+err "fol runtime fault: attempted to unwrap nil shell\n"
+err "the first handler ran\n"
+err "the last handler ran\n"
+err "text the C library buffered\n"
+[retained_exit output]
+exit 3
+out "kept until the exit"
+[retained_fault output]
+exit 101
+out "kept until the fault"
+err "fol runtime fault: stop\n"
+[variable_name output]
+exit 101
+err "called `Result::unwrap()` on an `Err` value: \"FOL_\\xC3(\"\n"
+[variable_text output]
+exit 101
+err "called `Result::unwrap()` on an `Err` value: \"café 日\\né\\xF0\"\n"
+[variable_value output]
+exit 101
+err "called `Result::unwrap()` on an `Err` value: \"a \\\"q\\\" \\'x\\' \\\\ \\t\\n\\r\\u{1}\\u{7f}b\\xFF\\xFE\\xE2\\x82 end\\xF0\"\n"

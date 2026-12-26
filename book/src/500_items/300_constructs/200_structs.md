@@ -50,12 +50,13 @@ routine with `laptop` as its first explicit input.
 
 Current `V1` backend/runtime note:
 
-- backends may emit records and entries as plain target-language structs/enums
+- the backend lays records and entries out as plain memory: fields at fixed
+  offsets, and for an entry a tag beside the payload
 - that does not change the language model: they are still data plus ordinary
   receiver-qualified routines
-- when runtime-visible formatting is needed, generated backends should preserve
-  the `fol-runtime` aggregate formatting contract instead of inventing a
-  backend-specific display shape
+- when runtime-visible formatting is needed, every target follows the runtime
+  library's aggregate formatting contract instead of inventing its own display
+  shape
 
 
 
@@ -100,8 +101,8 @@ var v: Value = Value::Int(42);
 var u: Value = Value::Nil;
 ```
 
-Recursive entries guard recursive edges with `@T` and must include at least one
-unit or non-recursive base variant so values can be constructed and
+Recursive entries guard recursive edges with `@T` or a container such as
+`vec[T]`, and must include at least one unit or non-recursive base variant so values can be constructed and
 default-initialized safely.
 
 #### ABI discriminants

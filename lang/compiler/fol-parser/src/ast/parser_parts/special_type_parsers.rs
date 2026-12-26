@@ -581,14 +581,7 @@ impl AstParser {
                 "Scalar type option list exceeded parser limit".to_string(),
             )
         } else {
-            ParseError {
-                kind: ParseErrorKind::Syntax,
-                message: "Scalar type option list exceeded parser limit".to_string(),
-                file: None,
-                line: 0,
-                column: 0,
-                length: 0,
-            }
+            ParseError::at_end("Scalar type option list exceeded parser limit".to_string())
         };
         Err(error)
     }
@@ -731,14 +724,7 @@ impl AstParser {
                 "Type argument list exceeded parser limit".to_string(),
             )
         } else {
-            ParseError {
-                kind: ParseErrorKind::Syntax,
-                message: "Type argument list exceeded parser limit".to_string(),
-                file: None,
-                line: 0,
-                column: 0,
-                length: 0,
-            }
+            ParseError::at_end("Type argument list exceeded parser limit".to_string())
         };
         Err(error)
     }

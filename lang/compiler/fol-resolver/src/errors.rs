@@ -4,7 +4,7 @@ use fol_diagnostics::{
     ToDiagnosticLocation,
 };
 use fol_package::PackageError;
-use fol_parser::ast::SyntaxOrigin;
+use fol_parser::ast::{ParseErrorKind, SyntaxOrigin};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResolverErrorKind {
@@ -15,9 +15,8 @@ pub enum ResolverErrorKind {
     AmbiguousReference,
     ImportCycle,
     Internal,
-    /// A source file did not parse. Carried through so the author sees a
-    /// syntax diagnostic rather than a name-resolution one.
-    Syntax,
+    /// A source file did not parse; it reports under the code of the parser.
+    Syntax(ParseErrorKind),
 }
 
 impl ResolverErrorKind {
@@ -30,9 +29,7 @@ impl ResolverErrorKind {
             Self::AmbiguousReference => DiagnosticCode::new("R1005"),
             Self::ImportCycle => DiagnosticCode::new("R1006"),
             Self::Internal => DiagnosticCode::new("R1099"),
-            // The parser's own code: a syntax slip is not a naming problem, and
-            // `explain P1001` is the help the author actually needs.
-            Self::Syntax => DiagnosticCode::new("P1001"),
+            Self::Syntax(kind) => DiagnosticCode::new(kind.diagnostic_code()),
         }
     }
 }
@@ -44,9 +41,43 @@ pub struct ResolverError {
     origin: Option<Box<SyntaxOrigin>>,
     related_origins: Vec<(SyntaxOrigin, String)>,
     suggestions: Vec<DiagnosticSuggestion>,
+    help: Option<Box<str>>,
+    /// The diagnostics of the parser or the package loader behind the error.
+    causes: Box<[Diagnostic]>,
 }
 
 impl ResolverError {
+    /// Places an error without a location at `origin`.
+    pub(crate) fn or_origin(mut self, origin: Option<&SyntaxOrigin>) -> Self {
+        if self.origin.is_none() {
+            self.origin = origin.cloned().map(Box::new);
+        }
+        self
+    }
+
+    /// One error for each cause.
+    pub(crate) fn split(self) -> Vec<Self> {
+        if self.causes.len() < 2 {
+            return vec![self];
+        }
+        self.causes
+            .iter()
+            .map(|cause| Self {
+                message: cause.message.clone(),
+                origin: cause.primary_location().map(|location| {
+                    Box::new(SyntaxOrigin {
+                        file: location.file.as_deref().map(Into::into),
+                        line: location.line,
+                        column: location.column,
+                        length: location.length.unwrap_or(1),
+                    })
+                }),
+                causes: Box::new([cause.clone()]),
+                ..self.clone()
+            })
+            .collect()
+    }
+
     pub fn new(kind: ResolverErrorKind, message: impl Into<String>) -> Self {
         Self {
             kind,
@@ -54,6 +85,8 @@ impl ResolverError {
             origin: None,
             related_origins: Vec::new(),
             suggestions: Vec::new(),
+            help: None,
+            causes: Box::default(),
         }
     }
 
@@ -68,6 +101,8 @@ impl ResolverError {
             origin: Some(Box::new(origin)),
             related_origins: Vec::new(),
             suggestions: Vec::new(),
+            help: None,
+            causes: Box::default(),
         }
     }
 
@@ -94,6 +129,11 @@ impl ResolverError {
 
     pub fn with_related_origin(mut self, origin: SyntaxOrigin, message: impl Into<String>) -> Self {
         self.related_origins.push((origin, message.into()));
+        self
+    }
+
+    pub fn with_help(mut self, help: impl Into<String>) -> Self {
+        self.help = Some(help.into().into());
         self
     }
 
@@ -133,10 +173,11 @@ impl ToDiagnosticLocation for ResolverError {
 
 impl ToDiagnostic for ResolverError {
     fn to_diagnostic(&self) -> Diagnostic {
-        let mut diagnostic = Diagnostic::error(self.kind.diagnostic_code(), self.to_string());
-        if let Some(location) = self.diagnostic_location() {
-            diagnostic = diagnostic.with_primary_label(location);
-        }
+        let mut diagnostic = match self.causes.first() {
+            Some(cause) => cause.clone(),
+            None => Diagnostic::error(self.kind.diagnostic_code(), self.to_string())
+                .with_optional_primary_label(self.diagnostic_location()),
+        };
         for (origin, message) in &self.related_origins {
             diagnostic = diagnostic.with_secondary_label(
                 DiagnosticLocation {
@@ -148,10 +189,15 @@ impl ToDiagnostic for ResolverError {
                 message.clone(),
             );
         }
+        if let Some(help) = &self.help {
+            diagnostic = diagnostic.with_help(help.to_string());
+        }
         for suggestion in &self.suggestions {
             diagnostic = diagnostic.with_suggestion(suggestion.clone());
         }
-        if self.kind == ResolverErrorKind::Unsupported && self.message.contains("imports yet") {
+        if self.kind == ResolverErrorKind::Unsupported
+            && self.message.contains("imports are not supported yet")
+        {
             diagnostic = diagnostic.with_note("supported import source kinds are loc and pkg");
         }
         if self.message.contains("requires an explicit std root")
@@ -180,40 +226,18 @@ impl From<PackageError> for ResolverError {
             fol_package::PackageErrorKind::Unsupported => ResolverErrorKind::Unsupported,
             fol_package::PackageErrorKind::ImportCycle => ResolverErrorKind::ImportCycle,
             fol_package::PackageErrorKind::Internal => ResolverErrorKind::Internal,
-            fol_package::PackageErrorKind::Syntax => ResolverErrorKind::Syntax,
+            fol_package::PackageErrorKind::Syntax(kind) => ResolverErrorKind::Syntax(kind),
         };
-        let message = if matches!(kind, ResolverErrorKind::Syntax) {
-            error.message().to_string()
-        } else {
-            resolver_package_message(error.message())
-        };
-        match error.origin().cloned() {
+        let message = error.message().to_string();
+        let mut resolved = match error.origin().cloned() {
             Some(origin) => ResolverError::with_origin(kind, message, origin),
             None => ResolverError::new(kind, message),
+        };
+        if matches!(kind, ResolverErrorKind::Syntax(_)) {
+            resolved.causes = error.diagnostics().into();
         }
+        resolved
     }
-}
-
-fn resolver_package_message(message: &str) -> String {
-    if let Some(rest) = message.strip_prefix("package loader ") {
-        return format!("resolver {rest}");
-    }
-    if let Some(rest) = message.strip_prefix("package loading ") {
-        return format!("resolver {rest}");
-    }
-    if let Some(rest) = message.strip_prefix("package loc import target ") {
-        return format!("resolver loc import target {rest}");
-    }
-    if let Some(rest) = message.strip_prefix("package std import target ") {
-        return format!("resolver std import target {rest}");
-    }
-    if let Some(rest) = message.strip_prefix("package pkg import target ") {
-        return format!("resolver pkg import target {rest}");
-    }
-    if let Some(rest) = message.strip_prefix("package entry import target ") {
-        return format!("resolver entry import target {rest}");
-    }
-    message.to_string()
 }
 
 pub(crate) fn format_origin_brief(origin: &SyntaxOrigin) -> String {
@@ -247,7 +271,7 @@ pub(crate) fn symbol_kind_label(kind: SymbolKind) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{resolver_package_message, ResolverError, ResolverErrorKind};
+    use super::{ResolverError, ResolverErrorKind};
     use fol_diagnostics::{DiagnosticCode, DiagnosticReport, ToDiagnostic};
     use fol_parser::ast::SyntaxOrigin;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -309,20 +333,6 @@ mod tests {
         assert!(rendered.contains("duplicate symbol `value`"));
         assert!(rendered.contains("pkg/main.fol"));
         assert!(rendered.contains("\"line\": 7"));
-    }
-
-    #[test]
-    fn resolver_error_translation_rewrites_package_loader_prefixes() {
-        assert_eq!(
-            resolver_package_message(
-                "package loader could not inspect loc import target '/tmp/x': nope"
-            ),
-            "resolver could not inspect loc import target '/tmp/x': nope"
-        );
-        assert_eq!(
-            resolver_package_message("package std import target '/tmp/std/fmt' does not exist"),
-            "resolver std import target '/tmp/std/fmt' does not exist"
-        );
     }
 
     #[test]
@@ -447,7 +457,7 @@ mod tests {
     fn resolver_error_to_diagnostic_adds_help_for_missing_bundled_std_or_override() {
         let diagnostic = ResolverError::new(
             ResolverErrorKind::InvalidInput,
-            "resolver std import 'fmt' requires bundled std at '/tmp/std' or an explicit --std-root <DIR> override",
+            "the import of 'fmt' requires bundled std at '/tmp/std' or an explicit --std-root <DIR> override",
         )
         .to_diagnostic();
 
@@ -461,7 +471,7 @@ mod tests {
     fn resolver_error_to_diagnostic_adds_note_for_unsupported_import_kinds() {
         let diagnostic = ResolverError::new(
             ResolverErrorKind::Unsupported,
-            "resolver does not support 'url' imports yet",
+            "'url' imports are not supported yet",
         )
         .to_diagnostic();
 
@@ -475,7 +485,7 @@ mod tests {
     fn resolver_error_to_diagnostic_adds_help_for_formal_packages_imported_via_loc() {
         let diagnostic = ResolverError::new(
             ResolverErrorKind::InvalidInput,
-            "resolver loc import target '/tmp/formal_pkg' contains '/tmp/formal_pkg/build.fol'; formal package roots must be imported with pkg instead of loc",
+            "'/tmp/formal_pkg' is a package with the build file '/tmp/formal_pkg/build.fol'; it must be imported with pkg instead of loc",
         )
         .to_diagnostic();
 

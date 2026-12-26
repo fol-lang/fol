@@ -490,7 +490,9 @@ impl BuildBodyExecutor {
         let saved_prefix = std::mem::replace(&mut self.current_module_prefix, helper.module_prefix);
         let saved_aliases =
             std::mem::replace(&mut self.current_module_aliases, helper.module_aliases);
+        let saved_syntax = std::mem::replace(&mut self.current_syntax, helper.syntax);
         let result = self.exec_body_with_return(&helper.body);
+        self.current_syntax = saved_syntax;
         self.scope = saved_scope;
         self.last_value = saved_last;
         self.current_module_prefix = saved_prefix;

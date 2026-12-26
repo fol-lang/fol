@@ -576,8 +576,30 @@ impl AstNode {
             | AstNode::Quantified { syntax_id, .. }
             | AstNode::Wildcard { syntax_id }
             | AstNode::Block { syntax_id, .. } => *syntax_id,
+            AstNode::DestructureDecl { pattern, .. } => pattern.syntax_id(),
             AstNode::Commented { node, .. } => node.syntax_id(),
             _ => None,
+        }
+    }
+
+    /// Whether a `break` at or below this node leaves the loop around it.
+    /// Nested loops and routines keep their own.
+    pub fn breaks_loop(&self) -> bool {
+        match self {
+            AstNode::Break => true,
+            AstNode::Loop { .. }
+            | AstNode::FunDecl { .. }
+            | AstNode::ProDecl { .. }
+            | AstNode::AsmDecl { .. }
+            | AstNode::LogDecl { .. }
+            | AstNode::ThmDecl { .. }
+            | AstNode::AnonymousFun { .. }
+            | AstNode::AnonymousPro { .. } => false,
+            _ => {
+                let mut found = false;
+                self.for_each_child(&mut |child| found = found || child.breaks_loop());
+                found
+            }
         }
     }
 
@@ -1268,6 +1290,15 @@ impl AstNode {
             | AstNode::Pattern(_)
             | AstNode::Break => {}
         }
+    }
+
+    /// The first `SyntaxNodeId` on the way down through the first children.
+    pub fn first_syntax_id(&self) -> Option<SyntaxNodeId> {
+        self.syntax_id().or_else(|| {
+            self.children()
+                .into_iter()
+                .find_map(AstNode::first_syntax_id)
+        })
     }
 
     /// Return the minimum `SyntaxNodeId` in this subtree without heap allocations.

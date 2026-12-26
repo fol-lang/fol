@@ -11,7 +11,7 @@
 (thm safe_div_zero_returns () ((a int)) (.ret (basic::safe_div a 0))
   (unf basic::safe_div) lia)
 
-(thm gcd_min_returns () () (.ret (std::nums::gcd (neg 9223372036854775808) 1)) evl)
+(thm gcd_min_returns () () (.ret (std::nums::gcd (neg 9223372036854775808) 0)) evl)
 
 (thm every_int_even () ((v int)) (std::nums::is_even v)
   (unf std::nums::is_even) lia)

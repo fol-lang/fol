@@ -78,15 +78,14 @@ pub fn uses_defs(
 ) -> (Vec<LoweredLocalId>, Vec<LoweredLocalId>) {
     use LoweredInstrKind as K;
     let push_path = |locals: &mut Vec<LoweredLocalId>, path: &[fol_lower::LoweredPlaceProj]| {
-        for step in path {
-            if let fol_lower::LoweredPlaceProj::Index(idx) = step {
-                locals.push(*idx);
-            }
-        }
+        locals.extend(
+            path.iter()
+                .filter_map(fol_lower::LoweredPlaceProj::selector),
+        );
     };
     let mut defs: Vec<LoweredLocalId> = result.into_iter().collect();
     let uses: Vec<LoweredLocalId> = match kind {
-        K::LoadLocal { local } => vec![*local],
+        K::LoadLocal { local } | K::CloneLocal { local } => vec![*local],
         K::StoreLocal { local, value } => return (vec![*value], vec![*local]),
         K::BinaryOp { left, right, .. } => vec![*left, *right],
         K::UnaryOp { operand, .. }
@@ -182,7 +181,7 @@ fn terminator_uses(t: &LoweredTerminator) -> Vec<LoweredLocalId> {
         LoweredTerminator::Switch { scrutinee, .. } => vec![*scrutinee],
         LoweredTerminator::Return { value }
         | LoweredTerminator::Report { value }
-        | LoweredTerminator::Panic { value } => value.iter().copied().collect(),
+        | LoweredTerminator::Panic { value, .. } => value.iter().copied().collect(),
         _ => Vec::new(),
     }
 }

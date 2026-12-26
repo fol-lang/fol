@@ -1,40 +1,36 @@
 //! FOL-owned orchestration for the checked `PARC -> LINC -> GERC` pipeline.
 //!
 //! This crate owns target routing and the handoff into the sibling contracts.
-//! It does not parse C, inspect native artifacts, derive ABI evidence, or emit
-//! raw Rust bindings itself.
+//! It does not parse C, inspect native artifacts or derive ABI evidence itself.
 
 #![forbid(unsafe_code)]
 
-mod adapter;
 mod analysis;
-mod anchor;
 mod bind;
 mod generation;
 mod identity;
 mod interface;
+mod linked;
 mod lock;
-mod materialization;
 mod pipeline;
 pub mod pkg_config;
+mod smoke;
 mod source;
 mod toolchain;
 
-pub use adapter::{adapter_module_name, render_adapter_module, AdapterError};
 pub use analysis::InteropAnalysisPolicyError;
-pub use anchor::H7InteropAnchorError;
 pub use bind::{bind_c, write_import_manifest_atomic, BindCError, BindCRequest};
 pub use interface::project_imported_interface;
 pub use lock::{LOCKED_GERC_REVISION, LOCKED_LINC_REVISION, LOCKED_PARC_REVISION};
-pub use materialization::InteropMaterializationPlanError;
 pub use pipeline::{
     is_cortex_m_static_import_artifact, prepare_h7_interop, H7InteropBuild, H7InteropError,
-    H7InteropReport, H7InteropRequest, H7RawCrate, H7ResolvedCImport,
+    H7InteropReport, H7InteropRequest, H7ResolvedCImport,
 };
 pub use pkg_config::{
     resolve_pkg_config, resolve_pkg_config_for_compiler, resolve_shared_dependencies,
     PkgConfigError, ResolvedPkgConfig,
 };
+pub use smoke::InteropSmokeError;
 pub use source::{HeaderSearch, InteropSourceError};
 pub use toolchain::InteropToolchainError;
 

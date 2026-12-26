@@ -1,9 +1,7 @@
-// Emits fol-runtime's normalization tables.
+// Emits `unicode_tables.rs`, the normalization data read by `tables.rs`.
 //
-// The data is COMPUTED from unicode-normalization rather than transcribed, so
-// it is accurate by derivation. The crate is a build-time tool here, not a
-// runtime dependency: fol-runtime is compiled by a bare `rustc` with no
-// dependency resolution, so it can only carry plain data.
+// The data is computed from the unicode-normalization crate, which is linked by
+// this tool only.
 use std::fmt::Write as _;
 use unicode_normalization::char::{canonical_combining_class, compose};
 use unicode_normalization::UnicodeNormalization;
@@ -26,9 +24,8 @@ fn main() {
         "// GENERATED — do not edit by hand.\n\
          //\n\
          // Derived from the unicode-normalization crate (see `tools/README.md`).\n\
-         // The crate is a build-time tool, not a dependency:\n\
-         // fol-runtime is compiled by a bare `rustc` with no `--extern`, so it can\n\
-         // only carry plain data. Regenerate rather than editing.\n\n",
+         // The crate is a tool used when the data is generated, not a dependency.\n\
+         // Regenerate rather than editing.\n\n",
     );
 
     // Fully expanded decompositions, so the runtime never has to recurse.

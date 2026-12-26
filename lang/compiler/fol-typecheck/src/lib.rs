@@ -14,13 +14,16 @@ pub mod editor;
 mod effect_analysis;
 pub mod errors;
 pub mod exprs;
+mod leaving;
 mod linear_analysis;
+mod loan_analysis;
 pub mod logic;
 mod logic_analysis;
 pub mod model;
 #[cfg(test)]
 mod mutex_scope_tests;
 pub mod session;
+mod type_shapes;
 pub mod types;
 
 pub use builtins::BuiltinTypeIds;
@@ -35,15 +38,20 @@ pub use editor::{
     EditorTypeFamily,
 };
 pub use errors::{TypecheckError, TypecheckErrorKind};
-pub use exprs::helpers::{float_width_of, int_width_of};
+pub use exprs::controlflow::bool_arms_cover;
+pub use exprs::globals::{
+    check_global_initializers, constant_value, declared_defaults, ConstantValue,
+};
+pub use exprs::helpers::{float_width_of, int_width_of, is_constant_operand, only_reads};
 pub use fol_parser::ast::ParsedSourceUnitKind;
+pub use leaving::{arms_always_leave, never_returns};
 pub use logic::{
     ImportedRelation, LogParam, LogSignature, LogicTarget, QueryArg, TypedLogic, TypedLogicQuery,
 };
 pub use model::{
-    ActiveMutexGuard, EntryVariantLayout, RecordFieldLayout, RecoverableCallEffect,
-    TypedConformance, TypedConformanceClaim, TypedExportMount, TypedNode, TypedPackage,
-    TypedProgram, TypedReference, TypedSourceUnit, TypedStandard, TypedStandardField,
+    ActiveMutexGuard, EntryVariantLayout, PayloadHolder, PayloadView, RecordFieldLayout,
+    RecoverableCallEffect, TypedConformance, TypedConformanceClaim, TypedExportMount, TypedNode,
+    TypedPackage, TypedProgram, TypedReference, TypedSourceUnit, TypedStandard, TypedStandardField,
     TypedStandardRoutine, TypedSymbol, TypedWorkspace,
 };
 pub use types::{
@@ -476,10 +484,10 @@ mod tests {
             .expect("Typed shell should accept resolved programs");
 
         assert_eq!(typed.package_name(), "parser");
-        // One interned type per width, plus bol/chr/str/never.
+        // One interned type per width, plus bol/chr/str/never/non.
         assert_eq!(
             typed.type_table().len(),
-            fol_types::IntWidth::ALL.len() + fol_types::FloatWidth::ALL.len() + 4
+            fol_types::IntWidth::ALL.len() + fol_types::FloatWidth::ALL.len() + 5
         );
         assert_eq!(typed.resolved().source_units.len(), 1);
     }

@@ -1,0 +1,99 @@
+use std: pkg = {"std"};
+
+ali Step: {fun (value: int): int};
+ali Test: {fun (value: int): bol};
+
+typ Stage: ent = { con Map: Step; con Keep: Test; con Limit: int; };
+typ Pipeline: rec = { name: str, stages: vec[Stage] };
+
+fun[] add(amount: int): Step = { return fun (value: int)[amount[cpy]]: int = { return value + amount; }; };
+fun[] times(amount: int): Step = { return fun (value: int)[amount[cpy]]: int = { return value * amount; }; };
+fun[] divisible(by: int): Test = { return fun (value: int)[by[cpy]]: bol = { return value % by == 0; }; };
+fun[] negate(test: Test): Test = { return fun (value: int)[test[cpy]]: bol = { return not test(value); }; };
+fun[] both(left: Test, right: Test): Test = {
+    return fun (value: int)[left[cpy], right[cpy]]: bol = { return left(value) and right(value); };
+};
+fun[] chain(left: Step, right: Step): Step = {
+    return fun (value: int)[left[cpy], right[cpy]]: int = { return right(left(value)); };
+};
+fun[] repeat(step: Step, count: int): Step = {
+    if (count == 0) { return fun (value: int): int = { return value; }; };
+    return chain(step, repeat(step, count - 1));
+};
+
+fun (Pipeline)then(stage: Stage): Pipeline = {
+    var[mut] next: Pipeline = self;
+    next.stages.push(stage);
+    return next;
+};
+
+fun (Pipeline)run(values: vec[int]): vec[int] = {
+    var[mut] current: vec[int] = values;
+    for (stage in self.stages) {
+        when (stage) {
+            is (Stage::Map(step)) { current = std::iter::map_to(current, step); }
+            is (Stage::Keep(test)) { current = std::iter::filter(current, test); }
+            is (Stage::Limit(count)) { current = std::iter::take(current, count); }
+        };
+    };
+    return current;
+};
+
+fun[] show(values: vec[int]): str = {
+    return std::strn::join(std::iter::map_to(values, std::fmt::int_to_str), " ");
+};
+
+typ Rule: rec = { word: str, test: Test };
+
+fun[] fizz(rules: vec[Rule], value: int): str = {
+    var[mut] out: str = "";
+    for (rule in rules) {
+        var test: Test = rule.test;
+        if (test(value)) { out = out + rule.word; };
+    };
+    if (.len(out) == 0) { return std::fmt::int_to_str(value); };
+    return out;
+};
+
+fun[] derive(f: {fun (x: flt): flt}): {fun (x: flt): flt} = {
+    return fun (x: flt)[f[cpy]]: flt = { return (f(x + 0.001) - f(x - 0.001)) / 0.002; };
+};
+
+fun[] root_of(f: {fun (x: flt): flt}, start: flt): flt = {
+    var slope: {fun (x: flt): flt} = derive(f);
+    var[mut] x: flt = start;
+    for (step in std::vecs::range_int(0, 30)) { x = x - f(x) / slope(x); };
+    return x;
+};
+
+fun[] choose(name: str): opt[Step] = {
+    when (name) {
+        case ("double") { return times(2); }
+        case ("next") { return add(1); }
+        * { return nil; }
+    };
+};
+
+pro[] main(): int = {
+    var numbers: vec[int] = std::vecs::range_int(1, 21);
+    var base: Pipeline = { name = "base", stages = {} };
+    var odd_triples: Pipeline = base.then(Stage::Keep(negate(divisible(2)))).then(Stage::Map(times(3))).then(Stage::Limit(4));
+    var shifted: Pipeline = odd_triples.then(Stage::Map(chain(add(1), times(10))));
+    std::io::echo_str(show(odd_triples.run(numbers)));
+    std::io::echo_str(show(shifted.run(numbers)));
+    std::io::echo_int(.len(base.run(numbers)));
+    std::io::echo_str(show(std::iter::filter(numbers, both(divisible(2), negate(divisible(3))))));
+    var grow: Step = repeat(chain(times(2), add(1)), 5);
+    std::io::echo_int(grow(1));
+    var rules: vec[Rule] = { { word = "fizz", test = divisible(3) }, { word = "buzz", test = divisible(5) } };
+    var[mut] words: vec[str] = {};
+    for (n in std::iter::take(numbers, 15)) { words.push(fizz(rules, n)); };
+    std::io::echo_str(std::strn::join(words, " "));
+    var root: flt = root_of(fun (x: flt): flt = { return x * x - 2.0; }, 1.0);
+    std::io::echo_str(std::fmt::float_to_str(root, 6));
+    var[mut] value: int = 5;
+    for (name in { "double", "next", "nothing", "double" }) {
+        when (choose(name)) { on (step) { value = step(value); } * { std::io::echo_str("no step " + name); } };
+    };
+    return value;
+};

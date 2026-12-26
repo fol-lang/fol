@@ -72,7 +72,7 @@ fn builtin_type_tables_install_v1_scalar_types_canonically() {
     let builtins = BuiltinTypeIds::install(&mut table);
 
     // Every width is its own interned type: the twelve integer widths, the
-    // three float widths, and bol/chr/str/never.
+    // three float widths, and bol/chr/str/never/non.
     assert_eq!(table.len(), scalar_type_count());
     assert_eq!(
         table.get(builtins.int),
@@ -1701,9 +1701,7 @@ fn optional_and_error_owned_shell_transfers_move_the_source() {
             errors.iter().any(|error| {
                 error.kind() == TypecheckErrorKind::Ownership
                     && error.to_diagnostic().code == DiagnosticCode::new("O1001")
-                    && error
-                        .message()
-                        .contains("use of moved heap-owned binding 'first'")
+                    && error.message().contains("use of moved binding 'first'")
             }),
             "{shell}[@Item] transfer must move its source: {errors:#?}"
         );
@@ -1727,9 +1725,7 @@ fn move_only_shell_unwrap_consumes_the_shell_binding() {
         assert!(
             errors.iter().any(|error| {
                 error.kind() == TypecheckErrorKind::Ownership
-                    && error
-                        .message()
-                        .contains("use of moved heap-owned binding 'wrapped'")
+                    && error.message().contains("use of moved binding 'wrapped'")
             }),
             "{shell}[ptr[int]] must be consumed by its first unwrap: {errors:#?}"
         );
@@ -2250,7 +2246,7 @@ fn discarded_move_only_expressions_are_transfers() {
             error.kind() == TypecheckErrorKind::Ownership
                 && error
                     .message()
-                    .contains("use of moved heap-owned binding 'value'")
+                    .contains("use of moved binding 'value'")
         }),
         "discarded generic values must be conservative for move-only instantiations: {generic_errors:#?}"
     );
@@ -2444,9 +2440,7 @@ fn when_cases_require_matching_equality_safe_types() {
         assert!(
             errors.iter().any(|error| {
                 error.kind() == TypecheckErrorKind::InvalidInput
-                    && error
-                        .message()
-                        .contains("binary operator 'Eq' is not valid")
+                    && error.message().contains("operator '==' does not work on")
                     && error.message().contains(expected_type)
             }),
             "when equality must reject {surface}: {errors:#?}"
@@ -2467,7 +2461,7 @@ fn when_cases_require_matching_equality_safe_types() {
             error.kind() == TypecheckErrorKind::IncompatibleType
                 && error
                     .message()
-                    .contains("when condition expects 'int' but got 'bol'")
+                    .contains("the condition has to be a 'bol' but it is 'int'")
         }),
         "when cases must match the selector type: {errors:#?}"
     );
@@ -2696,9 +2690,9 @@ fn outer_move_only_bindings_cannot_be_transferred_from_repeating_loops() {
     assert!(
         errors.iter().any(|error| {
             error.kind() == TypecheckErrorKind::Ownership
-                && error.message().contains(
-                    "move-only binding 'owned' declared outside a repeating loop cannot be transferred",
-                )
+                && error
+                    .message()
+                    .contains("'owned' is moved in a loop, and the next round would find it empty")
         }),
         "outer move-only values must not be consumed on a potentially later iteration: {errors:#?}"
     );
@@ -2717,9 +2711,9 @@ fn outer_move_only_bindings_cannot_move_from_repeated_loop_conditions() {
          };\n",
     )]);
 
-    assert!(errors.iter().any(|error| error.message().contains(
-        "move-only binding 'owned' declared outside a repeating loop cannot be transferred"
-    )));
+    assert!(errors.iter().any(|error| error
+        .message()
+        .contains("'owned' is moved in a loop, and the next round would find it empty")));
 }
 
 #[test]
@@ -2898,9 +2892,7 @@ fn borrow_bindings_cannot_borrow_an_owner_after_it_moves() {
         assert!(
             errors.iter().any(|error| {
                 error.kind() == TypecheckErrorKind::Ownership
-                    && error
-                        .message()
-                        .contains("cannot borrow from an owner whose value was already moved")
+                    && error.message().contains("whose value was already moved")
             }),
             "borrow initializer '{initializer}' must reject a moved owner: {errors:#?}"
         );
@@ -3636,8 +3628,7 @@ fn value_binding_does_not_shadow_type_name_in_type_position() {
 #[test]
 fn set_and_map_reject_non_orderable_members_and_keys() {
     // A float (and a record transitively containing one) cannot be a set member
-    // or map key: sets/maps are BTreeSet/BTreeMap-backed and need `Ord`.
-    // Regression for a gate-2 gap where these typechecked but failed rustc.
+    // or map key: sets and maps are kept in order.
     for source in [
         "fun[] main(): int = { var s: set[flt] = {}; return 0; };\n",
         "typ P: rec = { x: flt };\nfun[] main(): int = { var s: set[P] = {}; return 0; };\n",
@@ -4366,9 +4357,9 @@ fn outer_eventuals_cannot_be_awaited_from_repeating_loops() {
             capability_model: TypecheckCapabilityModel::Std,
         },
     );
-    assert!(errors.iter().any(|error| error.message().contains(
-        "move-only binding 'pending' declared outside a repeating loop cannot be transferred"
-    )));
+    assert!(errors.iter().any(|error| error
+        .message()
+        .contains("'pending' is moved in a loop, and the next round would find it empty")));
 }
 
 #[test]
@@ -5267,9 +5258,9 @@ fn outer_channel_receivers_cannot_move_into_consumers_from_repeating_loops() {
             capability_model: TypecheckCapabilityModel::Std,
         },
     );
-    assert!(errors.iter().any(|error| error.message().contains(
-        "move-only binding 'channel' declared outside a repeating loop cannot be transferred"
-    )));
+    assert!(errors.iter().any(|error| error
+        .message()
+        .contains("'channel' is moved in a loop, and the next round would find it empty")));
 }
 
 #[test]
@@ -7064,6 +7055,21 @@ fn panic_terminates_when_arms_and_stays_out_of_defer() {
 }
 
 #[test]
+fn blocks_that_only_hold_a_binding_further_inside_have_a_scope() {
+    let typed = typecheck_fixture_folder(&[(
+        "main.fol",
+        "fun[] main(): int = {\n\
+             var[mut] n: int = 1;\n\
+             if (n > 1) { if (3 < 2) { var held: bol = true; }; }\n\
+             else { if (true) { if (3 < 2) { var held: bol = true; }; }; };\n\
+             return n;\n\
+         };\n",
+    )]);
+    let main = find_named_routine_syntax_id(&typed, "main");
+    assert!(typed.typed_node(main).is_some());
+}
+
+#[test]
 fn map_index_keys_follow_the_declared_key_type() {
     // Single-character double-quoted literals width-classify as chr in the
     // parser; index expressions must adopt the container's key type.
@@ -7305,7 +7311,7 @@ fn pathological_nesting_is_rejected_with_a_clean_diagnostic() {
 fn composite_mutable_captures_stay_deferred_block_only() {
     // `[mut, bor]` is an in-frame dfr/edf capture form; tasks and routine
     // values run outside the owner's frame and must reject it BEFORE the
-    // backend (the pre-fix path died at rustc).
+    // backend.
     for (surface, source) in [
         (
             "routine value",
@@ -7489,7 +7495,7 @@ fn statement_position_expressions_keep_every_operand() {
         errors.iter().any(|error| {
             error
                 .message()
-                .contains("binary operator 'Add' is not valid")
+                .contains("operator '+' does not work on 'int' and 'str'")
         }),
         "the discarded operand must reach typecheck: {errors:#?}"
     );
@@ -7513,9 +7519,9 @@ fn statement_position_expressions_keep_every_operand() {
 }
 
 /// How many distinct types `BuiltinTypeIds::install` interns: one per integer
-/// width, one per float width, and one each for bol, chr, str, and never.
+/// width, one per float width, and one each for bol, chr, str, never, and non.
 fn scalar_type_count() -> usize {
-    fol_types::IntWidth::ALL.len() + fol_types::FloatWidth::ALL.len() + 4
+    fol_types::IntWidth::ALL.len() + fol_types::FloatWidth::ALL.len() + 5
 }
 
 // `.widen(...)` takes its result width from the context, and the direction is

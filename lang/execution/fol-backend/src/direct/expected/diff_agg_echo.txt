@@ -1,0 +1,14 @@
+exit 0, 185 + 0
+Point { x: 1, y: hi }
+Tag.Unit
+Tag.Num { payload: 42 }
+Tag.Pair { payload: Point { x: 1, y: hi } }
+arr[1, 2, 3]
+vec[4, 5, 6]
+seq[x, y]
+set{10}
+map{a: 1, b: 2}
+some(9)
+nil
+err(boom)
+nil

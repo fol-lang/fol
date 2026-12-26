@@ -18,8 +18,8 @@ This means:
   or monomorphized routine calls after compile-time conformance checking
 - protocol standards should remain procedural contracts, not a runtime object
   model
-- `fol-runtime` remains a runtime support crate, not a second generic or
-  standards object system
+- the runtime library remains support code, not a second generic or standards
+  object system
 
 Explicit non-goals for this strategy:
 

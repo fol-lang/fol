@@ -78,8 +78,8 @@ pub(crate) fn select_git_store_root(
 /// Replace `path` with `contents` so a reader sees the old file or the new
 /// one, never a prefix: an interrupted plain write leaves a truncated
 /// `fol.lock` that pins nothing.
-fn write_file_atomically(path: &Path, contents: &str) -> std::io::Result<()> {
-    let staging = path.with_extension(format!("lock.tmp-{}", std::process::id()));
+pub(crate) fn write_file_atomically(path: &Path, contents: &str) -> std::io::Result<()> {
+    let staging = path.with_extension(format!("tmp-{}", std::process::id()));
     std::fs::write(&staging, contents)?;
     std::fs::rename(&staging, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&staging);
@@ -281,17 +281,46 @@ fn link_local_dependency_into_store(alias_root: &Path, source_root: &Path) -> Fr
         if std::fs::read_link(alias_root).ok().as_deref() == Some(canonical_source.as_path()) {
             return Ok(());
         }
-        remove_existing_store_slot(alias_root)?;
         if let Some(parent) = alias_root.parent() {
             std::fs::create_dir_all(parent).map_err(FrontendError::from)?;
         }
-        std::os::unix::fs::symlink(&canonical_source, alias_root).map_err(FrontendError::from)?;
-        Ok(())
+        if alias_root
+            .symlink_metadata()
+            .is_ok_and(|slot| slot.is_dir())
+        {
+            remove_existing_store_slot(alias_root)?;
+        }
+        // The link gets a name of its own first, so that the slot changes in one
+        // step for every other process.
+        let mut own_name = alias_root.as_os_str().to_owned();
+        own_name.push(format!(".{}", std::process::id()));
+        let own_link = PathBuf::from(own_name);
+        remove_existing_store_slot(&own_link)?;
+        std::os::unix::fs::symlink(&canonical_source, &own_link).map_err(FrontendError::from)?;
+        std::fs::rename(&own_link, alias_root).map_err(|error| {
+            let _ = std::fs::remove_file(&own_link);
+            FrontendError::from(error)
+        })
     }
     #[cfg(not(unix))]
     {
         project_dependency_into_store(alias_root, &canonical_source)
     }
+}
+
+/// The error for a chosen standard library directory that has no library in it.
+pub(crate) fn missing_std_root(path: &Path) -> FrontendError {
+    let problem = if path.is_dir() {
+        "holds no standard library: neither `build.fol` nor `std/build.fol` is in it"
+    } else {
+        "does not exist"
+    };
+    let message = format!("standard library directory '{}' {problem}", path.display());
+    let diagnostic = fol_diagnostics::Diagnostic::error("R1001", message.clone()).with_note(
+        "it is chosen by `--std-root`, by `FOL_STD_ROOT` or by `std_root` in `fol.work.yaml`",
+    );
+    FrontendError::new(crate::FrontendErrorKind::InvalidInput, message)
+        .with_diagnostics(&[diagnostic])
 }
 
 pub(crate) fn sync_local_dependencies_with_config(
@@ -350,13 +379,18 @@ pub(crate) fn sync_local_dependencies_with_config(
     for (alias, dep_root) in local_links {
         link_local_dependency_into_store(&store_root.join(alias), &dep_root)?;
     }
+    if internal_std_aliases.is_empty() {
+        return Ok(());
+    }
     if let Some(std_root) = crate::roots::std_root(config, workspace) {
-        if std_root.join("build.fol").is_file() {
-            for alias in internal_std_aliases {
-                let slot = store_root.join(alias);
-                if std::fs::symlink_metadata(&slot).is_err() {
-                    link_local_dependency_into_store(&slot, &std_root)?;
-                }
+        if !std_root.join("build.fol").is_file() {
+            return Err(missing_std_root(&std_root));
+        }
+        // A slot that holds a fetched copy stays; a link follows the chosen root.
+        for alias in internal_std_aliases {
+            let slot = store_root.join(alias);
+            if !std::fs::symlink_metadata(&slot).is_ok_and(|slot| slot.is_dir()) {
+                link_local_dependency_into_store(&slot, &std_root)?;
             }
         }
     }
@@ -579,6 +613,23 @@ pub fn prepare_workspace_packages_with_config(
     })
 }
 
+/// What the summary of a fetch says about a lockfile it cannot read and
+/// therefore replaces.
+fn damaged_lockfile_summary(path: &Path) -> String {
+    if !path.is_file() {
+        return String::new();
+    }
+    match fol_package::read_package_lockfile(path) {
+        Ok(_) => String::new(),
+        Err(error) => format!(
+            "; replaced the damaged lockfile '{}' (line {}: {}), its pinned revisions are lost",
+            path.display(),
+            error.origin().map_or(1, |origin| origin.line),
+            error.message()
+        ),
+    }
+}
+
 fn write_package_lockfile(
     path: &Path,
     lockfile: &fol_package::PackageLockfile,
@@ -607,7 +658,9 @@ pub fn fetch_workspace_with_config(
     let resolution = resolve_workspace_fetch(workspace, config)
         .map_err(|error| with_fetch_guidance(error, config))?;
     progress.set_stage(crate::progress::StageKind::Install, "fol.lock", None, true);
+    let mut replaced_lockfile = String::new();
     if !config.locked_fetch {
+        replaced_lockfile = damaged_lockfile_summary(&resolution.lockfile_path);
         write_package_lockfile(&resolution.lockfile_path, &resolution.lockfile)?;
     }
     let stale_pruned = prune_stale_git_materializations(workspace, config, &resolution.lockfile)?;
@@ -616,7 +669,7 @@ pub fn fetch_workspace_with_config(
     let mut result = FrontendCommandResult::new(
         "fetch",
         format!(
-            "prepared {} workspace package(s) and resolved {} package root(s) into {}{}{}{}",
+            "prepared {} workspace package(s) and resolved {} package root(s) into {}{}{}{}{replaced_lockfile}",
             resolution.preparation.packages.len(),
             resolution.resolved_packages.len(),
             resolution.package_store_root.display(),
@@ -1030,18 +1083,17 @@ fn load_existing_lockfile(
     workspace: &FrontendWorkspace,
 ) -> FrontendResult<fol_package::PackageLockfile> {
     let path = lockfile_path(workspace);
-    let raw = std::fs::read_to_string(&path).map_err(|error| {
-        FrontendError::new(
+    if !path.is_file() {
+        return Err(FrontendError::new(
             crate::FrontendErrorKind::InvalidInput,
             format!(
-                "locked fetch requires an existing fol.lock at '{}': {}",
-                path.display(),
-                error
+                "locked fetch requires an existing fol.lock at '{}'",
+                path.display()
             ),
         )
-        .with_note("run `fol pack fetch` first to create fol.lock")
-    })?;
-    fol_package::parse_package_lockfile(&raw).map_err(FrontendError::from)
+        .with_note("run `fol pack fetch` first to create fol.lock"));
+    }
+    fol_package::read_package_lockfile(&path).map_err(FrontendError::from)
 }
 
 fn lock_mismatch_error(message: impl Into<String>) -> FrontendError {

@@ -677,8 +677,9 @@ pro[] p(): non = {
         );
         let errs = parse_pkg(bare_loop).expect_err("bare loop pipe stage must fail cleanly");
         assert!(
-            errs.iter()
-                .any(|e| e.message.contains("Unsupported expression token 'loop'")),
+            errs.iter().any(|e| e
+                .message
+                .contains("Expected an expression, found the keyword 'loop'")),
             "lookahead must not treat bare loop as loop(...) statement: {:?}",
             errs
         );

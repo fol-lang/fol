@@ -180,14 +180,20 @@ pub struct LoweredGlobal {
     pub initializer: Option<LoweredGlobalInit>,
 }
 
-/// A global's compile-time initializer: a scalar literal, or a record literal
-/// whose fields are scalar literals.
+/// A global's compile-time initializer: a scalar literal, or a record or entry
+/// of literals.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoweredGlobalInit {
     Operand(crate::control::LoweredOperand),
     Record {
-        fields: Vec<(String, crate::control::LoweredOperand)>,
+        fields: Vec<(String, LoweredGlobalInit)>,
     },
+    Entry {
+        variant: String,
+        payload: Option<Box<LoweredGlobalInit>>,
+    },
+    /// The value inside an `opt` or `err`.
+    Shell(Box<LoweredGlobalInit>),
     /// Initialized from another global constant (possibly cross-package).
     /// Rendering chains the referenced global's lazy load; constant cycles
     /// are pathological and deadlock the OnceLock at startup.
@@ -516,6 +522,49 @@ impl LoweredWorkspace {
         &self.recoverable_abi
     }
 
+    /// Monomorphizes every remaining generic routine into concrete clones and
+    /// moves uninstantiated generic templates into `package.generic_routines`.
+    pub fn monomorphize_all_generics(&self) -> crate::LoweringResult<Self> {
+        let mut packages = self.packages.clone();
+        let mut type_table = self.type_table.clone();
+        let finished: std::collections::BTreeSet<_> = packages
+            .values()
+            .flat_map(|package| package.routine_decls.keys().copied())
+            .collect();
+        crate::mono::monomorphize_all_generic_routines(&mut packages, &mut type_table)?;
+        crate::mono::refuse_losing_routines(&packages, &type_table, &finished)?;
+        let mut next_routine_index = packages
+            .values()
+            .flat_map(|package| {
+                package
+                    .routine_decls
+                    .keys()
+                    .chain(package.generic_routines.keys())
+            })
+            .map(|id| id.0 + 1)
+            .max()
+            .unwrap_or(0);
+        crate::finalize::insert_finalizers(
+            &mut packages,
+            &mut type_table,
+            &mut next_routine_index,
+            &finished,
+            &|_| None,
+        )?;
+        crate::session::prune_unused_synthetic_type_decls(&mut packages, &type_table);
+        let result = Self::new(
+            self.entry_identity.clone(),
+            packages,
+            self.entry_candidates.clone(),
+            type_table,
+            self.source_map.clone(),
+            self.recoverable_abi.clone(),
+        )
+        .with_pointer_width(self.pointer_width);
+        crate::verify::verify_workspace(&result)?;
+        Ok(result)
+    }
+
     /// Marks arithmetic, division, and indexed access instructions inside
     /// unconditionally total routines as proven fault-free.
     pub fn mark_proven_safe_routines(
@@ -712,18 +761,20 @@ impl LoweredWorkspace {
 
     /// Clones every `asm` routine that has a `fallback` body into a sibling
     /// pure-FOL routine (`asm_spec = None`) so differential verifiers can call
-    /// both implementations from the same generated crate.
+    /// both implementations in one program. The clones' ids are new to every
+    /// package.
     pub fn clone_asm_fallbacks_for_verification(
         &mut self,
     ) -> Vec<(PackageIdentity, LoweredRoutineId, LoweredRoutineId)> {
         let mut pairs = Vec::new();
+        let mut next_idx = self
+            .packages
+            .values()
+            .flat_map(|pkg| pkg.routine_decls.keys().chain(pkg.generic_routines.keys()))
+            .map(|id| id.0 + 1)
+            .max()
+            .unwrap_or(0);
         for (pkg_id, pkg) in &mut self.packages {
-            let mut next_idx = pkg
-                .routine_decls
-                .keys()
-                .map(|id| id.0 + 1)
-                .max()
-                .unwrap_or(0);
             let candidates: Vec<(LoweredRoutineId, crate::LoweredRoutine)> = pkg
                 .routine_decls
                 .iter()
@@ -818,12 +869,13 @@ impl LoweredWorkspace {
         else {
             return None;
         };
-        let (root, short) = n.rsplit_once("::")?;
+        let (root, declaration, short) = crate::split_nominal(n)?;
         let p = self
             .packages()
             .find(|p| p.identity.canonical_root.as_str() == root)?;
         let g = p.generic_types.values().find(|g| {
             g.decl.name == short
+                && declaration.is_none_or(|symbol| g.decl.symbol_id == symbol)
                 && match &g.decl.kind {
                     crate::LoweredTypeDeclKind::Record { fields: fs } => {
                         fs.len() == fields.len() && fs.iter().all(|f| fields.contains_key(&f.name))
@@ -866,7 +918,7 @@ impl LoweredWorkspace {
                         .chain(args.iter())
                         .any(|&f| walk(table, f, seen))
                 }
-                crate::types::LoweredType::Entry { variants } => {
+                crate::types::LoweredType::Entry { variants, .. } => {
                     variants.values().flatten().any(|&v| walk(table, v, seen))
                 }
                 crate::types::LoweredType::Routine(r) => r
@@ -913,7 +965,10 @@ impl LoweredWorkspace {
             }
             crate::types::LoweredType::Record {
                 nominal: Some(n), ..
-            } => (n.rsplit_once("::").map(|(r, _)| r.to_string()), ty),
+            }
+            | crate::types::LoweredType::Entry {
+                nominal: Some(n), ..
+            } => (crate::split_nominal(n).map(|(r, ..)| r.to_string()), ty),
             crate::types::LoweredType::Entry { .. } => (None, ty),
             _ => return None,
         };

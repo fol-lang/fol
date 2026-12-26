@@ -141,7 +141,7 @@ pub(crate) fn project_imported_interface_with_loaders(
         routine.context_setter_for = Some(domain.name.clone());
     }
     // Each field a domain declares becomes a getter reading it through a
-    // borrowed handle. No provider symbol stands behind one; the adapter
+    // borrowed handle. No provider symbol stands behind one; the generated call
     // reads the field itself.
     for domain in overlay.handles() {
         for field in &domain.fields {
@@ -178,23 +178,14 @@ pub(crate) fn project_imported_interface_with_loaders(
         rejections.sort_by(|left, right| left.symbol().cmp(right.symbol()));
         return Err(rejections);
     }
-    let mut pointees: HandlePointees = shapes
+    let pointees: HandlePointees = shapes
         .handle_records
         .iter()
-        .map(|(declaration, domain)| {
-            let rust_name = shapes
-                .records
-                .get(declaration)
-                .map(|record| record.rust_name().as_str().to_string())
-                .unwrap_or_else(|| "core::ffi::c_void".to_string());
-            (domain.clone(), rust_name)
+        .filter_map(|(declaration, domain)| {
+            let record = shapes.records.get(declaration)?;
+            Some((domain.clone(), record.rust_name().as_str().to_string()))
         })
         .collect();
-    for domain in &shapes.void_handle_domains {
-        pointees
-            .entry(domain.clone())
-            .or_insert_with(|| "core::ffi::c_void".to_string());
-    }
     let type_aliases = record_type_aliases(bundle, &shapes, &types);
     let constants = enum_constants(bundle, &mut types, char_signed)?;
     Ok((
@@ -459,21 +450,7 @@ fn record_type_aliases(
         .collect()
 }
 
-/// Each handle domain's provider-side Rust type name, by domain.
-///
-/// A handle is the same machine address in all three generated crates and a
-/// different Rust *type* in each: FOL's `rt::FolHandle`, the adapter's
-/// `*mut c_void`, and GERC's `*mut T`. That is invisible until one appears
-/// inside a function pointer, where Rust's nominal typing makes the three
-/// spellings incompatible even though `FolHandle` is `repr(transparent)` over
-/// exactly the address the others carry.
-///
-/// No cast fixes it -- `as` does not convert between function-pointer types,
-/// and this tree contains no `transmute` -- so instead the adapter re-exports
-/// one name and the other crates spell that. This map is what it needs to do
-/// so, and it is carried beside the interface rather than inside it because
-/// the interface is also built from a parsed manifest, where no provider type
-/// is in scope and none is needed.
+/// The name of the measured record each handle domain points at, by domain.
 pub type HandlePointees = std::collections::BTreeMap<String, String>;
 
 fn project_routine(
@@ -525,6 +502,12 @@ fn project_routine(
         .as_deref()
         .map(|table| callback_table_record(&symbol, function, table, shapes))
         .transpose()?;
+    if table.is_some() && annotation.error != fol_abi::ImportErrorConvention::Infallible {
+        return Err(ImportRejection::UnsupportedDeclaration {
+            symbol,
+            detail: "it takes a callback table under a status convention".to_string(),
+        });
+    }
     // The buffer's two positions and the slice its address becomes. Resolved
     // before projection because the pair is one FOL value: projecting the
     // pointer on its own would produce the two unrelated parameters the
@@ -540,7 +523,7 @@ fn project_routine(
         .map(|use_| string_list_positions(&symbol, function, use_, types, shapes))
         .collect::<Result<Vec<_>, _>>()?;
     // An output buffer with no input length: the address is a mutable slice,
-    // and its written count comes back through a pointer the adapter owns.
+    // and its written count comes back through a pointer the generated call owns.
     let written = annotation
         .written
         .as_ref()
@@ -559,7 +542,7 @@ fn project_routine(
         None if borrowed_array.is_some() => borrowed_array.expect("checked"),
         // Declared text. Checked against the header rather than believed: the
         // overlay saying "string" about something that is not a pointer to
-        // characters would have the adapter read a NUL terminator off an
+        // characters would have the generated call read a NUL terminator off an
         // address that has none.
         None if annotation.string_result => copied_string_result(&symbol, function, types, shapes)?,
         // A function pointer handed back -- `lua_atpanic` returns the previous
@@ -645,7 +628,7 @@ fn project_routine(
                     name: domain.clone(),
                 });
                 // The address of the consumed handle: FOL hands over the handle,
-                // the adapter hands C the address of a slot holding it.
+                // the generated call hands C the address of a slot holding it.
                 if handle_positions.by_address {
                     types.intern(AbiType::Pointer {
                         target: handle,
@@ -733,7 +716,7 @@ fn project_routine(
                     .type_id
             }
             // A nulled function pointer. Its signature is never called, so
-            // it is not projected; what the adapter needs to know is that the
+            // it is not projected; what the generated call needs to know is that the
             // provider's null for this slot is `None`, not a null address.
             _ if annotation.pass_null.contains(&name)
                 && matches!(
@@ -751,7 +734,7 @@ fn project_routine(
             }
             // A nulled opaque handle -- `EVP_DigestInit_ex(ctx, md, NULL)`
             // leaves the ENGINE slot null. The pointee is a declared domain's
-            // record, so the slot is that domain's handle; the adapter passes
+            // record, so the slot is that domain's handle; the generated call passes
             // null for it, so its type only has to be nameable.
             _ if annotation.pass_null.contains(&name)
                 && pass_null_handle_domain(parameter.ty(), shapes).is_some() =>
@@ -842,7 +825,7 @@ fn project_routine(
     }
 
     // Every field of a callback table, in declaration order: a named callback,
-    // or a scalar the adapter zeroes. Anything else has no value FOL could
+    // or a scalar the generated call zeroes. Anything else has no value FOL could
     // choose for it, so the table is refused.
     let callback_table = match &table {
         Some((table_index, record)) => {
@@ -1577,7 +1560,7 @@ fn handle_positions(
         });
     };
     // A `T **` is the handle's address, not the handle. A consumer taking it
-    // frees the handle and nulls the slot, which the adapter provides; a
+    // frees the handle and nulls the slot, which the generated call provides; a
     // borrower taking it could replace the handle behind FOL's back.
     let by_address = matches!(
         resolve_alias(function.parameters()[index].ty(), &shapes.aliases).kind(),
@@ -1945,7 +1928,7 @@ fn owned_buffer_result(
         return Ok(None);
     };
     // Only a producer has a buffer-shaped result. The destroy takes one back,
-    // and FOL never calls it: the adapter does, before returning the copy.
+    // and FOL never calls it: the generated call does, before returning the copy.
     if use_.role != fol_abi::BufferRole::Produces {
         return Ok(None);
     }
@@ -2047,7 +2030,7 @@ fn owned_buffer_result(
             target: element,
             mutability: fol_abi::AbiMutability::Mutable,
             // A provider is entitled to report failure by returning NULL, and
-            // the adapter checks rather than assuming.
+            // the generated call checks rather than assuming.
             nullability: fol_abi::AbiNullability::Nullable,
             ownership: fol_abi::AbiOwnership::Transferred,
             escape: fol_abi::AbiEscape::CallScoped,
@@ -2096,7 +2079,7 @@ fn buffer_positions(
 
     // A count, not a number. C spells one either way -- `size_t` in zlib,
     // `int` in expat -- so both are accepted and the difference is carried to
-    // the adapter, which is where a length that does not fit the provider's
+    // the generated call, which is where a length that does not fit the provider's
     // width has to be refused rather than wrapped.
     let length_type = project_type(
         symbol,
@@ -3089,7 +3072,7 @@ fn project_record_fields(
         //
         // A *named* record field flattens like any other, one level further
         // down. The walk is depth-first and sorted by name at each level, on
-        // both sides of the adapter boundary.
+        // both sides of the call.
         if matches!(types.get(type_id), Some(AbiType::Record { .. }))
             && (field.source_name().is_none() || field_name.starts_with("__gerc_"))
         {
@@ -3171,7 +3154,7 @@ fn project_type(
                 destructor: None,
             }
         }
-        // As a parameter a function pointer is refused: the adapter could hand
+        // As a parameter a function pointer is refused: the generated call could hand
         // the provider an address only by reinterpreting it, and this tree
         // contains no transmute. As a result or a field it is an address FOL
         // holds and hands back -- see `project_result_type` and the fields.
@@ -3292,9 +3275,7 @@ fn opaque_token(types: &mut AbiTypeTable, mutable: bool) -> AbiType {
     }
 }
 
-pub const DYNAMIC_LOAD_SYMBOL: &str = "__fol_dl_load";
-pub const DYNAMIC_AVAILABLE_SYMBOL: &str = "__fol_dl_available";
-pub const DYNAMIC_ERROR_SYMBOL: &str = "__fol_dl_error";
+pub use fol_abi::{DYNAMIC_AVAILABLE_SYMBOL, DYNAMIC_ERROR_SYMBOL, DYNAMIC_LOAD_SYMBOL};
 
 /// Mounts synthetic `load(path)`, `available()`, and `load_error()` routines on
 /// a `provider_kind = "dynamic"` import unless the C library already uses those names.
@@ -3424,175 +3405,6 @@ pub fn attach_dynamic_loader_routines(interface: &mut ImportedInterface) {
     interface
         .routines
         .sort_by(|left, right| left.symbol.cmp(&right.symbol));
-}
-
-pub type RawFnSignatures = std::collections::BTreeMap<String, String>;
-
-pub(crate) fn collect_raw_fn_signatures_with_loaders(
-    bundle: &GenerationBundle,
-    overlay: &AnnotationOverlay,
-    raw_crate: &str,
-    loader_decls: &[crate::source::LoaderFunctionDecl],
-    loader_ctx: &crate::source::LoaderTypeContext,
-) -> Result<RawFnSignatures, Vec<ImportRejection>> {
-    let mut shapes = collect_shapes(bundle, overlay, true);
-    augment_shapes_from_loaders(&mut shapes, overlay, loader_decls, loader_ctx);
-    let mut sigs = RawFnSignatures::new();
-    let mut rejections = Vec::new();
-    for item in bundle.projection().items() {
-        let RustItem::Function(function) = item else {
-            continue;
-        };
-        let symbol = function.link_name();
-        let selected = overlay.routine(symbol).is_some();
-        let params: Result<Vec<String>, String> = function
-            .parameters()
-            .iter()
-            .map(|p| render_gerc_rust_type(p.ty(), raw_crate, &shapes))
-            .collect();
-        let ret = resolve_alias(function.return_type(), &shapes.aliases);
-        let ret_str = if matches!(ret.kind(), RustTypeKind::Void) {
-            Ok(String::new())
-        } else {
-            render_gerc_rust_type(ret, raw_crate, &shapes).map(|ty| format!(" -> {ty}"))
-        };
-        match (params, ret_str) {
-            (Ok(params), Ok(ret_str)) => {
-                sigs.insert(
-                    symbol.to_string(),
-                    format!("unsafe extern \"C\" fn({}){ret_str}", params.join(", ")),
-                );
-            }
-            (Err(detail), _) | (_, Err(detail)) if selected => {
-                rejections.push(ImportRejection::UnsupportedDeclaration {
-                    symbol: symbol.to_string(),
-                    detail,
-                });
-            }
-            _ => {}
-        }
-    }
-    for decl in loader_decls {
-        let selected = overlay.routine(&decl.symbol).is_some();
-        let params: Result<Vec<String>, String> = decl
-            .parameters
-            .iter()
-            .map(|p| render_parc_c_type(&p.ty, raw_crate, &shapes, loader_ctx, true))
-            .collect();
-        let ret = resolve_c_alias(&decl.return_type, loader_ctx);
-        let ret_str = if matches!(ret.kind, parc::contract::CTypeKind::Void) {
-            Ok(String::new())
-        } else {
-            render_parc_c_type(&decl.return_type, raw_crate, &shapes, loader_ctx, false)
-                .map(|ty| format!(" -> {ty}"))
-        };
-        match (params, ret_str) {
-            (Ok(params), Ok(ret_str)) => {
-                sigs.insert(
-                    decl.symbol.clone(),
-                    format!("unsafe extern \"C\" fn({}){ret_str}", params.join(", ")),
-                );
-            }
-            (Err(detail), _) | (_, Err(detail)) if selected => {
-                rejections.push(ImportRejection::UnsupportedDeclaration {
-                    symbol: decl.symbol.clone(),
-                    detail,
-                });
-            }
-            _ => {}
-        }
-    }
-    if !rejections.is_empty() {
-        return Err(rejections);
-    }
-    Ok(sigs)
-}
-
-fn render_gerc_rust_type(
-    ty: &RustType,
-    raw_crate: &str,
-    shapes: &Shapes<'_>,
-) -> Result<String, String> {
-    let ty = resolve_alias(ty, &shapes.aliases);
-    Ok(match ty.kind() {
-        RustTypeKind::Void => "core::ffi::c_void".to_string(),
-        RustTypeKind::Scalar(scalar) => match scalar {
-            RustScalar::Bool => "bool".to_string(),
-            RustScalar::CChar { .. } => "core::ffi::c_char".to_string(),
-            RustScalar::CSignedChar { .. } => "core::ffi::c_schar".to_string(),
-            RustScalar::CUnsignedChar { .. } => "core::ffi::c_uchar".to_string(),
-            RustScalar::CShort { .. } => "core::ffi::c_short".to_string(),
-            RustScalar::CUnsignedShort { .. } => "core::ffi::c_ushort".to_string(),
-            RustScalar::CInt { .. } => "core::ffi::c_int".to_string(),
-            RustScalar::CUnsignedInt { .. } => "core::ffi::c_uint".to_string(),
-            RustScalar::CLong { .. } => "core::ffi::c_long".to_string(),
-            RustScalar::CUnsignedLong { .. } => "core::ffi::c_ulong".to_string(),
-            RustScalar::CLongLong { .. } => "core::ffi::c_longlong".to_string(),
-            RustScalar::CUnsignedLongLong { .. } => "core::ffi::c_ulonglong".to_string(),
-            RustScalar::CFloat { .. } | RustScalar::F32 => "f32".to_string(),
-            RustScalar::CDouble { .. } | RustScalar::F64 => "f64".to_string(),
-            RustScalar::I8 => "i8".to_string(),
-            RustScalar::U8 => "u8".to_string(),
-            RustScalar::I16 => "i16".to_string(),
-            RustScalar::U16 => "u16".to_string(),
-            RustScalar::I32 => "i32".to_string(),
-            RustScalar::U32 => "u32".to_string(),
-            RustScalar::I64 => "i64".to_string(),
-            RustScalar::U64 => "u64".to_string(),
-        },
-        RustTypeKind::Pointer(target) => {
-            let mutability = if rust_type_is_const(target, &shapes.aliases) {
-                "const"
-            } else {
-                "mut"
-            };
-            format!(
-                "*{mutability} {}",
-                render_gerc_rust_type(target, raw_crate, shapes)?
-            )
-        }
-        RustTypeKind::FixedArray { element, elements } => {
-            format!(
-                "[{}; {elements}]",
-                render_gerc_rust_type(element, raw_crate, shapes)?
-            )
-        }
-        RustTypeKind::FlexibleArray { element } => {
-            format!(
-                "[{}; 0]",
-                render_gerc_rust_type(element, raw_crate, shapes)?
-            )
-        }
-        RustTypeKind::Named { declaration, .. } => {
-            if let Some(record) = shapes.records.get(declaration) {
-                format!("{raw_crate}::{}", record.rust_name().as_str())
-            } else if let Some(entry) = shapes.enums.get(declaration) {
-                format!("{raw_crate}::{}", entry.rust_name().as_str())
-            } else {
-                "core::ffi::c_void".to_string()
-            }
-        }
-        RustTypeKind::FunctionPointer {
-            parameters,
-            return_type,
-            ..
-        } => {
-            let params: Vec<String> = parameters
-                .iter()
-                .map(|p| render_gerc_rust_type(p, raw_crate, shapes))
-                .collect::<Result<_, _>>()?;
-            let ret = resolve_alias(return_type, &shapes.aliases);
-            let ret_str = if matches!(ret.kind(), RustTypeKind::Void) {
-                String::new()
-            } else {
-                format!(" -> {}", render_gerc_rust_type(ret, raw_crate, shapes)?)
-            };
-            format!(
-                "Option<unsafe extern \"C\" fn({}){ret_str}>",
-                params.join(", ")
-            )
-        }
-    })
 }
 
 fn resolve_c_alias<'a>(
@@ -4946,139 +4758,6 @@ fn project_c_float(
     scalar_for_measured_float(symbol, layout.storage_bits, layout.alignment_bits)
 }
 
-fn render_parc_c_type(
-    ty: &parc::contract::CType,
-    raw_crate: &str,
-    shapes: &Shapes<'_>,
-    ctx: &crate::source::LoaderTypeContext,
-    is_param: bool,
-) -> Result<String, String> {
-    let resolved = resolve_c_alias(ty, ctx);
-    Ok(match &resolved.kind {
-        parc::contract::CTypeKind::Void => "core::ffi::c_void".to_string(),
-        parc::contract::CTypeKind::Bool => "bool".to_string(),
-        parc::contract::CTypeKind::Integer(int_ty) => match int_ty {
-            parc::contract::CIntegerType::Char {
-                signedness: parc::contract::CharTypeSignedness::Plain,
-            } => "core::ffi::c_char".to_string(),
-            parc::contract::CIntegerType::Char {
-                signedness: parc::contract::CharTypeSignedness::Signed,
-            } => "core::ffi::c_schar".to_string(),
-            parc::contract::CIntegerType::Char {
-                signedness: parc::contract::CharTypeSignedness::Unsigned,
-            } => "core::ffi::c_uchar".to_string(),
-            parc::contract::CIntegerType::Short {
-                signedness: parc::contract::Signedness::Signed,
-            } => "core::ffi::c_short".to_string(),
-            parc::contract::CIntegerType::Short {
-                signedness: parc::contract::Signedness::Unsigned,
-            } => "core::ffi::c_ushort".to_string(),
-            parc::contract::CIntegerType::Int {
-                signedness: parc::contract::Signedness::Signed,
-            } => "core::ffi::c_int".to_string(),
-            parc::contract::CIntegerType::Int {
-                signedness: parc::contract::Signedness::Unsigned,
-            } => "core::ffi::c_uint".to_string(),
-            parc::contract::CIntegerType::Long {
-                signedness: parc::contract::Signedness::Signed,
-            } => "core::ffi::c_long".to_string(),
-            parc::contract::CIntegerType::Long {
-                signedness: parc::contract::Signedness::Unsigned,
-            } => "core::ffi::c_ulong".to_string(),
-            parc::contract::CIntegerType::LongLong {
-                signedness: parc::contract::Signedness::Signed,
-            } => "core::ffi::c_longlong".to_string(),
-            parc::contract::CIntegerType::LongLong {
-                signedness: parc::contract::Signedness::Unsigned,
-            } => "core::ffi::c_ulonglong".to_string(),
-            other => {
-                return Err(format!(
-                    "unsupported C integer type {other:?} in raw function signature"
-                ))
-            }
-        },
-        parc::contract::CTypeKind::Floating(parc::contract::CFloatingType::Float) => {
-            "f32".to_string()
-        }
-        parc::contract::CTypeKind::Floating(parc::contract::CFloatingType::Double) => {
-            "f64".to_string()
-        }
-        parc::contract::CTypeKind::Pointer(target) => {
-            if let parc::contract::CTypeKind::Function(fn_ty) = &resolve_c_alias(target, ctx).kind {
-                let params: Vec<String> = fn_ty
-                    .parameters
-                    .iter()
-                    .map(|p| render_parc_c_type(&p.ty, raw_crate, shapes, ctx, true))
-                    .collect::<Result<_, _>>()?;
-                let ret = resolve_c_alias(&fn_ty.return_type, ctx);
-                let ret_str = if matches!(ret.kind, parc::contract::CTypeKind::Void) {
-                    String::new()
-                } else {
-                    format!(
-                        " -> {}",
-                        render_parc_c_type(&fn_ty.return_type, raw_crate, shapes, ctx, false)?
-                    )
-                };
-                return Ok(format!(
-                    "Option<unsafe extern \"C\" fn({}){ret_str}>",
-                    params.join(", ")
-                ));
-            }
-            let mutability = if c_type_is_const(target, ctx) {
-                "const"
-            } else {
-                "mut"
-            };
-            format!(
-                "*{mutability} {}",
-                render_parc_c_type(target, raw_crate, shapes, ctx, false)?
-            )
-        }
-        parc::contract::CTypeKind::Array { element, bound, .. } => {
-            if is_param {
-                let mutability = if c_type_is_const(element, ctx) {
-                    "const"
-                } else {
-                    "mut"
-                };
-                format!(
-                    "*{mutability} {}",
-                    render_parc_c_type(element, raw_crate, shapes, ctx, false)?
-                )
-            } else if let parc::contract::ArrayBound::Fixed { elements } = bound {
-                format!(
-                    "[{}; {elements}]",
-                    render_parc_c_type(element, raw_crate, shapes, ctx, false)?
-                )
-            } else {
-                format!(
-                    "[{}; 0]",
-                    render_parc_c_type(element, raw_crate, shapes, ctx, false)?
-                )
-            }
-        }
-        parc::contract::CTypeKind::RecordRef(id) => {
-            if let Some(record) = shapes.records.get(id) {
-                format!("{raw_crate}::{}", record.rust_name().as_str())
-            } else {
-                "core::ffi::c_void".to_string()
-            }
-        }
-        parc::contract::CTypeKind::EnumRef(id) => {
-            if let Some(entry) = shapes.enums.get(id) {
-                format!("{raw_crate}::{}", entry.rust_name().as_str())
-            } else {
-                "core::ffi::c_int".to_string()
-            }
-        }
-        other => {
-            return Err(format!(
-                "unsupported C type {other:?} in raw function signature"
-            ))
-        }
-    })
-}
-
 fn verify_nullable_result(
     annotation: &fol_abi::RoutineAnnotation,
     parameters: &[AbiParameter],
@@ -6022,9 +5701,23 @@ mod tests {
     }
 
     #[test]
-    fn render_parc_c_type_rejects_unsupported_integer_and_float_types() {
+    fn loader_types_without_a_fol_counterpart_are_rejected() {
         let shapes = empty_shapes(true);
         let ctx = crate::source::LoaderTypeContext::default();
+        let target = crate::toolchain::tests::synthetic_target();
+        let mut types = AbiTypeTable::new();
+        let mut project = |ty: &parc::contract::CType| {
+            project_c_type(
+                "f",
+                ty,
+                &target,
+                &ctx,
+                &mut types,
+                &shapes,
+                &fol_abi::PointerContract::default(),
+                false,
+            )
+        };
         let int128 = parc::contract::CType {
             kind: parc::contract::CTypeKind::Integer(parc::contract::CIntegerType::Int128 {
                 signedness: parc::contract::Signedness::Signed,
@@ -6033,7 +5726,7 @@ mod tests {
             nullability: parc::contract::Nullability::Unspecified,
             support: parc::contract::SupportStatus::Supported,
         };
-        assert!(render_parc_c_type(&int128, "fol_raw", &shapes, &ctx, false).is_err());
+        assert!(project(&int128).is_err());
 
         let long_double = parc::contract::CType {
             kind: parc::contract::CTypeKind::Floating(parc::contract::CFloatingType::LongDouble),
@@ -6041,7 +5734,7 @@ mod tests {
             nullability: parc::contract::Nullability::Unspecified,
             support: parc::contract::SupportStatus::Supported,
         };
-        assert!(render_parc_c_type(&long_double, "fol_raw", &shapes, &ctx, false).is_err());
+        assert!(project(&long_double).is_err());
     }
 
     #[test]

@@ -1,0 +1,56 @@
+exit 0, 232 + 0
+true
+false
+true
+true
+false
+4
+set{a, b, c, d}
+set{a, b, c, d}
+set{z}
+14
+14
+a
+a
+true
+a
+b
+true
+a
+c
+true
+a
+d
+true
+b
+a
+true
+b
+b
+true
+b
+c
+true
+b
+d
+true
+c
+a
+true
+c
+b
+true
+c
+c
+true
+c
+d
+true
+d
+d
+true
+e
+f
+true
+set{a, b, c, d}
+set{a, b, c, d}

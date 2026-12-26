@@ -1,0 +1,9 @@
+factorials [1 2 6 24 120 720 5040 40320 362880 3628800] 189
+underflow: underflow at 2
+underflow [] -1
+wild: bad jump to 77
+wild [] -1
+spin: too long
+spin [] -1
+sub [-7] 5
+exit 189

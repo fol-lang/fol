@@ -39,13 +39,7 @@
         rustToolchain = pkgs.rust-bin.stable.${rustVersion}.default.override {
           extensions = [ "rust-src" "rustfmt" "clippy" ];
           # Release binaries are static musl so one artifact runs on any Linux.
-          targets = [
-            "x86_64-unknown-linux-musl"
-            "aarch64-unknown-linux-musl"
-            "thumbv7em-none-eabi"
-            "riscv64gc-unknown-none-elf"
-            "wasm32-unknown-unknown"
-          ];
+          targets = [ muslTarget ];
         };
 
         # fol-editor regenerates the grammar with this CLI and then asserts
@@ -127,6 +121,11 @@
           aarch64-linux = "aarch64-unknown-linux-musl";
         }.${system} or (throw "no musl release target pinned for ${system}");
         muslCc = "${pkgs.pkgsMusl.stdenv.cc}/bin/cc";
+        # Tests build programs for AArch64 and firmware for Cortex-M and RV64,
+        # and run them under QEMU.
+        crossTools = system == "x86_64-linux";
+        aarch64Cc = pkgs.pkgsCross.aarch64-multiplatform.stdenv.cc;
+        cortexMCc = pkgs.pkgsCross.arm-embedded.stdenv.cc;
         # Cargo spells its per-target overrides with an upper-snake triple.
         muslKey = builtins.replaceStrings [ "-" ] [ "_" ] (pkgs.lib.toUpper muslTarget);
         # One source of truth for the package version: the workspace manifest.
@@ -136,11 +135,10 @@
 
         # The installable FOL toolchain.
         #
-        # An installed toolchain finds its payloads next to the running binary:
-        # `<bin>/std` for the standard library and `<bin>/runtime` for the
-        # runtime crate the backend compiles against. That is the layout
-        # `fol self install` produces, so a nix-installed compiler resolves
-        # packages exactly the way a self-installed one does.
+        # An installed toolchain finds the standard library next to the running
+        # binary, in `<bin>/std`. That is the layout `fol self install`
+        # produces, so a nix-installed compiler resolves packages exactly the
+        # way a self-installed one does.
         # Built with the pinned toolchain rather than nixpkgs' default rustc:
         # the interop crates require 1.89, and a package that silently used a
         # different compiler than `make verify` did would not be the same build.
@@ -195,20 +193,15 @@
             mkdir -p "$out/bin/std"
             cp -r lang/library/std/. "$out/bin/std/"
 
-            mkdir -p "$out/bin/runtime"
-            cp lang/execution/fol-runtime/Cargo.toml "$out/bin/runtime/Cargo.toml"
-            cp -r lang/execution/fol-runtime/src "$out/bin/runtime/src"
-
             mkdir -p "$out/lib/fol/toolchains/v${folVersion}"
             ln -s "$out/bin/folc" "$out/lib/fol/toolchains/v${folVersion}/folc"
             ln -s "$out/bin/std" "$out/lib/fol/toolchains/v${folVersion}/std"
-            ln -s "$out/bin/runtime" "$out/lib/fol/toolchains/v${folVersion}/runtime"
 
             wrapProgram "$out/bin/folc" \
-              --prefix PATH : "${pkgs.lib.makeBinPath [ folRust pkgs.gcc pkgs.clang pkgs.binutils pkgs.pkg-config treeSitterCli ]}"
+              --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.gcc pkgs.clang pkgs.binutils pkgs.pkg-config treeSitterCli ]}"
             wrapProgram "$out/bin/fol" \
               --set-default FOL_SYSTEM_TOOLCHAINS "$out/lib/fol/toolchains" \
-              --prefix PATH : "${pkgs.lib.makeBinPath [ folRust pkgs.gcc pkgs.clang pkgs.binutils pkgs.pkg-config treeSitterCli ]}"
+              --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.gcc pkgs.clang pkgs.binutils pkgs.pkg-config treeSitterCli ]}"
           '';
 
           doInstallCheck = true;
@@ -220,8 +213,6 @@
             test "$("$out/bin/fol" self version)" = "fol ${folVersion} (toolchain manager)"
             "$out/bin/fol" self --help >/dev/null
             test -d "$out/bin/std"
-            test -d "$out/bin/runtime"
-            test ! -e "$out/bin/runtime/tests"
             tree_dir="$(mktemp -d)"
             "$out/bin/folc" tool tree generate "$tree_dir" >/dev/null
             test -f "$tree_dir/tree-sitter.json"
@@ -262,7 +253,7 @@
 
         devShells.default = pkgs.mkShell {
           strictDeps = true;
-          packages = commonPackages;
+          packages = commonPackages ++ pkgs.lib.optionals crossTools [ pkgs.qemu pkgs.bun ];
           buildInputs = [ pkgs.zeromq ];
 
           RUST_SRC_PATH = "${rustToolchain}/lib/rustlib/src/rust/library";
@@ -274,7 +265,10 @@
             export FOL_INTEROP_GCC="${pkgs.gcc}/bin/gcc"
             export FOL_H7_MUSL_CC="${muslCc}"
             export FOL_H7_CLANG="${pkgs.clang}/bin/clang"
-            export FOL_FREESTANDING_RUSTC="${rustToolchain}/bin/rustc"
+            export CC_${builtins.replaceStrings [ "-" ] [ "_" ] muslTarget}="${muslCc}"
+          '' + pkgs.lib.optionalString crossTools ''
+            export CC_aarch64_unknown_linux_gnu="${aarch64Cc}/bin/aarch64-unknown-linux-gnu-gcc"
+            export CC_thumbv7em_none_eabi="${cortexMCc}/bin/arm-none-eabi-gcc"
           '';
         };
 

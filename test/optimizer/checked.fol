@@ -1,0 +1,40 @@
+fun[] twice(left: int, right: int, scale: int): int = {
+    var one: int = (100 - left) % 7 + (100 - right) % 5;
+    var two: int = (100 - left) / 3 + (100 - right) * scale;
+    return one + two + (left + 1) - (left + 1) * 2;
+};
+
+fun[] parts(value: int): int = {
+    return value / 16 + (value % 16) * 1000 + value / 2 - value % 2 + value / 7 - value % 10;
+};
+
+fun[] same(value: int): int = {
+    var[mut] from: int = value;
+    var[mut] count: int = 0;
+    if (from >= value) { count = count + 1; };
+    loop (from < value) { count = count + 5; from = from + 1; };
+    return count;
+};
+
+pro[] grow(start: int, rounds: int): int = {
+    var[mut] now: int = start;
+    var[mut] round: int = 0;
+    loop (round < rounds) {
+        now = now * 3 + round;
+        .echo(now);
+        round = round + 1;
+    };
+    return now;
+};
+
+pro[] main(): int = {
+    var[mut] value: int = -40;
+    loop (value < 140) {
+        .echo(twice(value, value * 2 - 9, 3));
+        .echo(parts(value * 37));
+        .echo(same(value));
+        value = value + 7;
+    };
+    .echo(grow(5, 100));
+    return 0;
+};

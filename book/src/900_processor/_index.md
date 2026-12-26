@@ -2,8 +2,8 @@
 
 This section covers FOL's first shipped V3 concurrency and asynchronous
 execution subset. Every processor surface is hosted `std`-only and is
-implemented with OS threads and Rust standard-library synchronization; FOL does
-not use a separate async runtime.
+implemented with OS threads and the runtime library's own channels, mutexes, and
+eventuals; FOL does not use a separate async runtime.
 
 Here `std`-only describes source capability: the artifact uses
 `fol_model = "memo"` and the package explicitly declares the bundled internal

@@ -1,16 +1,26 @@
 //! End-to-end tests for BETTER_PROOF M5.2: opt-in proof-guided overflow check
-//! elision (`--proof-opt`), emitting safe `wrapping_add`/`wrapping_sub`/`wrapping_mul`
-//! ONLY for unconditionally total routines with accepted, axiom-free, admit-free proofs.
+//! elision (`--proof-opt`). The compiled object drops its checks ONLY for unconditionally total routines with accepted, axiom-free, admit-free proofs.
 
 mod rsupport;
 
+use std::collections::BTreeSet;
+
 use fol_proof::front::{check, ProofOptions};
 
-fn emit_rust(
+const OVERFLOW: &str = "fol_rt_panic_overflow";
+const BOUNDS: &str = "fol_rt_panic_bounds";
+
+/// The proof outcome of `source` and the runtime names its object uses, and
+/// the lowered workspace it was built from.
+fn compiled(
     name: &str,
     source: &str,
     proof_opt: bool,
-) -> (fol_proof::front::ProofOutcome, String) {
+) -> (
+    fol_proof::front::ProofOutcome,
+    BTreeSet<String>,
+    fol_lower::LoweredWorkspace,
+) {
     let temp = fol_testkit::TempFixture::new(name);
     std::fs::create_dir_all(temp.path()).expect("scratch");
     let file = temp.join("main.fol");
@@ -21,102 +31,93 @@ fn emit_rust(
     if proof_opt {
         lowered.mark_proven_safe_routines(&outcome.verified_total_routines);
     }
-    let session = fol_backend::BackendSession::new(lowered);
-    let rust_text = match fol_backend::emit_generated_crate_skeleton(&session).expect("emit") {
-        fol_backend::BackendArtifact::RustSourceCrate { files, .. } => files
-            .into_iter()
-            .filter(|f| f.path.ends_with("root.rs"))
-            .map(|f| f.contents)
-            .collect::<Vec<_>>()
-            .join("\n"),
-        other => panic!("expected RustSourceCrate, got {other:?}"),
+    let config = fol_backend::BackendConfig {
+        build_profile: fol_backend::BackendBuildProfile::Debug,
+        ..Default::default()
     };
-    (outcome, rust_text)
+    let names = rsupport::object_names(&lowered, &config, "fol_rt_");
+    (outcome, names, lowered)
 }
 
 #[test]
 fn m5_proof_opt_elides_overflow_checks_only_for_axiom_free_total_proofs() {
     let proven_src = r#"
-fun[exp] safe_bump(x: int): int = {
-    if (x < 1000 and x > -1000) {
+fun[exp] safe_bump(x: int, y: int): int = {
+    if (x < y) {
         return x + 1;
     } else {
         return 0;
     };
 };
 
-thm safe_bump_total(x: int): .ret(safe_bump(x)) = prf {
+thm safe_bump_total(x: int, y: int): .ret(safe_bump(x, y)) = prf {
     unf safe_bump;
     lia;
 };
 
-fun[] main(): int = {
-    return safe_bump(5);
+fun[] main(n: int): int = {
+    return safe_bump(n, 9);
 };
 "#;
 
-    // Without `--proof-opt`: checked `+`, no `wrapping_add`.
-    let (out_no_opt, rust_no_opt) = emit_rust("m5_no_opt", proven_src, false);
+    // Without `--proof-opt`: checked `+`.
+    let (out_no_opt, names_no_opt, _) = compiled("m5_no_opt", proven_src, false);
     assert!(out_no_opt.is_ok(), "{:?}", out_no_opt.diagnostics);
     assert!(
-        !rust_no_opt.contains("wrapping_add"),
-        "must not emit wrapping_add without --proof-opt:\n{rust_no_opt}"
+        names_no_opt.contains(OVERFLOW),
+        "must keep the overflow check without --proof-opt: {names_no_opt:?}"
     );
 
-    // With `--proof-opt` and accepted axiom-free proof: emits safe `wrapping_add` (zero `unsafe`).
-    let (out_opt, rust_opt) = emit_rust("m5_with_opt", proven_src, true);
+    // With `--proof-opt` and accepted axiom-free proof: unchecked `+`.
+    let (out_opt, names_opt, _) = compiled("m5_with_opt", proven_src, true);
     assert!(out_opt.is_ok(), "{:?}", out_opt.diagnostics);
     assert!(
         !out_opt.verified_total_routines.is_empty(),
         "expected safe_bump in verified_total_routines"
     );
     assert!(
-        rust_opt.contains(".wrapping_add("),
-        "expected wrapping_add with --proof-opt and axiom-free total proof:\n{rust_opt}"
-    );
-    assert!(
-        !rust_opt.contains("unsafe"),
-        "proof-guided elision must stay 100% safe Rust:\n{rust_opt}"
+        !names_opt.contains(OVERFLOW),
+        "expected no overflow check with --proof-opt and axiom-free total proof: {names_opt:?}"
     );
 
     // With `admit;` (depends on `Proof::admit`): MUST NOT elide overflow checks!
     let admitted_src = proven_src.replace("unf safe_bump;\n    lia;", "admit;");
-    let (out_admit, rust_admit) = emit_rust("m5_admit_opt", &admitted_src, true);
+    let (out_admit, names_admit, _) = compiled("m5_admit_opt", &admitted_src, true);
     assert!(out_admit.is_ok(), "{:?}", out_admit.diagnostics);
     assert!(
         out_admit.verified_total_routines.is_empty(),
         "admitted theorem must NEVER enter verified_total_routines"
     );
     assert!(
-        !rust_admit.contains("wrapping_add"),
-        "admitted proof must revert to checked `+`:\n{rust_admit}"
+        names_admit.contains(OVERFLOW),
+        "admitted proof must revert to checked `+`: {names_admit:?}"
     );
 
     // With `thm[axm]`: MUST NOT elide overflow checks!
     let axiom_src = r#"
-fun[exp] safe_bump(x: int): int = {
-    if (x < 1000 and x > -1000) {
+fun[exp] safe_bump(x: int, y: int): int = {
+    if (x < y) {
         return x + 1;
     } else {
         return 0;
     };
 };
 
-thm[axm] safe_bump_total(x: int): .ret(safe_bump(x));
+thm[axm] safe_bump_total(x: int, y: int): .ret(safe_bump(x, y));
 
-fun[] main(): int = {
-    return safe_bump(5);
+fun[] main(n: int): int = {
+    return safe_bump(n, 9);
 };
 "#;
-    let (out_axm, rust_axm) = emit_rust("m5_axm_opt", axiom_src, true);
+    let (out_axm, names_axm, _) = compiled("m5_axm_opt", axiom_src, true);
     assert!(out_axm.is_ok(), "{:?}", out_axm.diagnostics);
     assert!(
         out_axm.verified_total_routines.is_empty(),
         "thm[axm] must NEVER enter verified_total_routines"
     );
     assert!(
-        !rust_axm.contains("wrapping_add"),
-        "thm[axm] must revert to checked `+`:\n{rust_axm}"
+        names_axm.contains(OVERFLOW),
+        "thm[axm] must revert to checked `+`: {names_axm:?}"
     );
 }
 
@@ -299,17 +300,14 @@ fun[] main(): int = {
 };
 "#;
 
-    let (out_no_opt, rust_no_opt) = emit_rust("m1_v2_no_opt", src, false);
+    let (out_no_opt, names_no_opt, _) = compiled("m1_v2_no_opt", src, false);
     assert!(out_no_opt.is_ok(), "{:?}", out_no_opt.diagnostics);
     assert!(
-        !rust_no_opt.contains("div_int_unchecked")
-            && !rust_no_opt.contains("mod_int_unchecked")
-            && !rust_no_opt.contains("get_ref_unchecked")
-            && !rust_no_opt.contains("set_unchecked"),
-        "unchecked helpers must not appear without --proof-opt:\n{rust_no_opt}"
+        names_no_opt.contains(BOUNDS),
+        "bounds checks must stay without --proof-opt: {names_no_opt:?}"
     );
 
-    let (out_opt, rust_opt) = emit_rust("m1_v2_with_opt", src, true);
+    let (out_opt, names_opt, marked) = compiled("m1_v2_with_opt", src, true);
     assert!(out_opt.is_ok(), "{:?}", out_opt.diagnostics);
     assert!(
         out_opt
@@ -335,16 +333,36 @@ fun[] main(): int = {
         "conditional theorem with Prop precondition must NOT enter verified_total_routines"
     );
     assert!(
-        rust_opt.contains("rt::div_int_unchecked(") && rust_opt.contains("rt::mod_int_unchecked("),
-        "expected unchecked div/mod in safe_div_mod:\n{rust_opt}"
+        !names_opt.contains(BOUNDS),
+        "expected unchecked vec read/write in safe_vec_rw: {names_opt:?}"
     );
+
+    let marks = |name: &str| {
+        let mut routines = marked.entry_package().routine_decls.values();
+        let routine = routines.find(|it| it.name == name).expect("routine");
+        let binary = |instr: &fol_lower::LoweredInstr| match &instr.kind {
+            fol_lower::LoweredInstrKind::BinaryOp { op, .. } => Some(format!("{op:?}")),
+            _ => None,
+        };
+        let proven =
+            |instr: &&fol_lower::LoweredInstr| routine.proven_safe_instrs.contains(&instr.id);
+        routine
+            .instructions
+            .iter()
+            .filter(proven)
+            .filter_map(binary)
+            .collect::<Vec<_>>()
+    };
+    let safe = marks("safe_div_mod");
     assert!(
-        rust_opt.contains("rt::vec_get_ref_unchecked(")
-            && rust_opt.contains("rt::vec_set_unchecked("),
-        "expected unchecked vec read/write in safe_vec_rw:\n{rust_opt}"
+        ["Div", "Mod"]
+            .iter()
+            .all(|op| safe.iter().any(|it| it == op)),
+        "expected unchecked div/mod in safe_div_mod: {safe:?}"
     );
+    let guarded = marks("cond_div");
     assert!(
-        rust_opt.contains("rt::div_int("),
-        "cond_div (preconditioned) must retain checked rt::div_int:\n{rust_opt}"
+        guarded.is_empty(),
+        "cond_div (preconditioned) must stay checked: {guarded:?}"
     );
 }

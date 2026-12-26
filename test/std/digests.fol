@@ -1,0 +1,94 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] main(): int = {
+    var lo: int = 0 - 9223372036854775807 - 1;
+    var hi: int = 9223372036854775807;
+    if (lo > hi) {
+        n("x", hi);
+    };
+    s("e", std::hash::sha256_hex(""));
+    s("abc", std::hash::sha256_hex("abc"));
+    s("56", std::hash::sha256_hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"));
+    s("112", std::hash::sha256_hex("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"));
+    var[mut] k: int = 54;
+    loop (k < 67) {
+        s(.int_to_str(k), std::hash::sha256_hex(std::strn::repeat("a", k)));
+        k = k + 1;
+    };
+    s("119", std::hash::sha256_hex(std::strn::repeat("a", 119)));
+    s("128", std::hash::sha256_hex(std::strn::repeat("a", 128)));
+    s("million", std::hash::sha256_hex(std::strn::repeat("a", 1000000)));
+    var chunk: vec[u8] = {97, 98, 99};
+    var em: vec[u8] = {};
+    var st: std::hash::Sha256 = std::hash::sha256_start();
+    s("sd", std::hash::sha256_digest([bor]st));
+    var s1: std::hash::Sha256 = std::hash::sha256_update([bor]st, [bor]chunk);
+    s("s1", std::hash::sha256_digest([bor]s1));
+    s("s1", std::hash::sha256_digest([bor]s1));
+    var s2: std::hash::Sha256 = std::hash::sha256_update([bor]s1, [bor]em);
+    s("s2", std::hash::sha256_digest([bor]s2));
+    s("bx", std::hash::sha256_bytes_hex([bor]chunk));
+    var bad: std::hash::Sha256 = {words = {1,2,3,4,5,6,7,8}, tail = {}, count = 5, valid = true};
+    s("bad", std::hash::sha256_digest([bor]bad));
+    var bad2: std::hash::Sha256 = std::hash::sha256_update([bor]bad, [bor]chunk);
+    s("bad2", std::hash::sha256_digest([bor]bad2));
+    b("v", bad2.valid);
+    var big: vec[u8] = .str_bytes(std::strn::repeat("xyz", 100));
+    var[mut] split: int = 0;
+    var want: str = std::hash::sha256_bytes_hex([bor]big);
+    var[mut] ok: int = 0;
+    loop (split <= 300) {
+        var l: vec[u8] = std::vecs::slice(big, 0, split);
+        var r: vec[u8] = std::vecs::slice(big, split, 300);
+        var a: std::hash::Sha256 = std::hash::sha256_update([bor]st, [bor]l);
+        var c: std::hash::Sha256 = std::hash::sha256_update([bor]a, [bor]r);
+        if (std::hash::sha256_digest([bor]c) == want) {
+            ok = ok + 1;
+        };
+        split = split + 1;
+    };
+    n("ok", ok);
+    n("f", std::hash::fnv1a(""));
+    n("fa", std::hash::fnv1a("a"));
+    n("fb", std::hash::fnv1a("foobar"));
+    n("fc", std::hash::fnv1a("chongo was here!\n"));
+    n("rc", .len(std::hash::round_constants()));
+    return 0;
+};

@@ -1,0 +1,160 @@
+use std: pkg = {"std"};
+
+typ Align: ent = { con Left; con Right; con Center; };
+typ Column: rec = { title: str, align: Align, width: int };
+typ Block: ent = { con Heading: Title; con Paragraph: str; con Bullets: vec[str]; con Code: str; };
+typ Title: rec = { level: int, text: str };
+
+fun[] fit(text: str, column: Column): str = {
+    var room: int = column.width - .len(text);
+    if (room < 0) { return std::strn::sub(text, 0, column.width - 1) + "~"; };
+    when (column.align) {
+        is (Align::Left) { return std::strn::pad_right(text, column.width, " "); }
+        is (Align::Right) { return std::strn::pad_left(text, column.width, " "); }
+        is (Align::Center) {
+            var left: int = room / 2;
+            return std::strn::repeat(" ", left) + text + std::strn::repeat(" ", room - left);
+        }
+    };
+};
+
+fun[] table(columns: vec[Column], rows: vec[vec[str]]): str = {
+    var[mut] head: vec[str] = {};
+    var[mut] rule: vec[str] = {};
+    for (column in columns) {
+        head.push(fit(column.title, column));
+        rule.push(std::strn::repeat("=", column.width));
+    };
+    var[mut] lines: vec[str] = { std::strn::join(head, "|"), std::strn::join(rule, "+") };
+    for (row in rows) {
+        var[mut] cells: vec[str] = {};
+        var[mut] index: int = 0;
+        for (cell in row) { cells.push(fit(cell, columns[index])); index = index + 1; };
+        lines.push(std::strn::join(cells, "|"));
+    };
+    return std::strn::join(lines, "\n");
+};
+
+fun[] wrap(text: str, width: int): vec[str] = {
+    var[mut] lines: vec[str] = {};
+    var[mut] line: str = "";
+    for (word in std::strn::split(text, " ")) {
+        if (.len(line) == 0) {
+            line = word;
+        } else if (.len(line) + 1 + .len(word) <= width) {
+            line = line + " " + word;
+        } else {
+            lines.push(line);
+            line = word;
+        };
+    };
+    if (.len(line) > 0) { lines.push(line); };
+    return lines;
+};
+
+fun[] level_of(line: str): int = {
+    var[mut] level: int = 0;
+    while (level < .len(line) and std::strn::byte_at(line, level) == 35) { level = level + 1; };
+    return level;
+};
+
+fun[] parse_document(source: str): vec[Block] = {
+    var[mut] blocks: vec[Block] = {};
+    var[mut] paragraph: vec[str] = {};
+    var[mut] bullets: vec[str] = {};
+    var[mut] code: vec[str] = {};
+    var[mut] in_code: bol = false;
+    for (line in std::vecs::concat(std::strn::split(source, "\n"), { "" })) {
+        var fence: bol = std::strn::starts_with(line, "~~~");
+        if (in_code and not fence) {
+            code.push(line);
+        } else {
+            var bullet: bol = std::strn::starts_with(line, "- ");
+            var level: int = level_of(line);
+            var plain: bol = not (bullet or fence or level > 0 or .len(line) == 0);
+            if (not bullet and .len(bullets) > 0) { blocks.push(Block::Bullets(bullets)); bullets = {}; };
+            if (not plain and .len(paragraph) > 0) {
+                blocks.push(Block::Paragraph(std::strn::join(paragraph, " ")));
+                paragraph = {};
+            };
+            if (fence) {
+                if (in_code) { blocks.push(Block::Code(std::strn::join(code, "\n"))); code = {}; };
+                in_code = not in_code;
+            } else if (bullet) {
+                bullets.push(std::strn::strip_prefix(line, "- "));
+            } else if (level > 0) {
+                blocks.push(Block::Heading({ level = level, text = std::strn::trim(std::strn::sub(line, level, .len(line) - level)) }));
+            } else if (plain) {
+                paragraph.push(line);
+            };
+        };
+    };
+    return blocks;
+};
+
+fun[] escape(text: str): str = {
+    return std::strn::replace(std::strn::replace(std::strn::replace(text, "&", "&amp;"), "<", "&lt;"), ">", "&gt;");
+};
+
+fun[] emphasis(text: str): str = {
+    var[mut] out: str = "";
+    var[mut] open: bol = false;
+    var parts: vec[str] = std::strn::split(escape(text), "*");
+    var[mut] index: int = 0;
+    for (part in parts) {
+        if (index > 0) { out = out + when (open) { is true -> "</b>"; * -> "<b>"; }; open = not open; };
+        out = out + part;
+        index = index + 1;
+    };
+    return out;
+};
+
+fun[] to_html(block: Block): str = {
+    when (block) {
+        is (Block::Heading(title)) {
+            var tag: str = "h" + std::fmt::int_to_str(title.level) + ">";
+            return "<" + tag + emphasis(title.text) + "</" + tag;
+        }
+        is (Block::Paragraph(text)) { return "<p>" + emphasis(text) + "</p>"; }
+        is (Block::Bullets(items)) {
+            var tagged: vec[str] = std::iter::map_to(items, fun (item: str): str = { return "<li>" + emphasis(item) + "</li>"; });
+            return "<ul>" + std::strn::join(tagged, "") + "</ul>";
+        }
+        is (Block::Code(text)) { return "<pre>" + escape(text) + "</pre>"; }
+    };
+};
+
+fun[] caesar(text: str, shift: int): str = {
+    var[mut] out: str = "";
+    var[mut] index: int = 0;
+    while (index < .len(text)) {
+        var byte: int = std::strn::byte_at(text, index);
+        var base: int = when (byte >= 97 and byte <= 122) { is true -> 97; * -> 65; };
+        if (byte >= base and byte < base + 26) {
+            out = out + std::strn::from_byte(base + (byte - base + shift + 26) % 26);
+        } else {
+            out = out + std::strn::from_byte(byte);
+        };
+        index = index + 1;
+    };
+    return out;
+};
+
+pro[] main(): int = {
+    var columns: vec[Column] = {
+        { title = "name", align = Align::Left, width = 8 },
+        { title = "price", align = Align::Right, width = 7 },
+        { title = "note", align = Align::Center, width = 9 },
+    };
+    std::io::echo_str(table(columns, { { "tea", "3.20", "hot" }, { "lemonade!", "12.00", "" }, { "bread", "1", "fresh" } }));
+    for (line in wrap("the quick brown fox jumps over the lazy dog and runs far away", 16)) {
+        std::io::echo_str("[" + std::strn::pad_right(line, 16, ".") + "]");
+    };
+    var document: str = "# Title *one*\nfirst line\nsecond < line\n\n- a\n- *b* & c\n## Next\n~~~\nif x > 1\n\n# no\n~~~\nlast";
+    var blocks: vec[Block] = parse_document(document);
+    for (block in blocks) { std::io::echo_str(to_html(block)); };
+    var secret: str = caesar("Hello, World xyz", 3);
+    std::io::echo_str(secret);
+    std::io::echo_str(caesar(secret, -3));
+    return .len(blocks);
+};

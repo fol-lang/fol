@@ -1,5 +1,5 @@
 //! End-to-end tests for STD_PROOF M2: string intrinsic reflection + differential
-//! parity against `fol-runtime`, bounded generic (`T: ord`) reflection, and pure
+//! parity against the runtime, bounded generic (`T: ord`) reflection, and pure
 //! routine-value (`CallIndirect`) reflection.
 
 mod rsupport;
@@ -69,7 +69,7 @@ fun[exp] roundtrip_bytes(s: str): str = {
     return .str_from_bytes(.str_bytes(s));
 };
 
-// ASCII, empty, OOB, and multi-byte UTF-8 differential parity cases against fol-runtime.
+// ASCII, empty, OOB, and multi-byte UTF-8 differential parity cases against the runtime.
 thm byte_ascii: byte_of("abc", 0) == 97 and byte_of("abc", 2) == 99 = prf { evl; };
 thm byte_oob: byte_of("", 0) == -1 and byte_of("ab", -1) == -1 and byte_of("ab", 5) == -1 = prf { evl; };
 thm byte_utf8: byte_of("hé", 1) == 195 and byte_of("hé", 2) == 169 = prf { evl; };

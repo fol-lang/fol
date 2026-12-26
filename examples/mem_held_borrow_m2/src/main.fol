@@ -1,0 +1,33 @@
+use std: pkg = {"std"};
+
+// A record field, a container element, and an optional shell can each hold a
+// borrow. The owner is usable again after the last use of the value holding it.
+
+typ Job: rec = { input: int };
+typ View: rec = { job: Job[bor] };
+
+fun view_of(job: Job[bor]): View = {
+    return { job = job };
+};
+
+fun read(held: opt[Job[bor]]): int = {
+    return held[].input;
+};
+
+pro[] main(): int = {
+    var[mut] job: Job = { input = 7 };
+    var other: Job = { input = 30 };
+
+    var view: View = view_of([bor]job);
+    var held: opt[Job[bor]] = [bor]job;
+    var[mut] lent: vec[Job[bor]] = {};
+    lent.push([bor]job);
+    lent.push([bor]other);
+
+    var total: int = view.job.input + held[].input + read([bor]other) + lent[1].input;
+    std::io::echo_int(total);
+
+    job.input = 5;
+    std::io::echo_int(job.input);
+    return 0;
+};

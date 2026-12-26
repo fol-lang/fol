@@ -1,8 +1,8 @@
 use fol_frontend::{
     build_workspace_with_config, check_workspace, check_workspace_with_config, emit_lowered,
-    emit_rust, run_command_from_args_in_dir, run_from_args_with_io, run_workspace,
-    run_workspace_with_config, test_workspace, test_workspace_with_config, FrontendArtifactKind,
-    FrontendConfig, FrontendWorkspace, PackageRoot, WorkspaceRoot,
+    run_command_from_args_in_dir, run_from_args_with_io, run_workspace, run_workspace_with_config,
+    test_workspace, test_workspace_with_config, FrontendArtifactKind, FrontendConfig,
+    FrontendWorkspace, PackageRoot, WorkspaceRoot,
 };
 use std::fs;
 use std::path::Path;
@@ -180,7 +180,7 @@ fn git(root: &Path, args: &[&str]) {
 }
 
 #[test]
-fn build_command_reports_emitted_crate_and_binary_through_public_api() {
+fn build_command_reports_build_directory_and_binary_through_public_api() {
     let root = temp_root("build");
     let workspace = sample_workspace(&root);
 
@@ -196,7 +196,10 @@ fn build_command_reports_emitted_crate_and_binary_through_public_api() {
     assert_eq!(result.command, "build");
     assert_eq!(result.artifacts.len(), 3);
     assert_eq!(result.artifacts[0].kind, FrontendArtifactKind::BuildRoot);
-    assert_eq!(result.artifacts[1].kind, FrontendArtifactKind::EmittedRust);
+    assert_eq!(
+        result.artifacts[1].kind,
+        FrontendArtifactKind::BuildDirectory
+    );
     assert_eq!(result.artifacts[2].kind, FrontendArtifactKind::Binary);
     assert!(result.summary.contains("install_prefix="));
     assert!(result.summary.contains("outputs=2"));
@@ -361,26 +364,6 @@ fn test_command_rejects_non_host_targets_through_public_api() {
 }
 
 #[test]
-fn emit_rust_command_reports_generated_crate_paths_through_public_api() {
-    let root = temp_root("emit_rust");
-    let workspace = sample_workspace(&root);
-
-    let result = emit_rust(&workspace).expect("emit rust should succeed");
-
-    assert_eq!(result.command, "emit rust");
-    assert_eq!(result.artifacts.len(), 2);
-    assert_eq!(result.artifacts[0].kind, FrontendArtifactKind::BuildRoot);
-    assert_eq!(result.artifacts[1].kind, FrontendArtifactKind::EmittedRust);
-    assert!(result.artifacts[1]
-        .path
-        .as_ref()
-        .expect("crate path should exist")
-        .is_dir());
-
-    fs::remove_dir_all(root).ok();
-}
-
-#[test]
 fn emit_lowered_command_reports_snapshot_paths_through_public_api() {
     let root = temp_root("emit_lowered");
     let workspace = sample_workspace(&root);
@@ -424,23 +407,23 @@ fn direct_file_or_folder_compilation_is_code_subcommand_owned() {
             "fol",
             "code",
             "emit",
-            "rust",
+            "lowered",
             entry_file.to_string_lossy().as_ref(),
         ],
         &root,
     )
-    .expect("direct emit rust should succeed");
+    .expect("direct emit lowered should succeed");
 
     assert_eq!(built.command, "build");
     assert!(built
         .artifacts
         .iter()
         .any(|artifact| artifact.kind == FrontendArtifactKind::Binary));
-    assert_eq!(emitted.command, "emit rust");
+    assert_eq!(emitted.command, "emit lowered");
     assert!(emitted
         .artifacts
         .iter()
-        .any(|artifact| artifact.kind == FrontendArtifactKind::EmittedRust));
+        .any(|artifact| artifact.kind == FrontendArtifactKind::LoweredSnapshot));
 
     fs::remove_dir_all(root).ok();
 }

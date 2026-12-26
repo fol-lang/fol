@@ -16,6 +16,7 @@ pub(crate) fn type_literal(
     literal: &Literal,
     expected_type: Option<CheckedTypeId>,
 ) -> Result<CheckedTypeId, TypecheckError> {
+    let stored_type = expected_type.map(|expected| stored_value_type(typed, expected));
     Ok(match literal {
         // A literal adopts the width it is being stored at, and a constant that
         // does not fit is rejected here rather than silently truncated.
@@ -37,7 +38,7 @@ pub(crate) fn type_literal(
             // A double-quoted single element is width-classified as a
             // character by the parser, but the book allows it as a
             // single-element string too — the expected type decides.
-            if expected_type == Some(typed.builtin_types().str_) {
+            if stored_type == Some(typed.builtin_types().str_) {
                 reject_heap_backed_literal_in_core(typed, resolved, node, "string literals")?;
                 typed.builtin_types().str_
             } else {
@@ -170,9 +171,7 @@ pub(crate) fn type_container_literal(
             typed.type_table().get(apparent),
             Some(CheckedType::Record { .. })
         ) {
-            return type_positional_record_init(
-                typed, resolved, context, elements, expected, apparent,
-            );
+            return type_positional_record_init(typed, resolved, context, elements, expected);
         }
         if let Some(CheckedType::Relation { columns }) = typed.type_table().get(apparent) {
             let columns = columns.clone();
@@ -306,14 +305,13 @@ fn type_positional_record_init(
     context: TypeContext,
     elements: &[AstNode],
     expected_type: CheckedTypeId,
-    apparent: CheckedTypeId,
 ) -> Result<TypedExpr, TypecheckError> {
     let element_nodes = container_elements(elements);
     let origin = element_nodes
         .first()
         .and_then(|node| node_origin(resolved, node));
 
-    let Some(layout) = typed.record_layout(apparent) else {
+    let Some(layout) = typed.record_layout(expected_type) else {
         return Err(origin.map_or_else(
             || {
                 TypecheckError::new(
@@ -330,7 +328,6 @@ fn type_positional_record_init(
             },
         ));
     };
-    let layout = layout.to_vec();
 
     if element_nodes.len() > layout.len() {
         return Err(origin.map_or_else(
@@ -500,8 +497,7 @@ pub(crate) fn type_linear_container_literal(
         _ => None,
     });
     let element_nodes = container_elements(elements);
-    // Fixed-size arrays must match their declared size exactly; letting a
-    // mismatch through leaks a raw rustc failure at emission.
+    // Fixed-size arrays must match their declared size exactly.
     if let Some(ExpectedContainerShape::Array {
         size: Some(expected_size),
         ..
@@ -1014,6 +1010,37 @@ pub(crate) fn type_literal_simple(
     })
 }
 
+/// The type inside an expected `opt` or `err`, or else the expected type.
+pub(crate) fn expected_shell_payload(
+    typed: &TypedProgram,
+    expected: Option<CheckedTypeId>,
+) -> Option<CheckedTypeId> {
+    let expected = expected?;
+    let apparent = apparent_type_id(typed, expected).unwrap_or(expected);
+    match typed.type_table().get(apparent) {
+        Some(CheckedType::Optional { inner } | CheckedType::Error { inner: Some(inner) }) => {
+            Some(*inner)
+        }
+        _ => Some(expected),
+    }
+}
+
+/// The type of the value that a destination holds: what is inside an `opt`, an
+/// `err` or an owned box, or else the destination itself.
+pub(crate) fn stored_value_type(typed: &TypedProgram, expected: CheckedTypeId) -> CheckedTypeId {
+    let Ok(apparent) = apparent_type_id(typed, expected) else {
+        return expected;
+    };
+    match typed.type_table().get(apparent) {
+        Some(
+            CheckedType::Optional { inner }
+            | CheckedType::Error { inner: Some(inner) }
+            | CheckedType::Owned { inner },
+        ) => apparent_type_id(typed, *inner).unwrap_or(*inner),
+        _ => apparent,
+    }
+}
+
 /// The integer width a literal is being stored at, if the context names one.
 /// Looks through aliases so `ali Byte: u8` narrows a literal the same way `u8`
 /// does.
@@ -1021,7 +1048,7 @@ fn expected_int_width(
     typed: &TypedProgram,
     expected_type: Option<CheckedTypeId>,
 ) -> Option<fol_types::IntWidth> {
-    let expected = expected_type?;
+    let expected = stored_value_type(typed, expected_type?);
     let apparent = apparent_type_id(typed, expected).ok()?;
     match typed.type_table().get(apparent) {
         Some(CheckedType::Builtin(crate::BuiltinType::Int(width))) => Some(*width),
@@ -1034,7 +1061,7 @@ fn expected_float_width(
     typed: &TypedProgram,
     expected_type: Option<CheckedTypeId>,
 ) -> Option<fol_types::FloatWidth> {
-    let expected = expected_type?;
+    let expected = stored_value_type(typed, expected_type?);
     let apparent = apparent_type_id(typed, expected).ok()?;
     match typed.type_table().get(apparent) {
         Some(CheckedType::Builtin(crate::BuiltinType::Float(width))) => Some(*width),

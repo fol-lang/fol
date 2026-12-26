@@ -427,7 +427,9 @@ fn verify_routine_blocks(
                 }
             }
             Some(LoweredTerminator::Report { value: None }) => {}
-            Some(LoweredTerminator::Panic { value: Some(local) }) => {
+            Some(LoweredTerminator::Panic {
+                value: Some(local), ..
+            }) => {
                 if routine.locals.get(*local).is_none() {
                     errors.push(LoweringError::with_kind(
                         LoweringErrorKind::InvalidInput,
@@ -438,7 +440,7 @@ fn verify_routine_blocks(
                     ));
                 }
             }
-            Some(LoweredTerminator::Panic { value: None }) => {}
+            Some(LoweredTerminator::Panic { value: None, .. }) => {}
             Some(LoweredTerminator::Unreachable) => {}
             None => {}
         }

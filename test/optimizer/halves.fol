@@ -1,0 +1,48 @@
+fun[] kinds(n: int): int = {
+    var[mut] sum: int = 0;
+    if (n % 2 == 0) { sum = sum + 1; };
+    if (n % 2 == 1) { sum = sum + 2; };
+    if (n % 2 != 0) { sum = sum + 4; };
+    if (n % 8 == 0) { sum = sum + 8; };
+    if (n % 8 == 5) { sum = sum + 16; };
+    if (n % 8 == -5) { sum = sum + 32; };
+    if (n % 16 != 3) { sum = sum + 64; };
+    if (n % -4 == 0) { sum = sum + 128; };
+    if (n % -4 == 3) { sum = sum + 256; };
+    if (n % 4 == 9) { sum = sum + 512; };
+    if (n % 4096 > 5) { sum = sum + 1024; };
+    if (n % 4 < 1) { sum = sum + 2048; };
+    return sum;
+};
+
+fun[] both(n: int): int = {
+    var rest: int = n % 32;
+    if (rest == 0) { return n / 32; };
+    if (rest == 7) { return rest * 3; };
+    return rest - n / 32;
+};
+
+fun[] steps(from: int): int = {
+    var[mut] n: int = from;
+    var[mut] count: int = 0;
+    loop (n != 1) {
+        if (n % 2 == 0) { n = n / 2; } else { n = n * 3 + 1; };
+        count = count + 1;
+    };
+    return count;
+};
+
+pro[] main(): int = {
+    var[mut] n: int = -70;
+    var[mut] sum: int = 1;
+    loop (n < 71) {
+        .echo(kinds(n));
+        sum = (sum * 31 + kinds(n * 1023) + both(n * 3) + 100000) % 10000019;
+        n = n + 1;
+    };
+    .echo(sum);
+    .echo(kinds(-9223372036854775807 - 1)); .echo(kinds(9223372036854775807)); .echo(kinds(-9223372036854775807));
+    .echo(both(-9223372036854775807 - 1)); .echo(both(9223372036854775807));
+    .echo(steps(27)); .echo(steps(97));
+    return 0;
+};

@@ -1,0 +1,80 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] main(): int = {
+    var lo: int = 0 - 9223372036854775807 - 1;
+    var hi: int = 9223372036854775807;
+    if (lo > hi) {
+        n("x", hi);
+    };
+    var xs: vec[int] = {0, 1, -1, 9, 10, -10, 999, 1000, -1000, 123456, 1234567, -1234567, 9223372036854775807, lo};
+    var[mut] i: int = 0;
+    loop (i < .len(xs)) {
+        var x: int = xs[i];
+        s("x", std::fmt::int_to_str(x) + " dc" + .int_to_str(std::fmt::digit_count(x)) + " " + std::fmt::pad_int(x, 6) + " " + std::fmt::pad_int(x, 0) + " " + std::fmt::with_thousands(x, ",") + " " + std::fmt::with_thousands(x, "") + " " + std::fmt::with_thousands(x, "\u{2009}") + " " + std::fmt::to_hex(x) + " " + std::fmt::to_bin(x) + " " + std::fmt::to_oct(x) + " " + std::fmt::to_radix(x, 36) + " " + std::fmt::to_radix(x, 3));
+        i = i + 1;
+    };
+    s("r1", std::fmt::to_radix(5, 1));
+    s("r37", std::fmt::to_radix(5, 37));
+    s("r-", std::fmt::to_radix(5, lo));
+    s("bt", std::fmt::bol_to_str(true));
+    var big: flt = std::strn::to_flt("1e22", 0.0);
+    var tiny: flt = std::strn::to_flt("5e-324", 0.0);
+    var mx: flt = std::strn::to_flt("1.7976931348623157e308", 0.0);
+    var inf: flt = std::strn::to_flt("inf", 0.0);
+    var ds: vec[int] = {-1, 0, 1, 2, 3, 6, 17, 20};
+    i = 0;
+    loop (i < .len(ds)) {
+        var d: int = ds[i];
+        var fv: vec[flt] = {0.5, 1.5, 2.5, -0.0, 1.005, 0.1, big, inf, 0.0 - inf, inf - inf, -0.04, 9.995, 999999.5, 0.125};
+        var[mut] o: str = "";
+        var[mut] k: int = 0;
+        loop (k < .len(fv)) {
+            o = o + " " + std::fmt::float_to_str(fv[k], d);
+            k = k + 1;
+        };
+        s(.int_to_str(d), o);
+        i = i + 1;
+    };
+    n("flong", .len(std::fmt::float_to_str(mx, 2)));
+    n("fl2", .len(std::fmt::float_to_str(tiny, 1100)));
+    n("fl3", .len(std::fmt::float_to_str(0.1, 5000)));
+    n("fl4", .len(std::fmt::float_to_str(0.1, lo)));
+    return 0;
+};

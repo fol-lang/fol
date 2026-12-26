@@ -347,6 +347,16 @@ impl Engine {
 
     /// The outcome the kernel computes for `f(inputs)`.
     pub fn eval_reflected(&mut self, f: &ReflectedFn, inputs: &[Value]) -> Result<Outcome, String> {
+        self.eval_reflected_with(f, inputs, &mut crate::engine::Fuel::new(u64::MAX / 32))
+    }
+
+    /// Evaluates a call and takes the steps of its reduction from `fuel`.
+    pub(crate) fn eval_reflected_with(
+        &mut self,
+        f: &ReflectedFn,
+        inputs: &[Value],
+        fuel: &mut crate::engine::Fuel,
+    ) -> Result<Outcome, String> {
         let c = self.cnst(f.kernel, &[]);
         let mut fty = self.infer(c).map_err(|f| f.text())?;
         let mut args = Vec::new();
@@ -361,10 +371,9 @@ impl Engine {
             fty = self.k.store.instantiate1(b, a);
         }
         let call = self.app(c, &args);
-        let saved = self.fuel;
-        self.fuel = crate::engine::Fuel::new(u64::MAX / 32);
+        std::mem::swap(&mut self.fuel, fuel);
         let r = self.read_outcome(call);
-        self.fuel = saved;
+        std::mem::swap(&mut self.fuel, fuel);
         r
     }
 

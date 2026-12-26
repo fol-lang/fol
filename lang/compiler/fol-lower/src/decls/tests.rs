@@ -13,6 +13,22 @@ use fol_resolver::resolve_package_workspace;
 use fol_stream::FileStream;
 use fol_typecheck::Typechecker;
 
+/// The key of the type declared as `name` in the package.
+fn nominal_of(package: &fol_typecheck::TypedPackage, name: &str) -> String {
+    let program = &package.program;
+    let symbol = program
+        .all_typed_symbols()
+        .map(|symbol| symbol.symbol_id)
+        .find(|symbol| {
+            program
+                .resolved()
+                .symbol(*symbol)
+                .is_some_and(|symbol| symbol.name == name)
+        })
+        .expect("the type should be declared");
+    format!("{}#{}::{name}", package.identity.canonical_root, symbol.0)
+}
+
 #[test]
 fn declaration_lowering_maps_top_level_routine_signatures_to_lowered_types() {
     let fixture = fol_testkit::TempFixture::new("fol_lower_routine_sig")
@@ -371,7 +387,7 @@ fn declaration_lowering_records_explicit_record_field_layouts() {
                 ),
             ]),
             finalized: false,
-            nominal: None,
+            nominal: Some(nominal_of(typed_package, &record_decl.name)),
         })
     );
 }
@@ -445,6 +461,8 @@ fn declaration_lowering_records_explicit_entry_variant_layouts() {
     assert_eq!(
         lowered_workspace.type_table().get(entry_decl.runtime_type),
         Some(&LoweredType::Entry {
+            finalized: false,
+            nominal: Some(nominal_of(typed_package, "Outcome")),
             variants: std::collections::BTreeMap::from([
                 (
                     "Err".to_string(),
@@ -516,10 +534,10 @@ fn declaration_lowering_synthesizes_runtime_decls_for_instantiated_generic_recor
     let synthesized = lowered_package
         .type_decls
         .values()
-        .find(|type_decl| type_decl.runtime_type == read_signature && type_decl.name != "Box")
+        .find(|type_decl| type_decl.runtime_type == read_signature)
         .expect("instantiated generic record runtime type should get a lowered declaration");
 
-    assert!(synthesized.name.starts_with("record_t"));
+    assert_eq!(synthesized.name, "Box");
     let int = lowered_workspace.entry_package().checked_type_map
         [&typed_package.program.builtin_types().int];
     assert_eq!(
@@ -527,7 +545,7 @@ fn declaration_lowering_synthesizes_runtime_decls_for_instantiated_generic_recor
         Some(&LoweredType::Record {
             fields: std::collections::BTreeMap::from([("value".to_string(), int)]),
             finalized: false,
-            nominal: Some(format!("{}::Box", typed_package.identity.canonical_root)),
+            nominal: Some(nominal_of(typed_package, "Box")),
         })
     );
     assert_eq!(

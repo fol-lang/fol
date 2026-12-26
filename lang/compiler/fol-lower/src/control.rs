@@ -3,6 +3,7 @@ use crate::ids::{
     LoweredTypeId,
 };
 use fol_intrinsics::IntrinsicId;
+use fol_parser::ast::SyntaxOrigin;
 use fol_resolver::{PackageIdentity, SourceUnitId, SymbolId};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -111,7 +112,37 @@ pub enum LoweredQueryRelation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoweredPlaceProj {
     Field(String),
+    /// An element of an array, vector or sequence.
     Index(LoweredLocalId),
+    /// The value that a map holds under a key. Faults if there is none.
+    Key(LoweredLocalId),
+    /// What a pointer points to, or what a shell holds. Faults on an empty shell.
+    Payload,
+}
+
+impl LoweredPlaceProj {
+    /// The local that says which element the step goes to.
+    pub fn selector(&self) -> Option<LoweredLocalId> {
+        match self {
+            Self::Index(local) | Self::Key(local) => Some(*local),
+            Self::Field(_) | Self::Payload => None,
+        }
+    }
+
+    pub fn selector_mut(&mut self) -> Option<&mut LoweredLocalId> {
+        match self {
+            Self::Index(local) | Self::Key(local) => Some(local),
+            Self::Field(_) | Self::Payload => None,
+        }
+    }
+
+    /// The name of the field that the step goes to.
+    pub fn field_name(&self) -> Option<&str> {
+        match self {
+            Self::Field(name) => Some(name),
+            Self::Index(_) | Self::Key(_) | Self::Payload => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,6 +326,10 @@ pub enum LoweredInstrKind {
         global: LoweredGlobalId,
     },
     LoadLocal {
+        local: LoweredLocalId,
+    },
+    /// Duplicate a local whose type moves on transfer, leaving it usable.
+    CloneLocal {
         local: LoweredLocalId,
     },
     CheckRecoverable {
@@ -601,14 +636,50 @@ pub enum LoweredInstrKind {
         error_type: Option<LoweredTypeId>,
     },
     /// A method call on a constrained generic parameter. The concrete callee
-    /// is resolved during monomorphization (args[0] is the receiver); this
-    /// variant must never survive into backend emission.
+    /// is resolved during monomorphization (args[0] is the root of the
+    /// receiver's place); this variant must never survive into backend emission.
     ConstraintCall {
-        method: String,
+        receiver: Box<ConstraintReceiver>,
         args: Vec<LoweredLocalId>,
         error_type: Option<LoweredTypeId>,
         default_callee: Option<LoweredRoutineId>,
     },
+}
+
+/// The receiver of a call through a constraint, before it is known whether the
+/// callee borrows it or takes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConstraintReceiver {
+    pub method: String,
+    /// The way to the receiver inside the first argument of the call.
+    pub path: Vec<LoweredPlaceProj>,
+    pub type_id: LoweredTypeId,
+    /// Whether the place may be lent to a routine that changes it.
+    pub mutable: bool,
+    /// Where the payload lies that the first argument looks at.
+    pub payload: Option<PayloadPlace>,
+    /// The receiver as the program writes it, when it names a place.
+    pub name: Option<String>,
+    /// The type parameter of the receiver.
+    pub parameter: String,
+    pub origin: Option<SyntaxOrigin>,
+}
+
+/// Where the payload lies that an arm of a `when` looks at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PayloadPlace {
+    pub owner: LoweredLocalId,
+    /// The fields that lead to the shell inside `owner`.
+    pub fields: Vec<String>,
+    /// The type of the shell; without one, `owner` is the payload itself.
+    pub shell: Option<LoweredTypeId>,
+}
+
+/// The source line that code was lowered from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SourcePlace {
+    pub file: std::sync::Arc<str>,
+    pub line: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -650,6 +721,7 @@ pub enum LoweredTerminator {
     },
     Panic {
         value: Option<LoweredLocalId>,
+        place: Option<SourcePlace>,
     },
     Unreachable,
 }
@@ -697,6 +769,9 @@ pub struct LoweredRoutine {
     pub source_unit_id: Option<SourceUnitId>,
     pub signature: Option<LoweredTypeId>,
     pub receiver_type: Option<LoweredTypeId>,
+    /// The linear fields of an owned linear receiver, which the routine gives
+    /// up without a finalizer, as it does the receiver itself.
+    pub linear_receiver: Option<BTreeSet<String>>,
     pub params: Vec<LoweredLocalId>,
     pub mutex_params: BTreeSet<LoweredLocalId>,
     pub local_symbols: BTreeMap<SymbolId, LoweredLocalId>,
@@ -714,9 +789,21 @@ pub struct LoweredRoutine {
     pub generic_bounds: BTreeMap<String, BTreeSet<String>>,
     /// Instructions proved fault-free by an axiom-free kernel proof (`--proof-opt`).
     pub proven_safe_instrs: BTreeSet<LoweredInstrId>,
+    /// The source places of the instructions, by their ids.
+    places: Vec<Option<SourcePlace>>,
     /// Native assembly specification when this routine is declared with `asm`; bypasses Rust codegen.
     pub asm_spec: Option<LoweredAsmSpec>,
+    /// The values that the source releases with `[fin]`.
+    pub released: BTreeSet<LoweredLocalId>,
+    pub origins: RoutineOrigins,
     recoverable_locals: RecoverableLocals,
+}
+
+/// Where a generic routine and the bindings in its locals are declared.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RoutineOrigins {
+    pub routine: Option<fol_parser::ast::SyntaxOrigin>,
+    pub locals: BTreeMap<LoweredLocalId, fol_parser::ast::SyntaxOrigin>,
 }
 
 /// The error type of each local holding a still-wrapped recoverable result,
@@ -748,6 +835,7 @@ impl LoweredRoutine {
             source_unit_id: None,
             signature: None,
             receiver_type: None,
+            linear_receiver: None,
             params: Vec::new(),
             mutex_params: BTreeSet::new(),
             local_symbols: BTreeMap::new(),
@@ -759,9 +847,32 @@ impl LoweredRoutine {
             loop_headers: Vec::new(),
             generic_bounds: BTreeMap::new(),
             proven_safe_instrs: BTreeSet::new(),
+            places: Vec::new(),
             asm_spec: None,
+            released: BTreeSet::new(),
+            origins: RoutineOrigins::default(),
             recoverable_locals: RecoverableLocals::default(),
         }
+    }
+
+    /// The source place an instruction was lowered from.
+    pub fn place(&self, instr: LoweredInstrId) -> Option<&SourcePlace> {
+        self.places.get(instr.0)?.as_ref()
+    }
+
+    pub fn set_place(&mut self, instr: LoweredInstrId, place: Option<SourcePlace>) {
+        if self.places.len() <= instr.0 {
+            if place.is_none() {
+                return;
+            }
+            self.places.resize(instr.0 + 1, None);
+        }
+        self.places[instr.0] = place;
+    }
+
+    /// Replaces the places of all instructions, in the order of their ids.
+    pub fn set_places(&mut self, places: Vec<Option<SourcePlace>>) {
+        self.places = places;
     }
 
     /// The error type `local_id` carries when it holds a still-wrapped

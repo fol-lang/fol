@@ -105,9 +105,7 @@ pub enum Endianness {
 
 /// How much of the pipeline is proven for a target.
 ///
-/// A tier is not a promise that
-/// `rustc` accepts the triple — it records whether FOL's own gate builds,
-/// links, and runs there.
+/// A tier records whether FOL's own gate builds, links, and runs there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TargetTier {
     /// Release-blocking: the interop gate refuses to run without it.
@@ -388,7 +386,12 @@ impl std::fmt::Display for ResolveTargetError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::UnsupportedTarget(target) => {
-                write!(f, "unsupported explicit machine target '{target}'")
+                write!(
+                    f,
+                    "unsupported explicit machine target '{target}'; \
+                     programs can be built for {}",
+                    buildable_target_spellings().join(", ")
+                )
             }
             Self::UnsupportedHost => write!(
                 f,
@@ -396,15 +399,50 @@ impl std::fmt::Display for ResolveTargetError {
             ),
             Self::ExperimentalTarget(target) => write!(
                 f,
-                "machine target '{target}' is experimental and is not built by V4; \
-                 the certified targets are {}",
-                super::target::certified_target_spellings().join(", ")
+                "machine target '{target}' is known, and programs cannot be built for it yet; \
+                 they can be built for {}",
+                buildable_target_spellings().join(", ")
             ),
         }
     }
 }
 
 impl std::error::Error for ResolveTargetError {}
+
+/// The C library that programs on this Linux machine use, which a statically
+/// linked compiler takes from the interpreter that `/bin/sh` names.
+fn machine_libc() -> TargetEnv {
+    static LIBC: std::sync::OnceLock<TargetEnv> = std::sync::OnceLock::new();
+    *LIBC.get_or_init(|| {
+        let shell = std::fs::read("/bin/sh").unwrap_or_default();
+        match elf_interpreter(&shell) {
+            Some(path) if path.contains("ld-musl") => TargetEnv::Musl,
+            Some(_) => TargetEnv::Gnu,
+            None if std::path::Path::new("/etc/alpine-release").exists() => TargetEnv::Musl,
+            None => TargetEnv::Gnu,
+        }
+    })
+}
+
+/// The dynamic loader named by a 64-bit little-endian ELF program.
+fn elf_interpreter(image: &[u8]) -> Option<&str> {
+    let field = |at: usize, len: usize| {
+        let bytes = image.get(at..at.checked_add(len)?)?;
+        let mut word = [0; 8];
+        word[..len].copy_from_slice(bytes);
+        usize::try_from(u64::from_le_bytes(word)).ok()
+    };
+    if image.get(..6)? != b"\x7fELF\x02\x01" {
+        return None;
+    }
+    let (table, size, count) = (field(32, 8)?, field(54, 2)?, field(56, 2)?);
+    let header = (0..count)
+        .filter_map(|index| table.checked_add(index * size))
+        .find(|at| field(*at, 4) == Some(3))?;
+    let (start, length) = (field(header + 8, 8)?, field(header + 32, 8)?);
+    let path = image.get(start..start.checked_add(length)?)?;
+    std::str::from_utf8(path).ok()?.strip_suffix('\0')
+}
 
 impl ResolvedTarget {
     /// Resolve a host alias, FOL target spelling, or supported Rust target
@@ -462,7 +500,7 @@ impl ResolvedTarget {
         } else if cfg!(target_env = "gnu") {
             TargetEnv::Gnu
         } else if cfg!(target_env = "musl") {
-            TargetEnv::Musl
+            machine_libc()
         } else if cfg!(target_env = "msvc") {
             TargetEnv::Msvc
         } else {
@@ -561,10 +599,7 @@ impl ResolvedTarget {
     /// Whether V4 builds for this target at all.
     ///
     /// An experimental target resolves so that a diagnostic can name it, and
-    /// stops there. Letting one through means creating output directories and
-    /// launching `rustc`, which then fails with its own error about a missing
-    /// standard library and advice to run `rustup` -- advice this project does
-    /// not follow.
+    /// stops there.
     pub fn is_buildable(&self) -> bool {
         !matches!(self.facts.tier, TargetTier::Experimental)
     }
@@ -817,6 +852,25 @@ mod fact_tests {
     }
 
     #[test]
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    fn elf_programs_name_their_interpreter() {
+        use super::{elf_interpreter, machine_libc};
+        let program = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        if cfg!(target_env = "gnu") {
+            let path = elf_interpreter(&program).unwrap();
+            assert!(path.starts_with('/') && path.contains("ld-linux"), "{path}");
+            assert_eq!(machine_libc(), TargetEnv::Gnu);
+        }
+        for length in [0, 5, 40, 63, 80, 200] {
+            let _ = elf_interpreter(&program[..length]);
+        }
+        let mut broken = program.clone();
+        broken[32..40].fill(0xff);
+        assert_eq!(elf_interpreter(&broken), None);
+        assert_eq!(elf_interpreter(b"#!/bin/dash\n"), None);
+    }
+
+    #[test]
     fn link_output_names_follow_the_target_convention() {
         let linux = ResolvedTarget::resolve("x86_64-unknown-linux-gnu").unwrap();
         assert_eq!(linux.executable_file_name("app"), "app");
@@ -838,6 +892,15 @@ mod fact_tests {
         assert_eq!(mingw.archive_file_name("core"), "libcore.a");
         assert_eq!(mingw.shared_library_file_name("core"), "core.dll");
     }
+}
+
+/// The triples of every target programs can be built for.
+pub fn buildable_target_spellings() -> Vec<&'static str> {
+    TARGETS
+        .iter()
+        .filter(|facts| facts.tier != TargetTier::Experimental)
+        .map(|facts| facts.rust_triple)
+        .collect()
 }
 
 /// The canonical spellings of every certified target, for diagnostics.

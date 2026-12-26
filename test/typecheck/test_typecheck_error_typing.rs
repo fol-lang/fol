@@ -596,17 +596,19 @@ fn when_result_typing_rejects_branch_type_mismatches() {
         "var yes: int = 1;\n\
          var no: bol = false;\n\
          fun[] demo(flag: bol): int = {\n\
-             when(flag) {\n\
-                 case(true) { yes }\n\
+             return when(flag) {\n\
+                 is (true) { yes }\n\
                  * { no }\n\
-             }\n\
+             };\n\
          };\n",
     )]);
 
     assert!(
         errors.iter().any(|error| {
             error.kind() == TypecheckErrorKind::IncompatibleType
-                && error.message().contains("when branch expects")
+                && error
+                    .message()
+                    .contains("when branch expects 'int' but got 'bol'")
         }),
         "Expected a when-branch mismatch diagnostic, got: {errors:?}"
     );
@@ -1012,8 +1014,8 @@ fn nested_record_initializer_mismatches_keep_inner_value_locations() {
         .expect("Expected nested record-field mismatch location");
 
     assert_eq!(location.line, 8);
-    assert_eq!(location.column, 17);
-    assert_eq!(location.length, Some(1));
+    assert_eq!(location.column, 19);
+    assert_eq!(location.length, Some(2));
     assert!(
         location
             .file
@@ -1064,8 +1066,8 @@ fn imported_nested_record_initializer_mismatches_keep_inner_value_locations() {
         Some(DiagnosticLocation {
             file: Some(root.join("app/main.fol").display().to_string()),
             line: 2,
-            column: 27,
-            length: Some(1),
+            column: 29,
+            length: Some(2),
         })
     );
 }
@@ -1191,7 +1193,7 @@ fn entry_value_typing_rejects_unknown_variants() {
             error.kind() == TypecheckErrorKind::InvalidInput
                 && error
                     .message()
-                    .contains("entry receiver does not expose a variant named 'BLACK'")
+                    .contains("entry type 'Color' does not expose a variant named 'BLACK'")
         }),
         "Expected an unknown-entry-variant diagnostic, got: {errors:?}"
     );

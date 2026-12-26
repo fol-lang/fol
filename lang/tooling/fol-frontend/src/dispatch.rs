@@ -11,6 +11,7 @@ pub fn dispatch_cli(
     cli: &FrontendCli,
     config: &FrontendConfig,
 ) -> FrontendResult<FrontendCommandResult> {
+    require_std_root(cli, config)?;
     if let Some(input) = &cli.input {
         return crate::run_direct_compile(
             &DirectCompileConfig {
@@ -19,7 +20,6 @@ pub fn dispatch_cli(
                 package_store_root: cli.package_store_root.clone(),
                 mode: DirectCompileMode::Auto {
                     dump_lowered: cli.dump_lowered,
-                    emit_rust: cli.emit_rust,
                     keep_build_dir: cli.keep_build_dir,
                 },
             },
@@ -148,6 +148,41 @@ pub fn dispatch_cli(
     }
 }
 
+/// Refuses a chosen standard library directory that does not exist.
+fn require_std_root(cli: &FrontendCli, config: &FrontendConfig) -> FrontendResult<()> {
+    let roots = match cli.command.as_ref() {
+        Some(FrontendCommand::Code(command)) => match &command.command {
+            CodeSubcommand::Build(command) => Some(&command.roots),
+            CodeSubcommand::Run(command) => Some(&command.roots),
+            CodeSubcommand::Test(command) => Some(&command.roots),
+            CodeSubcommand::Check(command) => Some(&command.roots),
+            CodeSubcommand::Emit(command) => match &command.command {
+                EmitSubcommand::Lowered(emit) => Some(&emit.roots),
+            },
+            CodeSubcommand::Explain(_) => return Ok(()),
+        },
+        Some(FrontendCommand::Pack(command)) => match &command.command {
+            PackSubcommand::Fetch(command) => Some(&command.roots),
+            PackSubcommand::Update(command) => Some(&command.roots),
+        },
+        None if cli.input.is_some() => None,
+        _ => return Ok(()),
+    };
+    let chosen = roots
+        .and_then(|roots| roots.std_root.as_ref().map(std::path::PathBuf::from))
+        .or_else(|| config.std_root_override.clone());
+    match chosen {
+        Some(path)
+            if !fol_package::std_package_root(&path)
+                .join("build.fol")
+                .is_file() =>
+        {
+            Err(crate::fetch::missing_std_root(&path))
+        }
+        _ => Ok(()),
+    }
+}
+
 pub fn dispatch_direct_grouped_command(
     command: &FrontendCommand,
     config: &FrontendConfig,
@@ -195,21 +230,6 @@ pub fn dispatch_direct_grouped_command(
                 )
             }
             CodeSubcommand::Emit(command) => match &command.command {
-                EmitSubcommand::Rust(emit) => {
-                    let routed =
-                        config_for_roots_keep_build(config, &emit.roots, emit.keep_build_dir);
-                    crate::run_direct_compile(
-                        &DirectCompileConfig {
-                            input: emit.target.input.clone().unwrap_or_default(),
-                            std_root: emit.roots.std_root.clone(),
-                            package_store_root: emit.roots.package_store_root.clone(),
-                            mode: DirectCompileMode::EmitRust {
-                                keep_build_dir: routed.keep_build_dir,
-                            },
-                        },
-                        &routed,
-                    )
-                }
                 EmitSubcommand::Lowered(emit) => crate::run_direct_compile(
                     &DirectCompileConfig {
                         input: emit.target.input.clone().unwrap_or_default(),
@@ -308,10 +328,6 @@ pub fn dispatch_workspace_command(
                 )
             }
             CodeSubcommand::Emit(command) => match &command.command {
-                EmitSubcommand::Rust(emit) => compile::emit_rust_with_config(
-                    workspace,
-                    &config_for_roots_keep_build(config, &emit.roots, emit.keep_build_dir),
-                ),
                 EmitSubcommand::Lowered(emit) => compile::emit_lowered_with_config(
                     workspace,
                     &config_for_roots(config, &emit.roots),
@@ -383,7 +399,6 @@ fn dispatch_workspace_code_route(
 
 fn emit_has_direct_target(command: &EmitCommand) -> bool {
     match &command.command {
-        EmitSubcommand::Rust(emit) => emit.target.input.is_some(),
         EmitSubcommand::Lowered(emit) => emit.target.input.is_some(),
     }
 }
@@ -438,9 +453,7 @@ pub fn discovered_root_for_command(
         _ => None,
     };
     match explicit {
-        // Absolute, because the generated crate is addressed from this root
-        // while the process keeps its own current directory — a relative root
-        // makes rustc look for the crate beside the caller instead.
+        // Absolute, because the process keeps its own current directory.
         Some(path) => crate::require_discovered_root(
             &path
                 .canonicalize()
@@ -463,7 +476,6 @@ pub(crate) fn package_directory_target(command: &cli::CodeCommand) -> Option<std
         CodeSubcommand::Run(command) => command.target.input.as_deref(),
         CodeSubcommand::Check(command) => command.target.input.as_deref(),
         CodeSubcommand::Emit(command) => match &command.command {
-            EmitSubcommand::Rust(emit) => emit.target.input.as_deref(),
             EmitSubcommand::Lowered(emit) => emit.target.input.as_deref(),
         },
         _ => None,
@@ -538,8 +550,9 @@ where
         }
         Err(error) => {
             let output = FrontendOutput::new(FrontendOutputConfig::default());
+            let note = cli::advice::parse_error_note(&args, &error);
             let error = FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
-                .with_note("run `fol --help` to inspect the available workflow commands");
+                .with_note(note);
             match output.render_error(&error) {
                 Ok(rendered) => {
                     let _ = writeln!(stderr, "{rendered}");
@@ -552,6 +565,9 @@ where
         }
         Ok(cli) if cli.input.is_some() => {
             let config = crate::frontend_config_from_cli(&cli, None);
+            if let Err(error) = require_std_root(&cli, &config) {
+                return report_error(&error, config.output, stdout);
+            }
             crate::run_direct_compile_with_io(
                 &DirectCompileConfig {
                     input: cli.input.clone().unwrap_or_default(),
@@ -559,7 +575,6 @@ where
                     package_store_root: cli.package_store_root.clone(),
                     mode: DirectCompileMode::Auto {
                         dump_lowered: cli.dump_lowered,
-                        emit_rust: cli.emit_rust,
                         keep_build_dir: cli.keep_build_dir,
                     },
                 },
@@ -655,20 +670,26 @@ where
                         1
                     }
                 },
-                Err(error) => {
-                    match output.render_error(&error) {
-                        Ok(rendered) => {
-                            let _ = writeln!(stderr, "{rendered}");
-                        }
-                        Err(render_error) => {
-                            let _ = writeln!(stderr, "FrontendInternal: {render_error}");
-                        }
-                    }
-                    // A launched program's own status belongs to the caller;
-                    // everything else is the frontend's own failure.
-                    error.process_exit_code().unwrap_or(1)
-                }
+                Err(error) => report_error(&error, config.output, stderr),
             }
         }
     }
+}
+
+/// Prints an error and returns the status to exit with: the status of a
+/// launched program when there is one, and otherwise 1.
+fn report_error(
+    error: &FrontendError,
+    output: FrontendOutputConfig,
+    stderr: &mut impl std::io::Write,
+) -> i32 {
+    match FrontendOutput::new(output).render_error(error) {
+        Ok(rendered) => {
+            let _ = writeln!(stderr, "{rendered}");
+        }
+        Err(render_error) => {
+            let _ = writeln!(stderr, "FrontendInternal: {render_error}");
+        }
+    }
+    error.process_exit_code().unwrap_or(1)
 }

@@ -50,6 +50,23 @@ pro[] main(): int = {
     assert_successful_stdout(&root, "pipes-ok\n");
 }
 
+#[test]
+fn writes_to_a_closed_pipe_report_an_error() {
+    let source = r#"
+pro[] main(): int = {
+    var ends: vec[int] = .pipe_open();
+    var bytes: vec[u8] = { 1, 2, 3 };
+    assert .file_close(ends[0]) == 0;
+    assert .file_write(ends[1], bytes) < 0;
+    assert .os_error_kind() != 0;
+    .write("still-running\n");
+    return 0;
+};
+"#;
+    let root = write_hosted_app("closed_pipe_write", source);
+    assert_successful_stdout(&root, "still-running\n");
+}
+
 fn strip_ansi(value: &str) -> String {
     let mut stripped = String::with_capacity(value.len());
     let mut chars = value.chars().peekable();
@@ -211,7 +228,7 @@ fn build_hosted_app(root: &std::path::Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_folc"))
         .args(["--package-store-root"])
         .arg(repo_root().join("lang/library"))
-        .args(["code", "build", "--keep-build-dir"])
+        .args(["code", "build"])
         .current_dir(root)
         .output()
         .expect("V3 runtime proof should invoke the FOL CLI")
@@ -1226,11 +1243,8 @@ fn deferred_blocks_run_inside_when_and_select_arms() {
 
 #[test]
 fn mux_guard_binding_reads_a_non_record_payload_through_the_lock() {
-    // A named guard binding aliases the mutex local, so reading it whole was
-    // rendered as a clone of the `FolMutex<T>` handle -- assigned into a
-    // `&mut T` slot. Records hid it (every access went through a field path);
-    // an `int` or `str` payload has no fields to hide behind, and rustc
-    // rejected the generated crate.
+    // A named guard binding aliases the mutex local. An `int` or `str` payload
+    // has no field path, so the whole value is read through the lock.
     let root = write_hosted_app(
         "v3_mux_guard_scalar_payload",
         "use std: pkg = {\"std\"};\n\
@@ -1265,10 +1279,7 @@ fn mux_guard_binding_reads_a_non_record_payload_through_the_lock() {
 
 #[test]
 fn borrowed_scalars_read_by_value_at_operators() {
-    // An operator result took the left operand's lowered type verbatim, so a
-    // borrowed operand produced a `&T` result slot that no arithmetic can fill,
-    // and the operands themselves were emitted as raw references. Both sides
-    // failed rustc on the generated crate.
+    // Operators read through borrowed operands and produce an owned result.
     let root = write_hosted_app(
         "v3_borrowed_operands",
         "use std: pkg = {\"std\"};\n\
@@ -1296,11 +1307,8 @@ fn borrowed_scalars_read_by_value_at_operators() {
 
 #[test]
 fn aggregates_holding_routine_values_build_and_run() {
-    // Routine values are `Rc<dyn Fn(..)>` handles, which implement no `Default`
-    // and no echo formatting. Zero-initializing a vec, array or record holding
-    // one used to reach for `Default::default()`, and the record's echo impl
-    // formatted the closure, so all three typechecked and then failed rustc on
-    // the generated crate.
+    // A vec, an array and a record each hold routine values, which have no
+    // default value and no echo form.
     let root = write_hosted_app(
         "v3_routine_value_aggregates",
         "use std: pkg = {\"std\"};\n\
@@ -1326,9 +1334,7 @@ fn aggregates_holding_routine_values_build_and_run() {
 fn higher_order_generic_routines_can_be_called() {
     // `T` was never substituted inside a routine type, so the parameter stayed
     // spelled `fun(): T` while the argument was `fun(): int` and the call was
-    // rejected -- even with an explicit turbofish. Inference had the same hole,
-    // and the generated Rust then used a nested `fn` for the placeholder, which
-    // cannot name the enclosing routine's generic parameter.
+    // rejected -- even with an explicit turbofish. Inference had the same hole.
     let root = write_hosted_app(
         "v3_generic_routine_types",
         "use std: pkg = {\"std\"};\n\
@@ -1529,8 +1535,8 @@ fn constrained_generic_dispatch_reaches_each_conformer_not_a_structural_twin() {
 fn global_constants_accept_a_negated_number() {
     // `-1` parses as a negation OVER a literal, not as a literal, so a global
     // `con` refused it while the same text inside a routine was accepted. This
-    // runs rather than only typechecking, because the initializer is emitted
-    // straight into the generated Rust and a wrong sign there is silent.
+    // runs rather than only typechecking, because a wrong sign in the
+    // emitted initializer is silent.
     let root = write_hosted_app(
         "v3_negative_global_const",
         "use std: pkg = {\"std\"};\n\
@@ -1632,8 +1638,7 @@ fn index_faults_present_as_branded_fol_runtime_faults() {
 #[test]
 fn negative_literals_reach_the_backend_at_their_declared_width() {
     // Typecheck and lowering both have to carry the width to the operand.
-    // Fixing only the first left `-1: int[32]` lowered 64 bits wide and rustc
-    // refused the assignment, so the proof is that it runs, not that it checks.
+    // The program runs, which covers both.
     let root = write_hosted_app(
         "v3_negative_width_literals",
         "use std: pkg = {\"std\"};\n\

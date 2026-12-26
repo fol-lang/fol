@@ -1,0 +1,176 @@
+use std: pkg = {"std"};
+
+typ Kind: ent = { con Number: int; con Symbol: str; con List: vec[int]; };
+typ Closure: rec = { params: vec[str], body: int, scope: int };
+typ Data: ent = { con Int: int; con Bool: bol; con Func: Closure; con Builtin: str; con Items: vec[Data2]; };
+typ Data2: rec = { number: int };
+typ Scope: rec = { names: map[str, Data], parent: int };
+
+typ Machine: rec = { nodes: vec[Kind], scopes: vec[Scope], calls: int };
+typ Parsed: rec = { node: int, next: int };
+
+fun[] tokens_of(source: str): vec[str] = {
+    var spaced: str = std::strn::replace(std::strn::replace(source, "(", " ( "), ")", " ) ");
+    return std::iter::filter(std::strn::split(spaced, " "), fun (word: str): bol = { return .len(word) > 0; });
+};
+
+pro (Machine[mut, bor])node(kind: Kind): int = {
+    self.nodes.push(kind);
+    return .len(self.nodes) - 1;
+};
+
+pro (Machine[mut, bor])parse(words: vec[str], start: int): Parsed / str = {
+    if (start >= .len(words)) { report "unexpected end"; };
+    var word: str = words[start];
+    if (word == ")") { report "unexpected )"; };
+    if (word == "(") {
+        var[mut] items: vec[int] = {};
+        var[mut] next: int = start + 1;
+        loop (true) {
+            if (next >= .len(words)) { report "missing )"; };
+            if (words[next] == ")") { break; };
+            var item: Parsed = self.parse(words, next) || report;
+            items.push(item.node);
+            next = item.next;
+        };
+        return { node = self.node(Kind::List(items)), next = next + 1 };
+    };
+    var first: int = std::strn::byte_at(word, 0);
+    if ((first >= 48 and first <= 57) or (first == 45 and .len(word) > 1)) {
+        return { node = self.node(Kind::Number(std::strn::to_int(word, 0))), next = start + 1 };
+    };
+    return { node = self.node(Kind::Symbol(word)), next = start + 1 };
+};
+
+pro (Machine[mut, bor])open(parent: int): int = {
+    self.scopes.push({ names = {}, parent = parent });
+    return .len(self.scopes) - 1;
+};
+
+fun (Machine[bor])find(name: str, scope: int): Data / str = {
+    var[mut] place: int = scope;
+    while (place >= 0) {
+        when (self.scopes[place].names.get(name)) { on (value) { return value; } * {} };
+        place = self.scopes[place].parent;
+    };
+    if (std::vecs::contains({ "+", "-", "*", "<", "=" }, name)) { return Data::Builtin(name); };
+    report "unknown name " + name;
+};
+
+fun[] as_int(value: Data): int / str = {
+    when (value) { is (Data::Int(number)) { return number; } * { report "not a number"; } };
+};
+
+fun[] builtin(name: str, args: vec[Data]): Data / str = {
+    if (.len(args) != 2) { report name + " takes two values"; };
+    var left: int = as_int(args[0]) || report;
+    var right: int = as_int(args[1]) || report;
+    when (name) {
+        case ("+") { return Data::Int(left + right); }
+        case ("-") { return Data::Int(left - right); }
+        case ("*") { return Data::Int(left * right); }
+        case ("<") { return Data::Bool(left < right); }
+        * { return Data::Bool(left == right); }
+    };
+};
+
+pro (Machine[mut, bor])call(function: Data, args: vec[Data]): Data / str = {
+    self.calls = self.calls + 1;
+    when (function) {
+        is (Data::Builtin(name)) { return builtin(name, args) || report; }
+        is (Data::Func(closure)) {
+            if (.len(args) != .len(closure.params)) { report "wrong number of values"; };
+            var scope: int = self.open(closure.scope);
+            var[mut] index: int = 0;
+            for (param in closure.params) {
+                var old: opt[Data] = self.scopes[scope].names.insert(param, args[index]);
+                index = index + 1;
+            };
+            return self.eval(closure.body, scope) || report;
+        }
+        * { report "not a function"; }
+    };
+};
+
+fun (Machine[bor])symbol(node: int): str / str = {
+    when (self.nodes[node]) { is (Kind::Symbol(name)) { return name; } * { report "expected a name"; } };
+};
+
+fun (Machine[bor])items(node: int): vec[int] / str = {
+    when (self.nodes[node]) { is (Kind::List(items)) { return items; } * { report "expected a list"; } };
+};
+
+pro (Machine[mut, bor])eval(node: int, scope: int): Data / str = {
+    when (self.nodes[node]) {
+        is (Kind::Number(number)) { return Data::Int(number); }
+        is (Kind::Symbol(name)) { return self.find(name, scope) || report; }
+        is (Kind::List(items)) {
+            if (.len(items) == 0) { report "empty call"; };
+            var head: str = self.symbol(items[0]) || "";
+            if (head == "if" and .len(items) == 4) {
+                when (self.eval(items[1], scope) || report) {
+                    is (Data::Bool(yes)) {
+                        if (yes) { return self.eval(items[2], scope) || report; };
+                        return self.eval(items[3], scope) || report;
+                    }
+                    * { report "if needs a condition"; }
+                };
+            };
+            if (head == "define" and .len(items) == 3) {
+                var name: str = self.symbol(items[1]) || report;
+                var value: Data = self.eval(items[2], scope) || report;
+                var old: opt[Data] = self.scopes[scope].names.insert(name, value);
+                return value;
+            };
+            if (head == "lambda" and .len(items) == 3) {
+                var[mut] params: vec[str] = {};
+                for (param in self.items(items[1]) || report) { params.push(self.symbol(param) || report); };
+                return Data::Func({ params = params, body = items[2], scope = scope });
+            };
+            var function: Data = self.eval(items[0], scope) || report;
+            var[mut] args: vec[Data] = {};
+            for (item in std::iter::skip(items, 1)) { args.push(self.eval(item, scope) || report); };
+            return self.call(function, args) || report;
+        }
+    };
+};
+
+fun[] show(value: Data): str = {
+    when (value) {
+        is (Data::Int(number)) { return std::fmt::int_to_str(number); }
+        is (Data::Bool(flag)) { return std::fmt::bol_to_str(flag); }
+        is (Data::Func(closure)) { return "lambda/" + std::fmt::int_to_str(.len(closure.params)); }
+        is (Data::Builtin(name)) { return "builtin " + name; }
+        is (Data::Items(_)) { return "items"; }
+    };
+};
+
+pro (Machine[mut, bor])run(source: str): str / str = {
+    var words: vec[str] = tokens_of(source);
+    var[mut] next: int = 0;
+    var[mut] last: str = "";
+    while (next < .len(words)) {
+        var parsed: Parsed = self.parse(words, next) || report;
+        next = parsed.next;
+        last = show(self.eval(parsed.node, 0) || report);
+    };
+    return last;
+};
+
+pro[] main(): int = {
+    var[mut] machine: Machine = { nodes = {}, scopes = {}, calls = 0 };
+    var top: int = machine.open(-1);
+    for (line in {
+        "(+ 1 (* 2 3))",
+        "(define fact (lambda (n) (if (< n 2) 1 (* n (fact (- n 1))))))",
+        "(fact 10)",
+        "(define adder (lambda (a) (lambda (b) (+ a b)))) (define five (adder 5)) (five 37)",
+        "(define fib (lambda (n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))) (fib 12)",
+        "(define twice (lambda (f x) (f (f x)))) (twice five 1)",
+        "(= 3 3)", "+", "(foo 1)", "(1 2)", "(+ 1", ")", "(five 1 2)", "(if 1 2 3)", "(+ 1 (= 1 1))",
+    }) {
+        std::io::echo_str(machine.run(line) || on (reason) { "error: " + reason; });
+    };
+    std::io::echo_int(machine.calls);
+    return top;
+};

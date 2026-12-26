@@ -408,7 +408,7 @@ fn add_shared_helpers(g: &mut GrammarSpec) {
             sym("while_stmt"),
             sym("yield_stmt"),
             sym("break_stmt"),
-            sym("report_stmt"),
+            alias(sym("report_value"), "report_stmt"),
             sym("return_stmt"),
             sym("panic_stmt"),
             alias(sym("nested_fun_decl"), "fun_decl"),
@@ -880,7 +880,23 @@ fn add_declaration_rules(g: &mut GrammarSpec) {
             sym("block"),
         ]),
     );
-    g.rule("receiver", seq([s("("), sym("type_expr"), s(")")]));
+    g.rule(
+        "receiver",
+        seq([
+            s("("),
+            choice([
+                sym("type_expr"),
+                seq([
+                    field("base", choice([sym("qualified_path"), sym("identifier")])),
+                    s("["),
+                    sym("_generic_type_args"),
+                    s("]"),
+                    field("modifiers", sym("decl_modifiers")),
+                ]),
+            ]),
+            s(")"),
+        ]),
+    );
     g.rule(
         "_generic_param_list",
         sep1_trail(sym("generic_param"), sym("_comma_or_semi")),
@@ -1598,13 +1614,28 @@ fn add_statement_rules(g: &mut GrammarSpec) {
         "report_stmt",
         prec_right(0, seq([s("report"), opt(sep1(sym("expr"), s(",")))])),
     );
+    // As a fallback or a pipe stage 'report' has one value: a comma behind it
+    // belongs to the list around it.
+    g.rule(
+        "report_value",
+        prec_right(0, seq([s("report"), opt(sym("expr"))])),
+    );
     g.rule(
         "panic_stmt",
         prec_right(0, seq([s("panic"), opt(sym("expr"))])),
     );
     g.rule(
         "assert_stmt",
-        prec_right(0, seq([s("assert"), opt(sym("expr"))])),
+        prec_right(
+            0,
+            seq([
+                s("assert"),
+                opt(seq([
+                    sym("expr"),
+                    opt(seq([s(","), field("message", sym("expr"))])),
+                ])),
+            ]),
+        ),
     );
     g.rule("unreachable_stmt", s("unreachable"));
     g.rule(
@@ -1907,10 +1938,11 @@ fn add_expression_rules(g: &mut GrammarSpec) {
         "_pipe_or_rhs",
         choice([
             sym("expr"),
-            sym("report_stmt"),
+            alias(sym("report_value"), "report_stmt"),
             sym("return_stmt"),
             sym("panic_stmt"),
             sym("pipe_or_handler"),
+            sym("block"),
         ]),
     );
     g.rule(
@@ -2035,6 +2067,7 @@ fn add_expression_rules(g: &mut GrammarSpec) {
             sym("nil_literal"),
             sym("get_expr"),
             sym("do_expr"),
+            alias(sym("log_value"), "identifier"),
             sym("template_expr"),
             sym("immediate_invoke_expr"),
             sym("while_stmt"),
@@ -2458,6 +2491,7 @@ fn add_token_rules(g: &mut GrammarSpec) {
     g.rule("await_expr", s("await"));
     g.rule("get_expr", s("get"));
     g.rule("do_expr", s("do"));
+    g.rule("log_value", s("log"));
     g.rule(
         "keyword_name",
         choice([s("get"), s("do"), s("use"), s("seg"), s("def"), s("log")]),
@@ -2506,6 +2540,7 @@ fn add_conflicts(g: &mut GrammarSpec) {
         &["stmt", "_expr_list"],
         &["get_expr", "keyword_name"],
         &["do_expr", "keyword_name"],
+        &["log_value", "keyword_name"],
         &["stmt", "inquiry_body"],
         &["generic_params", "params"],
         &["_var_entry"],

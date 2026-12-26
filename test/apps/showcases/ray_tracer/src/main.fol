@@ -82,7 +82,7 @@
 // 11. THE PPM CANNOT BE REDIRECTED. The original is run as
 //    `./inOneWeekend > image.ppm`; the whole point of writing P3 to stdout is
 //    that a shell redirect produces a file. `fol code run` writes its own
-//    "run / Done: / emitted-rust / binary" banner -- with ANSI escapes, even
+//    "run / Done: / stages / binary" banner -- with ANSI escapes, even
 //    when stdout is not a terminal -- to the program's stdout, so the redirect
 //    yields an invalid PPM. Everything this program says about itself
 //    therefore goes to stderr instead, and the image has to be recovered by

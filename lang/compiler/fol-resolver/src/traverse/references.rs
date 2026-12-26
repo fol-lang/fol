@@ -71,6 +71,8 @@ pub fn record_function_call_reference(
         &[
             SymbolKind::Routine,
             SymbolKind::ValueBinding,
+            SymbolKind::DestructureBinding,
+            SymbolKind::LoopBinder,
             SymbolKind::Parameter,
             SymbolKind::Capture,
         ],
@@ -392,7 +394,7 @@ pub fn record_qualified_type_reference(
 /// deferred block runs in-frame and binds no new symbol, so the entry is a
 /// plain use of the enclosing binding. Recording it keeps editor
 /// rename/references covering the capture site. Resolution failures are left
-/// for typecheck to report; the reference is purely navigational.
+/// for typecheck to report.
 pub(crate) fn record_deferred_capture_reference(
     program: &mut ResolvedProgram,
     source_unit_id: SourceUnitId,
@@ -409,6 +411,8 @@ pub(crate) fn record_deferred_capture_reference(
         &capture.name,
         &[
             SymbolKind::ValueBinding,
+            SymbolKind::DestructureBinding,
+            SymbolKind::LoopBinder,
             SymbolKind::Parameter,
             SymbolKind::Capture,
         ],

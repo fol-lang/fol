@@ -1,0 +1,92 @@
+use std: pkg = {"std"};
+
+typ Pair: rec = { up: int, down: int };
+
+pro[] count(state: mux[Pair], turns: int, done: std::sync::Counter): non = {
+    var[mut] turn: int = 0;
+    loop (turn < turns) {
+        state.lock();
+        state.up = state.up + 1;
+        state.down = state.down - 1;
+        state.unlock();
+        turn = turn + 1;
+    };
+    std::sync::add(done, 1);
+    return;
+};
+
+pro[] locks(): int = {
+    var state: mux[Pair] = { up = 0, down = 0 };
+    var done: std::sync::Counter = std::sync::counter(0);
+    var[mut] turn: int = 0;
+    loop (turn < 16) { [>]count(state, 2000, done); turn = turn + 1; };
+    loop (std::sync::read(done) < 16) {
+        state.lock();
+        if (state.up + state.down != 0) { .echo("torn"); } else {};
+        state.unlock();
+        var slept: int = std::time::sleep_ns(1000);
+    };
+    state.lock();
+    var total: int = state.up;
+    state.unlock();
+    return total;
+};
+
+pro[] answer(input: chn[rx, int], out: chn[tx, int]): non = {
+    for (value in input[rx]) { var sent: err[int] = (value + 1) | out; };
+    return;
+};
+
+pro[] turns(): int = {
+    var asked: chn[int];
+    var answered: chn[int];
+    var ask: chn[tx, int] = asked[tx];
+    var out: chn[tx, int] = answered[tx];
+    var input: chn[rx, int] = asked[rx];
+    [>]answer([mov]input, [mov]out);
+    var[mut] turn: int = 0;
+    var[mut] total: int = 0;
+    loop (turn < 5000) {
+        var sent: err[int] = turn | ask;
+        var got: opt[int] = answered[rx];
+        total = total + got[] - turn;
+        turn = turn + 1;
+    };
+    return total;
+};
+
+pro[] put(out: chn[tx, str], count: int): non = {
+    var[mut] turn: int = 0;
+    loop (turn < count) {
+        var sent: err[str] = ("ab" + "cd") | out;
+        if (turn % 7 == 0) {
+            var slept: int = std::time::sleep_ns((std::time::mono_ns() % 31) * 1000);
+        } else {};
+        turn = turn + 1;
+    };
+    return;
+};
+
+pro[] texts(): int = {
+    var[mut] turn: int = 0;
+    var[mut] total: int = 0;
+    loop (turn < 600) {
+        var line: chn[str];
+        [>]put(line[tx], 9);
+        [>]put(line[tx], 5);
+        if (turn % 3 == 0) {
+            var first: opt[str] = line[rx];
+        } else {
+            for (text in line[rx]) { total = total + .len(text); };
+        };
+        turn = turn + 1;
+    };
+    return total;
+};
+
+pro[] main(): int = {
+    var locked: int = std::io::echo_int(locks());
+    var turned: int = std::io::echo_int(turns());
+    var sent: int = std::io::echo_int(texts());
+    return 0;
+};

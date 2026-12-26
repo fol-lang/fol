@@ -1,0 +1,71 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] fd(name: str, bytes: vec[u8]): non = {
+    var[mut] sz: int = 1;
+    loop (sz <= 5) {
+        var[mut] st: std::fs::Decoder = std::fs::decoder();
+        var[mut] o: str = "";
+        var[mut] i: int = 0;
+        loop (i < .len(bytes)) {
+            st = std::fs::feed(st, std::vecs::slice(bytes, i, sz));
+            o = o + st.text;
+            i = i + sz;
+        };
+        std::io::write(name + " " + .int_to_str(sz) + " [" + o + "] carry=" + .int_to_str(.len(st.carry)) + "\n");
+        sz = sz + 1;
+    };
+    return;
+};
+
+pro[] main(): int = {
+    fd("utf", .str_bytes("h\u{e9}\u{65e5}\u{1f600}z"));
+    fd("bad", {65, 255, 66});
+    fd("trunc3", {226, 130, 65});
+    fd("trunc4", {240, 159, 152, 65});
+    fd("tail", {65, 226, 130});
+    fd("tail4", {240, 159, 152});
+    fd("over", {192, 128, 65});
+    fd("sur", {237, 160, 128});
+    fd("big", {244, 144, 128, 128});
+    fd("f5", {245, 65});
+    fd("cont", {128, 128});
+    fd("lead", {226, 226, 130, 172});
+    return 0;
+};

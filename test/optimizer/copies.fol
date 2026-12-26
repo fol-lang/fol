@@ -1,0 +1,42 @@
+use std: pkg = {"std"};
+
+// Arguments that read a value which another argument lends.
+
+typ Doc: rec = { root: int, name: str, parts: vec[int] };
+
+pro (Doc[mut, bor])add(n: int): int = {
+    self.root = self.root + n;
+    self.parts.push(n);
+    return self.root;
+};
+
+pro[] bump(doc[mut, bor]: Doc, n: int): int = { doc.root = doc.root + n; return doc.root; };
+pro[] twice(doc[mut, bor]: Doc): int = { return bump(doc, doc.root + 1); };
+fun[] render(doc[bor]: Doc, root: int): int = { return doc.root * 10 + root; };
+pro[] between(a: int, doc[mut, bor]: Doc, b: int): int = { doc.root = 100; return a * 10 + b; };
+pro[] rename(doc[mut, bor]: Doc, old: str): str = { doc.name = "new"; return old + "/" + doc.name; };
+pro[] both(before: str, text[mut, bor]: str, after: str): str = {
+    text = text + "zz";
+    return before + "/" + text + "/" + after;
+};
+pro[] again(text[mut, bor]: str): str = { return both(text, text, text + "k"); };
+pro[] fill(cells[mut, bor]: vec[str], old: str): int = { cells[0] = "gone"; .echo(old); return .len(old); };
+
+pro[] main(): int = {
+    var[mut] doc: Doc = { root = 3, name = "a longer name than a word " + .int_to_str(5), parts = {1} };
+    .echo(render([bor]doc, doc.root));
+    .echo(twice([mut, bor]doc));
+    .echo(doc.add(doc.root + .len(doc.parts)));
+    .echo(between(doc.root, [mut, bor]doc, doc.parts[1] + 1));
+    .echo(rename([mut, bor]doc, doc.name));
+    .echo(doc.name);
+    doc.parts.push(doc.parts[0]);
+    .echo(doc.parts);
+    var[mut] text: str = "s" + .int_to_str(77);
+    .echo(both(text, [mut, bor]text, text));
+    .echo(again([mut, bor]text));
+    var[mut] cells: vec[str] = { "abcdefghijklmnopqrstuvwxyz" + .int_to_str(4), "b" };
+    .echo(fill([mut, bor]cells, cells[0]));
+    .echo(cells);
+    return 0;
+};

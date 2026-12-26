@@ -1,0 +1,21 @@
+rent: ok
+lunch: ok
+too much: needs 5050 but has 1250
+ghost: no account 999
+negative: bad amount
+true
+false
+frozen: bob is frozen
+1300
+true
+50
+ada 7475
+  out 2525 -> 7475
+bob 1737
+  in 2500 -> 3000
+  out 1263 -> 1737
+cyd 1300
+  in 1250 -> 1250
+  in 50 -> 1300
+38
+exit 0

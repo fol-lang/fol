@@ -453,17 +453,7 @@ pub enum TreeSubcommand {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EmitSubcommand {
-    Rust(EmitRustCommand),
     Lowered(EmitLoweredCommand),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct EmitRustCommand {
-    pub output: FrontendOutputArgs,
-    pub profile: FrontendProfileArgs,
-    pub target: DirectTargetArg,
-    pub roots: CompileRootArgs,
-    pub keep_build_dir: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

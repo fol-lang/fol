@@ -65,6 +65,21 @@ impl Elements {
         self.position = state.1;
     }
 
+    /// The tokens in front of the current one.
+    pub fn before(&self) -> &[Con<Element>] {
+        self.up_to(self.snapshot())
+    }
+
+    /// The tokens in front of a snapshot.
+    pub fn up_to(&self, state: (usize, usize)) -> &[Con<Element>] {
+        &self.tokens[SLIDER..state.0.clamp(SLIDER, self.real_end.max(SLIDER))]
+    }
+
+    /// The tokens from a snapshot on.
+    pub fn after(&self, state: (usize, usize)) -> &[Con<Element>] {
+        &self.tokens[state.0.clamp(SLIDER, self.real_end)..self.real_end]
+    }
+
     pub fn set_key(&mut self, key: KEYWORD) -> Vod {
         if self.tokens[self.cursor]
             .as_ref()

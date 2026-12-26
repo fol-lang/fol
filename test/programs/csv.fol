@@ -1,0 +1,134 @@
+use std: pkg = {"std"};
+
+typ Sale: rec = { day: str, region: str, product: str, units: int, cents: int };
+typ Problem: rec = { line: int, reason: str };
+typ Loaded: rec = { sales: vec[Sale], problems: vec[Problem] };
+typ Totals: rec = { units: int = 0, cents: int = 0, lines: int = 0 };
+
+typ Row: rec = { key: str, totals: Totals };
+
+fun[] sample(): str = {
+    return "day,region,product,units,cents\n"
+        + "2024-01-01,north,\"lamp, small\",3,1250\n"
+        + "2024-01-01,south,chair,1,8900\n"
+        + "2024-01-02,north,chair,x,8900\n"
+        + "\n"
+        + "2024-01-02,east,\"the \"\"big\"\" table\",2,25000\n"
+        + "2024-01-03,south,\"lamp, small\",10\n"
+        + "2024-01-03,south,\"lamp, small\",10,1250\n"
+        + "2024-01-04,north,chair,0,8900\n"
+        + "2024-01-04,north,chair,4,8500\n";
+};
+
+fun[] number(text: str, what: str): int / str = {
+    var clean: str = std::strn::trim(text);
+    if (std::strn::is_empty(clean)) { report what + " is missing"; };
+    var[mut] value: int = 0;
+    var[mut] index: int = 0;
+    while (index < .len(clean)) {
+        var byte: int = std::strn::byte_at(clean, index);
+        if (byte < 48 or byte > 57) { report what + " '" + clean + "' is not a number"; };
+        value = value * 10 + byte - 48;
+        index = index + 1;
+    };
+    return value;
+};
+
+fun[] parse_sale(line: str): Sale / str = {
+    var fields: vec[str] = std::csv::parse_row(line);
+    if (.len(fields) != 5) {
+        report "expected 5 fields, got " + std::fmt::int_to_str(.len(fields));
+    };
+    var units: int = number(fields[3], "units") || report;
+    var cents: int = number(fields[4], "cents") || report;
+    if (units == 0) { report "nothing sold"; };
+    return { day = fields[0], region = fields[1], product = fields[2], units = units, cents = cents };
+};
+
+fun[] load(text: str): Loaded = {
+    var[mut] loaded: Loaded = { sales = {}, problems = {} };
+    var[mut] number_of_line: int = 0;
+    for (line in std::strn::split(text, "\n")) {
+        number_of_line = number_of_line + 1;
+        if (number_of_line > 1 and not std::strn::is_empty(std::strn::trim(line))) {
+            var[mut] good: bol = true;
+            var sale: Sale = parse_sale(line) || on (reason) {
+                loaded.problems.push({ line = number_of_line, reason = reason });
+                good = false;
+                var none: Sale = { day = "", region = "", product = "", units = 0, cents = 0 };
+                none;
+            };
+            if (good) { loaded.sales.push(sale); };
+        };
+    };
+    return loaded;
+};
+
+fun[] summarize(sales: vec[Sale], key: {fun (sale: Sale): str}): vec[Row] = {
+    var[mut] table: map[str, Totals] = {};
+    for (sale in sales) {
+        var name: str = key(sale);
+        var known: opt[Totals] = table.get(name);
+        var[mut] totals: Totals = {};
+        when (known) { on (before) { totals = before; } * {} };
+        totals.units = totals.units + sale.units;
+        totals.cents = totals.cents + sale.units * sale.cents;
+        totals.lines = totals.lines + 1;
+        var old: opt[Totals] = table.insert(name, totals);
+    };
+    var[mut] rows: vec[Row] = {};
+    for (name in table.keys()) { rows.push({ key = name, totals = table[name] }); };
+    return rows;
+};
+
+fun[] by_value(rows: vec[Row]): vec[Row] = {
+    var[mut] sorted: vec[Row] = rows;
+    var[mut] index: int = 1;
+    while (index < .len(sorted)) {
+        var row: Row = sorted[index];
+        var[mut] place: int = index;
+        while (place > 0 and sorted[place - 1].totals.cents < row.totals.cents) {
+            sorted[place] = sorted[place - 1];
+            place = place - 1;
+        };
+        sorted[place] = row;
+        index = index + 1;
+    };
+    return sorted;
+};
+
+fun[] money(cents: int): str = {
+    return std::fmt::with_thousands(cents / 100, ",") + "." + std::fmt::pad_int(cents % 100, 2);
+};
+
+pro[] print_table(title: str, rows: vec[Row]): non = {
+    var[mut] width: int = .len(title);
+    for (row in rows) { width = .max(width, .len(row.key)); };
+    std::io::echo_str(std::strn::pad_right(title, width, " ") + " | units |      value");
+    std::io::echo_str(std::strn::repeat("-", width) + "-+-------+-----------");
+    for (row in rows) {
+        std::io::echo_str(std::strn::pad_right(row.key, width, " ") + " | "
+            + std::strn::pad_left(std::fmt::int_to_str(row.totals.units), 5, " ") + " | "
+            + std::strn::pad_left(money(row.totals.cents), 10, " "));
+    };
+    return;
+};
+
+pro[] main(): int = {
+    var loaded: Loaded = load(sample());
+    for (problem in loaded.problems) {
+        std::io::echo_str("line " + std::fmt::int_to_str(problem.line) + ": " + problem.reason);
+    };
+    print_table("product", by_value(summarize(loaded.sales, fun (sale: Sale): str = { return sale.product; })));
+    print_table("region", by_value(summarize(loaded.sales, fun (sale: Sale): str = { return sale.region; })));
+    var[mut] out: vec[str] = {};
+    for (sale in loaded.sales) {
+        if (sale.day >= "2024-01-02") {
+            out.push(std::csv::encode_row({ sale.day, sale.product, std::fmt::int_to_str(sale.units * sale.cents) }));
+        };
+    };
+    std::io::echo_str(std::strn::join(out, "\n"));
+    var again: vec[str] = std::csv::parse_row(out[0]);
+    std::io::echo_str(again[1]);
+    return .len(loaded.sales) * 10 + .len(loaded.problems);
+};

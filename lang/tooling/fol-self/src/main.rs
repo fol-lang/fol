@@ -1357,9 +1357,8 @@ fn directory_has_entries(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// A toolchain is only usable with all three payloads present: the engine, the
-/// standard library it compiles against, and the runtime crate sources the
-/// backend feeds to rustc.
+/// Checks that a toolchain holds both of its payloads: the engine and the
+/// standard library it compiles against.
 fn validate_toolchain_layout(dir: &Path) -> Result<(), String> {
     let folc = dir.join("folc");
     let metadata =
@@ -1373,10 +1372,6 @@ fn validate_toolchain_layout(dir: &Path) -> Result<(), String> {
     let std_root = dir.join("std");
     if !std_root.is_dir() || !directory_has_entries(&std_root) {
         return Err(format!("{} has no std/ library", dir.display()));
-    }
-    let runtime = dir.join("runtime");
-    if !runtime.join("Cargo.toml").is_file() || !runtime.join("src").is_dir() {
-        return Err(format!("{} has no runtime/ crate sources", dir.display()));
     }
     Ok(())
 }
@@ -1430,13 +1425,6 @@ fn install_from_source(home: &Path, spec: &Spec, repo: &Path) -> Result<(), Stri
     if !std_source.is_dir() {
         return Err(format!("{} has no lang/library/std", repo.display()));
     }
-    let runtime_source = repo.join("lang/execution/fol-runtime");
-    if !runtime_source.join("Cargo.toml").is_file() || !runtime_source.join("src").is_dir() {
-        return Err(format!(
-            "{} has no lang/execution/fol-runtime crate sources",
-            repo.display()
-        ));
-    }
 
     install_signal_handlers();
     let _lock = HomeLock::acquire(home)?;
@@ -1445,27 +1433,13 @@ fn install_from_source(home: &Path, spec: &Spec, repo: &Path) -> Result<(), Stri
     let staged = staging(&root, "src")?;
     let staged_root = staged.path();
 
-    let mut progress = SelfProgress::start(4);
+    let mut progress = SelfProgress::start(3);
     progress.step("Staging", &format!("fol {}", spec.bare()));
     check_interrupted()?;
     copy_file_preserving_mode(&bin, &staged_root.join("folc"))?;
     progress.step("Copying", "std");
     check_interrupted()?;
     copy_tree(&std_source, &staged_root.join("std"), 0)?;
-    progress.step("Copying", "fol-runtime");
-    check_interrupted()?;
-    let runtime_destination = staged_root.join("runtime");
-    fs::create_dir_all(&runtime_destination)
-        .map_err(|error| format!("cannot create {}: {error}", runtime_destination.display()))?;
-    copy_file_preserving_mode(
-        &runtime_source.join("Cargo.toml"),
-        &runtime_destination.join("Cargo.toml"),
-    )?;
-    copy_tree(
-        &runtime_source.join("src"),
-        &runtime_destination.join("src"),
-        0,
-    )?;
 
     progress.step("Installing", &destination.display().to_string());
     check_interrupted()?;
@@ -1962,7 +1936,7 @@ fn audit_tar_verbose_listing(listing: &str) -> Result<(), String> {
 }
 
 /// Reject archives that would write outside the toolchain directory or carry
-/// anything beyond the three expected payloads.
+/// anything beyond `folc`, `std/` and the `runtime/` of older releases.
 fn audit_archive_members(archive: &Path) -> Result<(), String> {
     let output = Command::new("tar")
         .arg("-tvzf")
@@ -2579,8 +2553,6 @@ Remote file exists.\n";
 
         fs::create_dir_all(dir.join("std")).unwrap();
         fs::write(dir.join("std/lib.fol"), b"").unwrap();
-        fs::create_dir_all(dir.join("runtime/src")).unwrap();
-        fs::write(dir.join("runtime/Cargo.toml"), b"").unwrap();
         assert!(resolve_installed(&home, &spec).is_some());
         let _ = fs::remove_dir_all(&home);
     }

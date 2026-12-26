@@ -271,6 +271,9 @@ fn test_v2_standards_m2_parser_rejects_malformed_standard_routine_punctuation() 
     let first = errors.first().expect("parser should report a first error");
     assert!(
         first.message.contains("Expected ':'")
+            || first
+                .message
+                .contains("Expected ',', ';', or ')' after parameter, found 'int'")
             || first.message.contains("Expected parameter name")
             || first.message.contains("Expected ')' after parameter list")
             || first.message.contains("Expected type reference")

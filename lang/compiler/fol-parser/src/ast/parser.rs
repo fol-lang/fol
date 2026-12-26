@@ -23,6 +23,7 @@ pub struct ParseError {
     line: usize,
     column: usize,
     length: usize,
+    detail: Option<Box<recovery_parsers::ErrorDetail>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,15 +37,7 @@ pub enum ParseErrorKind {
 
 impl ParseError {
     pub fn from_token(token: &fol_lexer::lexer::stage3::element::Element, message: String) -> Self {
-        let loc = token.loc();
-        Self {
-            kind: ParseErrorKind::Syntax,
-            message,
-            file: loc.source().map(|src| src.path(true)),
-            line: loc.row(),
-            column: loc.col(),
-            length: loc.len(),
-        }
+        Self::from_token_with_kind(token, ParseErrorKind::Syntax, message)
     }
 
     pub fn from_token_with_kind(
@@ -59,8 +52,10 @@ impl ParseError {
             file: loc.source().map(|src| src.path(true)),
             line: loc.row(),
             column: loc.col(),
-            length: loc.len(),
+            length: token.con().trim_end().chars().count().max(1),
+            detail: None,
         }
+        .name_found(token)
     }
 
     pub fn kind(&self) -> ParseErrorKind {
@@ -89,6 +84,19 @@ impl ParseError {
 }
 
 impl ParseErrorKind {
+    /// The kind that reports under `code`; any other code is a syntax error.
+    pub fn from_code(code: &str) -> Self {
+        [
+            Self::FileRoot,
+            Self::Context,
+            Self::Literal,
+            Self::Unsupported,
+        ]
+        .into_iter()
+        .find(|kind| kind.diagnostic_code() == code)
+        .unwrap_or(Self::Syntax)
+    }
+
     pub fn diagnostic_code(self) -> &'static str {
         match self {
             Self::Syntax => "P1001",
@@ -120,20 +128,34 @@ impl From<fol_lexer::LexerError> for ParseError {
             line: location.map_or(0, |loc| loc.row()),
             column: location.map_or(0, |loc| loc.col()),
             length: location.map_or(0, |loc| loc.len()),
+            detail: None,
         }
     }
 }
 
 impl ToDiagnostic for ParseError {
     fn to_diagnostic(&self) -> Diagnostic {
-        Diagnostic::error(self.diagnostic_code(), self.message.clone()).with_primary_label(
-            DiagnosticLocation {
-                file: self.file(),
-                line: self.line(),
-                column: self.column(),
-                length: Some(self.length()),
-            },
-        )
+        let location = DiagnosticLocation {
+            file: self.file(),
+            line: self.line(),
+            column: self.column(),
+            length: Some(self.length()),
+        };
+        let diagnostic = Diagnostic::error(self.diagnostic_code(), self.message.clone());
+        let Some(detail) = &self.detail else {
+            return diagnostic.with_primary_label(location);
+        };
+        let mut diagnostic = match &detail.label {
+            Some(label) => diagnostic.with_primary_label_message(location, label.clone()),
+            None => diagnostic.with_primary_label(location),
+        };
+        for (location, text) in &detail.related {
+            diagnostic = diagnostic.with_secondary_label(location.clone(), text.clone());
+        }
+        for help in &detail.helps {
+            diagnostic = diagnostic.with_help(help.clone());
+        }
+        diagnostic
     }
 }
 
@@ -165,9 +187,12 @@ pub struct AstParser {
     routine_depth: Cell<usize>,
     loop_depth: Cell<usize>,
     nesting_depth: Cell<usize>,
+    else_if_depth: Cell<usize>,
     /// Depth of ghost bodies (`fun[gho]`): `is` arms there are patterns.
     ghost_depth: Cell<usize>,
     syntax_index: RefCell<Option<SyntaxIndex>>,
+    recorded: RefCell<Vec<recovery_parsers::RecordedError>>,
+    suspect: RefCell<Option<recovery_parsers::SuspectBrace>>,
 }
 
 /// Hard ceiling on syntactic nesting (expressions, type references, and
@@ -179,6 +204,9 @@ pub struct AstParser {
 /// ceiling must stay safe on the SMALLEST stack the parser runs on while
 /// remaining far deeper than any real program's nesting.
 const MAX_NESTING_DEPTH: usize = 64;
+
+/// Largest number of 'else if' branches behind one 'if'.
+const MAX_ELSE_IF_BRANCHES: usize = 1024;
 
 impl Default for AstParser {
     fn default() -> Self {
@@ -199,15 +227,9 @@ impl AstParser {
                     "Depth guard overflow; possible infinite recursion in parser".to_string(),
                 )
             } else {
-                ParseError {
-                    kind: ParseErrorKind::Syntax,
-                    message: "Depth guard overflow; possible infinite recursion in parser"
-                        .to_string(),
-                    file: None,
-                    line: 0,
-                    column: 0,
-                    length: 0,
-                }
+                ParseError::at_end(
+                    "Depth guard overflow; possible infinite recursion in parser".to_string(),
+                )
             }
         })?;
         depth.set(new_depth);
@@ -232,6 +254,23 @@ impl AstParser {
         self.enter_depth(&self.loop_depth, tokens)
     }
 
+    /// Counts the 'else if' branches of one statement.
+    pub(super) fn enter_else_if(
+        &self,
+        tokens: &fol_lexer::lexer::stage3::Elements,
+    ) -> Result<ParseDepthGuard<'_>, ParseError> {
+        if self.else_if_depth.get() >= MAX_ELSE_IF_BRANCHES {
+            let message = format!(
+                "An 'if' has at most {MAX_ELSE_IF_BRANCHES} 'else if' branches; use 'when' for more"
+            );
+            return Err(match tokens.curr(false) {
+                Ok(token) => ParseError::from_token(&token, message),
+                Err(_) => ParseError::at_end(message),
+            });
+        }
+        self.enter_depth(&self.else_if_depth, tokens)
+    }
+
     /// Bounded guard for syntactic nesting (expressions, type references,
     /// block bodies). Returns a clean parse error past MAX_NESTING_DEPTH
     /// instead of letting recursive descent overflow the native stack.
@@ -246,16 +285,9 @@ impl AstParser {
                     format!("Nesting exceeds the maximum supported depth ({MAX_NESTING_DEPTH})"),
                 )
             } else {
-                ParseError {
-                    kind: ParseErrorKind::Syntax,
-                    message: format!(
-                        "Nesting exceeds the maximum supported depth ({MAX_NESTING_DEPTH})"
-                    ),
-                    file: None,
-                    line: 0,
-                    column: 0,
-                    length: 0,
-                }
+                ParseError::at_end(format!(
+                    "Nesting exceeds the maximum supported depth ({MAX_NESTING_DEPTH})"
+                ))
             });
         }
         self.enter_depth(&self.nesting_depth, tokens)
@@ -324,17 +356,44 @@ pub(super) fn illegal_token_message(token: &fol_lexer::lexer::stage3::element::E
     } else if lexeme.starts_with('`') {
         Some("unterminated backtick comment")
     } else if lexeme.starts_with("/*") {
-        Some("unterminated block comment")
+        Some("unterminated block comment: '/*' has no matching '*/'")
     } else {
         None
     };
-    match unterminated {
-        Some(detail) => format!("Parser encountered illegal token: {detail}"),
-        None => format!(
-            "Parser encountered illegal token '{}'",
-            illegal_token_excerpt(lexeme)
-        ),
+    if let Some(detail) = unterminated {
+        return format!("Parser encountered illegal token: {detail}");
     }
+    let message = format!(
+        "Parser encountered illegal token '{}'",
+        illegal_token_excerpt(lexeme)
+    );
+    match illegal_word_reason(lexeme.trim()) {
+        Some(reason) => format!("{message}: {reason}"),
+        None => message,
+    }
+}
+
+/// What is wrong with a number or a name.
+fn illegal_word_reason(word: &str) -> Option<String> {
+    if !word.starts_with(|ch: char| ch.is_ascii_digit()) {
+        return word
+            .contains("__")
+            .then(|| "a name cannot contain two underscores in a row".to_string());
+    }
+    let (digits, radix, kind) = match word.get(..2) {
+        Some("0x" | "0X") => (&word[2..], 16, "hexadecimal"),
+        Some("0o" | "0O") => (&word[2..], 8, "octal"),
+        Some("0b" | "0B") => (&word[2..], 2, "binary"),
+        _ => (word, 10, "decimal"),
+    };
+    let mut characters = digits.chars().filter(|ch| *ch != '_');
+    Some(match characters.find(|ch| !ch.is_digit(radix)) {
+        Some(wrong) => format!("'{wrong}' is not a {kind} digit"),
+        None if digits.chars().all(|ch| ch == '_') => {
+            format!("'{}' needs at least one {kind} digit after it", &word[..2])
+        }
+        None => "an underscore in a number stands between two digits".to_string(),
+    })
 }
 
 fn illegal_token_excerpt(lexeme: &str) -> String {
@@ -493,6 +552,7 @@ mod tests {
             line: 0,
             column: 0,
             length: 0,
+            detail: None,
         };
         assert_eq!(error.kind(), ParseErrorKind::FileRoot);
         assert_eq!(error.diagnostic_code(), "P1002");
@@ -504,6 +564,7 @@ mod tests {
             line: 0,
             column: 0,
             length: 0,
+            detail: None,
         };
         assert_eq!(error.kind(), ParseErrorKind::Context);
         assert_eq!(error.diagnostic_code(), "P1003");
@@ -515,6 +576,7 @@ mod tests {
             line: 0,
             column: 0,
             length: 0,
+            detail: None,
         };
         assert_eq!(error.kind(), ParseErrorKind::Literal);
         assert_eq!(error.diagnostic_code(), "P1004");
@@ -526,6 +588,7 @@ mod tests {
             line: 0,
             column: 0,
             length: 0,
+            detail: None,
         };
         assert_eq!(error.kind(), ParseErrorKind::Unsupported);
         assert_eq!(error.diagnostic_code(), "P1005");
@@ -537,6 +600,7 @@ mod tests {
             line: 0,
             column: 0,
             length: 0,
+            detail: None,
         };
         assert_eq!(error.kind(), ParseErrorKind::Syntax);
         assert_eq!(error.diagnostic_code(), "P1001");
@@ -552,6 +616,7 @@ mod tests {
             line: 0,
             column: 0,
             length: 0,
+            detail: None,
         };
         assert_eq!(error.kind(), ParseErrorKind::Syntax);
     }
@@ -565,6 +630,7 @@ mod tests {
             line: 1,
             column: 1,
             length: 3,
+            detail: None,
         };
         let diagnostic = error.to_diagnostic();
 
@@ -642,6 +708,8 @@ mod primary_expression_parsers;
 mod program_parsing;
 #[path = "parser_parts/proof_declaration_parsers.rs"]
 mod proof_declaration_parsers;
+#[path = "parser_parts/recovery_parsers.rs"]
+mod recovery_parsers;
 #[path = "parser_parts/rolling_expression_parsers.rs"]
 mod rolling_expression_parsers;
 #[path = "parser_parts/routine_body_parsers.rs"]

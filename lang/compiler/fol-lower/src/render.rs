@@ -258,7 +258,7 @@ fn render_instr_kind(kind: &crate::LoweredInstrKind) -> String {
 
 fn render_terminator(terminator: Option<&crate::LoweredTerminator>) -> String {
     match terminator {
-        Some(crate::LoweredTerminator::Panic { value }) => format!(
+        Some(crate::LoweredTerminator::Panic { value, .. }) => format!(
             "Panic intrinsic=panic role={} value={}",
             fol_intrinsics::IntrinsicBackendRole::ControlEffect.as_str(),
             value

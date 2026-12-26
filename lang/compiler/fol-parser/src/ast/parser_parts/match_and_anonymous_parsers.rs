@@ -133,7 +133,7 @@ impl AstParser {
         tokens: &mut fol_lexer::lexer::stage3::Elements,
     ) -> Result<AstNode, ParseError> {
         let mut members = Vec::new();
-        for _ in 0..64 {
+        loop {
             members.push(self.parse_logical_expression(tokens)?);
             self.skip_ignorable(tokens)?;
 
@@ -218,8 +218,9 @@ impl AstParser {
 
         let mut cases = Vec::new();
         let mut default = None;
+        let mut seen_values = HashMap::new();
 
-        for _ in 0..256 {
+        loop {
             self.skip_ignorable(tokens)?;
             let token = tokens.curr(false)?;
 
@@ -240,6 +241,7 @@ impl AstParser {
             if matches!(token.key(), KEYWORD::Keyword(BUILDIN::Is)) {
                 let _ = tokens.bump();
                 self.skip_ignorable(tokens)?;
+                let value_token = tokens.curr(false)?;
                 let value = if self.is_inside_ghost() {
                     AstNode::Pattern(self.parse_pattern(tokens)?)
                 } else if matches!(
@@ -262,6 +264,7 @@ impl AstParser {
                 } else {
                     self.parse_logical_expression(tokens)?
                 };
+                self.note_case(tokens, &mut seen_values, &value, &value_token);
                 let body = self.parse_match_arrow_body(tokens)?;
                 cases.push(WhenCase::Is { value, body });
                 continue;
@@ -277,6 +280,12 @@ impl AstParser {
             }
 
             if matches!(token.key(), KEYWORD::Symbol(SYMBOL::Star)) {
+                if default.is_some() {
+                    return Err(ParseError::from_token(
+                        &token,
+                        "Duplicate default arm in matching expression".to_string(),
+                    ));
+                }
                 let _ = tokens.bump();
                 default = Some(self.parse_match_arrow_body(tokens)?);
                 continue;

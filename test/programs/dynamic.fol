@@ -1,0 +1,128 @@
+use std: pkg = {"std"};
+
+typ Item: rec = { name: str, weight: int, value: int };
+typ Pick: rec = { value: int, names: vec[str] };
+typ Memo: rec = { known: map[int, int], misses: int };
+
+fun[] knapsack(items: vec[Item], room: int): Pick = {
+    var width: int = room + 1;
+    var[mut] table: vec[int] = std::vecs::fill(width * (.len(items) + 1), 0);
+    var[mut] row: int = 1;
+    for (item in items) {
+        for (space in std::vecs::range_int(0, width)) {
+            var skipped: int = table[(row - 1) * width + space];
+            var[mut] best: int = skipped;
+            if (item.weight <= space) {
+                best = .max(best, table[(row - 1) * width + space - item.weight] + item.value);
+            };
+            table[row * width + space] = best;
+        };
+        row = row + 1;
+    };
+    var[mut] names: vec[str] = {};
+    var[mut] space: int = room;
+    row = .len(items);
+    while (row > 0) {
+        if (table[row * width + space] != table[(row - 1) * width + space]) {
+            names.push(items[row - 1].name);
+            space = space - items[row - 1].weight;
+        };
+        row = row - 1;
+    };
+    return { value = table[.len(items) * width + room], names = std::vecs::sort(names) };
+};
+
+pro (Memo[mut, bor])ways(amount, coin: int, coins: vec[int]): int = {
+    if (amount == 0) { return 1; };
+    if (amount < 0 or coin == .len(coins)) { return 0; };
+    var key: int = amount * 100 + coin;
+    when (self.known.get(key)) { on (count) { return count; } * {} };
+    self.misses = self.misses + 1;
+    var count: int = self.ways(amount - coins[coin], coin, coins) + self.ways(amount, coin + 1, coins);
+    var old: opt[int] = self.known.insert(key, count);
+    return count;
+};
+
+fun[] longest_common(left, right: str): str = {
+    var rows: int = .len(left) + 1;
+    var cols: int = .len(right) + 1;
+    var[mut] best: vec[int] = std::vecs::fill(rows * cols, 0);
+    for (row in std::vecs::range_int(1, rows)) {
+        for (col in std::vecs::range_int(1, cols)) {
+            best[row * cols + col] = when (std::strn::byte_at(left, row - 1) == std::strn::byte_at(right, col - 1)) {
+                is true -> best[(row - 1) * cols + col - 1] + 1;
+                * -> .max(best[(row - 1) * cols + col], best[row * cols + col - 1]);
+            };
+        };
+    };
+    var[mut] out: str = "";
+    var[mut] row: int = .len(left);
+    var[mut] col: int = .len(right);
+    while (row > 0 and col > 0) {
+        if (std::strn::byte_at(left, row - 1) == std::strn::byte_at(right, col - 1)) {
+            out = std::strn::sub(left, row - 1, 1) + out;
+            row = row - 1;
+            col = col - 1;
+        } else if (best[(row - 1) * cols + col] >= best[row * cols + col - 1]) {
+            row = row - 1;
+        } else {
+            col = col - 1;
+        };
+    };
+    return out;
+};
+
+fun[] rising(values: vec[int]): vec[int] = {
+    var[mut] lengths: vec[int] = std::vecs::fill(.len(values), 1);
+    var[mut] before: vec[int] = std::vecs::fill(.len(values), 0 - 1);
+    var[mut] last: int = 0;
+    for (index in std::vecs::range_int(0, .len(values))) {
+        for (earlier in std::vecs::range_int(0, index)) {
+            if (values[earlier] < values[index] and lengths[earlier] + 1 > lengths[index]) {
+                lengths[index] = lengths[earlier] + 1;
+                before[index] = earlier;
+            };
+        };
+        if (lengths[index] > lengths[last]) { last = index; };
+    };
+    var[mut] found: vec[int] = {};
+    while (last >= 0) { found.push(values[last]); last = before[last]; };
+    return std::vecs::reverse(found);
+};
+
+fun[] triangle(size: int): vec[vec[int]] = {
+    var[mut] rows: vec[vec[int]] = {};
+    for (row in std::vecs::range_int(0, size)) {
+        var[mut] line: vec[int] = { 1 };
+        for (col in std::vecs::range_int(1, row + 1)) {
+            var above: int = when (col < row) { is true -> rows[row - 1][col]; * -> 0; };
+            line.push(rows[row - 1][col - 1] + above);
+        };
+        rows.push(line);
+    };
+    return rows;
+};
+
+fun[] text_of(values: vec[int]): str = { return std::strn::join(std::iter::map_to(values, std::fmt::int_to_str), " "); };
+
+pro[] main(): int = {
+    var items: vec[Item] = {
+        { name = "map", weight = 9, value = 150 }, { name = "compass", weight = 13, value = 35 },
+        { name = "water", weight = 153, value = 200 }, { name = "sandwich", weight = 50, value = 160 },
+        { name = "glucose", weight = 15, value = 60 }, { name = "tin", weight = 68, value = 45 },
+        { name = "banana", weight = 27, value = 60 }, { name = "apple", weight = 39, value = 40 },
+    };
+    for (room in { 8, 100, 200 }) {
+        var pick: Pick = knapsack(items, room);
+        std::io::echo_str(std::fmt::int_to_str(pick.value) + " " + std::strn::join(pick.names, ","));
+    };
+    var[mut] memo: Memo = { known = {}, misses = 0 };
+    std::io::echo_int(memo.ways(200, 0, { 200, 100, 50, 20, 10, 5, 2, 1 }));
+    std::io::echo_bool(memo.misses == .len(memo.known));
+    std::io::echo_str(longest_common("AGGTAB", "GXTXAYB"));
+    std::io::echo_str(text_of(rising({ 10, 9, 2, 5, 3, 7, 101, 18 })));
+    var rows: vec[vec[int]] = triangle(9);
+    std::io::echo_str(text_of(rows[8]));
+    std::io::echo_int(std::vecs::sum_int(rows[7]));
+    return .len(rows);
+};

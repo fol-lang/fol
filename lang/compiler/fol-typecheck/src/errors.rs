@@ -39,6 +39,8 @@ pub enum TypecheckErrorKind {
     GhostInExec,
     /// Assembly syntax, encoding, or ABI diagnostic from `asma`.
     AsmDiagnostic,
+    /// Stands for errors that the typed program already holds.
+    Reported,
 }
 
 impl TypecheckErrorKind {
@@ -47,7 +49,7 @@ impl TypecheckErrorKind {
             Self::InvalidInput => DiagnosticCode::new("T1001"),
             Self::Unsupported => DiagnosticCode::new("T1002"),
             Self::IncompatibleType => DiagnosticCode::new("T1003"),
-            Self::Internal => DiagnosticCode::new("T1099"),
+            Self::Internal | Self::Reported => DiagnosticCode::new("T1099"),
             Self::ScopeResolutionFailed => DiagnosticCode::new("T1004"),
             Self::TypeImportFailed => DiagnosticCode::new("T1005"),
             Self::SymbolTableCorrupted => DiagnosticCode::new("T1006"),
@@ -104,6 +106,20 @@ impl TypecheckError {
             origin: Some(origin),
             related_origins: Vec::new(),
         }
+    }
+
+    /// The result of a construct whose errors were reported on their own.
+    pub(crate) fn reported() -> Self {
+        Self::new(
+            TypecheckErrorKind::Reported,
+            "the errors of this construct were reported",
+        )
+    }
+
+    /// Adds an ending to the message.
+    pub(crate) fn with_note(mut self, note: &str) -> Self {
+        self.message = format!("{}{note}", self.message);
+        self
     }
 
     pub fn with_code(mut self, code: impl AsRef<str>) -> Self {

@@ -2274,8 +2274,55 @@
           "value": "("
         },
         {
-          "type": "SYMBOL",
-          "name": "type_expr"
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "type_expr"
+            },
+            {
+              "type": "SEQ",
+              "members": [
+                {
+                  "type": "FIELD",
+                  "name": "base",
+                  "content": {
+                    "type": "CHOICE",
+                    "members": [
+                      {
+                        "type": "SYMBOL",
+                        "name": "qualified_path"
+                      },
+                      {
+                        "type": "SYMBOL",
+                        "name": "identifier"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "type": "STRING",
+                  "value": "["
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "_generic_type_args"
+                },
+                {
+                  "type": "STRING",
+                  "value": "]"
+                },
+                {
+                  "type": "FIELD",
+                  "name": "modifiers",
+                  "content": {
+                    "type": "SYMBOL",
+                    "name": "decl_modifiers"
+                  }
+                }
+              ]
+            }
+          ]
         },
         {
           "type": "STRING",
@@ -5772,6 +5819,31 @@
         ]
       }
     },
+    "report_value": {
+      "type": "PREC_RIGHT",
+      "value": 0,
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "STRING",
+            "value": "report"
+          },
+          {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "expr"
+              },
+              {
+                "type": "BLANK"
+              }
+            ]
+          }
+        ]
+      }
+    },
     "panic_stmt": {
       "type": "PREC_RIGHT",
       "value": 0,
@@ -5811,8 +5883,38 @@
             "type": "CHOICE",
             "members": [
               {
-                "type": "SYMBOL",
-                "name": "expr"
+                "type": "SEQ",
+                "members": [
+                  {
+                    "type": "SYMBOL",
+                    "name": "expr"
+                  },
+                  {
+                    "type": "CHOICE",
+                    "members": [
+                      {
+                        "type": "SEQ",
+                        "members": [
+                          {
+                            "type": "STRING",
+                            "value": ","
+                          },
+                          {
+                            "type": "FIELD",
+                            "name": "message",
+                            "content": {
+                              "type": "SYMBOL",
+                              "name": "expr"
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "type": "BLANK"
+                      }
+                    ]
+                  }
+                ]
               },
               {
                 "type": "BLANK"
@@ -7005,8 +7107,13 @@
           "name": "expr"
         },
         {
-          "type": "SYMBOL",
-          "name": "report_stmt"
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "report_value"
+          },
+          "named": true,
+          "value": "report_stmt"
         },
         {
           "type": "SYMBOL",
@@ -7019,6 +7126,10 @@
         {
           "type": "SYMBOL",
           "name": "pipe_or_handler"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "block"
         }
       ]
     },
@@ -7470,6 +7581,15 @@
         {
           "type": "SYMBOL",
           "name": "do_expr"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "log_value"
+          },
+          "named": true,
+          "value": "identifier"
         },
         {
           "type": "SYMBOL",
@@ -10195,8 +10315,13 @@
           "name": "break_stmt"
         },
         {
-          "type": "SYMBOL",
-          "name": "report_stmt"
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "report_value"
+          },
+          "named": true,
+          "value": "report_stmt"
         },
         {
           "type": "SYMBOL",
@@ -10294,6 +10419,10 @@
     "do_expr": {
       "type": "STRING",
       "value": "do"
+    },
+    "log_value": {
+      "type": "STRING",
+      "value": "log"
     },
     "keyword_name": {
       "type": "CHOICE",
@@ -10490,6 +10619,10 @@
     ],
     [
       "do_expr",
+      "keyword_name"
+    ],
+    [
+      "log_value",
       "keyword_name"
     ],
     [

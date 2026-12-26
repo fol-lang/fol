@@ -56,12 +56,12 @@ impl AstParser {
     ) -> Result<Vec<ParsedUsePath>, ParseError> {
         let mut paths = Vec::new();
 
-        for _ in 0..256 {
+        loop {
             self.skip_ignorable(tokens)?;
             let token = tokens.curr(false)?;
             if matches!(token.key(), KEYWORD::Symbol(SYMBOL::CurlyO)) {
-                let raw = self.parse_quoted_use_path(tokens)?;
-                let segments = self.parse_use_path_segments(&raw, &token)?;
+                let (raw, target) = self.parse_quoted_use_path(tokens)?;
+                let segments = self.parse_use_path_segments(&raw, &target)?;
                 paths.push(ParsedUsePath { raw, segments });
             } else {
                 return Err(ParseError::from_token(
@@ -92,7 +92,7 @@ impl AstParser {
     fn parse_quoted_use_path(
         &self,
         tokens: &mut fol_lexer::lexer::stage3::Elements,
-    ) -> Result<String, ParseError> {
+    ) -> Result<(String, fol_lexer::lexer::stage3::element::Element), ParseError> {
         let open = tokens.curr(false)?;
         if !matches!(open.key(), KEYWORD::Symbol(SYMBOL::CurlyO)) {
             return Err(ParseError::from_token(
@@ -122,7 +122,7 @@ impl AstParser {
             ));
         }
         let _ = tokens.bump();
-        Ok(raw)
+        Ok((raw, target))
     }
 
     fn build_use_nodes(
@@ -166,7 +166,7 @@ impl AstParser {
         let mut names = Vec::new();
         let mut seen_names = HashSet::new();
 
-        for _ in 0..256 {
+        loop {
             let name_token = tokens.curr(false)?;
             let name = Self::expect_named_label(&name_token, "Expected identifier after 'use'")?;
             if !seen_names.insert(canonical_identifier_key(&name)) {
@@ -270,7 +270,8 @@ impl AstParser {
                 if pending_separator.is_some() {
                     "Expected use path segment after separator".to_string()
                 } else {
-                    "Expected use path segment".to_string()
+                    "An import target starts with a name; it cannot be empty or start with '/'"
+                        .to_string()
                 },
             ));
         }

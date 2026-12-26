@@ -1,0 +1,74 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] work(t: std::sync::Counter, sat: std::sync::Counter, done: std::sync::Counter): non = {
+    var[mut] i: int = 0;
+    loop (i < 20000) {
+        var x: int = std::sync::next(t);
+        var y: int = std::sync::add_saturating(sat, 1, 50000);
+        i = i + 1;
+    };
+    var d: int = std::sync::next(done);
+};
+
+pro[] main(): int = {
+    var t: std::sync::Counter = std::sync::counter(0);
+    var sat: std::sync::Counter = std::sync::counter(-3);
+    var done: std::sync::Counter = std::sync::counter(0);
+    var[mut] i: int = 0;
+    loop (i < 4) {
+        [spn]work(t, sat, done);
+        i = i + 1;
+    };
+    loop (std::sync::read(done) < 4) {
+        std::time::sleep_ms(1);
+    };
+    n("t", std::sync::read(t));
+    n("sat", std::sync::read(sat));
+    var none: std::sync::Counter = { handle = 0 };
+    var bad: std::sync::Counter = { handle = 99999 };
+    b("sw", std::sync::swapped(bad, -1, 5));
+    b("sw0", std::sync::swapped(none, -1, 5));
+    var m1: std::sync::Counter = std::sync::counter(-1);
+    b("swl", std::sync::swapped(m1, -1, 0));
+    b("swn", std::sync::swapped(m1, -1, 0));
+    n("as", std::sync::add_saturating(bad, 1, 9));
+    n("asz", std::sync::add_saturating(m1, 1, 9));
+    return 0;
+};

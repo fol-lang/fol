@@ -26,7 +26,7 @@ checking is a compile-time rule and is also active in `core`.
 There is no `[@]` binding option and no manual `.free()`. A `.de_alloc()`
 placeholder once stood here and was deleted: it named no allocator and no
 destructor provenance.
-Unique heap values lower to Rust `Box<T>` and are freed implicitly when their
+A unique heap value is one heap block with one owner, freed implicitly when its
 owning scope ends.
 
 ## Assignment and ownership transfer
@@ -58,8 +58,9 @@ implicitly: `[mov]` moves it, `[cpy]` and `[cln]` produce an independent value.
 Adding a later read of `heap_a` to that body — say `return heap_a;` after the
 `[mov]` — is a compile error in the `O####` OWNERSHIP diagnostic family. The
 diagnostic points at both the invalid use and the transfer site.
-The backend emits clone-safe transfers with `.clone()` and unique transfers as
-ordinary Rust moves. No runtime tag decides which operation occurs.
+A clone-safe transfer copies the value; a unique transfer hands over the same
+heap block and leaves the source unusable. No runtime tag decides which
+operation occurs.
 
 Evaluating a move-only value as a standalone expression is also a transfer even
 when its result is discarded. Lowering still evaluates that expression, so the
@@ -123,7 +124,8 @@ Top-level storage is limited to clone-safe, non-borrowed values that are safe in
 the backend's shared static cells. Move-only values, borrowed values, full
 channels, and values containing `ptr[shared, T]` must be declared inside a
 routine. This prevents global loads from duplicating unique ownership, extending
-a lexical borrow to static lifetime, or placing `Rc` in thread-safe storage.
+a lexical borrow to static lifetime, or reaching a non-atomic reference count
+from several threads.
 
 A `when` result transfers the final value of the selected branch into its join
 value. Branches are checked from the same incoming ownership state, so the same
@@ -138,13 +140,24 @@ comparison. A `when` without value arms is instead a boolean control gate, so it
 also rejects move-only selectors rather than evaluating and silently moving an
 unused owner.
 
-Loop bodies are lexical scopes that execute once per iteration. A move-only
-binding declared outside a repeating loop cannot be transferred from the loop
-body or its repeated condition: a later iteration would try to consume the
-same value again. Create the move-only value inside the loop when each
-iteration needs a fresh owner, or transfer it after the loop. A `return` that
-transfers a value is allowed because it exits the routine instead of reaching
-another iteration.
+Loop bodies are lexical scopes that execute once per iteration. The body and
+the repeated condition may transfer a move-only binding declared outside the
+loop when the binding has a value again on every way back to the start:
+
+```fol
+loop (left > 0) {
+    left = left - 1;
+    send([mov]packet);
+    packet = make_packet(left);
+};
+```
+
+Without the last assignment, or with that assignment in only one arm of a
+`when`, the next iteration could find `packet` empty, and the transfer is
+rejected. A transfer that is followed by `break`, `return`, `report` or
+`panic` never reaches another iteration and needs no new value. After the loop
+the binding is treated as moved when the condition or any `break` can leave the
+loop with the value gone. The same holds for single fields and for eventuals.
 
 Deferred bodies also participate in ownership checking. When a `dfr` or `edf`
 body references a move-only binding from an enclosing scope, that binding is
@@ -158,6 +171,43 @@ V3. The assignment runs only at scope exit, so applying its ownership effect
 when the deferred body is registered would unsafely expose the binding before
 the new value exists.
 
+## Looking into a shell or an entry
+
+`on(name)` and `is(Type::Variant(name))` give an arm a name for a payload. When
+the payload must be moved, the name only looks at it. The owner keeps the
+payload, can be matched again, and finalizes it at the end of its own scope:
+
+```fol
+var found: opt[File] = open(1);
+when(found) { on(file) { observe([bor]file); } * { } };
+when(found) { on(file) { observe([bor]file); } * { } };
+// `found` is finalized where its scope ends
+```
+
+This is the same for a local, a parameter, a field and a borrowed place. While
+the name is still used, the owner cannot be moved, reset or changed (`O2001`).
+
+The arm takes the payload when it moves the name:
+
+```fol
+when(found) {
+    on(file) {
+        if(wanted) { keep([mov]file); } else { observe([bor]file); };
+    }
+    * { }
+};
+```
+
+Only the way that takes the payload moves it out of the owner. After the arms
+join, `found` counts as moved, as after any other move in a branch, and needs a
+new value before its next use. Moving a single part, as in `[mov]file.tag`,
+takes the whole payload out of the owner, and the arm finalizes the rest.
+
+A payload cannot be taken out of a `[bor]` or `[mut, bor]` place, nor out of a
+field of a value with a finalizer (`O1001`). A value without an owner, such as
+the result of a call, belongs to the arm. So does the payload of
+`when([mov]found)`. A `lin` payload still has to be released in the arm.
+
 ## Recursive owned data
 
 Owned heap indirection gives recursive types a finite runtime shape:
@@ -170,10 +220,14 @@ typ Node: rec = {
 ```
 
 In type position, `@Node` means an owned heap `Node`. The example above lowers
-to one nominal Rust structure whose recursive field has the shape
-`FolOption<Box<Node>>`.
+to one fixed-size layout whose recursive field is an optional pointer to another
+heap `Node`.
 
-A recursive value edge without owned indirection is still invalid:
+A container whose elements live on the heap does the same, so
+`below: vec[Node]` is a finite recursive field too. See
+[Recursive types](../400_type/200_container.md#recursive-types).
+
+A recursive edge by value is invalid:
 
 ```fol
 typ Bad: rec = {
@@ -181,8 +235,8 @@ typ Bad: rec = {
 };
 ```
 
-Such a type has no finite value layout. The compiler recommends an owned edge
-such as `opt @Bad` instead.
+Such a type has no finite value layout. The compiler recommends a container
+such as `vec[Bad]` or an owned edge such as `opt @Bad` instead.
 
 ## Borrowing
 
@@ -203,7 +257,20 @@ var[bor] view: Node = [bor]owner;
 Borrowing is non-lexical. A borrow stays active only until its last use, not
 until the end of the lexical scope where its binding was created. Once a loan's
 final read has passed, the owner becomes usable again in the same scope with no
-explicit give-back.
+explicit give-back. Each way through the code counts on its own, so the owner is
+usable in an arm that leaves the routine or the loop before any later use:
+
+```fol
+var[bor] view: Node = owner;
+if (done) {
+    owner = other;
+    return;
+} else {};
+inspect(view);
+```
+
+An `[end]view` on only some of the ways is the exception: the loan then stays in
+place on the others until the scope ends.
 
 While a borrow is active:
 
@@ -211,7 +278,8 @@ While a borrow is active:
 - an immutable borrower is read-only
 - a borrowed value cannot transfer move-only data out of its owner; clone-safe
   observations remain available
-- any mutable borrower excludes every other borrower of that owner
+- any mutable borrower excludes every other borrower of that owner, except one
+  that borrows another field of it
 
 Leaving the scope returns access to the owner automatically:
 
@@ -260,6 +328,88 @@ move unique data out of it. Attempting a mutable borrow from `var[imu]`, or
 creating another borrow while a mutable borrow is active, is an `O####`
 ownership diagnostic.
 
+## Lending a part of a value
+
+A loan can point at any place inside an owner: a field, an element of an array
+or a vector, the value of a map key, what a pointer holds, the payload of an
+`opt` or `err` shell, and every nesting of them:
+
+```fol
+var node: Node = { value = 7, next = nil };
+var held: ptr[Node] = [ref][mov]node;
+inspect([bor]held[]);
+update([mut, bor]held[]);
+var[bor] view: Node = held[];
+```
+
+The loan is the place itself. Nothing is copied or moved, a write through a
+`[mut, bor]` loan changes the owner, and the owner finalizes the value once, at
+its own end. This holds for a move-only value too, so an element that cannot be
+read out of its container can still be lent. The whole owner is lent while the
+loan is used.
+
+A loan out of `nil`, a missing map key, or an index past the end is a runtime
+fault, like a read of the same place. A place cannot be lent as `[mut, bor]`
+(`O2003`) when it is reached through a `[bor]` loan or a `ptr[shared, T]`, when
+it is an element of a `seq` or a `set`, or when it belongs to a module-level
+binding. A `[bor]` loan of these is allowed.
+
+## Borrows inside other values
+
+A record field, an entry payload, a container element, an `opt` or `err` shell,
+and a closure capture can all hold a borrow:
+
+```fol
+typ View: rec = { node: Node[bor] };
+
+var owner: Node = { value = 7, next = nil };
+var view: View = { node = [bor]owner };
+var[mut] lent: vec[Node[bor]] = {};
+lent.push([bor]owner);
+```
+
+A value that holds a borrow follows the same rules as the borrow itself. Copying
+the value, storing it in another one, passing it through a call, or reading a
+field out of it carries the borrow along.
+
+While such a value is still used:
+
+- its owner cannot be moved, reassigned, written, finalized, or mutably
+  borrowed (`O2001`, `O2002`); it can still be read, unless the held borrow is
+  mutable
+- its owner must stay in scope, so the value cannot be stored in a binding that
+  outlives the owner (`O1001`)
+
+What the value may do with its owner depends on the borrow it holds:
+
+- a held `[bor]` borrow is read-only at any depth: `view.node.value = 9` is
+  refused, also when `view` itself is `var[mut]` (`O2003`)
+- a held `[mut, bor]` borrow writes to the owner, so a borrow that is stored
+  through it is stored in the owner and has to live as long
+- copying a value that holds a `[mut, bor]` borrow leaves the original at rest
+  until the last use of the copy (`O2001`, `O2002`), and such a value cannot be
+  copied out of a read-only borrow (`O2003`) or captured by value in a routine
+  value (`O1001`)
+
+A deferred block counts as a use on every way out of its scope, so it cannot
+release the owner of a borrow that the routine returns.
+
+A value that holds a borrow of a local cannot leave the routine at all. It cannot
+be returned, reported, sent into a channel parameter, or stored through a
+`[mut, bor]` parameter (`O1001`):
+
+```fol
+fun[] views(): vec[Node[bor]] = {
+    var owner: Node = { value = 7, next = nil };
+    var lent: vec[Node[bor]] = { [bor]owner };
+    return lent;                              // rejected: `owner` ends here
+};
+```
+
+A borrow that came in through a borrowed parameter may leave again, because its
+owner belongs to the caller. A temporary value has no owner to outlive, so a
+borrow of one cannot be stored: bind the value to a name first.
+
 ## Borrow parameters
 
 Routine parameters use the same explicit option position:
@@ -270,7 +420,7 @@ fun[] inspect(item[bor]: Node): int = {
 };
 ```
 
-The backend emits a Rust reference parameter. Passing an owner requires an
+The routine receives a reference, not a copy. Passing an owner requires an
 explicit `[bor]owner`; an existing compatible borrow binding can be passed directly
 and reused by later `[bor]` calls. The call borrow ends when the call returns,
 while an existing borrow binding keeps its surrounding lexical lifetime.

@@ -462,7 +462,7 @@ fn test_routine_generic_header_missing_separator_reports_parse_error() {
 
     let first_message = parse_error.message.clone();
     assert!(
-        first_message.contains("Expected ',', ';', or ')' after generic parameter"),
+        first_message.contains("Expected ',', ';', or ')' after parameter"),
         "Malformed generic header should report missing separator, got: {}",
         first_message
     );

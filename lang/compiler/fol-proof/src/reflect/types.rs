@@ -68,15 +68,21 @@ pub(crate) fn kernel_type(
         LoweredType::Record {
             fields, nominal, ..
         } => {
+            open_type(ws, st, routine, t)?;
             let model = match super::generic_record(ws, t) {
-                Some(_) => instance_model(e, ws, st, routine, t)?,
-                None => record_model(e, ws, st, routine, t, &fields, nominal.as_deref())?,
+                Some(_) => instance_model(e, ws, st, routine, t),
+                None => record_model(e, ws, st, routine, t, &fields, nominal.as_deref()),
             };
+            st.open_types.remove(&t);
+            let model = model?;
             let c = e.k.store.mk_const(model.ind, &[]);
             e.app(c, &model.params)
         }
-        LoweredType::Entry { variants } => {
-            let model = entry_model(e, ws, st, routine, t, &variants)?;
+        LoweredType::Entry { variants, .. } => {
+            open_type(ws, st, routine, t)?;
+            let model = entry_model(e, ws, st, routine, t, &variants);
+            st.open_types.remove(&t);
+            let model = model?;
             let c = e.k.store.mk_const(model.ind, &[]);
             e.app(c, &model.params)
         }
@@ -117,6 +123,25 @@ pub(crate) fn kernel_type(
     };
     st.types.insert(t, k);
     Ok(k)
+}
+
+/// Notes that the members of `t` are being modelled, and refuses a type that
+/// is one of its own members.
+fn open_type(
+    ws: &LoweredWorkspace,
+    st: &mut ReflectState,
+    routine: &str,
+    t: LoweredTypeId,
+) -> Result<(), ReflectError> {
+    if st.open_types.insert(t) {
+        return Ok(());
+    }
+    let name = ws.type_table().render_type(t);
+    Err(ReflectError::new(
+        routine,
+        "recursive type",
+        format!("`{name}` holds more of itself, and such types are not reflectable yet"),
+    ))
 }
 
 fn shape_name(t: &LoweredType) -> &'static str {
@@ -169,7 +194,7 @@ pub(crate) fn has_generic(table: &LoweredTypeTable, t: LoweredTypeId) -> bool {
                     .chain(args.iter())
                     .any(|&f| walk(table, f, seen))
             }
-            LoweredType::Entry { variants } => {
+            LoweredType::Entry { variants, .. } => {
                 variants.values().flatten().any(|&v| walk(table, v, seen))
             }
             LoweredType::Routine(r) => r
@@ -388,9 +413,12 @@ fn record_model(
         fields.iter().map(|(k, v)| (k.clone(), *v)).collect();
     if let Some(nm) = nominal {
         let short = nm.rsplit("::").next().unwrap_or(nm);
+        let declared = ws
+            .packages()
+            .any(|p| p.type_decls.values().any(|d| d.runtime_type == t));
         for p in ws.packages() {
             for d in p.type_decls.values() {
-                if d.runtime_type == t || d.name == short {
+                if d.runtime_type == t || (!declared && d.name == short) {
                     if let LoweredTypeDeclKind::Record { fields: fs } = &d.kind {
                         if fs.len() == order.len()
                             && fs.iter().all(|f| fields.contains_key(&f.name))

@@ -1514,7 +1514,7 @@ fn lsp_server_reports_model_aware_diagnostics_for_real_example_roots() {
                  };\n\
                  return 0;\n\
              };\n",
-            Some("move-only binding 'owned' declared outside a repeating loop cannot be transferred"),
+            Some("'owned' is moved in a loop, and the next round would find it empty"),
         ),
         (
             "examples/mem_move_stack_vs_heap_m1",

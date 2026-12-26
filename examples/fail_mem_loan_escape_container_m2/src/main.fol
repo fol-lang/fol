@@ -1,0 +1,12 @@
+typ Job: rec = { input: int };
+
+fun jobs(input: int): vec[Job[bor]] = {
+    var job: Job = { input = input };
+    var[mut] lent: vec[Job[bor]] = {};
+    lent.push([bor]job);
+    return lent;
+};
+
+fun[] main(): int = {
+    return 0;
+};

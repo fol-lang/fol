@@ -1,0 +1,2 @@
+exit 1, 0 + 34
+Fault { code: 3, text: too long }

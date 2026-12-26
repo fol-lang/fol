@@ -1,0 +1,508 @@
+[active_functions]
+fault: (-1, 1, Some('No such file or directory (os error 2)'))
+direct: (["fol_trace_inner", "fol_trace_outer"], 1, Some('No such file or directory (os error 2)'))
+numbered: true
+inside: true
+callers: (true, true)
+deep: (["fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer", "fol_trace_inner", "fol_trace_outer"], 1, Some('No such file or directory (os error 2)'))
+numbered: true
+inside: true
+in a thread: 9
+no error: ((), 1, Some('No such file or directory (os error 2)'))
+descriptors kept: 0
+children kept: 0
+[active_functions output]
+exit 0
+[calendar]
+11036 lines
+1 bb5eddc0727e9052 fault: (-1, 1, Some('No such file or directory (os error 2)'))
+51 72d54347eefa8e25 time: 4529251716362991421
+101 27de95fb8c9018c5 time: 139427764954192459
+151 228b1dbb0c451f36 time: -15198886529165123
+201 14e8b99cd2896ce7 time: 6766959936761535
+251 de8b2545525fedeb time: 16384
+301 309ece851e785661 time: -131072
+351 c3a199f4b6b9dc62 time: 513537321531
+401 8d498e8de8a2d653 time: 6729937898
+451 d69133728f3798e0 time: 48017889825
+501 27042f896048f9d4 time: -2959808180
+551 1cbb59b5e68aaa6c time: 1386058438
+601 e091e3551314c903 time: 81596979
+651 080518f3c7ce383d time: 549755813888
+701 93ec7d69771a8200 time: -4398046511104
+751 f4a400a8bee2347b time: 177567
+801 7a5c1f403f97b40f time: 24028
+851 8a868b9f618f99e4 time: 2173
+901 e29bfb903320a418 time: 296
+951 1c6eb5b1be6b2773 time: 25
+1001 2123c7add85b6cf7 time: -3
+1051 fa206ddd5e2b7c1a time: -3996116841054
+1101 8d2fde3b65dd1046 time: -3929160316003
+1151 7fc5a90b1ca267a1 time: -3862236276564
+1201 aef4232539be4fdf time: -3795278357531
+1251 1f74b28632c35ec5 time: -3728319841545
+1301 7ae53fe3f7573b87 time: -3661348850778
+1351 e88bf5d1c7ce3c6f time: -3594403598217
+1401 2374ba7bb7d687c3 time: -3527420660427
+1451 3e48517cff2a8d96 time: -3460439126697
+1501 0a675ddefc22069c time: -3393468355008
+1551 f97eeffd2ee7068b time: -3326493692353
+1601 8744f86a44824dd7 time: -3259554693248
+1651 7371368f51610d7e time: -3192608026731
+1701 fb30b271e1fde27f time: -3125629963831
+1751 c69d05455c11b8fd time: -3058708906328
+1801 b60b1abc2566c358 time: -2991728339257
+1851 8009488e36ac8051 time: -2924772579049
+1901 971296fb8fc7a315 time: -2857780273985
+1951 d33a51d216ebdbf1 time: -2790856043832
+2001 13901cd636f6f34e time: -2723873614629
+2051 737a0f668369e1fd time: -2656893145675
+2101 e26a77a792eeb52f time: -2589956516226
+2151 a4e05eff4cd8be55 time: -2523046794643
+2201 6a5d71644012d290 time: -2456031677258
+2251 81e4da6b48944edf time: -2389113173452
+2301 c321f42c06fda67f time: -2322130519485
+2351 66788a04dde6b319 time: -2255145204548
+2401 0f7e434186c52657 time: -2188225360810
+2451 b0936c85a12750db time: -2121292411314
+2501 45b1b04a58c01092 time: -2054316860600
+2551 c1aca19a93cf58d2 time: -1987289837178
+2601 c0fa8245adabbe1c time: -1920327983874
+2651 9578b51ffdb68568 time: -1853403342017
+2701 3c30cd184d56377d time: -1786467156190
+2751 54a6bac1a14ccf54 time: -1719483699794
+2801 1d4e5e98bccbed51 time: -1652503527478
+2851 6a543cdce265a01a time: -1585589564430
+2901 82f487661381cf1b time: -1518634357097
+2951 f5982eda29939572 time: -1451681604057
+3001 85e56c76140dd778 time: -1384674923618
+3051 24e60e4ce3b86888 time: -1317714746627
+3101 96588b105262339b time: -1250761559690
+3151 91d2af4a89514e29 time: -1183799509975
+3201 3906a74617126e54 time: -1116823190020
+3251 607f669dc4e791ae time: -1049906198943
+3301 1422f347a8313c24 time: -982958473280
+3351 3ec912979a7886b2 time: -915988895369
+3401 4c150aa5ab459fde time: -848981141688
+3451 cee1451ac28f71b3 time: -782025825724
+3501 71fced5f64da8864 time: -715103262592
+3551 1ecf1563fa56b0ce time: -648086990865
+3601 857091e149d69c8a time: -581154924031
+3651 4dceb2276e5f1e0c time: -514212338446
+3701 42d728d72b9c63a5 time: -447233141835
+3751 941930a627240928 time: -380279108970
+3801 fecce7363537107e time: -313310911168
+3851 124c7ffc27918d36 time: -246398702636
+3901 45b36e4197afe047 time: -179402085210
+3951 c1ffd8c4616d8e8b time: -112433008477
+4001 9217ee67f6c8a023 time: -45514380503
+4051 eeb2ea3fe2006f36 time: 21478029920
+4101 febefa28605e3601 time: 88400514729
+4151 af20acb454b8130e time: 155375575203
+4201 fadb65e1bf940fbd time: 222321720234
+4251 fdc0dacfd0a4021d time: 289281828449
+4301 73f50dc90e2b3852 time: 356252452458
+4351 38b919e2e6ec2eef time: 423211311113
+4401 dd502ab850775527 time: 490151117276
+4451 6678891355586d09 time: 557151950780
+4501 3adaea42d73605a6 time: 624086729693
+4551 cfb19af694d6f5b6 time: 691029802261
+4601 28b46b7324d46844 time: 758038761642
+4651 36f3a5a10d89a731 time: 824948743597
+4701 ce835f8e79ef7cab time: 891961078956
+4751 206ce82ed8f6540a time: 958900313090
+4801 e83725b01d435171 time: 1025874196155
+4851 16808c3e9c401d57 time: 1092808375263
+4901 3b861d9a243bf14c time: 1159832172060
+4951 f0e16ebd97549798 time: 1226719754041
+5001 c7f47d8eb23726f6 time: 1293667952619
+5051 c12bea2b287f10da time: 1360637104294
+5101 a1ae3bcc053dd66d time: 1427630860885
+5151 693190c9000f89d4 time: 1494558948448
+5201 1d1e25c519dfa2f1 time: 1561537876983
+5251 1b296dba64c25ca6 time: 1628495518300
+5301 5400bf18320cd741 time: 1695470454396
+5351 050c1d6505ba06f7 time: 1762419123469
+5401 d4d4c7119126fb80 time: 1829372335362
+5451 f6b701d873906a03 time: 1896319965602
+5501 2302cdfc89a5c08d time: 1963304020416
+5551 f8f804a9b5b6d7bc time: 2030268600416
+5601 e19f708ca4205a9b time: 2097216223225
+5651 71da78bbd52646ac time: 2164155339961
+5701 9a622c98fd97a0c1 time: 2231187428065
+5751 13d43abaa22e01e1 time: 2298101482400
+5801 1a33cad012a84dae time: 2365106093240
+5851 5ae806fe9a0f840a time: 2432060349423
+5901 d975bec3bdf05bcb time: 2498979854620
+5951 70f28e2b50b7bae9 time: 2565934741181
+6001 992104fe8672814b time: 2632877731059
+6051 f30f2f4ac962fd84 time: 2699866803947
+6101 595571487bb9fffd time: 2766815796264
+6151 b718f602ddaf068c time: 2833769027869
+6201 a59c18f6aec4e049 time: 2900731147547
+6251 74f612db1d8b235b time: 2967747421290
+6301 6b4ffbf11eefd8b9 time: 3034651785251
+6351 a84e3735d0baa390 time: 3101652250844
+6401 4604e57c2a4754f8 time: 3168590034257
+6451 c7654001ed77117b time: 3235518214121
+6501 7254bf786137541d time: 3302549609704
+6551 5592565999896f9a time: 3369435799645
+6601 4edec0f77d67c5fc time: 3436418072096
+6651 fc84e48f55d27b31 time: 3503357230951
+6701 773ea6acd131ab13 time: 3570358302090
+6751 f5d5df73cc355bf9 time: 3637311895475
+6801 5a99a7046de6df3b time: 3704296435403
+6851 39232b38889fac0e time: 3771193814899
+6901 e6acd5324441d488 time: 3838227048875
+6951 1f7cb409165e039d time: 3905180114626
+7001 c835b32080b6e4ab time: 3972122811840
+7051 3d847aa2759b42c1 time: ([43, -35, 1628535261, -29, 13, -16], 140644541013164000)
+7101 997e731fc87d92aa time: ([1620, 78, 77, -9223372036854775807, 74], -9223372036854775808)
+7151 3f2a36fa15103483 time: ([30, -23, 70], -61277904000000)
+7201 7516d5e3f7d18050 time: ([7, 5, -8, -4008203, -1, 9223372036854775807, 56], 9223372036854775807)
+7251 394ecf6df987e3e4 time: ([2236, -38, 4, 16, 1, 69, -1080818, 49, -9223372036854775808], 8291346248182)
+7301 2eaae0e0f939c885 time: ([4, -3, -3], -62051875200000)
+7351 6372d257f0634fdc time: ([], 0)
+7401 c4fb2b6332abc1cd time: ([1624, -16, -9223372036854775807, 66913061561, -27, 13, -174983428658624110, 1099511627776, 4
+7451 40b1268527a095aa time: ([-68013516, -1006870531985444, 4497657558381981010, 1099511627776], 9223372036854775807)
+7501 09c47c5573345561 time: ([], 0)
+7551 3fd0ac8b2c5f232d time: ([1579, -23, -2, 9223372036854775807, -2, -13], 9223372036854775807)
+7601 4ed69128edbd4cb5 time: ([12], -61788528000000)
+7651 67b35ded8ddd8d90 time: ([], 0)
+7701 8795f145eb90f0d9 time: ([1702, 57, 267738945041989, -687123909742234, 183704711], 9223372036854775807)
+7751 5fc15fc8f1952496 time: ([13, -12, 42], -61787664000000)
+7801 d4768de8ed371c56 time: ([], 0)
+7851 a3cd4561f7586781 time: ([1762, 13], -6532272000000)
+7901 21f34ef86fec9f21 time: ([31], -61188912000000)
+7951 06b0fb326bd8f90e time: ([4, 1099511627776, -21, 70, 7, -1, 1, -27], 9223372036854775807)
+8001 11cd7e388cd367bf time: ([2087, 47], 3813609600000)
+8051 37e6cf0df784da54 time: ([-8, 15, 1099511627776, 71, 0, -7, 42, 1099511627776, 14], 9223372036854775807)
+8101 3ee3bc5e1f20a075 time: ([-15], -62640518400000)
+8151 086057bff9a431bf time: ([2143, -36, -38, 36, -29, -20, 38], 5358396640038)
+8201 7c994755333f3253 time: ([-9223372036854775807, -13, 1, -9223372036854775808, -9223372036854775807, 13, 12, 61, -1], -
+8251 a43cb2116243937c time: ([22, 1099511627776, -6, -31, -37, 1099511627776, 0, -9223372036854775807, -922337203685477580
+8301 d63c24bdde2cbfd7 time: ([2199, -4], 7213363200000)
+8351 8a2dc44ecebe5d0a time: ([13, 60, -699677184855, 430843, -1, -14, -36, -10811998655218, 7], -9223372036854775808)
+8401 4aa9af77e26d5686 time: ([11], -61820064000000)
+8451 e7432175c57180a6 time: ([1551, -2, -20, 45, -39, 23], -13232000317000)
+8501 eb7b3e0796e94a58 time: ([13, 14546404867453054, 12, -6, -9223372036854775808, 26, -9223372036854775807, 27], 92233720
+8551 f8632b7ce42037a2 time: ([19, -15, -10, -1, -24, -31, 14, -1], -61610808270986)
+8601 983755ae160ecedd time: ([2121, 16116608360779, -197390653200218], 9223372036854775807)
+8651 7fbc5637411bfd00 time: ([-5, 73, 60, 12, 45541525, 9223372036854775807], 9223372036854775807)
+8701 c7a19758b08615ef time: ([1, 0, -36, 13, -22097545490, 24644783, 20], -1387969509816980)
+8751 7066cd3ddde3b4ea time: ([2309, 9223372036854775807, -40, 51], 9223372036854775807)
+8801 3e05d0ce481ff67d time: ([12, 2032022, 1129214386918653, 1099511627776, -15, -7, 29416], 9223372036854775807)
+8851 943e5ddc89bfcb8f time: ([-30, -52206134853], -9223372036854775808)
+8901 31e781a0d4ecdb31 time: ([1894, 25, 1, 9223372036854775807, 1, -93262426753483912, 60, -9209170324976], 92233720368547
+8951 5c169b5c9a7fbd7a time: ([], 0)
+9001 3795f0f337ed5266 time: ([-1726187162, -9223372036854775808], -9223372036854775808)
+9051 bab44b80fcc42003 time: ([1811, 1099511627776, 31, 59, 65, 0, 1099511627776, -94077], 9223372036854775807)
+9101 8b916aeffcc7387f time: ([-19], -62766748800000)
+9151 1c5c02d73459daf0 time: ([9223372036854775807, 58, 70, -1356440752350981, -9223372036854775808, -9223372036854775808, 
+9201 132867ee4b610760 time: ([2473, 60, 7, 254, 9223372036854775807, 466, -777510733863, -1, 9223372036854775807], 9223372
+9251 b2e6b43eb7cc2b71 time: ([31127118504, 70, 1, 746539880, -29, 60], 9223372036854775807)
+9301 81cb32ea02625875 time: ([-26, 77, -32, 12, 0], -62789774400000)
+9351 c762592fe72a3fb9 time: ([], 0)
+9401 6c358f320c491d2a time: ([15, 6, -13, -1, -2750369323432, 985843312710173, -11588855366546615, 10], 809170615937306385
+9451 b3fd76e38cb40c8a time: ([-35, 0, 13, 16003740843166, 9], 9223372036854775807)
+9501 c79111a1e23729e0 time: ([2067, -61], 2897251200000)
+9551 06d3340059758f05 time: ([52, -1, 1099511627776, 9223372036854775807, 74], 9223372036854775807)
+9601 3de7b0f0afe44ca3 time: ([13, 7200481899, -31, 19905], 9223372036854775807)
+9651 53b6464acc2111bc time: ([], 0)
+9701 c15584d1b158cc7c time: ([9223372036854775807, 3773334590731010, 48, 9223372036854775807, -437939469006595, 32, 922337
+9751 176f6d3691b2fe8f time: ([13, 79, 65, -9, -32, 53106176806], -8439169514000)
+9801 ceff2757424cb8de time: ([1931, 20, 26, 538, 19, 13], -1176644447000)
+9851 99b45d2f9f81b0ba time: ([], 0)
+9901 ddd6fcd9c2fea8ca time: ([48, 12, -42, 1, -36, -9223372036854775808, 39, 56], -9223372036854775808)
+9951 8dc29f5a05e244af time: ([2452, -28, 39, -9223372036854775808, -1, -20, 29], -9223372036854775808)
+10001 de23c6b4d0b2a26d time: ([246519674, -21, -9223372036854775808, 50, -1, -1, 54, -472630], -9223372036854775808)
+10051 10b0f4afe9f2211a time: ([-6, 68, -4, 40, 65], -62179858500000)
+10101 c0c5e23183841ca8 time: ([1756, 219809952, 0, 0], 581135587430400000)
+10151 92dd9551b116a4a1 time: ([110626253, 19, -9223372036854775808, -8, -37, -29], -9223372036854775808)
+10201 fc86ffa24e1c7bec time: ([-3487, 39], -172105948800000)
+10251 4683d5de2782a1a2 time: ([1520, 1099511627776, -9223372036854775808, 36], -9223372036854775808)
+10301 45fc5b27d7b9e7e4 time: ([1, 2, 283821871863341693, -9223372036854775808], -9223372036854775808)
+10351 a6841b160878f077 time: ([-2, 13], -62198755200000)
+10401 16e7507d6d26396f time: ([1781, 9223372036854775807, 62, 220598, -242823905966417825, 60], 9223372036854775807)
+10451 e2bf31c3809047d0 time: ([1099511627776, 1, -37, 9223372036854775807], 9223372036854775807)
+10501 b42bffe14c215626 time: ([-9223372036854775807, -48374, 94008952541937924, 1099511627776, 55, -20, 43], -9223372036854
+10551 7c0904cf936e3e45 time: ([2088, 27, 39698689671540, 1], 9223372036854775807)
+10601 853f909fdedb7b21 time: ([-1, 8202478468195, -9223372036854775807, -2736530018499508, 840823837495680925], -9223372036
+10651 2cf7b32ff7812d82 time: ([70, 79, 12, -235, 36], -59751973440000)
+10701 409e1484273a99ac time: ([1791, 82837562, 1099511627776, 57, 13, 57, -372834853701651305], 9223372036854775807)
+10751 7300dd3abe27ce9b time: ([-29, 48, 17, 30, 13, 36, 68, 1099511627776], -62956806383932)
+10801 f2fc8b1c5d10a9ed time: ([-16, 3, -1292324, 37, -15965435817, 9223372036854775807], 9223372036854775807)
+10851 581b0421e232e048 time: ([2459, -33, -22, 2794, 62, -2, 492], 15349604518492)
+10901 193090d0aa229b2b time: ([-9223372036854775808, 9223372036854775807, 28, -9223372036854775808, -29], -9223372036854775
+10951 ddfac8525937e3a8 time: ([12, -26, -31, 0, -20, 2072198740822115668, 1, 12, 65], 9223372036854775807)
+11001 a34c48467922058b time: ([2427, 67, 67, 9223372036854775807, 60], 9223372036854775807)
+[calendar output]
+exit 0
+[child_states]
+109 lines
+1 6a3d7a585b17f61b fault first: (-1, 1, Some('No such file or directory (os error 2)'))
+51 b29685cdd02df2b8 try: (-1, 13, Some('unknown child handle'))
+101 968e109fa0df040e pid: (1, 0, Some(''))
+[child_states output]
+exit 0
+[input_lines]
+189 lines
+1 35603031a65f24be input: 17
+51 70d1b69d5a023a0e rest: (Some(''), 0, Some(''))
+101 272689f9122e96f0 line: (Some(<117000 bytes 6f6e3f0a886843d5>), 0, Some(''))
+151 16630bba62a1d616 rest: (Some('next\n'), 0, Some(''))
+[input_lines output]
+exit 0
+[keys_and_lines]
+key: (97, 0, Some(''))
+line: (Some('bc'), 0, Some(''))
+key: (115, 0, Some(''))
+line: (Some('econd'), 0, Some(''))
+key: (116, 0, Some(''))
+rest: (Some('hird\nfourth'), 0, Some(''))
+no key: (-2, 0, Some(''))
+line: (Some('line'), 0, Some(''))
+key: (120, 0, Some(''))
+line: (Some('more'), 0, Some(''))
+line: (Some(''), 0, Some(''))
+key: (-1, 0, Some(''))
+key: (-1, 0, Some(''))
+line: (Some('after the end'), 0, Some(''))
+rest: (Some('of keys'), 0, Some(''))
+key: (-1, 0, Some(''))
+descriptors kept: 0
+children kept: 0
+[keys_and_lines output]
+exit 0
+[limits]
+132 lines
+1 fb11c7cec7fe6329 resource: 1
+51 f72f9cd7b5a69420 limit: ("as expected", 0, Some(''))
+101 4def322bfd980880 negative bound: (-1, 13, Some('invalid rlimit value'))
+[limits output]
+exit 0
+[process_groups]
+fault: (-1, 1, Some('No such file or directory (os error 2)'))
+ids: ("as expected", 0, Some(''))
+parent: (true, 0, Some(''))
+group: ((false, false), 0, Some(''))
+session: (true, 0, Some(''))
+session: (-1, 2, Some('Operation not permitted (os error 1)'))
+group: ((true, false), 0, Some(''))
+group: ((true, false), 0, Some(''))
+group: ((false, true), 13, Some('invalid pid'))
+group: ((false, true), 13, Some('invalid pid'))
+group: ((false, true), 13, Some('invalid pid'))
+group: ((false, true), 99, Some('No such process (os error 3)'))
+group: ((true, false), 0, Some(''))
+set group: (-1, 99, Some('No such process (os error 3)'))
+set group: (-1, 13, Some('invalid pid'))
+set group: (-1, 13, Some('invalid pgid'))
+set group: (-1, 13, Some('invalid pid'))
+set group: (-1, 13, Some('invalid pgid'))
+set group: (-1, 2, Some('Operation not permitted (os error 1)'))
+set group: (-1, 2, Some('Operation not permitted (os error 1)'))
+signal: ((-1, -1), 13, Some('invalid signal'))
+signal: ((2147483648, -1), 13, Some('invalid signal'))
+signal: ((65, -1), 13, Some('Invalid argument (os error 22)'))
+signal: ((0, -1), 13, Some('invalid pid'))
+signal: ((0, -1), 13, Some('invalid pid'))
+signal: ((0, -1), 99, Some('No such process (os error 3)'))
+signal: ((0, 0), 0, Some(''))
+signal: ((0, 0), 0, Some(''))
+signal: ((15, 0), 0, Some(''))
+wait: ([2, 15], 0, Some(''))
+parent ends: (0, 0, Some(''))
+set: 0
+parent ends: (0, 0, Some(''))
+set: 15
+parent ends: (-1, 13, Some('invalid signal'))
+set: 15
+parent ends: (-1, 13, Some('Invalid argument (os error 22)'))
+set: 15
+parent ends: (-1, 13, Some('Invalid argument (os error 22)'))
+set: 15
+parent ends: (0, 0, Some(''))
+set: 0
+descriptors kept: 0
+children kept: 0
+[process_groups output]
+exit 0
+[process_names]
+name: (('short', 0), 0, Some(''))
+shown: 'short\n'
+name: (('', 0), 0, Some(''))
+shown: '\n'
+name: (('exactly fifteen', 0), 0, Some(''))
+shown: 'exactly fifteen\n'
+name: (('this one is too long', 0), 0, Some(''))
+shown: 'this one is too\n'
+name: (('caf\xc3\xa9 caf\xc3\xa9 \xc3\xa9\xc3\xa9', 0), 0, Some(''))
+shown: 'caf\xc3\xa9 caf\xc3\xa9 \xc3\xa9\n'
+name: (('12345678901234\xc3\xa9', 0), 0, Some(''))
+shown: '12345678901234\n'
+name: (('1234567890123\xf0\x9f\x98\x80', 0), 0, Some(''))
+shown: '1234567890123\n'
+name: (('a\x00b', -1), 13, Some('process name contains NUL'))
+shown: '1234567890123\n'
+name: (('fifteen letters\x00', 0), 0, Some(''))
+shown: 'fifteen letters\n'
+name: (('fourteen lett\x00ers', -1), 13, Some('process name contains NUL'))
+shown: 'fifteen letters\n'
+name: (('raw\xff\xfe', 0), 0, Some(''))
+shown: 'raw\xef\xbf\xbd\xef\xbf\xbd\n'
+name: (('0123456789abcd\xff', 0), 0, Some(''))
+shown: '0123456789abcd\n'
+descriptors kept: 0
+children kept: 0
+[process_names output]
+exit 0
+[retained_output]
+1335 lines
+1 e333fdc61c896bcc write: (4, 99, Some('No space left on device (os error 28)'))
+51 18e74247732fb1da write: (6, 99, Some('No space left on device (os error 28)'))
+101 8e96a28e4661d076 echo: (4, 99, Some('No space left on device (os error 28)'))
+151 5e2541b86b30196d write: (6, 99, Some('No space left on device (os error 28)'))
+201 eaf19850cc70ace0 write: (0, 99, Some('No space left on device (os error 28)'))
+251 2c69c84a3b9cdc3f echo: (6, 99, Some('No space left on device (os error 28)'))
+301 087ae26371a64a28 echo: (5, 99, Some('No space left on device (os error 28)'))
+351 f2aaf0865d57d952 echo: (6, 99, Some('No space left on device (os error 28)'))
+401 36df992cf8dbda2a write: (5, 99, Some('No space left on device (os error 28)'))
+451 95e04c3c94b7245d write: (6, 99, Some('No space left on device (os error 28)'))
+501 4417a39fd154cb15 echo: (1, 99, Some('No space left on device (os error 28)'))
+551 5b66762a7fc7aad5 write: (6, 99, Some('No space left on device (os error 28)'))
+601 6103ab9c4e4aa820 write: (18, 99, Some('No space left on device (os error 28)'))
+651 41c27b87370b857b echo: (6, 99, Some('No space left on device (os error 28)'))
+701 0a6d5cc6cba5d150 echo: (18, 99, Some('No space left on device (os error 28)'))
+751 6dcc10c0c9834c1a echo: (6, 99, Some('No space left on device (os error 28)'))
+801 c2c849c2e69601eb write: (600, 99, Some('No space left on device (os error 28)'))
+851 06084eaebfff6444 write: (6, 99, Some('No space left on device (os error 28)'))
+901 61700fb4599b68c9 echo: (1024, 99, Some('No space left on device (os error 28)'))
+951 132d69774d468c83 write: (6, 99, Some('No space left on device (os error 28)'))
+1001 d706f7a4c5eea634 write: (1024, 99, Some('No space left on device (os error 28)'))
+1051 8ef9af017da94467 echo: (6, 99, Some('No space left on device (os error 28)'))
+1101 355b4d15979e843c echo: (1023, 99, Some('No space left on device (os error 28)'))
+1151 05a91f13da784432 echo: (6, 99, Some('No space left on device (os error 28)'))
+1201 4f76005417521dab write: (3000, 99, Some('No space left on device (os error 28)'))
+1251 cf70f2e8ac218d52 write: (6, 99, Some('No space left on device (os error 28)'))
+1301 50f2bc435ff2114c write: (5, 11, Some('Resource temporarily unavailable (os error 11)'))
+[retained_output output]
+621 lines
+1 24b5abed285d15d1 exit 0
+51 614b81d9ae7ad1d1 out "lostfirst\n"
+101 02315d9a252b32ef out "<kept><end>\n"
+151 7e706dd6deef3f0f out "<kept>\n"
+201 4a6347dc369bec73 out "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy
+251 16579ad9c7f54317 out "<kept>\n"
+301 c64b3463cac4fa75 out "<kept>\n"
+351 89c90c2239cf37fb out "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+401 5bc424bc6418771f out "<kept><end>\n"
+451 3a08766bc6ea2eef out "<kept>\n"
+501 5f39efd201e43d1d out "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy
+551 d7fda805487324ab out "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy
+601 5b5063f2efb13b2b out "<end>\n"
+[shared_cells]
+118 lines
+1 a9e932dc4339ec5a fault: (-1, 1, Some('No such file or directory (os error 2)'))
+51 62d0d35014a9b269 exchange: (-1, 1, Some('No such file or directory (os error 2)'))
+101 ecec7f9e4d48d4e5 exchange: (-1, 1, Some('No such file or directory (os error 2)'))
+[shared_cells output]
+exit 0
+[system_facts]
+fault: (-1, 1, Some('No such file or directory (os error 2)'))
+uname: ("as expected", 0, Some(''))
+host: ("as expected", 0, Some(''))
+fault: (-1, 1, Some('No such file or directory (os error 2)'))
+fact: ("as expected", 0, Some(''))
+fault: (-1, 1, Some('No such file or directory (os error 2)'))
+fact: ("as expected", 0, Some(''))
+fault: (-1, 1, Some('No such file or directory (os error 2)'))
+fact: ("as expected", 0, Some(''))
+fault: (-1, 1, Some('No such file or directory (os error 2)'))
+fact: ("as expected", 0, Some(''))
+fault: (-1, 1, Some('No such file or directory (os error 2)'))
+fact: ((0, -1), 13, Some('unknown sysconf key'))
+fault: (-1, 1, Some('No such file or directory (os error 2)'))
+fact: ((5, -1), 13, Some('unknown sysconf key'))
+fault: (-1, 1, Some('No such file or directory (os error 2)'))
+fact: ((-1, -1), 13, Some('unknown sysconf key'))
+fault: (-1, 1, Some('No such file or directory (os error 2)'))
+fact: ((-9223372036854775808, -1), 13, Some('unknown sysconf key'))
+fault: (-1, 1, Some('No such file or directory (os error 2)'))
+fact: ((4294967297, -1), 13, Some('unknown sysconf key'))
+fact: (123, 0, Some(''))
+descriptors kept: 0
+children kept: 0
+[system_facts output]
+exit 0
+[terminal_facts]
+session: (true, 0, Some(''))
+size: ([77, 33, 700, 400], 0, Some(''))
+settings: ([1280, 5, 191, 35387, 1, 0], 0, Some(''))
+group: (0, 0, Some(''))
+name: ((false, true), 0, Some(''))
+size: ([77, 33, 700, 400], 0, Some(''))
+settings: ([1280, 5, 191, 35387, 1, 0], 0, Some(''))
+group: (-1, 99, Some('Inappropriate ioctl for device (os error 25)'))
+name: ((false, true), 0, Some(''))
+size: ([], 99, Some('Inappropriate ioctl for device (os error 25)'))
+settings: ([], 99, Some('Inappropriate ioctl for device (os error 25)'))
+group: (-1, 99, Some('Inappropriate ioctl for device (os error 25)'))
+name: ((true, false), 0, Some(''))
+size: ([], 99, Some('Inappropriate ioctl for device (os error 25)'))
+settings: ([], 99, Some('Inappropriate ioctl for device (os error 25)'))
+group: (-1, 99, Some('Inappropriate ioctl for device (os error 25)'))
+name: ((true, false), 0, Some(''))
+size: ([], 99, Some('Inappropriate ioctl for device (os error 25)'))
+settings: ([], 99, Some('Inappropriate ioctl for device (os error 25)'))
+group: (-1, 99, Some('Inappropriate ioctl for device (os error 25)'))
+name: ((true, false), 0, Some(''))
+size: ([], 13, Some('unknown file descriptor handle'))
+settings: ([], 13, Some('unknown file descriptor handle'))
+group: (-1, 13, Some('unknown file descriptor handle'))
+name: ((true, false), 13, Some('unknown file descriptor handle'))
+size: ([], 13, Some('unknown file descriptor handle'))
+settings: ([], 13, Some('unknown file descriptor handle'))
+group: (-1, 13, Some('unknown file descriptor handle'))
+name: ((true, false), 13, Some('unknown file descriptor handle'))
+take: (0, 0, Some(''))
+group: (true, 0, Some(''))
+set group: (0, 0, Some(''))
+set group: (-1, 13, Some('invalid pgid'))
+set group: (-1, 13, Some('invalid pgid'))
+set group: (-1, 13, Some('invalid pgid'))
+set group: (-1, 99, Some('No such process (os error 3)'))
+set group: (-1, 99, Some('Inappropriate ioctl for device (os error 25)'))
+set group: (-1, 13, Some('unknown file descriptor handle'))
+set group: (-1, 13, Some('unknown file descriptor handle'))
+size: ([10, 20, 30, 65535], 0, Some(''))
+settings: ([1, 2, 191, 8, 200, 100], 0, Some(''))
+close: (0, 0, Some(''))
+close: (0, 0, Some(''))
+close: (0, 0, Some(''))
+close: (0, 0, Some(''))
+descriptors kept: 0
+children kept: 0
+[terminal_facts output]
+exit 0
+[variables]
+20 lines
+1 d44fd8a49cbfcb7b fault: (-1, 1, Some('No such file or directory (os error 2)'))
+[variables output]
+exit 0
+[zones]
+fault: (-1, 1, Some('No such file or directory (os error 2)'))
+UTC0: (0, 0)
+CET-1CEST,M3.5.0,M10.5.0/3: (0, 3600)
+EST+5EDT+4:30:15,M3.2.0/2:30:10,M11.1.0: (0, -18000)
+UTC0: (1700000000, 0)
+CET-1CEST,M3.5.0,M10.5.0/3: (1700000000, 3600)
+EST+5EDT+4:30:15,M3.2.0/2:30:10,M11.1.0: (1700000000, -18000)
+UTC0: (1720000000, 0)
+CET-1CEST,M3.5.0,M10.5.0/3: (1720000000, 7200)
+EST+5EDT+4:30:15,M3.2.0/2:30:10,M11.1.0: (1720000000, -16215)
+no error: ((), 1, Some('No such file or directory (os error 2)'))
+descriptors kept: 0
+children kept: 0
+[zones output]
+exit 0

@@ -1,0 +1,24 @@
+64
+12
+number 427
+word loop
+end
+2
+missing after 2
+free 2
+free 1
+free 0
+liftoff
+tried
+free 0
+tried
+free 1
+100
+9
+600
+1
+-4
+15
+42
+free 100
+exit 0

@@ -1,6 +1,9 @@
 use super::*;
 use crate::ast::CommentKind;
 
+/// Longest number that an error message shows in full.
+const LITERAL_EXCERPT: usize = 140;
+
 impl AstParser {
     pub(super) fn key_is_layout_ignorable(key: &KEYWORD) -> bool {
         matches!(
@@ -82,7 +85,7 @@ impl AstParser {
         Err(ParseError::from_token_with_kind(
             token,
             ParseErrorKind::Unsupported,
-            format!("Unsupported expression token '{}'", token.con()),
+            "Expected an expression".to_string(),
         ))
     }
 
@@ -358,7 +361,20 @@ impl AstParser {
                             | KEYWORD::Symbol(SYMBOL::CurlyC)
                     )
                 {
-                    return Err(ParseError::from_token(&next, message.to_string()));
+                    let error = ParseError::from_token(&next, message.to_string());
+                    let doubled = tokens
+                        .before()
+                        .iter()
+                        .rev()
+                        .filter_map(|token| token.as_ref().ok())
+                        .take(2)
+                        .all(|token| token.key() == operator_token.key());
+                    return Err(match operator_token.con().trim() {
+                        sign @ ("+" | "-") if doubled => {
+                            error.with_help(format!("change a variable with 'name {sign}= 1;'"))
+                        }
+                        _ => error,
+                    });
                 }
 
                 Ok(())
@@ -367,78 +383,19 @@ impl AstParser {
         }
     }
 
-    /// Whether the token after the current one continues a binary expression.
-    ///
-    /// The block parsers' last resort consumes exactly ONE token, so an
-    /// operator sitting after a bare name would be skipped and its right side
-    /// read as a separate statement. Asking this first keeps that cheap path
-    /// for genuinely lone names -- including the half-typed lines an editor
-    /// sends -- while routing real expressions to the expression parser.
-    pub(super) fn statement_continues_with_operator(
-        &self,
-        tokens: &fol_lexer::lexer::stage3::Elements,
-    ) -> bool {
-        let mut offset = 1usize;
-        while let Ok(next) = tokens.peek(offset, false) {
-            let key = next.key();
-            if key.is_void() && !key.is_eof() {
-                offset += 1;
-                continue;
-            }
-            return key.is_operator()
-                || matches!(
-                    key,
-                    KEYWORD::Symbol(SYMBOL::Plus)
-                        | KEYWORD::Symbol(SYMBOL::Minus)
-                        | KEYWORD::Symbol(SYMBOL::Star)
-                        | KEYWORD::Symbol(SYMBOL::Root)
-                        | KEYWORD::Symbol(SYMBOL::Percent)
-                        | KEYWORD::Symbol(SYMBOL::Carret)
-                        | KEYWORD::Symbol(SYMBOL::AngleO)
-                        | KEYWORD::Symbol(SYMBOL::AngleC)
-                );
-        }
-        false
-    }
-
-    pub(super) fn consume_optional_semicolon(
-        &self,
-        tokens: &mut fol_lexer::lexer::stage3::Elements,
-    ) -> Result<(), ParseError> {
-        self.skip_layout(tokens)?;
-        if let Ok(token) = tokens.curr(false) {
-            if matches!(token.key(), KEYWORD::Symbol(SYMBOL::Semi)) {
-                let _ = tokens.bump();
-            }
-        }
-        Ok(())
-    }
-
     pub(super) fn consume_required_semicolon(
         &self,
         tokens: &mut fol_lexer::lexer::stage3::Elements,
     ) -> Result<(), ParseError> {
         self.skip_layout(tokens)?;
-        let Some(token) = tokens.curr_ref(false) else {
-            return Err(ParseError {
-                kind: ParseErrorKind::Syntax,
-                message: "Expected ';' to terminate statement but reached end of input".to_string(),
-                file: None,
-                line: 0,
-                column: 0,
-                length: 0,
-            });
-        };
-        if matches!(token.key(), KEYWORD::Symbol(SYMBOL::Semi)) {
-            tokens.advance();
-            Ok(())
-        } else if matches!(token.key(), KEYWORD::Symbol(SYMBOL::CurlyC)) {
-            Ok(())
-        } else {
-            Err(ParseError::from_token(
-                token,
-                "Expected ';' to terminate statement".to_string(),
-            ))
+        let token = tokens.curr(false)?;
+        match token.key() {
+            KEYWORD::Symbol(SYMBOL::Semi) => {
+                tokens.advance();
+                Ok(())
+            }
+            KEYWORD::Symbol(SYMBOL::CurlyC) => Ok(()),
+            _ => Err(self.missing_semicolon(tokens, &token)),
         }
     }
 
@@ -462,10 +419,15 @@ impl AstParser {
                 line: 0,
                 column: 0,
                 length: value.len().max(1),
+                detail: None,
             });
         }
 
         let normalized = value.replace('_', "");
+        let shown: String = match value.char_indices().nth(LITERAL_EXCERPT) {
+            Some((end, _)) => format!("{}…", &value[..end]),
+            None => value.to_string(),
+        };
         let numeric_error = |message: String| ParseError {
             kind: ParseErrorKind::Literal,
             message,
@@ -473,6 +435,7 @@ impl AstParser {
             line: 0,
             column: 0,
             length: value.trim().len().max(1),
+            detail: None,
         };
 
         if let Some(hex) = normalized
@@ -484,7 +447,7 @@ impl AstParser {
             }
             return Err(numeric_error(format!(
                 "Hexadecimal literal '{}' is larger than the widest integer type, u128, holds",
-                value
+                shown
             )));
         }
 
@@ -497,7 +460,7 @@ impl AstParser {
             }
             return Err(numeric_error(format!(
                 "Octal literal '{}' is larger than the widest integer type, u128, holds",
-                value
+                shown
             )));
         }
 
@@ -510,7 +473,7 @@ impl AstParser {
             }
             return Err(numeric_error(format!(
                 "Binary literal '{}' is larger than the widest integer type, u128, holds",
-                value
+                shown
             )));
         }
 
@@ -528,7 +491,7 @@ impl AstParser {
         if decimal_looks_integral {
             return Err(numeric_error(format!(
                 "Decimal literal '{}' is larger than the widest integer type, u128, holds",
-                value
+                shown
             )));
         }
 
@@ -543,7 +506,7 @@ impl AstParser {
         {
             return Err(numeric_error(format!(
                 "Decimal literal '{}' is not a valid number",
-                value
+                shown
             )));
         }
 

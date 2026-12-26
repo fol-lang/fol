@@ -161,7 +161,7 @@ pub struct RecordFieldLayout {
 /// than derived from position, because inserting a variant would otherwise
 /// renumber every variant after it -- silently changing the meaning of a value
 /// already written to a file or sent over a wire.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EntryVariantLayout {
     pub name: String,
     pub payload: Option<CheckedTypeId>,
@@ -171,8 +171,8 @@ pub struct EntryVariantLayout {
     /// The C boundary needs the difference: a positional tag is fine inside
     /// FOL and cannot be promised to anyone holding a stored value.
     pub explicit: bool,
-    /// Whether the variant declaration provided a constant `= value` default.
-    pub has_default: bool,
+    /// The value written after `=` in the declaration of the variant.
+    pub default: Option<AstNode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,7 +181,19 @@ pub struct ActiveBorrow {
     pub binding: SymbolId,
     pub scope: ScopeId,
     pub mutable: bool,
+    /// The one field of the owner that is lent, or `None` for all of it.
+    pub field: Option<String>,
     pub origin: SyntaxOrigin,
+}
+
+impl ActiveBorrow {
+    /// Whether the loan covers any of `field`, or of the owner for `None`.
+    pub fn covers(&self, field: Option<&str>) -> bool {
+        match (self.field.as_deref(), field) {
+            (Some(lent), Some(field)) => lent == field,
+            _ => true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -253,6 +265,79 @@ pub(crate) struct OwnershipFlowState {
     // the surviving fields stay readable. Keyed by binding then field name; a
     // whole-binding move (moved_bindings) subsumes every field.
     moved_fields: BTreeMap<SymbolId, BTreeMap<String, SyntaxOrigin>>,
+    split_payloads: BTreeMap<SymbolId, bool>,
+}
+
+impl OwnershipFlowState {
+    /// Takes over the moves of `back` for the bindings that `outer` accepts and
+    /// tells whether any of them is new.
+    pub(crate) fn carry_moves(&mut self, back: &Self, outer: impl Fn(SymbolId) -> bool) -> bool {
+        let mut carried = false;
+        for (symbol, origin) in back.moved_bindings.iter().filter(|(id, _)| outer(**id)) {
+            if !self.moved_bindings.contains_key(symbol) {
+                self.moved_bindings.insert(*symbol, origin.clone());
+                if let Some(kind) = back.eventual_moves.get(symbol) {
+                    self.eventual_moves.insert(*symbol, *kind);
+                }
+                carried = true;
+            }
+        }
+        for (symbol, fields) in back.moved_fields.iter().filter(|(id, _)| outer(**id)) {
+            let known = self.moved_fields.entry(*symbol).or_default();
+            for (field, origin) in fields {
+                if !known.contains_key(field) {
+                    known.insert(field.clone(), origin.clone());
+                    carried = true;
+                }
+            }
+        }
+        for symbol in back.split_payloads.keys().filter(|id| outer(**id)) {
+            if !self.split_payloads.contains_key(symbol) {
+                self.split_payloads.insert(*symbol, false);
+                carried = true;
+            }
+        }
+        carried
+    }
+
+    /// Takes over the loans that `back` has given back.
+    pub(crate) fn carry_returned_borrows(&mut self, back: &Self) {
+        for (binding, origin) in &back.returned_borrows {
+            self.returned_borrows
+                .entry(*binding)
+                .or_insert_with(|| origin.clone());
+        }
+    }
+}
+
+/// How a binding was consumed, where that tells how to keep it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MoveWay {
+    /// A `when` arm took the payload that the named binding looks at.
+    Taken(SymbolId),
+    /// An explicit `[mov]` of the binding.
+    Stated,
+}
+
+/// What holds the payload that a `when` arm looks at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PayloadHolder {
+    /// An owned binding, or a field inside it.
+    Place {
+        owner: SymbolId,
+        fields: Vec<String>,
+    },
+    /// A borrowed place, by its name.
+    Lent(String),
+    /// An element of the named container.
+    Element(String),
+}
+
+/// What the binding of a `when` arm looks at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PayloadView {
+    pub holder: PayloadHolder,
+    pub payload: CheckedTypeId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -315,6 +400,9 @@ impl TypeQueryCache {
     }
 }
 
+/// A routine's declared return type, then its declared error type.
+pub(crate) type RoutineExitTypes = (Option<CheckedTypeId>, Option<CheckedTypeId>);
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypedProgram {
     capability_model: TypecheckCapabilityModel,
@@ -337,22 +425,35 @@ pub struct TypedProgram {
     /// validation needs the concrete parameter types after generic inference,
     /// including parameters filled by omitted defaults.
     call_signatures: BTreeMap<SyntaxNodeId, RoutineType>,
+    /// The declared return and error types of each routine body.
+    routine_exit_types: BTreeMap<SyntaxNodeId, RoutineExitTypes>,
     constraint_call_sites: std::collections::BTreeSet<SyntaxNodeId>,
     procedure_invokes: std::collections::BTreeSet<SyntaxNodeId>,
-    record_layouts: BTreeMap<CheckedTypeId, Vec<RecordFieldLayout>>,
-    entry_layouts: BTreeMap<CheckedTypeId, Vec<EntryVariantLayout>>,
+    record_layouts: BTreeMap<SymbolId, Vec<RecordFieldLayout>>,
+    entry_layouts: BTreeMap<SymbolId, Vec<EntryVariantLayout>>,
     /// Generic instantiations whose structural shape is currently being
     /// computed. Recursive value instantiation reaches its own node while
     /// expanding; this guard breaks the cycle so the checker can issue the
     /// finite-layout diagnostic. Transient — empty outside active lowering.
     active_instantiations: std::collections::BTreeSet<CheckedTypeId>,
     moved_bindings: BTreeMap<SymbolId, SyntaxOrigin>,
+    move_ways: Vec<(SyntaxOrigin, MoveWay)>,
     moved_fields: BTreeMap<SymbolId, BTreeMap<String, SyntaxOrigin>>,
+    payload_views: BTreeMap<SymbolId, PayloadView>,
+    /// The names at which an arm takes the payload it looks at.
+    payload_takes: BTreeSet<SyntaxNodeId>,
+    /// The names at which an arm moves a part of its payload, and whether that
+    /// is the first part.
+    payload_splits: BTreeMap<SyntaxNodeId, (SymbolId, bool)>,
+    /// The payloads that lost a part, and whether they did on every way.
+    split_payloads: BTreeMap<SymbolId, bool>,
     eventual_moves: BTreeMap<SymbolId, EventualMoveKind>,
     recoverable_eventual_obligations: BTreeMap<SymbolId, RecoverableEventualObligation>,
     ownership_history: BTreeMap<SymbolId, Vec<OwnershipEvent>>,
     active_borrows: BTreeMap<SymbolId, Vec<ActiveBorrow>>,
     borrow_bindings: BTreeMap<SymbolId, ActiveBorrow>,
+    /// The borrow bindings that no way from a statement uses, by its key.
+    ended_loans: BTreeMap<usize, Vec<SymbolId>>,
     borrow_history: BTreeMap<SymbolId, ActiveBorrow>,
     owner_borrow_history: BTreeMap<SymbolId, ActiveBorrow>,
     returned_borrows: BTreeMap<SymbolId, SyntaxOrigin>,
@@ -362,11 +463,6 @@ pub struct TypedProgram {
     bor_env_closures: BTreeSet<SymbolId>,
     /// Symbols of ghost and proof declarations, which exec typechecking skips.
     erased_symbols: BTreeSet<SymbolId>,
-    /// Bindings whose ownership was transferred into a `dfr`/`edf` environment
-    /// by a `[mov]` capture. The delayed block runs in-frame at scope exit, so
-    /// the value never leaves the routine: its finalizer still runs here, after
-    /// the block body, even though the binding reads as moved.
-    deferred_owned_bindings: BTreeSet<SymbolId>,
     deferred_transfer_conflict: Option<DeferredTransferConflict>,
     /// Compiler-owned capability standards (`copy`/`clone`/`fin`/`send`/`share`)
     /// claimed by each type declaration via its conformance list. Structural
@@ -376,15 +472,8 @@ pub struct TypedProgram {
     /// `fun f(T: copy)(...)`). Verified against the actual type at every call
     /// site (V3_MEM §4.1).
     generic_capability_constraints: BTreeMap<SymbolId, std::collections::BTreeSet<String>>,
-    /// Record/entry type ids whose declaration claims custom finalization
-    /// (`fin`). Kept keyed by CheckedTypeId so containment checks (e.g. rejecting
-    /// a top-level `fin` value) do not need to reverse a type back to its symbol.
-    fin_types: std::collections::BTreeSet<CheckedTypeId>,
-    /// Type ids whose declaration claims the linear capability (`lin`): a value
-    /// that must be consumed exactly once on every path. Kept separate from
-    /// `fin_types` because the two are opposites -- `fin` is consumed at most
-    /// once and implicitly, `lin` exactly once and explicitly.
-    lin_types: std::collections::BTreeSet<CheckedTypeId>,
+    /// Whether any declaration claims custom finalization (`fin`).
+    has_fin_types: bool,
     /// The header of every exec `log`, by its routine symbol.
     log_signatures: BTreeMap<SymbolId, crate::logic::LogSignature>,
     /// The dependency relation each mounted `log` or `con` relation stands
@@ -398,6 +487,18 @@ pub struct TypedProgram {
     type_decl_scopes: std::collections::HashMap<(SourceUnitId, ScopeId), Vec<ScopeId>>,
     contains_full_channel_cache: TypeQueryCache,
     moves_on_transfer_cache: TypeQueryCache,
+    /// Errors found so far in constructs whose siblings are still checked.
+    reported_errors: Vec<crate::TypecheckError>,
+    /// How many constructs have failed so far.
+    failures: usize,
+    /// Bindings whose declaration failed before they got a type.
+    failed_bindings: BTreeSet<SymbolId>,
+    /// Bindings named by a failed statement, so their ownership is unsure.
+    disturbed_bindings: BTreeSet<SymbolId>,
+    /// The ownership at each `break` of the loops being checked, innermost last.
+    loop_breaks: Vec<Vec<OwnershipFlowState>>,
+    /// How many of those loops are checked with the moves of an earlier round.
+    repeated_rounds: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -504,6 +605,7 @@ impl TypedProgram {
         OwnershipFlowState {
             moved_bindings: self.moved_bindings.clone(),
             moved_fields: self.moved_fields.clone(),
+            split_payloads: self.split_payloads.clone(),
             eventual_moves: self.eventual_moves.clone(),
             recoverable_eventual_obligations: self.recoverable_eventual_obligations.clone(),
             active_borrows: self.active_borrows.clone(),
@@ -515,6 +617,7 @@ impl TypedProgram {
     pub(crate) fn restore_ownership_flow(&mut self, state: &OwnershipFlowState) {
         self.moved_bindings.clone_from(&state.moved_bindings);
         self.moved_fields.clone_from(&state.moved_fields);
+        self.split_payloads.clone_from(&state.split_payloads);
         self.eventual_moves.clone_from(&state.eventual_moves);
         self.recoverable_eventual_obligations
             .clone_from(&state.recoverable_eventual_obligations);
@@ -539,6 +642,16 @@ impl TypedProgram {
         self.active_borrows.clear();
         self.borrow_bindings.clear();
         self.returned_borrows.clear();
+        self.split_payloads = branches
+            .iter()
+            .flat_map(|branch| branch.split_payloads.keys().copied())
+            .map(|symbol| {
+                let everywhere = branches
+                    .iter()
+                    .all(|branch| branch.split_payloads.get(&symbol) == Some(&true));
+                (symbol, everywhere)
+            })
+            .collect();
         for branch in branches {
             for (symbol, origin) in &branch.moved_bindings {
                 self.moved_bindings
@@ -654,6 +767,33 @@ impl TypedProgram {
             .or_default()
             .entry(field.to_string())
             .or_insert(origin);
+    }
+
+    /// Forget that `symbol.field` was moved and return where that happened.
+    pub(crate) fn take_moved_field(
+        &mut self,
+        symbol: SymbolId,
+        field: &str,
+    ) -> Option<SyntaxOrigin> {
+        let fields = self.moved_fields.get_mut(&symbol)?;
+        let origin = fields.remove(field);
+        if fields.is_empty() {
+            self.moved_fields.remove(&symbol);
+        }
+        origin
+    }
+
+    /// Record that a moved field holds a value again.
+    pub(crate) fn mark_field_reinitialized(
+        &mut self,
+        symbol: SymbolId,
+        field: &str,
+        origin: Option<SyntaxOrigin>,
+    ) {
+        self.take_moved_field(symbol, field);
+        if let Some(origin) = origin.filter(|_| !self.moved_fields.contains_key(&symbol)) {
+            self.record_ownership_event(symbol, OwnershipEventKind::Reinitialize, origin);
+        }
     }
 
     /// Origin at which `symbol.field` was moved, if it is currently moved.
@@ -808,18 +948,6 @@ impl TypedProgram {
         self.erased_symbols.contains(&symbol)
     }
 
-    /// Record that a `[mov]` capture handed `symbol` to a `dfr`/`edf`
-    /// environment. The block replays in-frame, so lowering keeps the
-    /// scope-exit finalizer for the binding instead of treating the move as a
-    /// transfer to another owner (V3_MEM §6.1).
-    pub(crate) fn mark_binding_deferred_owned(&mut self, symbol: SymbolId) {
-        self.deferred_owned_bindings.insert(symbol);
-    }
-
-    pub fn binding_owned_by_deferred_block(&self, symbol: SymbolId) -> bool {
-        self.deferred_owned_bindings.contains(&symbol)
-    }
-
     pub(crate) fn first_task_borrow(&self, symbol: SymbolId) -> Option<&TaskBorrow> {
         self.task_borrowed_bindings
             .get(&symbol)
@@ -832,10 +960,16 @@ impl TypedProgram {
 
     /// Record a compiler-owned capability standard claimed by a type.
     pub(crate) fn record_capability_claim(&mut self, type_symbol: SymbolId, capability: String) {
-        self.capability_claims
+        let finalized = capability == "fin";
+        let added = self
+            .capability_claims
             .entry(type_symbol)
             .or_default()
             .insert(capability);
+        if added {
+            self.has_fin_types |= finalized;
+            self.invalidate_type_query_caches();
+        }
     }
 
     /// The compiler-owned capability standards a type declaration claims.
@@ -865,29 +999,33 @@ impl TypedProgram {
         self.generic_capability_constraints.get(&generic_symbol)
     }
 
-    /// Record that a type (by its checked id) claims custom finalization.
-    pub(crate) fn record_fin_type(&mut self, type_id: CheckedTypeId) {
-        if self.fin_types.insert(type_id) {
-            self.invalidate_type_query_caches();
-        }
-    }
-
     /// Whether any type in this program claims custom finalization.
     pub fn has_fin_types(&self) -> bool {
-        !self.fin_types.is_empty()
+        self.has_fin_types
     }
 
     /// Whether the type's own declaration claims `fin` (non-transitive, exact id).
     pub fn type_claims_fin(&self, type_id: CheckedTypeId) -> bool {
-        self.fin_types.contains(&type_id)
+        self.declaration_claims(type_id, "fin")
+    }
+
+    /// Whether `type_id` names a declaration that claims `capability`.
+    fn declaration_claims(&self, type_id: CheckedTypeId, capability: &str) -> bool {
+        let Some(crate::CheckedType::Declared { symbol, .. }) = self.type_table().get(type_id)
+        else {
+            return false;
+        };
+        self.capability_claims
+            .get(symbol)
+            .is_some_and(|claims| claims.contains(capability))
     }
 
     /// Whether `type_id` resolves to a `fin`-claiming type after peeling
-    /// owned/borrowed shells and following `Declared` references to the
+    /// owned shells and following `Declared` references to the
     /// underlying declaration. A binding or receiver type is often a `Declared`
     /// reference rather than the interned record id recorded at declaration.
     pub fn type_resolves_to_fin(&self, type_id: CheckedTypeId) -> bool {
-        if self.fin_types.is_empty() {
+        if !self.has_fin_types {
             return false;
         }
         fn resolve(program: &TypedProgram, type_id: CheckedTypeId, depth: u8) -> bool {
@@ -898,10 +1036,7 @@ impl TypedProgram {
                 return true;
             }
             match program.type_table().get(type_id) {
-                Some(crate::CheckedType::Owned { inner })
-                | Some(crate::CheckedType::Borrowed { inner, .. }) => {
-                    resolve(program, *inner, depth + 1)
-                }
+                Some(crate::CheckedType::Owned { inner }) => resolve(program, *inner, depth + 1),
                 Some(crate::CheckedType::Declared { symbol, .. }) => program
                     .typed_symbol(*symbol)
                     .and_then(|declared| declared.declared_type)
@@ -912,13 +1047,6 @@ impl TypedProgram {
             }
         }
         resolve(self, type_id, 0)
-    }
-
-    /// Record that a type claims the linear capability.
-    pub(crate) fn record_lin_type(&mut self, type_id: CheckedTypeId) {
-        if self.lin_types.insert(type_id) {
-            self.invalidate_type_query_caches();
-        }
     }
 
     /// Whether the type's own declaration claims `lin` (non-transitive).
@@ -935,7 +1063,7 @@ impl TypedProgram {
         {
             return *released;
         }
-        self.lin_types.contains(&type_id)
+        self.declaration_claims(type_id, "lin")
     }
 
     /// Whether `type_id` resolves to a `lin`-claiming type after peeling owned
@@ -1022,6 +1150,66 @@ impl TypedProgram {
         self.eventual_moves.get(&symbol).copied()
     }
 
+    /// What the binding of a `when` arm looks at.
+    pub fn payload_view(&self, symbol: SymbolId) -> Option<&PayloadView> {
+        self.payload_views.get(&symbol)
+    }
+
+    /// Whether the name at `syntax_id` takes the payload it looks at.
+    pub fn takes_payload(&self, syntax_id: SyntaxNodeId) -> bool {
+        self.payload_takes.contains(&syntax_id)
+    }
+
+    /// Whether the name at `syntax_id` gives up a part of its payload, and if so
+    /// whether that is the first part.
+    pub fn splits_payload(&self, syntax_id: SyntaxNodeId) -> Option<bool> {
+        self.payload_splits.get(&syntax_id).map(|(_, first)| *first)
+    }
+
+    /// Whether some name gives up a part of the payload that `symbol` looks at.
+    pub fn is_payload_split(&self, symbol: SymbolId) -> bool {
+        self.payload_splits
+            .values()
+            .any(|(split, _)| *split == symbol)
+    }
+
+    /// Whether a payload lost a part, and if so whether it did on every way.
+    pub(crate) fn payload_split(&self, symbol: SymbolId) -> Option<bool> {
+        self.split_payloads.get(&symbol).copied()
+    }
+
+    pub(crate) fn record_payload_view(&mut self, symbol: SymbolId, view: PayloadView) {
+        self.payload_views.insert(symbol, view);
+    }
+
+    pub(crate) fn record_payload_take(&mut self, syntax_id: SyntaxNodeId) {
+        self.payload_takes.insert(syntax_id);
+    }
+
+    pub(crate) fn record_payload_split(
+        &mut self,
+        syntax_id: SyntaxNodeId,
+        symbol: SymbolId,
+        first: bool,
+    ) {
+        self.payload_splits.insert(syntax_id, (symbol, first));
+        self.split_payloads.insert(symbol, true);
+    }
+
+    /// Notes how the move at `origin` consumes its binding.
+    pub(crate) fn note_move_way(&mut self, origin: SyntaxOrigin, way: MoveWay) {
+        if self.move_way(&origin) != Some(way) {
+            self.move_ways.push((origin, way));
+        }
+    }
+
+    pub(crate) fn move_way(&self, origin: &SyntaxOrigin) -> Option<MoveWay> {
+        self.move_ways
+            .iter()
+            .find(|(noted, _)| noted == origin)
+            .map(|(_, way)| *way)
+    }
+
     pub fn moved_binding_origin(&self, symbol: SymbolId) -> Option<&SyntaxOrigin> {
         self.moved_bindings.get(&symbol)
     }
@@ -1054,6 +1242,17 @@ impl TypedProgram {
             .and_then(|borrows| borrows.first())
     }
 
+    /// The first active loan of `owner` that covers `field`.
+    pub fn active_borrow_of_field(
+        &self,
+        owner: SymbolId,
+        field: Option<&str>,
+    ) -> Option<&ActiveBorrow> {
+        self.active_borrows
+            .get(&owner)
+            .and_then(|borrows| borrows.iter().find(|borrow| borrow.covers(field)))
+    }
+
     pub fn active_borrow_binding(&self, binding: SymbolId) -> Option<&ActiveBorrow> {
         self.borrow_bindings.get(&binding)
     }
@@ -1076,7 +1275,9 @@ impl TypedProgram {
         let conflict = self.active_borrows.get(&borrow.owner).and_then(|active| {
             active
                 .iter()
-                .find(|existing| borrow.mutable || existing.mutable)
+                .find(|existing| {
+                    (borrow.mutable || existing.mutable) && existing.covers(borrow.field.as_deref())
+                })
                 .cloned()
         });
         if conflict.is_some() {
@@ -1158,6 +1359,59 @@ impl TypedProgram {
         for binding in dead {
             if self.borrow_bindings.remove(&binding).is_some() {
                 self.sweep_active_borrows_for_binding(binding);
+            }
+        }
+    }
+
+    /// The borrow bindings of `scope` that still lock their owners.
+    pub(crate) fn borrow_bindings_in_scope(&self, scope: ScopeId) -> Vec<SymbolId> {
+        self.borrow_bindings
+            .iter()
+            .filter(|(_, borrow)| borrow.scope == scope)
+            .map(|(binding, _)| *binding)
+            .collect()
+    }
+
+    /// Notes the keys of the statements that no use of `binding` follows.
+    pub(crate) fn note_ended_loans(&mut self, binding: SymbolId, statements: Vec<usize>) {
+        for statement in statements {
+            self.ended_loans.entry(statement).or_default().push(binding);
+        }
+    }
+
+    pub(crate) fn forget_ended_loans(&mut self, bindings: &BTreeSet<SymbolId>) {
+        self.ended_loans.retain(|_, ended| {
+            ended.retain(|binding| !bindings.contains(binding));
+            !ended.is_empty()
+        });
+    }
+
+    /// Unlocks the owners of the loans that are over at a statement and returns
+    /// these loans.
+    pub(crate) fn pause_ended_loans(&mut self, statement: usize) -> Vec<ActiveBorrow> {
+        let mut paused = Vec::new();
+        let Some(ended) = self.ended_loans.get(&statement) else {
+            return paused;
+        };
+        self.active_borrows.retain(|_, borrows| {
+            borrows.retain(|borrow| {
+                let over = ended.contains(&borrow.binding);
+                if over {
+                    paused.push(borrow.clone());
+                }
+                !over
+            });
+            !borrows.is_empty()
+        });
+        paused
+    }
+
+    /// Locks the owners of paused loans again.
+    pub(crate) fn resume_loans(&mut self, paused: Vec<ActiveBorrow>) {
+        for borrow in paused {
+            let active = self.active_borrows.entry(borrow.owner).or_default();
+            if !active.contains(&borrow) {
+                active.push(borrow);
             }
         }
     }
@@ -1347,17 +1601,24 @@ impl TypedProgram {
             active_instantiations: std::collections::BTreeSet::new(),
             method_call_targets: BTreeMap::new(),
             call_signatures: BTreeMap::new(),
+            routine_exit_types: BTreeMap::new(),
             constraint_call_sites: std::collections::BTreeSet::new(),
             procedure_invokes: std::collections::BTreeSet::new(),
             record_layouts: BTreeMap::new(),
             entry_layouts: BTreeMap::new(),
             moved_bindings: BTreeMap::new(),
+            move_ways: Vec::new(),
             moved_fields: BTreeMap::new(),
+            payload_views: BTreeMap::new(),
+            payload_takes: BTreeSet::new(),
+            payload_splits: BTreeMap::new(),
+            split_payloads: BTreeMap::new(),
             eventual_moves: BTreeMap::new(),
             recoverable_eventual_obligations: BTreeMap::new(),
             ownership_history: BTreeMap::new(),
             active_borrows: BTreeMap::new(),
             borrow_bindings: BTreeMap::new(),
+            ended_loans: BTreeMap::new(),
             borrow_history: BTreeMap::new(),
             owner_borrow_history: BTreeMap::new(),
             returned_borrows: BTreeMap::new(),
@@ -1366,12 +1627,10 @@ impl TypedProgram {
             task_borrowed_bindings: BTreeMap::new(),
             bor_env_closures: BTreeSet::new(),
             erased_symbols: BTreeSet::new(),
-            deferred_owned_bindings: BTreeSet::new(),
             deferred_transfer_conflict: None,
             capability_claims: BTreeMap::new(),
             generic_capability_constraints: BTreeMap::new(),
-            fin_types: std::collections::BTreeSet::new(),
-            lin_types: std::collections::BTreeSet::new(),
+            has_fin_types: false,
             log_signatures: BTreeMap::new(),
             imported_relations: BTreeMap::new(),
             logic_queries: BTreeMap::new(),
@@ -1380,7 +1639,123 @@ impl TypedProgram {
             type_decl_scopes,
             contains_full_channel_cache: TypeQueryCache::default(),
             moves_on_transfer_cache: TypeQueryCache::default(),
+            reported_errors: Vec::new(),
+            failures: 0,
+            failed_bindings: BTreeSet::new(),
+            disturbed_bindings: BTreeSet::new(),
+            loop_breaks: Vec::new(),
+            repeated_rounds: 0,
         }
+    }
+
+    pub(crate) fn enter_loop_round(&mut self, repeated: bool) {
+        self.loop_breaks.push(Vec::new());
+        self.repeated_rounds += usize::from(repeated);
+    }
+
+    /// Ends a round and returns the ownership at each of its breaks.
+    pub(crate) fn leave_loop_round(&mut self, repeated: bool) -> Vec<OwnershipFlowState> {
+        self.repeated_rounds -= usize::from(repeated);
+        self.loop_breaks.pop().unwrap_or_default()
+    }
+
+    pub(crate) fn record_loop_break(&mut self) {
+        let flow = self.ownership_flow_state();
+        if let Some(breaks) = self.loop_breaks.last_mut() {
+            breaks.push(flow);
+        }
+    }
+
+    /// The error for a use of a binding, or of its `field`, that only fails
+    /// because an earlier round of the loop moved it.
+    pub(crate) fn repeated_move_error(
+        &self,
+        symbol: SymbolId,
+        field: Option<&str>,
+        moved: &SyntaxOrigin,
+        used: Option<SyntaxOrigin>,
+    ) -> Option<crate::TypecheckError> {
+        if self.repeated_rounds == 0 {
+            return None;
+        }
+        let declared = self.resolved.symbol(symbol)?;
+        let place = match field {
+            Some(field) => format!("{}.{field}", declared.name),
+            None => declared.name.clone(),
+        };
+        let keep = match field {
+            Some(_) => crate::exprs::helpers::way_to_keep_field(self, symbol, moved),
+            None => crate::exprs::helpers::way_to_keep(self, symbol, moved),
+        };
+        let keep = keep.map_or_else(String::new, |keep| format!(" {keep},"));
+        let mut error = crate::TypecheckError::with_origin(
+            crate::TypecheckErrorKind::Ownership,
+            format!(
+                "'{place}' is moved in a loop, and the next round would find it empty; give it a new value on every way back to the start of the loop,{keep} or declare it inside the loop"
+            ),
+            moved.clone(),
+        );
+        if let Some(used) = used.filter(|used| used != moved) {
+            error = error.with_related_origin(used, "used here in the next round");
+        }
+        if let Some(origin) = declared.origin.clone() {
+            error = error.with_related_origin(origin, "declared outside the loop here");
+        }
+        Some(error)
+    }
+
+    /// Drops all errors reported since `first` but the first one.
+    pub(crate) fn keep_first_error_since(&mut self, first: usize) {
+        self.reported_errors.truncate(first + 1);
+    }
+
+    /// Keeps an error while the checking goes on.
+    pub(crate) fn report_error(&mut self, error: crate::TypecheckError) {
+        self.failures += 1;
+        if error.kind() != crate::TypecheckErrorKind::Reported
+            && !self.reported_errors.contains(&error)
+        {
+            self.reported_errors.push(error);
+        }
+    }
+
+    /// Gives the errors reported since `first` a place where they have none.
+    pub(crate) fn locate_reported_errors(
+        &mut self,
+        first: usize,
+        locate: impl Fn(crate::TypecheckError) -> crate::TypecheckError,
+    ) {
+        for error in self.reported_errors.split_off(first) {
+            self.reported_errors.push(locate(error));
+        }
+    }
+
+    pub(crate) fn reported_error_count(&self) -> usize {
+        self.reported_errors.len()
+    }
+
+    pub(crate) fn failure_count(&self) -> usize {
+        self.failures
+    }
+
+    pub(crate) fn take_reported_errors(&mut self) -> Vec<crate::TypecheckError> {
+        std::mem::take(&mut self.reported_errors)
+    }
+
+    pub(crate) fn mark_failed_binding(&mut self, symbol: SymbolId) {
+        self.failed_bindings.insert(symbol);
+    }
+
+    pub(crate) fn is_failed_binding(&self, symbol: SymbolId) -> bool {
+        self.failed_bindings.contains(&symbol)
+    }
+
+    pub(crate) fn mark_disturbed_binding(&mut self, symbol: SymbolId) {
+        self.disturbed_bindings.insert(symbol);
+    }
+
+    pub(crate) fn is_disturbed_binding(&self, symbol: SymbolId) -> bool {
+        self.disturbed_bindings.contains(&symbol)
     }
 
     pub(crate) fn invalidate_type_query_caches(&self) {
@@ -1469,38 +1844,82 @@ impl TypedProgram {
         self.logic.as_ref()
     }
 
-    /// Store the ordered field layout (with defaults) for a record type. Keyed
-    /// by the interned record `CheckedTypeId` so record-initializer checking and
-    /// lowering can recover declaration order and per-field defaults.
-    pub(crate) fn set_record_layout(
-        &mut self,
-        type_id: CheckedTypeId,
-        layout: Vec<RecordFieldLayout>,
-    ) {
-        self.record_layouts.insert(type_id, layout);
+    /// Stores the fields of the record declared as `symbol`, in declaration
+    /// order and with their defaults.
+    pub(crate) fn set_record_layout(&mut self, symbol: SymbolId, layout: Vec<RecordFieldLayout>) {
+        self.record_layouts.insert(symbol, layout);
     }
 
-    /// Record an entry's variants in declaration order with their tags.
-    pub(crate) fn set_entry_layout(
-        &mut self,
-        type_id: CheckedTypeId,
-        layout: Vec<EntryVariantLayout>,
-    ) {
-        self.entry_layouts.insert(type_id, layout);
+    /// Stores the variants of the entry declared as `symbol`, in declaration
+    /// order and with their tags.
+    pub(crate) fn set_entry_layout(&mut self, symbol: SymbolId, layout: Vec<EntryVariantLayout>) {
+        self.entry_layouts.insert(symbol, layout);
     }
 
-    /// The ordered variant layout for an entry type, if one was recorded.
-    pub fn entry_layout(&self, type_id: CheckedTypeId) -> Option<&[EntryVariantLayout]> {
-        self.entry_layouts
-            .get(&type_id)
-            .map(|variants| variants.as_slice())
+    /// Gives the mounted declaration `local` the layout that `symbol` has in
+    /// the package that declares it.
+    pub(crate) fn copy_layout(&mut self, source: &TypedProgram, symbol: SymbolId, local: SymbolId) {
+        if let Some(layout) = source.record_layouts.get(&symbol) {
+            self.record_layouts.insert(local, layout.clone());
+        }
+        if let Some(layout) = source.entry_layouts.get(&symbol) {
+            self.entry_layouts.insert(local, layout.clone());
+        }
     }
 
-    /// The ordered field layout for a record type, if one was recorded.
-    pub fn record_layout(&self, type_id: CheckedTypeId) -> Option<&[RecordFieldLayout]> {
-        self.record_layouts
-            .get(&type_id)
-            .map(|fields| fields.as_slice())
+    /// The variants of the entry that `type_id` names, in declaration order.
+    pub fn entry_layout(&self, type_id: CheckedTypeId) -> Option<Vec<EntryVariantLayout>> {
+        let (symbol, _) = crate::exprs::helpers::nominal_aggregate(self, type_id)?;
+        let shape = crate::exprs::helpers::apparent_type_id(self, type_id).ok()?;
+        self.entry_layout_as(symbol, shape)
+    }
+
+    /// The variants of the entry declared as `symbol`.
+    pub fn declared_entry_layout(&self, symbol: SymbolId) -> Option<Vec<EntryVariantLayout>> {
+        self.entry_layout_as(symbol, self.typed_symbol(symbol)?.declared_type?)
+    }
+
+    fn entry_layout_as(
+        &self,
+        symbol: SymbolId,
+        shape: CheckedTypeId,
+    ) -> Option<Vec<EntryVariantLayout>> {
+        let mut layout = self.entry_layouts.get(&symbol)?.clone();
+        let crate::CheckedType::Entry { variants } = self.type_table().get(shape)? else {
+            return None;
+        };
+        for variant in &mut layout {
+            variant.payload = variants.get(&variant.name).copied().flatten();
+        }
+        Some(layout)
+    }
+
+    /// The fields of the record that `type_id` names, in declaration order and
+    /// with the types that they have in this instance.
+    pub fn record_layout(&self, type_id: CheckedTypeId) -> Option<Vec<RecordFieldLayout>> {
+        let (symbol, _) = crate::exprs::helpers::nominal_aggregate(self, type_id)?;
+        let shape = crate::exprs::helpers::apparent_type_id(self, type_id).ok()?;
+        self.record_layout_as(symbol, shape)
+    }
+
+    /// The fields of the record declared as `symbol`.
+    pub fn declared_record_layout(&self, symbol: SymbolId) -> Option<Vec<RecordFieldLayout>> {
+        self.record_layout_as(symbol, self.typed_symbol(symbol)?.declared_type?)
+    }
+
+    fn record_layout_as(
+        &self,
+        symbol: SymbolId,
+        shape: CheckedTypeId,
+    ) -> Option<Vec<RecordFieldLayout>> {
+        let mut layout = self.record_layouts.get(&symbol)?.clone();
+        let crate::CheckedType::Record { fields } = self.type_table().get(shape)? else {
+            return None;
+        };
+        for field in &mut layout {
+            field.type_id = *fields.get(&field.name)?;
+        }
+        Some(layout)
     }
 
     pub fn record_method_call_target(&mut self, syntax_id: SyntaxNodeId, symbol_id: SymbolId) {
@@ -1519,7 +1938,19 @@ impl TypedProgram {
         self.call_signatures.insert(syntax_id, signature);
     }
 
-    pub(crate) fn call_signature(&self, syntax_id: SyntaxNodeId) -> Option<&RoutineType> {
+    pub(crate) fn record_routine_exit_types(
+        &mut self,
+        syntax_id: SyntaxNodeId,
+        exits: RoutineExitTypes,
+    ) {
+        self.routine_exit_types.insert(syntax_id, exits);
+    }
+
+    pub(crate) fn routine_exit_types(&self, syntax_id: SyntaxNodeId) -> Option<RoutineExitTypes> {
+        self.routine_exit_types.get(&syntax_id).copied()
+    }
+
+    pub fn call_signature(&self, syntax_id: SyntaxNodeId) -> Option<&RoutineType> {
         self.call_signatures.get(&syntax_id)
     }
 
@@ -1632,6 +2063,14 @@ impl TypedProgram {
 
     pub fn all_typed_standards(&self) -> impl Iterator<Item = &TypedStandard> {
         self.standards.values()
+    }
+
+    /// Whether `symbol_id` is a routine that a standard requires.
+    pub fn is_standard_requirement(&self, symbol_id: SymbolId) -> bool {
+        self.standards
+            .values()
+            .flat_map(|standard| &standard.required_routines)
+            .any(|requirement| requirement.symbol_id == symbol_id)
     }
 
     pub fn typed_conformance(&self, symbol_id: SymbolId) -> Option<&TypedConformance> {
@@ -1759,9 +2198,12 @@ impl TypedProgram {
         shell_type: CheckedTypeId,
         apparent_type: CheckedTypeId,
     ) {
-        self.apparent_type_overrides
+        let previous = self
+            .apparent_type_overrides
             .insert(shell_type, apparent_type);
-        self.invalidate_type_query_caches();
+        if previous != Some(apparent_type) {
+            self.invalidate_type_query_caches();
+        }
     }
 
     /// Mark a generic instantiation as being expanded. Returns `false` if it is
@@ -1769,6 +2211,11 @@ impl TypedProgram {
     /// expanding and use the interned nominal node instead.
     pub(crate) fn begin_instantiation(&mut self, instance: CheckedTypeId) -> bool {
         self.active_instantiations.insert(instance)
+    }
+
+    /// How many generic instantiations are being expanded inside each other.
+    pub(crate) fn instantiation_depth(&self) -> usize {
+        self.active_instantiations.len()
     }
 
     pub(crate) fn end_instantiation(&mut self, instance: CheckedTypeId) {

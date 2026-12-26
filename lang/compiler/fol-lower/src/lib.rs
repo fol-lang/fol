@@ -7,10 +7,12 @@ pub mod control;
 pub mod decls;
 mod errors;
 pub mod exprs;
+mod finalize;
 pub mod ids;
 pub mod model;
 mod mono;
 pub mod opt;
+mod payloads;
 pub mod render;
 pub mod session;
 pub mod types;
@@ -18,11 +20,11 @@ mod verify;
 
 pub use boundaries::{v1_lowering_boundaries, UnsupportedLoweringSurface};
 pub use control::{
-    ContainerMutateOp, FinalizeEachForm, ForeignCallbacks, LoweredAsmArm, LoweredAsmSpec,
-    LoweredBinaryOp, LoweredBlock, LoweredForeignCall, LoweredInstr, LoweredInstrKind,
-    LoweredLinearKind, LoweredLocal, LoweredOperand, LoweredPlaceProj, LoweredQuery,
-    LoweredQueryRelation, LoweredRoutine, LoweredSwitchCase, LoweredTerminator, LoweredUnaryOp,
-    RelationOp,
+    ConstraintReceiver, ContainerMutateOp, FinalizeEachForm, ForeignCallbacks, LoweredAsmArm,
+    LoweredAsmSpec, LoweredBinaryOp, LoweredBlock, LoweredForeignCall, LoweredInstr,
+    LoweredInstrKind, LoweredLinearKind, LoweredLocal, LoweredOperand, LoweredPlaceProj,
+    LoweredQuery, LoweredQueryRelation, LoweredRoutine, LoweredSwitchCase, LoweredTerminator,
+    LoweredUnaryOp, PayloadPlace, RelationOp, SourcePlace,
 };
 pub use errors::{LoweringError, LoweringErrorKind};
 pub use ids::{
@@ -39,7 +41,9 @@ pub use model::{
 };
 pub use render::render_lowered_workspace;
 pub use session::LoweringSession;
-pub use types::{LoweredBuiltinType, LoweredRoutineType, LoweredType, LoweredTypeTable};
+pub use types::{
+    split_nominal, LoweredBuiltinType, LoweredRoutineType, LoweredType, LoweredTypeTable,
+};
 
 pub type LoweringResult<T> = Result<T, Vec<LoweringError>>;
 

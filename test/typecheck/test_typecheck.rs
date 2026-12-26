@@ -334,14 +334,44 @@ mod typecheck_workspace_imports;
 #[path = "test_typecheck_operators.rs"]
 mod typecheck_operators;
 
+#[cfg(test)]
+#[path = "test_typecheck_loans.rs"]
+mod typecheck_loans;
+
+#[cfg(test)]
+#[path = "test_typecheck_loans_held.rs"]
+mod typecheck_loans_held;
+#[cfg(test)]
+#[path = "test_typecheck_moves.rs"]
+mod typecheck_moves;
+#[cfg(test)]
+#[path = "test_typecheck_threads.rs"]
+mod typecheck_threads;
+
+#[cfg(test)]
+#[path = "test_typecheck_loans_attack.rs"]
+mod typecheck_loans_attack;
+
 #[path = "test_typecheck_generic_types_v2.rs"]
 mod typecheck_generic_types_v2;
+
+#[path = "test_typecheck_types.rs"]
+mod typecheck_types;
+
+#[path = "test_typecheck_plain_reads.rs"]
+mod typecheck_plain_reads;
+
+#[path = "test_typecheck_types_programs.rs"]
+mod typecheck_types_programs;
+
 #[cfg(test)]
 #[path = "test_typecheck_generics_m1.rs"]
 mod typecheck_generics_m1;
 #[cfg(test)]
 #[path = "test_typecheck_standards_m2.rs"]
 mod typecheck_standards_m2;
+#[path = "test_typecheck_types_recursive.rs"]
+mod typecheck_types_recursive;
 
 #[cfg(test)]
 #[path = "test_typecheck_nominal_assignability.rs"]

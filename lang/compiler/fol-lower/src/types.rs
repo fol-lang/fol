@@ -103,7 +103,7 @@ pub enum LoweredType {
         key_type: LoweredTypeId,
         value_type: LoweredTypeId,
     },
-    /// `rel[...]`: a `fol_runtime::logic::Relation` of column tuples.
+    /// `rel[...]`: a relation of column tuples.
     Relation {
         columns: Vec<LoweredTypeId>,
     },
@@ -132,27 +132,96 @@ pub enum LoweredType {
     },
     Entry {
         variants: BTreeMap<String, Option<LoweredTypeId>>,
+        /// Whether the entry's type claims `fin`, as for a record.
+        finalized: bool,
+        /// The declaring type's qualified name, as for a record.
+        nominal: Option<String>,
     },
     Routine(LoweredRoutineType),
+}
+
+impl LoweredType {
+    /// Whether the type is declared with a finalizer of its own.
+    pub fn is_finalized(&self) -> bool {
+        matches!(
+            self,
+            Self::Record {
+                finalized: true,
+                ..
+            } | Self::Entry {
+                finalized: true,
+                ..
+            }
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LoweredTypeTable {
     types: Vec<LoweredType>,
     canonical_ids: HashMap<LoweredType, LoweredTypeId>,
-    /// Declared names for `ent` types, purely so `.type_name(x)` can answer
-    /// `Shade` instead of `ent { DARK: int, LIGHT: int }`.
-    ///
-    /// A side table rather than a `nominal` field on the variant, because that
-    /// field is part of the interning key: adding one would make two
-    /// structurally identical `ent` declarations distinct types and change
-    /// dispatch. This is display metadata and changes nothing about identity —
-    /// with the matching limitation that two such declarations share an id, so
-    /// the first name recorded is what both report.
-    declared_entry_names: BTreeMap<LoweredTypeId, String>,
-    /// The type arguments of each generic record instance, `Box[int]` to
-    /// `[int]`, keyed by the instance's nominal record. First record wins.
+    /// The members of each declared record or entry in declaration order, by
+    /// its `nominal` key.
+    declared_members: BTreeMap<String, Vec<DeclaredMember>>,
+    /// The type arguments of each instance of a generic record or entry,
+    /// `Box[int]` to `[int]`, keyed by the instance's nominal type. First
+    /// record wins.
     record_instances: BTreeMap<LoweredTypeId, Vec<LoweredTypeId>>,
+    /// The declared records and entries by `nominal` key and type arguments.
+    declared: BTreeMap<(String, Vec<LoweredTypeId>), LoweredTypeId>,
+    /// The `nominal` keys of the types that claim `lin`, and the names of the
+    /// foreign handles with a release.
+    linear: BTreeSet<String>,
+    /// What the types that stand only for a declaration mean.
+    named_targets: BTreeMap<LoweredTypeId, LoweredTypeId>,
+}
+
+/// A field of a declared record, or a variant of a declared entry with its tag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredMember {
+    pub name: String,
+    pub discriminant: i64,
+    pub explicit: bool,
+}
+
+/// The root of the declaring package, the declaration's symbol where it is
+/// known, and the name in the key of a declared type.
+pub fn split_nominal(nominal: &str) -> Option<(&str, Option<fol_resolver::SymbolId>, &str)> {
+    let (declaration, name) = nominal.rsplit_once("::")?;
+    let numbered = declaration
+        .rsplit_once('#')
+        .and_then(|(root, symbol)| Some((root, symbol.parse().ok()?)));
+    Some(match numbered {
+        Some((root, symbol)) => (root, Some(fol_resolver::SymbolId(symbol)), name),
+        None => (declaration, None, name),
+    })
+}
+
+/// Whether values of a type move whatever their parts are, or `None` when the
+/// parts decide.
+fn moves_itself(ty: &LoweredType) -> Option<bool> {
+    match ty {
+        LoweredType::GenericParameter { .. }
+        | LoweredType::Owned { .. }
+        | LoweredType::Pointer {
+            shared: false,
+            weak: false,
+            ..
+        }
+        | LoweredType::Eventual { .. }
+        | LoweredType::Channel { .. }
+        | LoweredType::ChannelReceiver { .. }
+        | LoweredType::ForeignHandle { .. } => Some(true),
+        LoweredType::ForeignRecord { .. }
+        | LoweredType::Builtin(_)
+        | LoweredType::Named { .. }
+        | LoweredType::Borrowed { .. }
+        | LoweredType::Pointer { .. }
+        | LoweredType::ChannelSender { .. }
+        | LoweredType::Routine(_) => Some(false),
+        ty if ty.is_finalized() => Some(true),
+        _ => None,
+    }
 }
 
 impl LoweredTypeTable {
@@ -160,9 +229,79 @@ impl LoweredTypeTable {
         Self::default()
     }
 
+    /// Notes what each type that stands only for a declaration means.
+    pub(crate) fn note_named_targets(&mut self, targets: BTreeMap<LoweredTypeId, LoweredTypeId>) {
+        self.named_targets = targets;
+    }
+
+    /// The type that `id` means, which has the parts of the declared type.
+    pub(crate) fn meant_type(&self, id: LoweredTypeId) -> LoweredTypeId {
+        self.named_targets.get(&id).copied().unwrap_or(id)
+    }
+
+    /// Notes that the type declared as `nominal` claims `lin`.
+    pub fn note_linear(&mut self, nominal: &str) {
+        self.linear.insert(nominal.to_string());
+    }
+
+    /// Notes that a value of the foreign handle `alias::domain` has a release.
+    pub fn note_linear_handle(&mut self, alias: &str, domain: &str) {
+        self.linear.insert(format!("{alias}::{domain}"));
+    }
+
+    /// Whether any type claims `lin`.
+    pub(crate) fn has_linear(&self) -> bool {
+        !self.linear.is_empty()
+    }
+
+    /// Whether a routine has to give away or release each value of `ty` itself.
+    pub fn is_linear(&self, ty: &LoweredType) -> bool {
+        match ty {
+            LoweredType::Record {
+                nominal: Some(nominal),
+                ..
+            }
+            | LoweredType::Entry {
+                nominal: Some(nominal),
+                ..
+            } => self.linear.contains(nominal),
+            LoweredType::ForeignHandle { alias, domain } => {
+                !self.linear.is_empty() && self.linear.contains(&format!("{alias}::{domain}"))
+            }
+            _ => false,
+        }
+    }
+
     /// Records the type arguments of the generic record instance `type_id`.
     pub fn note_record_instance(&mut self, type_id: LoweredTypeId, args: Vec<LoweredTypeId>) {
         self.record_instances.entry(type_id).or_insert(args);
+    }
+
+    /// The type declared as `nominal` with the type arguments `args`, and
+    /// whether it is new. A new one stands for an empty record until
+    /// `define` gives it its members, which can name the type itself.
+    pub fn declare(&mut self, nominal: &str, args: &[LoweredTypeId]) -> (LoweredTypeId, bool) {
+        let key = (nominal.to_string(), args.to_vec());
+        if let Some(id) = self.declared.get(&key) {
+            return (*id, false);
+        }
+        let id = LoweredTypeId(self.types.len());
+        self.types.push(LoweredType::Record {
+            fields: BTreeMap::new(),
+            finalized: false,
+            nominal: Some(nominal.to_string()),
+        });
+        self.declared.insert(key, id);
+        if !args.is_empty() {
+            self.note_record_instance(id, args.to_vec());
+        }
+        (id, true)
+    }
+
+    /// Gives a type from `declare` its members.
+    pub fn define(&mut self, id: LoweredTypeId, ty: LoweredType) {
+        self.canonical_ids.entry(ty.clone()).or_insert(id);
+        self.types[id.0] = ty;
     }
 
     /// The type arguments of a generic record instance, `[int]` for `Box[int]`.
@@ -182,12 +321,30 @@ impl LoweredTypeTable {
         self.types.get(id.0)
     }
 
-    /// Records the source name of a declared `ent` type. First name wins, so
-    /// the result does not depend on lowering order.
-    pub fn note_declared_entry_name(&mut self, type_id: LoweredTypeId, name: impl Into<String>) {
-        self.declared_entry_names
-            .entry(type_id)
-            .or_insert_with(|| name.into());
+    /// Records the members of the type declared as `nominal`, in order.
+    pub fn note_declared_members(&mut self, nominal: &str, members: Vec<DeclaredMember>) {
+        self.declared_members.insert(nominal.to_string(), members);
+    }
+
+    /// The members of a declared record or entry in declaration order.
+    pub fn declared_members(&self, type_id: LoweredTypeId) -> Option<&[DeclaredMember]> {
+        match self.get(type_id)? {
+            LoweredType::Record { nominal, .. } | LoweredType::Entry { nominal, .. } => self
+                .declared_members
+                .get(nominal.as_ref()?)
+                .map(Vec::as_slice),
+            _ => None,
+        }
+    }
+
+    /// The declared name of a record or entry type, without its package.
+    pub fn declared_name(&self, type_id: LoweredTypeId) -> Option<&str> {
+        match self.get(type_id)? {
+            LoweredType::Record { nominal, .. } | LoweredType::Entry { nominal, .. } => nominal
+                .as_deref()
+                .map(|name| name.rsplit("::").next().unwrap_or(name)),
+            _ => None,
+        }
     }
 
     /// The FOL surface spelling of a lowered type, for `.type_name(x)`.
@@ -323,9 +480,12 @@ impl LoweredTypeTable {
                     format!("rec {{ {rendered} }}")
                 }
             },
-            Some(LoweredType::Entry { variants }) => {
-                if let Some(name) = self.declared_entry_names.get(&type_id) {
-                    return name.clone();
+            Some(LoweredType::Entry { variants, .. }) => {
+                if let Some(name) = self.declared_name(type_id) {
+                    return match self.record_instances.get(&type_id) {
+                        Some(args) => format!("{name}[{}]", join(args)),
+                        None => name.to_string(),
+                    };
                 }
                 let rendered = variants
                     .iter()
@@ -376,89 +536,44 @@ impl LoweredTypeTable {
         self.intern(LoweredType::Builtin(builtin))
     }
 
+    /// Whether values of `ty` move whatever their parts are, or `None` when the
+    /// parts decide.
+    fn moves_whole(&self, ty: &LoweredType) -> Option<bool> {
+        match self.is_linear(ty) {
+            true => Some(true),
+            false => moves_itself(ty),
+        }
+    }
+
     /// Whether transferring a value of `id` consumes its source. Uniqueness is
     /// transitive: an aggregate containing an owned value, unique pointer,
     /// eventual, or receiver endpoint must move as a whole rather than clone.
     pub fn moves_on_transfer(&self, id: LoweredTypeId) -> bool {
-        fn moves(
-            table: &LoweredTypeTable,
-            id: LoweredTypeId,
-            visiting: &mut BTreeSet<LoweredTypeId>,
-        ) -> bool {
-            if !visiting.insert(id) {
-                return false;
-            }
-            let result = match table.get(id) {
-                // A bare generic parameter has no copy-safety proof inside
-                // the generic routine. Treat it as move-only there. Concrete
-                // call-site locals still use their concrete lowered type, so
-                // scalar callers clone while owned and unique-pointer callers
-                // move across the boundary.
-                Some(LoweredType::GenericParameter { .. })
-                | Some(LoweredType::Owned { .. })
-                | Some(LoweredType::Pointer {
-                    shared: false,
-                    weak: false,
-                    ..
-                })
-                | Some(LoweredType::Eventual { .. })
-                | Some(LoweredType::Channel { .. })
-                // A `chn[rx, T]` receiver is unique: move-only, never cloned.
-                | Some(LoweredType::ChannelReceiver { .. })
-                // A foreign handle owns a resource whose release must happen
-                // exactly once, so it can never be duplicated.
-                | Some(LoweredType::ForeignHandle { .. }) => true,
-                // An imported C record is plain data: C itself passes a struct
-                // by value, so copying one is what the provider's own calling
-                // convention already does. Treating it as move-only made a use
-                // after the call read a defaulted value instead of erroring.
-                Some(LoweredType::ForeignRecord { .. }) => false,
-                Some(LoweredType::Array { element_type, .. })
-                | Some(LoweredType::Vector { element_type })
-                | Some(LoweredType::Sequence { element_type })
-                | Some(LoweredType::Optional {
-                    inner: element_type,
-                }) => moves(table, *element_type, visiting),
-                Some(LoweredType::Error { inner }) => {
-                    inner.is_some_and(|inner| moves(table, inner, visiting))
-                }
-                Some(LoweredType::Set { member_types })
-                | Some(LoweredType::Relation { columns: member_types }) => member_types
-                    .iter()
-                    .any(|member| moves(table, *member, visiting)),
-                Some(LoweredType::Map {
-                    key_type,
-                    value_type,
-                }) => {
-                    moves(table, *key_type, visiting)
-                        || moves(table, *value_type, visiting)
-                }
-                // A `fin` record is affine: it owns a finalizable resource and
-                // must move (never copy) so finalization runs exactly once.
-                Some(LoweredType::Record {
-                    fields, finalized, ..
-                }) => {
-                    *finalized || fields.values().any(|field| moves(table, *field, visiting))
-                }
-                Some(LoweredType::Entry { variants }) => variants
-                    .values()
-                    .flatten()
-                    .any(|variant| moves(table, *variant, visiting)),
-                Some(LoweredType::Builtin(_))
-                | Some(LoweredType::Named { .. })
-                | Some(LoweredType::Borrowed { .. })
-                | Some(LoweredType::Pointer { shared: true, .. })
-                // A weak handle (`Weak<T>`) is clonable, not move-only.
-                | Some(LoweredType::Pointer { weak: true, .. })
-                | Some(LoweredType::ChannelSender { .. })
-                | Some(LoweredType::Routine(_))
-                | None => false,
-            };
-            visiting.remove(&id);
-            result
-        }
+        self.any_part(id, |_, ty| self.moves_whole(ty))
+    }
 
-        moves(self, id, &mut BTreeSet::new())
+    /// For every type of the table, whether `moves_on_transfer` holds.
+    pub fn moving_types(&self) -> Vec<bool> {
+        let mut moves = vec![false; self.len()];
+        let mut holders = vec![Vec::new(); self.len()];
+        let mut open = Vec::new();
+        for id in (0..self.len()).map(LoweredTypeId) {
+            match self.get(id).map(|ty| self.moves_whole(ty)) {
+                Some(Some(true)) => open.push(id),
+                Some(None) => {
+                    for part in self.parts(id) {
+                        holders[part.0].push(id);
+                    }
+                }
+                _ => {}
+            }
+        }
+        while let Some(id) = open.pop() {
+            if !std::mem::replace(&mut moves[id.0], true) {
+                open.append(&mut holders[id.0]);
+            }
+        }
+        moves
     }
 
     /// Whether `id` stores a lexical borrow anywhere in its runtime shape.
@@ -479,162 +594,133 @@ impl LoweredTypeTable {
         id: LoweredTypeId,
         predicate: fn(&LoweredType) -> bool,
     ) -> bool {
-        fn contains(
-            table: &LoweredTypeTable,
-            id: LoweredTypeId,
-            predicate: fn(&LoweredType) -> bool,
-            visiting: &mut BTreeSet<LoweredTypeId>,
-        ) -> bool {
-            if !visiting.insert(id) {
-                return false;
-            }
-            let result = match table.get(id) {
-                Some(ty) if predicate(ty) => true,
-                // A C record's fields are C types all the way down.
-                Some(LoweredType::ForeignRecord { .. }) => false,
-                Some(LoweredType::Array { element_type, .. })
-                | Some(LoweredType::Vector { element_type })
-                | Some(LoweredType::Sequence { element_type })
-                | Some(LoweredType::Channel { element_type })
-                | Some(LoweredType::ChannelSender { element_type })
-                | Some(LoweredType::ChannelReceiver { element_type })
-                | Some(LoweredType::Owned {
-                    inner: element_type,
-                })
-                | Some(LoweredType::Borrowed {
-                    inner: element_type,
-                    ..
-                })
-                | Some(LoweredType::Pointer {
-                    target: element_type,
-                    ..
-                })
-                | Some(LoweredType::Optional {
-                    inner: element_type,
-                }) => contains(table, *element_type, predicate, visiting),
-                Some(LoweredType::Error { inner }) => {
-                    inner.is_some_and(|inner| contains(table, inner, predicate, visiting))
-                }
-                Some(LoweredType::Eventual {
-                    value_type,
-                    error_type,
-                }) => {
-                    contains(table, *value_type, predicate, visiting)
-                        || error_type
-                            .is_some_and(|error| contains(table, error, predicate, visiting))
-                }
-                Some(LoweredType::Set { member_types })
-                | Some(LoweredType::Relation {
-                    columns: member_types,
-                }) => member_types
-                    .iter()
-                    .any(|member| contains(table, *member, predicate, visiting)),
-                Some(LoweredType::Map {
-                    key_type,
-                    value_type,
-                }) => {
-                    contains(table, *key_type, predicate, visiting)
-                        || contains(table, *value_type, predicate, visiting)
-                }
-                Some(LoweredType::Record { fields, .. }) => fields
-                    .values()
-                    .any(|field| contains(table, *field, predicate, visiting)),
-                Some(LoweredType::Entry { variants }) => variants
-                    .values()
-                    .flatten()
-                    .any(|variant| contains(table, *variant, predicate, visiting)),
-                Some(LoweredType::Builtin(_))
-                | Some(LoweredType::GenericParameter { .. })
-                | Some(LoweredType::Named { .. })
-                | Some(LoweredType::Routine(_))
-                | Some(LoweredType::ForeignHandle { .. })
-                | None => false,
-            };
-            visiting.remove(&id);
-            result
-        }
+        self.any_part(id, |_, ty| match ty {
+            ty if predicate(ty) => Some(true),
+            // A C record's fields are C types all the way down.
+            LoweredType::ForeignRecord { .. } | LoweredType::Routine(_) => Some(false),
+            _ => None,
+        })
+    }
 
-        contains(self, id, predicate, &mut BTreeSet::new())
+    /// The types that the type `id` is made of.
+    fn parts(&self, id: LoweredTypeId) -> Vec<LoweredTypeId> {
+        let Some(ty) = self.get(id) else {
+            return Vec::new();
+        };
+        match ty {
+            LoweredType::Builtin(_)
+            | LoweredType::GenericParameter { .. }
+            | LoweredType::Named { .. }
+            | LoweredType::ForeignHandle { .. } => Vec::new(),
+            LoweredType::ForeignRecord { fields, .. } => {
+                fields.iter().map(|(_, field)| *field).collect()
+            }
+            LoweredType::Array { element_type, .. }
+            | LoweredType::Vector { element_type }
+            | LoweredType::Sequence { element_type }
+            | LoweredType::Channel { element_type }
+            | LoweredType::ChannelSender { element_type }
+            | LoweredType::ChannelReceiver { element_type } => vec![*element_type],
+            LoweredType::Owned { inner }
+            | LoweredType::Borrowed { inner, .. }
+            | LoweredType::Pointer { target: inner, .. }
+            | LoweredType::Optional { inner } => vec![*inner],
+            LoweredType::Error { inner } => inner.iter().copied().collect(),
+            LoweredType::Eventual {
+                value_type,
+                error_type,
+            } => std::iter::once(*value_type).chain(*error_type).collect(),
+            LoweredType::Set { member_types } => member_types.clone(),
+            LoweredType::Relation { columns } => columns.clone(),
+            LoweredType::Map {
+                key_type,
+                value_type,
+            } => vec![*key_type, *value_type],
+            LoweredType::Record { fields, .. } => fields.values().copied().collect(),
+            LoweredType::Entry { variants, .. } => variants.values().flatten().copied().collect(),
+            LoweredType::Routine(signature) => signature
+                .params
+                .iter()
+                .chain(&signature.return_type)
+                .chain(&signature.error_type)
+                .copied()
+                .collect(),
+        }
+    }
+
+    /// Visits `id` and everything it is made of, each type once, until `visit`
+    /// answers `Some(true)`. After `Some(false)` the parts of that type are
+    /// left out.
+    fn any_part(
+        &self,
+        id: LoweredTypeId,
+        visit: impl FnMut(LoweredTypeId, &LoweredType) -> Option<bool>,
+    ) -> bool {
+        self.any_type(id, false, visit)
+    }
+
+    /// As `any_part`, and visits the type arguments of generic instances too.
+    fn any_part_or_argument(
+        &self,
+        id: LoweredTypeId,
+        visit: impl FnMut(LoweredTypeId, &LoweredType) -> Option<bool>,
+    ) -> bool {
+        self.any_type(id, true, visit)
+    }
+
+    fn any_type(
+        &self,
+        id: LoweredTypeId,
+        with_arguments: bool,
+        mut visit: impl FnMut(LoweredTypeId, &LoweredType) -> Option<bool>,
+    ) -> bool {
+        let mut open = vec![id];
+        let mut seen = BTreeSet::new();
+        while let Some(id) = open.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some(ty) = self.get(id) else {
+                continue;
+            };
+            match visit(id, ty) {
+                Some(true) => return true,
+                Some(false) => {}
+                None => {
+                    open.extend(self.parts(id));
+                    if with_arguments {
+                        open.extend(self.record_instance_args(id).unwrap_or_default());
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// The records and entries that `id` is made of, itself included.
+    pub(crate) fn collect_structural_types(
+        &self,
+        id: LoweredTypeId,
+        out: &mut BTreeSet<LoweredTypeId>,
+    ) {
+        self.any_part(id, |part, ty| match ty {
+            LoweredType::Record { .. } | LoweredType::Entry { .. } if !out.insert(part) => {
+                Some(false)
+            }
+            LoweredType::ForeignRecord { .. } => Some(false),
+            _ => None,
+        });
     }
 
     /// Whether `id` mentions an unbound generic parameter anywhere in its
     /// structure. Used both to select monomorphization templates and to detect
     /// generic parameters that leaked into concrete positions.
     pub(crate) fn contains_generic_parameter(&self, id: LoweredTypeId) -> bool {
-        let Some(lowered_type) = self.get(id) else {
-            return false;
-        };
-        match lowered_type {
-            LoweredType::GenericParameter { .. } => true,
-            // An opaque handle carries no type parameter.
-            LoweredType::ForeignRecord { .. }
-            | LoweredType::ForeignHandle { .. }
-            | LoweredType::Builtin(_)
-            | LoweredType::Named { .. } => false,
-            LoweredType::Array { element_type, .. }
-            | LoweredType::Vector { element_type }
-            | LoweredType::Sequence { element_type }
-            | LoweredType::Channel { element_type }
-            | LoweredType::ChannelSender { element_type }
-            | LoweredType::ChannelReceiver { element_type }
-            | LoweredType::Owned {
-                inner: element_type,
-            }
-            | LoweredType::Borrowed {
-                inner: element_type,
-                ..
-            }
-            | LoweredType::Pointer {
-                target: element_type,
-                ..
-            }
-            | LoweredType::Optional {
-                inner: element_type,
-            } => self.contains_generic_parameter(*element_type),
-            LoweredType::Error { inner } => {
-                inner.is_some_and(|inner| self.contains_generic_parameter(inner))
-            }
-            LoweredType::Eventual {
-                value_type,
-                error_type,
-            } => {
-                self.contains_generic_parameter(*value_type)
-                    || error_type
-                        .is_some_and(|error_type| self.contains_generic_parameter(error_type))
-            }
-            LoweredType::Set { member_types }
-            | LoweredType::Relation {
-                columns: member_types,
-            } => member_types
-                .iter()
-                .any(|member_type| self.contains_generic_parameter(*member_type)),
-            LoweredType::Map {
-                key_type,
-                value_type,
-            } => {
-                self.contains_generic_parameter(*key_type)
-                    || self.contains_generic_parameter(*value_type)
-            }
-            LoweredType::Record { fields, .. } => fields
-                .values()
-                .any(|field_type| self.contains_generic_parameter(*field_type)),
-            LoweredType::Entry { variants } => variants
-                .values()
-                .flatten()
-                .any(|variant_type| self.contains_generic_parameter(*variant_type)),
-            LoweredType::Routine(signature) => {
-                signature
-                    .params
-                    .iter()
-                    .any(|param| self.contains_generic_parameter(*param))
-                    || signature
-                        .return_type
-                        .is_some_and(|return_type| self.contains_generic_parameter(return_type))
-                    || signature
-                        .error_type
-                        .is_some_and(|error_type| self.contains_generic_parameter(error_type))
-            }
-        }
+        self.any_part_or_argument(id, |_, ty| match ty {
+            LoweredType::GenericParameter { .. } => Some(true),
+            LoweredType::ForeignRecord { .. } => Some(false),
+            _ => None,
+        })
     }
 
     /// Whether `id` contains a record or entry shell that itself mentions a
@@ -647,165 +733,27 @@ impl LoweredTypeTable {
     /// parameters and runtime containers (`seq[T]`, `opt[T]`, ...) do not count:
     /// those ride the ordinary Rust-generics path.
     pub(crate) fn contains_generic_structural_type(&self, id: LoweredTypeId) -> bool {
-        let Some(lowered_type) = self.get(id) else {
-            return false;
-        };
-        match lowered_type {
-            LoweredType::ForeignRecord { .. } => false,
+        self.any_part(id, |part, ty| match ty {
+            LoweredType::ForeignRecord { .. } => Some(false),
             LoweredType::Record { .. } | LoweredType::Entry { .. } => {
-                self.contains_generic_parameter(id)
+                Some(self.contains_generic_parameter(part))
             }
-            LoweredType::Array { element_type, .. }
-            | LoweredType::Vector { element_type }
-            | LoweredType::Sequence { element_type }
-            | LoweredType::Channel { element_type }
-            | LoweredType::ChannelSender { element_type }
-            | LoweredType::ChannelReceiver { element_type }
-            | LoweredType::Owned {
-                inner: element_type,
-            }
-            | LoweredType::Borrowed {
-                inner: element_type,
-                ..
-            }
-            | LoweredType::Pointer {
-                target: element_type,
-                ..
-            }
-            | LoweredType::Optional {
-                inner: element_type,
-            } => self.contains_generic_structural_type(*element_type),
-            LoweredType::Error { inner } => {
-                inner.is_some_and(|inner| self.contains_generic_structural_type(inner))
-            }
-            LoweredType::Eventual {
-                value_type,
-                error_type,
-            } => {
-                self.contains_generic_structural_type(*value_type)
-                    || error_type
-                        .is_some_and(|error_type| self.contains_generic_structural_type(error_type))
-            }
-            LoweredType::Set { member_types }
-            | LoweredType::Relation {
-                columns: member_types,
-            } => member_types
-                .iter()
-                .any(|member_type| self.contains_generic_structural_type(*member_type)),
-            LoweredType::Map {
-                key_type,
-                value_type,
-            } => {
-                self.contains_generic_structural_type(*key_type)
-                    || self.contains_generic_structural_type(*value_type)
-            }
-            LoweredType::Routine(signature) => {
-                signature
-                    .params
-                    .iter()
-                    .any(|param| self.contains_generic_structural_type(*param))
-                    || signature.return_type.is_some_and(|return_type| {
-                        self.contains_generic_structural_type(return_type)
-                    })
-                    || signature
-                        .error_type
-                        .is_some_and(|error_type| self.contains_generic_structural_type(error_type))
-            }
-            LoweredType::Builtin(_)
-            | LoweredType::Named { .. }
-            | LoweredType::ForeignHandle { .. }
-            | LoweredType::GenericParameter { .. } => false,
-        }
+            _ => None,
+        })
     }
 
     /// Collect the names of every generic parameter mentioned by `id`.
     pub(crate) fn collect_generic_parameter_names(
         &self,
         id: LoweredTypeId,
-        out: &mut std::collections::BTreeSet<String>,
+        out: &mut BTreeSet<String>,
     ) {
-        let Some(lowered_type) = self.get(id) else {
-            return;
-        };
-        match lowered_type {
-            LoweredType::GenericParameter { name } => {
+        self.any_part_or_argument(id, |_, ty| {
+            if let LoweredType::GenericParameter { name } = ty {
                 out.insert(name.clone());
             }
-            LoweredType::ForeignRecord { .. }
-            | LoweredType::ForeignHandle { .. }
-            | LoweredType::Builtin(_)
-            | LoweredType::Named { .. } => {}
-            LoweredType::Array { element_type, .. }
-            | LoweredType::Vector { element_type }
-            | LoweredType::Sequence { element_type }
-            | LoweredType::Channel { element_type }
-            | LoweredType::ChannelSender { element_type }
-            | LoweredType::ChannelReceiver { element_type }
-            | LoweredType::Owned {
-                inner: element_type,
-            }
-            | LoweredType::Borrowed {
-                inner: element_type,
-                ..
-            }
-            | LoweredType::Pointer {
-                target: element_type,
-                ..
-            }
-            | LoweredType::Optional {
-                inner: element_type,
-            } => self.collect_generic_parameter_names(*element_type, out),
-            LoweredType::Error { inner } => {
-                if let Some(inner) = inner {
-                    self.collect_generic_parameter_names(*inner, out);
-                }
-            }
-            LoweredType::Eventual {
-                value_type,
-                error_type,
-            } => {
-                self.collect_generic_parameter_names(*value_type, out);
-                if let Some(error_type) = error_type {
-                    self.collect_generic_parameter_names(*error_type, out);
-                }
-            }
-            LoweredType::Set { member_types }
-            | LoweredType::Relation {
-                columns: member_types,
-            } => {
-                for member_type in member_types {
-                    self.collect_generic_parameter_names(*member_type, out);
-                }
-            }
-            LoweredType::Map {
-                key_type,
-                value_type,
-            } => {
-                self.collect_generic_parameter_names(*key_type, out);
-                self.collect_generic_parameter_names(*value_type, out);
-            }
-            LoweredType::Record { fields, .. } => {
-                for field_type in fields.values() {
-                    self.collect_generic_parameter_names(*field_type, out);
-                }
-            }
-            LoweredType::Entry { variants } => {
-                for variant_type in variants.values().flatten() {
-                    self.collect_generic_parameter_names(*variant_type, out);
-                }
-            }
-            LoweredType::Routine(signature) => {
-                for param in &signature.params {
-                    self.collect_generic_parameter_names(*param, out);
-                }
-                if let Some(return_type) = signature.return_type {
-                    self.collect_generic_parameter_names(return_type, out);
-                }
-                if let Some(error_type) = signature.error_type {
-                    self.collect_generic_parameter_names(error_type, out);
-                }
-            }
-        }
+            matches!(ty, LoweredType::ForeignRecord { .. }).then_some(false)
+        });
     }
 }
 
@@ -956,6 +904,9 @@ mod tests {
             size: Some(1),
         });
 
+        for id in (0..table.len()).map(LoweredTypeId) {
+            assert_eq!(table.moving_types()[id.0], table.moves_on_transfer(id));
+        }
         assert!(table.moves_on_transfer(unique_record));
         assert!(table.moves_on_transfer(unique_array));
         assert!(!table.moves_on_transfer(shared_record));
@@ -1076,18 +1027,28 @@ mod render_type_tests {
     }
 
     #[test]
-    fn entries_prefer_a_noted_declared_name_over_their_variants() {
+    fn entries_of_one_shape_keep_their_declared_names_apart() {
         let mut table = LoweredTypeTable::new();
         let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
-        let entry = table.intern(LoweredType::Entry {
-            variants: BTreeMap::from([("DARK".to_string(), Some(int_id))]),
-        });
-        assert_eq!(table.render_type(entry), "ent { DARK: int }");
-        table.note_declared_entry_name(entry, "Shade");
-        assert_eq!(table.render_type(entry), "Shade");
-        // First name wins, so lowering order cannot change the answer.
-        table.note_declared_entry_name(entry, "Other");
-        assert_eq!(table.render_type(entry), "Shade");
+        let variants = BTreeMap::from([("DARK".to_string(), Some(int_id))]);
+        let mut entry = |nominal: Option<&str>| {
+            table.intern(LoweredType::Entry {
+                variants: variants.clone(),
+                finalized: false,
+                nominal: nominal.map(str::to_string),
+            })
+        };
+        let (plain, shade, other) = (
+            entry(None),
+            entry(Some("app::Shade")),
+            entry(Some("app::Other")),
+        );
+        assert_ne!(shade, other);
+        assert_eq!(table.render_type(plain), "ent { DARK: int }");
+        assert_eq!(table.render_type(shade), "Shade");
+        assert_eq!(table.render_type(other), "Other");
+        table.note_record_instance(other, vec![int_id]);
+        assert_eq!(table.render_type(other), "Other[int]");
     }
 
     // Borrows are peeled at the call site, not here, so the renderer must still

@@ -1,0 +1,70 @@
+use std: pkg = {"std"};
+
+pro[] first(count: int): int = {
+    var c: chn[int];
+    loop (i in {1, 2, 3}) { when(i) { case(count) { var e: err[int] = i * 10 | c[tx]; } * { } }; };
+    select { when c[rx] as p { return p; } * { return 0; } };
+    .echo("never");
+    return 1;
+};
+
+pro[] mixed(count: int): int = {
+    var c: chn[int];
+    var e: err[int] = 4 | c[tx];
+    select {
+        when c[rx] as p { if (count > 1) { return p; } else { .echo("on"); }; }
+        * { return 0; }
+    };
+    return 100 + count;
+};
+
+pro[] told(count: int): int / int = {
+    var c: chn[int];
+    if (count > 1) { var e: err[int] = count | c[tx]; };
+    select { when c[rx] as p { report p; } * { return 6; } };
+    return 1;
+};
+
+pro[] left(count: int): int = {
+    var c: chn[int];
+    var e: err[int] = 7 | c[tx];
+    loop (true) {
+        select { when c[rx] as p { if (count > 1) { return p; } else { break; }; } * { return 0; } };
+        .echo("never");
+    };
+    .echo("out");
+    return 1;
+};
+
+pro[] either(x: int): int = {
+    if (x > 1) { return 5; } else { return 6; };
+    .echo("never");
+    return 1;
+};
+
+pro[] chosen(x: opt[int]): int = {
+    when(x) { on(v) { when(v) { is(1) { return 10; } * { return v; } }; } * { return 0; } };
+    .echo("never");
+    return 1;
+};
+
+pro[] looped(x: int): int = {
+    loop (i in {1, 2, 3}) {
+        if (i > x) { return i; } else { when(x) { is(5) { break; } * { return 11; } }; };
+        .echo("never");
+    };
+    loop (true) { return 20; };
+    .echo("never");
+    return 1;
+};
+
+pro[] main(): int = {
+    .echo(first(2)); .echo(first(9));
+    .echo(mixed(2)); .echo(mixed(1));
+    .echo(told(8) || on(e) { e + 1 }); .echo(told(0) || on(e) { e + 1 });
+    .echo(left(2)); .echo(left(1));
+    .echo(either(1)); .echo(either(2));
+    .echo(chosen(1)); .echo(chosen(8)); .echo(chosen(nil));
+    .echo(looped(-1)); .echo(looped(2)); .echo(looped(5));
+    return 0;
+};

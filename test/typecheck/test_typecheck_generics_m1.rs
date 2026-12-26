@@ -742,7 +742,7 @@ fn generic_routine_calls_reject_context_only_inference() {
                     .contains("leaves generic parameter 'T' underconstrained")
                 && error
                     .message()
-                    .contains("make the routine stop depending on 'T' outside the argument list")
+                    .contains("name the type as in 'make::[int](...)'")
         }),
         "Expected contextual return typing to stay outside M1 inference, got: {errors:?}"
     );

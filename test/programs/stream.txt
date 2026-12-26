@@ -1,0 +1,25 @@
+1:1 let
+1:5 x1
+1:8 <=>
+1:10 #42
+1:12 <;>
+2:1 if
+2:4 <(>
+2:5 x1
+2:8 <>=>
+2:11 #40
+2:13 <)>
+2:15 <{>
+3:3 print
+3:8 <(>
+3:9 'big # one'
+3:20 <,>
+3:22 x1
+3:24 <)>
+3:25 <;>
+4:1 <}>
+if=1 let=1 print=1 x1=3 
+stray '$' at 2:3
+text from line 1 never ends
+number runs into a word
+exit 20

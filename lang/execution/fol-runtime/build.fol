@@ -1,0 +1,86 @@
+pro[] build(): non = {
+    var build = .build();
+    build.meta({
+        name = "fol_runtime",
+        version = "0.1.0",
+        kind = "lib",
+        description = "Pure-FOL and asma core runtime archive",
+        license = "MIT",
+    });
+    var graph = build.graph();
+    var target = graph.standard_target();
+    var lib = graph.add_static_lib({
+        name = "fol_runtime",
+        root = "src/lib.fol",
+        fol_model = "core",
+        target = target,
+        optimize = "release-fast",
+    });
+    lib.add_asm("src/core_rt.asm");
+    lib.add_asm("src/fault.asm");
+    lib.add_asm("src/panic.asm");
+    lib.add_asm("src/alloc.asm");
+    lib.add_asm("src/heap.asm");
+    lib.add_asm("src/mem.asm");
+    lib.add_asm("src/vec.asm");
+    lib.add_asm("src/table.asm");
+    lib.add_asm("src/setmap.asm");
+    lib.add_asm("src/rec.asm");
+    lib.add_asm("src/rc.asm");
+    lib.add_asm("src/handle.asm");
+    lib.add_asm("src/int.asm");
+    lib.add_asm("src/math.asm");
+    lib.add_asm("src/args.asm");
+    lib.add_asm("src/entry.asm");
+    lib.add_asm("src/str.asm");
+    lib.add_asm("src/strheap.asm");
+    lib.add_asm("src/fmt.asm");
+    lib.add_asm("src/float.asm");
+    lib.add_asm("src/codec.asm");
+    lib.add_asm("src/x86_64/sha.asm");
+    lib.add_asm("src/unicode.asm");
+    lib.add_asm("src/unicode_tables.asm");
+    lib.add_asm("src/libm.asm");
+    lib.add_asm("src/libm_tables.asm");
+    lib.add_asm("src/fork.asm");
+    lib.add_asm("src/thread.asm");
+    lib.add_asm("src/threadkey.asm");
+    lib.add_asm("src/attempt.asm");
+    lib.add_asm("src/cleanup.asm");
+    lib.add_asm("src/once.asm");
+    lib.add_asm("src/rel.asm");
+    lib.add_asm("src/relindex.asm");
+    lib.add_asm("src/closure.asm");
+    lib.add_asm("src/foreign.asm");
+    lib.add_asm("src/dynamic.asm");
+    lib.add_asm("src/sync.asm");
+    lib.add_asm("src/task.asm");
+    lib.add_asm("src/chan.asm");
+    lib.add_asm("src/posix_err.asm");
+    lib.add_asm("src/posix_fd.asm");
+    lib.add_asm("src/posix_fs.asm");
+    lib.add_asm("src/posix_map.asm");
+    lib.add_asm("src/posix_time.asm");
+    lib.add_asm("src/posix_poll.asm");
+    lib.add_asm("src/posix_term.asm");
+    lib.add_asm("src/posix_env.asm");
+    lib.add_asm("src/posix_proc.asm");
+    lib.add_asm("src/posix_net.asm");
+    lib.add_asm("src/posix_io.asm");
+    lib.add_asm("src/posix_dir.asm");
+    lib.add_asm("src/posix_event.asm");
+    lib.add_asm("src/posix_atom.asm");
+    lib.add_asm("src/posix_sys.asm");
+    lib.add_asm("src/posix_addr.asm");
+    lib.add_asm("src/posix_dns.asm");
+    lib.add_asm("src/posix_sock.asm");
+    lib.add_asm("src/posix_tz.asm");
+    lib.add_asm("src/posix_trace.asm");
+    lib.add_asm("src/image.asm");
+    lib.add_asm("src/unwind.asm");
+    lib.add_asm("src/stack.asm");
+    lib.add_asm("src/place.asm");
+    lib.add_asm("src/console.asm");
+    graph.install(lib);
+    return;
+};

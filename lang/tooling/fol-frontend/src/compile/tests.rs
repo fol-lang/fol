@@ -2,7 +2,7 @@ use super::{
     backend_build_profile_for_optimize, backend_config, build_evaluation_inputs, build_workspace,
     build_workspace_for_profile_with_config, build_workspace_with_config, check_workspace,
     compile_member_workspace_targeted, declared_capability_model_for_package, emit_lowered,
-    emit_rust, profile_build_root, run_workspace, run_workspace_with_args_and_config,
+    profile_build_root, run_workspace, run_workspace_with_args_and_config,
     runtime_model_for_direct_input, test_package, test_workspace, test_workspace_with_config,
     typecheck_capability_model,
 };
@@ -69,6 +69,7 @@ fn targeted_test_source(
             optimize: fol_package::BuildOptimizeMode::Debug,
             c_imports: vec![],
             graph_binding: None,
+            linked: Vec::new(),
         },
     )
 }
@@ -274,7 +275,7 @@ fn backend_config_threads_frontend_machine_target_selection() {
         assert_eq!(
             backend_build_profile_for_optimize(optimize),
             expected,
-            "{optimize:?} must select its matching rustc release profile"
+            "{optimize:?} must select its matching release profile"
         );
     }
 }
@@ -605,7 +606,7 @@ fn run_workspace_rejects_non_host_machine_targets_before_execution() {
 }
 
 #[test]
-fn build_workspace_keeps_generated_crate_dirs_when_requested() {
+fn build_workspace_keeps_its_objects_when_requested() {
     let root = fol_testkit::TempFixture::new("fol_frontend_keep_build_dir");
     let app = root.join("app");
     let src = app.join("src");
@@ -634,9 +635,14 @@ fn build_workspace_keeps_generated_crate_dirs_when_requested() {
     };
 
     let result = build_workspace_with_config(&workspace, &config).unwrap();
-    let crate_root = result.artifacts[0].path.as_ref().unwrap();
-
-    assert!(crate_root.exists());
+    let kept = result
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.kind == FrontendArtifactKind::BuildDirectory)
+        .and_then(|artifact| artifact.path.as_ref())
+        .expect("the build directory is reported");
+    let mut stages = fs::read_dir(kept).unwrap().flatten();
+    assert!(stages.any(|stage| stage.path().join("fol_direct.o").is_file()));
 
     fs::remove_dir_all(root).ok();
 }
@@ -757,101 +763,6 @@ fn test_workspace_rejects_non_host_machine_targets_before_execution() {
 }
 
 #[test]
-fn emit_rust_materializes_generated_crates_for_workspace_members() {
-    let root = fol_testkit::TempFixture::new("fol_frontend_emit_rust");
-    let app = root.join("app");
-    let src = app.join("src");
-    fs::create_dir_all(&src).unwrap();
-    fs::write(app.join("build.fol"), "name: app\nversion: 0.1.0\n").unwrap();
-    fs::write(app.join("build.fol"), semantic_bin_build()).unwrap();
-    fs::write(
-        src.join("main.fol"),
-        "fun[] main(): int = {\n    return 0\n};\n",
-    )
-    .unwrap();
-
-    let workspace = FrontendWorkspace {
-        root: WorkspaceRoot::new(root.to_path_buf()),
-        members: vec![PackageRoot::new(app)],
-        std_root_override: None,
-        package_store_root_override: None,
-        build_root: root.join(".fol/build"),
-        cache_root: root.join(".fol/cache"),
-        git_cache_root: root.join(".fol/cache/git"),
-        install_prefix: root.join(".fol/install"),
-    };
-
-    let result = emit_rust(&workspace).unwrap();
-
-    assert_eq!(result.command, "emit rust");
-    assert_eq!(
-        result.summary,
-        format!(
-            "emitted 1 Rust crate(s) into {}",
-            workspace.build_root.join("emit").join("rust").display()
-        )
-    );
-    assert_eq!(result.artifacts[0].kind, FrontendArtifactKind::BuildRoot);
-    assert_eq!(result.artifacts[1].kind, FrontendArtifactKind::EmittedRust);
-    assert!(result.artifacts[1].path.as_ref().unwrap().is_dir());
-
-    fs::remove_dir_all(root).ok();
-}
-
-#[test]
-fn emit_rust_follows_build_fol_artifact_roots_when_tests_exist() {
-    let root = fol_testkit::TempFixture::new("fol_frontend_emit_rust_build_fol");
-    let app = root.join("app");
-    fs::create_dir_all(app.join("src")).unwrap();
-    fs::create_dir_all(app.join("test")).unwrap();
-    fs::write(
-        app.join("build.fol"),
-        concat!(
-            "pro[] build(): non = {\n",
-            "    var build = .build();\n",
-            "    build.meta({ name = \"app\", version = \"0.1.0\" });\n",
-            "    var graph = build.graph();\n",
-            "    var exe = graph.add_exe({ name = \"app\", root = \"src/main.fol\", fol_model = \"memo\" });\n",
-            "    graph.install(exe);\n",
-            "    var tests = graph.add_test({ name = \"app-test\", root = \"test/main.fol\", fol_model = \"memo\" });\n",
-            "    return;\n",
-            "};\n",
-        ),
-    )
-    .unwrap();
-    fs::write(
-        app.join("src/main.fol"),
-        "fun[] main(): int = {\n    return 0;\n};\n",
-    )
-    .unwrap();
-    fs::write(
-        app.join("test/main.fol"),
-        "fun[] main(): int = {\n    return 1;\n};\n",
-    )
-    .unwrap();
-
-    let workspace = FrontendWorkspace {
-        root: WorkspaceRoot::new(root.to_path_buf()),
-        members: vec![PackageRoot::new(app)],
-        std_root_override: None,
-        package_store_root_override: None,
-        build_root: root.join(".fol/build"),
-        cache_root: root.join(".fol/cache"),
-        git_cache_root: root.join(".fol/cache/git"),
-        install_prefix: root.join(".fol/install"),
-    };
-
-    let result =
-        emit_rust(&workspace).expect("emit rust should isolate src/main.fol via build.fol");
-    assert_eq!(result.command, "emit rust");
-    assert_eq!(result.artifacts.len(), 2);
-    assert_eq!(result.artifacts[1].kind, FrontendArtifactKind::EmittedRust);
-    assert!(result.artifacts[1].path.as_ref().unwrap().is_dir());
-
-    fs::remove_dir_all(root).ok();
-}
-
-#[test]
 fn emit_lowered_materializes_rendered_workspace_snapshots() {
     let root = fol_testkit::TempFixture::new("fol_frontend_emit_lowered");
     let app = root.join("app");
@@ -897,7 +808,7 @@ fn emit_lowered_materializes_rendered_workspace_snapshots() {
 }
 
 #[test]
-fn emit_commands_enforce_the_declared_processor_model() {
+fn emit_lowered_enforces_the_declared_processor_model() {
     let root = fol_testkit::TempFixture::new("fol_frontend_emit_processor_model");
     let app = root.join("app");
     let src = app.join("src");
@@ -926,18 +837,14 @@ fn emit_commands_enforce_the_declared_processor_model() {
         install_prefix: root.join(".fol/install"),
     };
 
-    for error in [
-        emit_rust(&workspace).expect_err("emit rust must preserve memo legality"),
-        emit_lowered(&workspace).expect_err("emit lowered must preserve memo legality"),
-    ] {
-        assert!(
-            error.diagnostics().iter().any(|diagnostic| diagnostic
-                .message
-                .contains("spawn requires hosted std support")),
-            "{:#?}",
-            error.diagnostics()
-        );
-    }
+    let error = emit_lowered(&workspace).expect_err("emit lowered must preserve memo legality");
+    assert!(
+        error.diagnostics().iter().any(|diagnostic| diagnostic
+            .message
+            .contains("spawn requires hosted std support")),
+        "{:#?}",
+        error.diagnostics()
+    );
 
     fs::remove_dir_all(root).ok();
 }
@@ -982,7 +889,6 @@ fn package_wide_commands_reject_mixed_artifact_models() {
 
     for error in [
         check_workspace(&workspace).expect_err("check must not collapse core into memo"),
-        emit_rust(&workspace).expect_err("emit rust must not collapse core into memo"),
         emit_lowered(&workspace).expect_err("emit lowered must not collapse core into memo"),
         build_workspace(&workspace).expect_err("public build must not collapse core into memo"),
     ] {
@@ -1511,7 +1417,7 @@ fn run_action_executable_validates_artifact_path_and_honors_compiled_artifact_na
     let produced = (
         "app".to_string(),
         fol_backend::BackendArtifact::CompiledBinary {
-            crate_root: root.join("crate").display().to_string(),
+            build_dir: None,
             binary_path: root.join("app_bin").display().to_string(),
         },
     );

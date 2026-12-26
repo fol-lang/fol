@@ -335,7 +335,7 @@ pub fn describe(
             ..
         }) => {
             CandidateType::RawPointer {
-                target: Box::new(describe(table, records, *target)),
+                target: Box::new(describe_target(table, records, *target)),
                 mutability: Some(*mutable),
                 // A bare `ptr[raw, T]` is non-null; `opt` wrapping is the
                 // nullable form, and an `opt` never reaches here because the
@@ -421,6 +421,22 @@ pub fn describe(
         None => CandidateType::Container {
             spelling: "<unknown>".to_string(),
         },
+    }
+}
+
+/// Describe what a raw pointer points at. An instance of a generic type is
+/// described by its name alone, as it can point at itself.
+fn describe_target(
+    table: &LoweredTypeTable,
+    records: &AbiRecordMap,
+    id: LoweredTypeId,
+) -> CandidateType {
+    match (table.record_instance_args(id), table.declared_name(id)) {
+        (Some(_), Some(name)) => CandidateType::Record {
+            name: Some(name.to_string()),
+            fields: Vec::new(),
+        },
+        _ => describe(table, records, id),
     }
 }
 

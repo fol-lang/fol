@@ -96,6 +96,9 @@ pub struct TypeChecker<'a> {
     whnf_core_cache: FxMap<ExprId, ExprId>,
     eqv: FxMap<ExprId, ExprId>,
     failure: FxSet<(ExprId, ExprId)>,
+    /// Bodies of a constant with its level parameters replaced, by the
+    /// constant's name, which fixes the parameters, and the levels.
+    level_cache: FxMap<(NameId, LevelsId, ExprId), ExprId>,
 }
 
 impl<'a> TypeChecker<'a> {
@@ -129,6 +132,7 @@ impl<'a> TypeChecker<'a> {
             whnf_core_cache: cache.whnf_core_cache,
             eqv: cache.eqv,
             failure: cache.failure,
+            level_cache: FxMap::default(),
         }
     }
 
@@ -357,6 +361,23 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    /// `body`, which belongs to the constant `info`, at the levels `ls`.
+    fn body_at_levels(&mut self, info: &ConstantInfo, ls: LevelsId, body: ExprId) -> ExprId {
+        if info.level_params.is_empty() || !self.store.has_level_param(body) {
+            return body;
+        }
+        let key = (info.name, ls, body);
+        if let Some(&r) = self.level_cache.get(&key) {
+            return r;
+        }
+        let levels = self.store.levels(ls).to_vec();
+        let r = self
+            .store
+            .instantiate_level_params(body, &info.level_params, &levels);
+        self.level_cache.insert(key, r);
+        r
+    }
+
     fn infer_const(&mut self, n: NameId, ls: LevelsId, infer_only: bool) -> Result<ExprId> {
         let env = self.env;
         let info = env
@@ -375,9 +396,7 @@ impl<'a> TypeChecker<'a> {
                 self.check_level(l)?;
             }
         }
-        Ok(self
-            .store
-            .instantiate_level_params(info.ty, &info.level_params, &levels))
+        Ok(self.body_at_levels(info, ls, info.ty))
     }
 
     fn infer_app(&mut self, e: ExprId, infer_only: bool) -> Result<ExprId> {
@@ -514,13 +533,10 @@ impl<'a> TypeChecker<'a> {
             Some(c) => c,
             None => return Err(invalid(self, "missing constructor")),
         };
-        let levels = self.store.levels(ilevels).to_vec();
-        if levels.len() != ctor.level_params.len() {
+        if self.store.levels(ilevels).len() != ctor.level_params.len() {
             return Err(invalid(self, "universe arity mismatch"));
         }
-        let mut r = self
-            .store
-            .instantiate_level_params(ctor.ty, &ctor.level_params, &levels);
+        let mut r = self.body_at_levels(ctor, ilevels, ctor.ty);
         for &arg in &args {
             r = self.whnf(r)?;
             r = match self.store.kind(r) {
@@ -723,14 +739,10 @@ impl<'a> TypeChecker<'a> {
         if let ExprKind::Const(n, ls) = self.store.kind(e) {
             let info = env.find(n)?;
             let value = info.value()?;
-            let levels = self.store.levels(ls).to_vec();
-            if levels.len() != info.level_params.len() {
+            if self.store.levels(ls).len() != info.level_params.len() {
                 return None;
             }
-            return Some(
-                self.store
-                    .instantiate_level_params(value, &info.level_params, &levels),
-            );
+            return Some(self.body_at_levels(info, ls, value));
         }
         None
     }
@@ -900,13 +912,10 @@ impl<'a> TypeChecker<'a> {
         if nfields > margs.len() {
             return Ok(None);
         }
-        let levels = self.store.levels(rec_levels).to_vec();
-        if levels.len() != info.level_params.len() {
+        if self.store.levels(rec_levels).len() != info.level_params.len() {
             return Ok(None);
         }
-        let mut rhs = self
-            .store
-            .instantiate_level_params(rule.rhs, &info.level_params, &levels);
+        let mut rhs = self.body_at_levels(info, rec_levels, rule.rhs);
         let pmm = (rv.num_params + rv.num_motives + rv.num_minors) as usize;
         rhs = self.store.mk_apps(rhs, &rec_args[..pmm]);
         let nparams = margs.len() - nfields;
@@ -1667,6 +1676,29 @@ impl<'a> TypeChecker<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn constants_sharing_a_body_keep_their_own_level_parameters() {
+        let mut kernel = crate::Kernel::new();
+        let (u, v) = (kernel.store.name("u"), kernel.store.name("v"));
+        let lu = kernel.store.level_param(u);
+        let ty = kernel.store.mk_sort(lu);
+        let names = ["first", "second"].map(|n| kernel.store.name(n));
+        for (name, level_params) in names.into_iter().zip([vec![u, v], vec![v, u]]) {
+            kernel
+                .add(&crate::Declaration::Axiom {
+                    name,
+                    level_params,
+                    ty,
+                })
+                .unwrap();
+        }
+        let (zero, one) = (kernel.store.wk.zero, kernel.store.wk.one);
+        let consts = names.map(|n| kernel.store.mk_const(n, &[zero, one]));
+        let sorts = [zero, one].map(|l| kernel.store.mk_sort(l));
+        let mut tc = kernel.checker();
+        assert_eq!(consts.map(|c| tc.infer(c).unwrap()), sorts);
+    }
 
     #[test]
     fn cache_invalidates_across_level_params() {

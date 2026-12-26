@@ -26,7 +26,10 @@ Current boundary:
   default body runs only when the selector is `true`; arbitrary values are not
   coerced to truth values
 - an `on(value)` arm binds the value inside an `opt[...]` or `err[...]` shell
-  and runs when the shell holds one; `*` covers the empty or error case
+  and runs when the shell holds one; `*` covers the empty or error case. A
+  value that must be moved stays in its shell, and `value` only looks at it
+  until the arm takes it, see
+  [Ownership](../../800_memory/100_ownership.md#looking-into-a-shell-or-an-entry)
 - `in` (range/set matching), `has` (membership), and `of` (type matching) are
   declared matching syntax whose semantics are later-milestone work; the
   compiler rejects them with explicit boundary diagnostics
@@ -114,6 +117,25 @@ loop( x == 5 ){
 };
 ```
 
+### Endless loops
+A loop whose condition is the literal `true`, also in parentheses, and that no
+`break` leaves never falls through. It ends the path it stands on, as `return`
+does, so nothing has to follow it:
+
+```fol
+fun[] side_over(limit: int): int = {
+    var[mut] side: int = 0;
+    loop (true) {
+        side = side + 1;
+        if (side * side > limit) { return side; };
+    };
+};
+```
+
+A `break` that leaves a nested loop does not count. One inside an `if`, `when`
+or `select` of the loop does, and then the routine needs a `return` after the
+loop. Any other condition can end the loop, even one that is always true.
+
 ### Enumeration 
 ```
 loop( x in {..100}){
@@ -134,4 +156,22 @@ loop( x in {..100} if ( x in somearra ) and ( x in anotherarray )){
 loop( x in array ){
     // implementation
 }
+```
+
+The loop variable holds a copy of each element, so writing to a field or an
+element of it is refused. Change the container by index, or copy the variable
+into a `var[mut]` binding:
+
+```fol
+typ Row: rec = { marks: vec[int] };
+
+pro[] clear(rows: vec[Row]): vec[Row] = {
+    var[mut] cleared: vec[Row] = rows;
+    var[mut] index: int = 0;
+    loop (index < .len(cleared)) {
+        cleared[index].marks[0] = 0;
+        index = index + 1;
+    };
+    return cleared;
+};
 ```

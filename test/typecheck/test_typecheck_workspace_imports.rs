@@ -2058,7 +2058,7 @@ fn imported_generic_routines_instantiate_at_the_call_site() {
 #[test]
 fn imported_generic_bounds_are_enforced_at_the_call_site() {
     // Carrying the parameter list across the boundary without its capability
-    // bounds would accept the call here and fail later in rustc. `flt` has no
+    // bounds would accept the call here. `flt` has no
     // total order, so it cannot satisfy `ord`.
     let root = unique_temp_dir("workspace_imported_generic_bound");
     create_dir_all(&root).expect("Fixture root should be creatable");

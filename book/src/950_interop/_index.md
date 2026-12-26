@@ -21,8 +21,8 @@ build.fol executable + one C header/object import
   -> PARC CompleteSourcePackage
   -> LINC ValidatedLinkAnalysis
   -> GERC GenerationBundle
-  -> fol-build generated-file action graph
-  -> fol-backend auxiliary Rust crates and exact rustc arguments
+  -> fol-abi linked import set: measured layouts, symbols, link inputs
+  -> fol-backend machine-code adapters and ordered link arguments
   -> linked and executed FOL binary
 ```
 
@@ -32,15 +32,20 @@ The stages have fixed ownership:
   provenance store, and source-contract owner.
 - LINC is the only native artifact inspector, compiler/ABI probe runner,
   symbol/provider validator, and ordered link-evidence owner.
-- GERC is the only closed-world raw Rust FFI projector and emitter.
-- FOL owns language policy, target and build-graph routing, generated-file
-  materialization, the narrow H7 call anchor, backend process invocation,
-  diagnostics, and eventual safe language wrappers.
+- GERC is the only closed-world projector of the source contract and the link
+  evidence into one checked binding.
+- FOL owns language policy, target and build-graph routing, the adapters around
+  each foreign call, linker invocation, and diagnostics.
 
 The handoff is typed. FOL does not use JSON shape conversion, copied sibling
-models, a second provider resolver, a second raw `extern "C"` emitter, shell
-splitting, or text link-argument parsing. GERC's typed link atoms remain
-individual native process arguments when they reach `rustc`.
+models, a second provider resolver, shell splitting, or text link-argument
+parsing. GERC's typed link atoms remain individual native process arguments when
+they reach the linker driver.
+
+The adapters are machine code that `folc` generates. They follow the provider's
+own C signature, so neither a Rust toolchain nor a C shim takes part in the
+build. A C compiler does: LINC measures layouts by compiling probes with it, and
+it links the result.
 
 ## Pinned inputs
 
@@ -167,6 +172,9 @@ guessing its identity, and accepts the GCC and clang families. The selected FOL
 target must equal every sibling target fingerprint before generated files or
 backend compilation are allowed.
 
+A `core` static library for `thumbv7em-none-eabi` can import a static C provider
+as well; the provider's objects are bundled into the archive `folc` writes.
+
 Other Linux architectures, Apple targets, Windows targets, frameworks, and
 import libraries remain uncertified. Multiple `add_c_import` attachments on one
 artifact are supported and verified by `test/v4_c_multi_import.rs`.
@@ -239,14 +247,10 @@ callback shape. What is still refused, rather than approximated:
   flexible-array members, unions by value or
   without a lone scalar tag, C++
   linkage, and unknown calling conventions.
-- A function pointer as a *parameter*: the adapter could hand the provider an
-  address only by reinterpreting it as a signature it was not built with. The
-  one reinterpretation this tree performs is narrower: a callback trampoline
-  whose context slot is `*mut c_void` handed to a provider that declares that
-  slot at another pointee type, which Rust's ABI rules make the same call. As a
-  *result* or a struct field it crosses as an address token FOL carries and
-  never calls -- `Option<fn>` casts to a raw pointer with `as`, which the
-  parameter direction cannot do.
+- A function pointer as a *parameter* that no `callback` entry pairs with a
+  closure: an address token does not say which signature it was built with, so
+  FOL will not hand one to a provider that is going to call it. As a *result* or
+  a struct field it crosses as an address token FOL carries and never calls.
 - Adopting a provider's allocation rather than copying it: FOL's allocator did
   not make it and must not free it.
 - Raw pointers in an ordinary export: a raw pointer with no declared ownership
@@ -260,19 +264,16 @@ callback shape. What is still refused, rather than approximated:
 
 The required smoke test starts from the real `build.fol` graph route. It
 compiles a C provider object, scans its header through PARC, certifies the
-provider through LINC, projects raw Rust through GERC, materializes the raw and
-FOL-owned anchor crates through `fol-build`, passes exact ordered link
-arguments to `fol-backend`, and runs the linked executable. Its reported
+provider through LINC, projects the binding through GERC, passes exact ordered
+link arguments to `fol-backend`, and runs the linked executable. Its reported
 evidence contains:
 
 - the three locked sibling revisions;
 - source, target, link-analysis, generation, and provider fingerprints;
 - the exact certified target.
 
-The checked build separately retains the exact generated raw-binding and
-anchor crate roots passed to the backend. The system test inspects the fixed
-anchor source, builds both crates, executes the final binary, and verifies the
-provider's per-run return value.
+The system test executes the final binary and verifies the provider's per-run
+return value.
 
 Required negative cases prove that partial PARC source, unresolved LINC
 providers, and GERC generation rejection stop before generated/backend files
@@ -471,18 +472,17 @@ routines = {
 ```
 
 The record comes back as FOL's own value. The call site hands over the address
-of its own storage — FOL's struct has the provider's layout, checked at compile
-time — and the provider writes through it. The value is taken only on a code
+of its own storage — FOL's record has the provider's layout, checked when the
+program is built — and the provider writes through it. The value is taken only on a code
 the overlay called success; on any other code it is discarded, because an
 unenumerated status means the provider did not say it wrote anything.
 
-A record crosses **by address**, in every direction. FOL's struct for an
-imported record is emitted `#[repr(C)]` with its fields in the header's
-declaration order, so the address of FOL's own value *is* an address of the
-provider's struct: an argument is passed as that address, an out-parameter is
-written through it, and a value returned by C is written into storage the call
-site owns. Nothing is copied field by field, nothing is rebuilt, and the
-adapter never names FOL's type.
+A record crosses **in the provider's layout**, in every direction. FOL lays an
+imported record out by C's rules with its fields in the header's declaration
+order, so the address of FOL's own value *is* an address of the provider's
+struct: a pointer argument is that address, an out-parameter is written through
+it, and a value returned by C is written into storage the call site owns.
+Nothing is copied field by field and nothing is rebuilt.
 
 A mutable `struct T *` is an out-parameter the provider writes through: the
 routine gets a `[mut, bor]` of a FOL value, and the writes land in it -- the
@@ -527,13 +527,13 @@ typedef struct __attribute__((aligned(64))) state { unsigned char opaque[384]; }
 
 The `aligned(64)` raises the record's alignment past anything its bytes need
 and pads its size to a multiple of it, and the provider may rely on that
-alignment for every address it is handed. FOL's struct for the record carries
-the same alignment -- `#[repr(C, align(64))]` -- so any value FOL owns is one
-the provider accepts, and the size and alignment assertions above still compare
-it with the provider's own struct. `#pragma pack` is kept too: a record defined
-under it is measured under it, and packing that narrows nothing -- a byte array
--- binds as ordinary layout. One that does narrow a field is refused, because
-FOL reads fields by address and a packed field has none that is aligned.
+alignment for every address it is handed. FOL's record carries the same
+alignment, so any value FOL owns is one the provider accepts, and its size and
+alignment are still compared with the provider's own struct, as below.
+`#pragma pack` is kept too: a record defined under it is measured under it, and
+packing that narrows nothing -- a byte array -- binds as ordinary layout. One
+that does narrow a field is refused, because FOL reads fields by address and a
+packed field has none that is aligned.
 
 ```fol
 var state: dg::digest_state = {};
@@ -544,17 +544,16 @@ See `examples/v4_c_aligned_state`, whose provider refuses any state not 64-byte
 aligned.
 
 That is a promise about layout, and it is **checked rather than argued**. The
-adapter re-exports the provider's own struct, and the generated crate asserts
-its twin against it at compile time — size, alignment, and the offset of every
-field. Size and alignment alone would pass two structs whose fields were merely
-reordered, which is exactly the silent transposition this boundary produced
-once before; `offset_of!` per field is the check that cannot. A layout that
-drifted would fail the build naming the field, not hand C a wrong answer.
+backend compares its own layout of the record with the one the provider's
+compiler measured — size, alignment, and the offset of every field — before it
+emits a call that uses it. Size and alignment alone would pass two structs whose
+fields were merely reordered; the offset of each field is the check that cannot.
+A layout that drifted would fail the build, not hand C a wrong answer.
 
 The declaration order is the part FOL's type system does not keep — a checked
 record keys its fields by name — so it is carried down from the header
-separately, for imported records only. FOL's own records stay Rust's to lay
-out.
+separately, for imported records only. The layout of FOL's own records is the
+compiler's to choose.
 
 A field that is itself a **struct** needs nothing more: it is inline at its
 offset, with the same guarantee one level down. A field that is a fixed
@@ -892,10 +891,10 @@ var total: int[32] = tal::tally_range(4, fun(a: int[32], v: int[32]): int[32] = 
 });
 ```
 
-Bridging the two is a **generated trampoline** — a monomorphic `extern "C"` shim
-nested inside the one call site, which recovers the closure from the context and
-calls it. A Rust closure carries an environment and a C function pointer has
-nowhere to put one; the trampoline is where that gap is closed.
+Bridging the two is a **generated trampoline** — a C function made for that one
+call site, which recovers the closure from the context and calls it. A FOL
+closure carries an environment and a C function pointer has nowhere to put one;
+the trampoline is where that gap is closed.
 
 **Two shapes are imported.** The function pointer hands the context back as its
 first parameter (expat, SQLite) or its last (libgit2, curl):
@@ -918,10 +917,10 @@ at, because guessing wrong hands the closure the wrong arguments --
 
 The trampoline enforces two rules rather than documenting them. A **null
 context** means the callback was invoked outside the call that lent the closure.
-A **fault inside the callback** cannot travel further: unwinding out of
-`extern "C"` is undefined, and a callback has no status channel — the provider
-is mid-call and takes only a return value. Both end the process, naming the
-symbol, rather than returning a value nobody computed.
+A **fault inside the callback** cannot travel further: the provider's own frames
+are on the stack and must not be unwound, and a callback has no status channel —
+the provider is mid-call and takes only a return value. Both abort the process,
+naming the symbol, rather than returning a value nobody computed.
 
 What FOL does **not** enforce is what the provider does after the call returns.
 Retention, reentry, and cross-thread invocation are all provider behaviour that
@@ -1087,9 +1086,8 @@ var walked: i32 = ft::FT_Outline_Decompose([bor]outline,
     }, ...);
 ```
 
-The struct the adapter fills is its own `repr(C)` mirror of the provider's,
-asserted field by field against it: FOL spells a callback's pointer arguments
-its own way, and Rust casts no function pointer to another. See
+The adapter places each trampoline at the offset the provider's compiler
+measured for its field, so the struct is the provider's own shape. See
 `examples/v4_c_callback_table`.
 
 ### Text inside a callback signature
@@ -1163,9 +1161,8 @@ follang-parc = { path = "/absolute/path/to/parc" }
 ```
 
 This boundary does not expose general foreign declaration syntax, general
-pointers or ownership, C++ ABI support, Rust facade generation, or a stable
-Rust binary ABI. C export and bounded header import are built on top of it and
-are described above.
+pointers or ownership, C++ ABI support, or any Rust interface. C export and
+bounded header import are built on top of it and are described above.
 
 ## ABI versioning
 
@@ -1212,6 +1209,5 @@ hand-edited manifest is refused rather than compared.
 into a release archive carrying the headers, libraries, manifests, a
 `CHECKSUMS.sha256` any consumer can verify with `sha256sum -c`, a `PROVENANCE`
 record, and an `SBOM` naming the pinned components that measured the layouts.
-It refuses a prefix containing generated Rust or a Cargo manifest rather than
-filtering them out: that is implementation, not interface, and a prefix holding
-it is a bug worth reporting rather than papering over.
+It refuses a prefix containing assembly or object files, the intermediate files
+of a build, rather than leaving them out.

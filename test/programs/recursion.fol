@@ -1,0 +1,78 @@
+use std: pkg = {"std"};
+
+typ Shape(T: ord): ent = {
+    con Empty;
+    con One: T;
+    con Many: vec[Shape[T]];
+    con Named: map[str, Shape[T]];
+};
+typ Folder: rec = { name: str, folders: vec[Folder], files: map[str, File], parent: opt[Label] };
+typ File: rec = { size: int, versions: Versions, tags: set[Label] };
+typ Label: rec = { text: str, within: vec[Label] };
+ali Versions: seq[File];
+typ Job()(fin): rec = { id: int, after: vec[Job] };
+
+pro (Job)finalize(): non = { .echo(self.id); return; };
+
+fun (Folder[bor])weight(): int = {
+    var[mut] sum: int = 0;
+    for (file in self.files.values()) { sum = sum + size_of(file); };
+    for (folder in self.folders) { sum = sum + folder.weight(); };
+    return sum;
+};
+fun size_of(file: File): int = {
+    var[mut] sum: int = file.size;
+    for (version in file.versions) { sum = sum + size_of(version); };
+    return sum;
+};
+fun ones(T: clone + ord)(shape: Shape[T]): vec[T] = {
+    var[mut] whole: vec[T] = {};
+    when (shape) {
+        is (Shape::One(held)) { whole.push(held); }
+        is (Shape::Many(parts)) {
+            for (part in parts) { for (one in ones(part)) { whole.push(one); }; };
+        }
+        is (Shape::Named(parts)) {
+            for (part in parts.values()) { for (one in ones(part)) { whole.push(one); }; };
+        }
+        * { }
+    };
+    return whole;
+};
+pro send(out: chn[tx, Folder], folder: Folder): non = { [mov]folder | out; return; };
+
+pro[] main(): int = {
+    var one: Shape[str] = Shape::One("b");
+    var row: Shape[str] = Shape::Many({ [cln]one, Shape::Empty, Shape::One("a") });
+    var whole: Shape[str] = Shape::Named({ { "y", [cln]row }, { "x", [cln]one } });
+    .echo(whole);
+    .echo(ones([cln]whole));
+    .echo(whole == [cln]whole);
+    .echo(whole == row);
+
+    var old: File = { size = 5, versions = {}, tags = {} };
+    var new: File = { size = 7, versions = { [cln]old }, tags = { { text = "t", within = {} } } };
+    var inner: Folder = {
+        name = "inner", folders = {}, files = { { "n", [mov]new } },
+        parent = { text = "outer", within = {} },
+    };
+    var[mut] outer: Folder = { name = "outer", folders = { [cln]inner }, files = { { "o", [mov]old } }, parent = nil };
+    outer.folders.push([cln]outer);
+    .echo(outer.weight());
+    .echo(outer.folders[1].folders[0].files["n"].tags);
+
+    var line: chn[Folder];
+    [>]send(line[tx], [cln]outer);
+    var got: opt[Folder] = line[rx];
+    when (got) { on (folder) { .echo(folder.weight()); } * { .echo("nothing"); } };
+    outer = [mov]inner;
+    .echo(outer);
+
+    {
+        var last: Job = { id = 3, after = {} };
+        var first: Job = { id = 1, after = { { id = 2, after = { [mov]last } }, { id = 4, after = {} } } };
+        .echo("jobs");
+    };
+    .echo("done");
+    return 0;
+};

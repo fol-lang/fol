@@ -21,6 +21,8 @@ pub enum BuiltinType {
     Char(fol_types::CharEncoding),
     Str,
     Never,
+    /// What a `non` call gives, as the value type of its eventual.
+    Nothing,
 }
 
 impl BuiltinType {
@@ -32,6 +34,7 @@ impl BuiltinType {
             Self::Char(encoding) => encoding.fol_spelling(),
             Self::Str => "str",
             Self::Never => "never",
+            Self::Nothing => "non",
         }
     }
 
@@ -393,8 +396,12 @@ impl TypeTable {
             Some(CheckedType::Error { inner }) => inner
                 .map(|inner| format!("err[{}]", self.render_type(inner)))
                 .unwrap_or_else(|| "err[]".to_string()),
+            Some(CheckedType::Array {
+                element_type,
+                size: Some(size),
+            }) => format!("arr[{}, {size}]", self.render_type(*element_type)),
             Some(CheckedType::Array { element_type, .. }) => {
-                format!("[{}]", self.render_type(*element_type))
+                format!("arr[{}]", self.render_type(*element_type))
             }
             Some(CheckedType::Vector { element_type }) => {
                 format!("vec[{}]", self.render_type(*element_type))

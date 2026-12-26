@@ -1,0 +1,121 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] main(): int = {
+    var lo: int = 0 - 9223372036854775807 - 1;
+    var hi: int = 9223372036854775807;
+    if (lo > hi) {
+        n("x", hi);
+    };
+    var u: str = "h\u{e9}llo \u{65e5}\u{672c}";
+    s("r", std::strn::repeat("ab", 3));
+    s("r0", std::strn::repeat("ab", 0));
+    s("r-", std::strn::repeat("ab", lo));
+    s("ru", std::strn::repeat("\u{e9}", 2));
+    n("rb", .len(std::strn::repeat("abc", 1000000)));
+    s("rev", std::strn::reverse(u));
+    s("rev0", std::strn::reverse(""));
+    s("revc", std::strn::reverse("e\u{301}x"));
+    s("pl", std::strn::pad_left(u, 12, "*"));
+    s("pl2", std::strn::pad_left(u, 3, "*"));
+    s("pl3", std::strn::pad_left("a", 3, "xy"));
+    s("pr", std::strn::pad_right(u, 12, "\u{e9}"));
+    s("pr0", std::strn::pad_right("", 2, "-"));
+    s("pl4", std::strn::pad_left("a", -4, "xy"));
+    vs("sp", std::strn::split("a,b,,c,", ","));
+    vs("sp0", std::strn::split("", ","));
+    vs("spe", std::strn::split("abc", ""));
+    vs("spee", std::strn::split("", ""));
+    vs("sps", std::strn::split(",", ","));
+    vs("spl", std::strn::split("aXXXb", "XX"));
+    vs("spu", std::strn::split("a\u{e9}b\u{e9}", "\u{e9}"));
+    vs("spw", std::strn::split("ab", "abc"));
+    vs("ln", std::strn::lines("a\nb\r\n\nc\n"));
+    vs("ln0", std::strn::lines(""));
+    var p: vec[str] = {"a", "", "c"};
+    s("jn", std::strn::join(p, ", "));
+    s("jne", std::strn::join(p, ""));
+    var em: vec[str] = {};
+    s("jn0", std::strn::join(em, ","));
+    var one: vec[str] = {"\u{65e5}"};
+    s("jn1", std::strn::join(one, ","));
+    s("up", std::strn::to_upper("stra\u{df}e \u{149} \u{fb01} \u{1c6}"));
+    s("lo", std::strn::to_lower("\u{130}I \u{3a3}\u{3a3} \u{39f}\u{394}\u{39f}\u{3a3} \u{1c5}"));
+    n("ti", std::strn::to_int("42", -1));
+    n("ti+", std::strn::to_int("+42", -1));
+    n("ti-", std::strn::to_int("-9223372036854775808", 1));
+    n("tio", std::strn::to_int("9223372036854775808", 7));
+    n("tis", std::strn::to_int(" 42", 7));
+    n("ti0", std::strn::to_int("", 7));
+    n("tim", std::strn::to_int("-", 7));
+    n("tix", std::strn::to_int("4_2", 7));
+    n("tih", std::strn::to_int("0x10", 7));
+    n("tz", std::strn::to_int("-0", 7));
+    n("tzz", std::strn::to_int("0000000000000000000000000000012", 7));
+    n("ar", std::strn::to_int("\u{664}\u{662}", 7));
+    n("tis2", std::strn::to_int("42 ", 7));
+    n("tis3", std::strn::to_int("42\n", 7));
+    s("f1", .flt_to_str_exact(std::strn::to_flt("1e400", 7.0)));
+    s("f2", .flt_to_str_exact(std::strn::to_flt("nan", 7.0)));
+    s("f3", .flt_to_str_exact(std::strn::to_flt("inf", 7.0)));
+    s("f4", .flt_to_str_exact(std::strn::to_flt("-1.5e-3", 7.0)));
+    s("f5", .flt_to_str_exact(std::strn::to_flt("", 7.0)));
+    s("f6", .flt_to_str_exact(std::strn::to_flt(".5", 7.0)));
+    s("f7", .flt_to_str_exact(std::strn::to_flt("5.", 7.0)));
+    s("f8", .flt_to_str_exact(std::strn::to_flt("1e", 7.0)));
+    s("f9", .flt_to_str_exact(std::strn::to_flt("4.9e-324", 7.0)));
+    s("fa", .flt_to_str_exact(std::strn::to_flt("2.4703282292062327e-324", 7.0)));
+    s("fb", .flt_to_str_exact(std::strn::to_flt("1.7976931348623157e308", 7.0)));
+    s("fc", .flt_to_str_exact(std::strn::to_flt(" 1", 7.0)));
+    s("fd", .flt_to_str_exact(std::strn::to_flt("-0", 7.0)));
+    s("fe", .flt_to_str_exact(std::strn::to_flt("0.1", 7.0)));
+    s("nfc", std::strn::nfc("e\u{301}\u{1100}\u{1161}\u{11a8}\u{212b}"));
+    s("nfd", std::strn::nfd("\u{e9}\u{ac01}"));
+    s("nfkc", std::strn::nfkc("\u{fb01}\u{ff21}\u{2460}\u{b2}"));
+    s("nfkd", std::strn::nfkd("\u{fb01}\u{e9}"));
+    b("isn", std::strn::is_nfc("e\u{301}"));
+    b("isn2", std::strn::is_nfc("\u{e9}"));
+    b("isn3", std::strn::is_nfc(""));
+    b("st", std::strn::same_text("e\u{301}", "\u{e9}"));
+    b("st2", std::strn::same_text("E", "e"));
+    s("sk", std::strn::search_key("\u{ff21}\u{fb01}E\u{301}"));
+    n("nfdl", .len(std::strn::nfd("\u{ac01}")));
+    s("ord", std::strn::nfd("a\u{315}\u{300}\u{5ae}\u{300}b"));
+    return 0;
+};

@@ -1,0 +1,187 @@
+[any_handles]
+306 lines
+1 1076de241bb2fd98 facts: 13
+51 dc5e75f8074e98e3 chmod: (0, 0, Some(''))
+101 74863ca508448786 nonblock: (0, 0, Some(''))
+151 f93bb2e46da0272a nonblock: (-1, 13, Some('unknown file descriptor handle'))
+201 bbec344155bba754 truncate: (-1, 13, Some('unknown file descriptor handle'))
+251 2f5732e321498144 result: 0
+301 b7c238442582743f close: (0, 0, Some(''))
+[any_handles output]
+exit 0
+[file_handles]
+403 lines
+1 9d5928d6b0e7a068 read: ((100, 0, ''), 0, Some(''))
+51 7d2ed9d7bca432b8 pread: ((101, 5, 0, ''), 0, Some(''))
+101 b320f0a09263eadd write nothing: (0, 0, Some(''))
+151 6486436e97d7c1b0 read: ((104, 9223372036854775807, ''), 99, Some('Bad file descriptor (os error 9)'))
+201 804d84764d859a8d seek: ((105, 5, 2, -1), 13, Some('unknown file handle'))
+251 d96cd1391de2d62c sync: (-1, 13, Some('unknown file handle'))
+301 6e2a77fc208f17d6 pread: ((-1, 1, -1, ''), 13, Some('negative pread offset or count'))
+351 4289e29e63d38518 seek: ((999, 0, 0, -1), 13, Some('unknown file handle'))
+401 8ab68dd9656d8197 end: "script 100755 25 d124ab9f19992783"
+[file_handles output]
+14 lines
+1 5deac4affac75cd3 exit 0
+[links]
+1115 lines
+1 659318b703b1e911 path: 'plain'
+51 981aafed250a85ad tree: "bin/denied 100644 22 239184dfe38766ad"
+101 b08ef9e85658e86e tree: "gone 40755 0 0"
+151 4af1a74486543157 real: (Some('<root>/exact'), 0, Some(''))
+201 7bb7d00a28684e9b tree: "broken 100600 15 eb1fcfda63aa1470"
+251 29b9c0945370ee53 tree: "long 120777 0 77e119c302c38a45"
+301 da821987a2c446ab hard link: (0, 0, Some(''))
+351 401d125d0c3656a1 tree: "dir/inner 100644 5 2d4c068f5f889287"
+401 7482d30839bda67f tree: "n\\xc3\\xa4me \\xe6\\x97\\xa5 100644 12 8571ad968e3ae403"
+451 600aff58672e236f tree: "bad\\xffname 100644 8 9a5747f897b8dc48"
+501 eab2c4356fed8290 tree: "dirlink 120777 0 caa83e18f46e5f54"
+551 59821e1030e5517b tree: "rawlink 120777 0 6d9b8c1fd1d75dea"
+601 1d5d49aadaa9f504 tree: "bin 40755 0 0"
+651 e379040edcddeab0 tree: "exact 100444 65536 ce4f3af65108269d"
+701 2ad4379b2d358c2a path: 'bad\xffname'
+751 253cfca54970332f tree: "bin 40755 0 0"
+801 5d2d0c0e8098fee1 tree: "gone 40755 0 0"
+851 cbc8f6470d3d600b tree: "script 100755 25 d124ab9f19992783"
+901 c775e34eb24bc949 tree: "big 100644 3000001 88f55bcf1bdd1b67"
+951 89ea1d8bd8b0356d tree: "exact 100444 65536 ce4f3af65108269d"
+1001 3cbe64abf7d29c4f tree: "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
+1051 3dfb829a21842d05 hard link: (-1, 3, Some('File exists (os error 17)'))
+1101 6835a5895a5162f1 target: (Some(''), 13, Some('Invalid argument (os error 22)'))
+[links output]
+exit 0
+[listings]
+108 lines
+1 965faea92840ee38 path: 'plain'
+51 900296c788cd74b0 lines: (Some(''), 1, Some('No such file or directory (os error 2)'))
+101 eb81c3dc1a473022 entries: ([], 0, Some(''))
+[listings output]
+exit 0
+[mapped_bytes]
+1375 lines
+1 30caa769e46c667e maps: ([1, 2, 3, 4], 0, Some(''))
+51 90fc74b9736d3e98 read: ((9996, 0, ''), 0, Some(''))
+101 f4eac1b133bbf9bc read: ((9998, 4, ''), 13, Some('mmap access out of bounds'))
+151 509b12754d81366d read: ((10002, 10001, ''), 13, Some('mmap access out of bounds'))
+201 786730badc66d82c read: ((-9223372036854775808, 9223372036854775807, ''), 13, Some('negative mmap offset'))
+251 f3db723fef99cbde write: ((9223372036854775805, 1, -1), 13, Some('mmap access out of bounds'))
+301 6f08712874688d99 write: ((1, 0, 0), 0, Some(''))
+351 a0c3af0e6e8315b6 write: ((4996, 5, -1), 13, Some('mmap access out of bounds'))
+401 80b81f107f333138 write u32: (-1, 13, Some('mmap access out of bounds'))
+451 66d8e03b59882a02 write u32: (-1, 13, Some('negative mmap offset'))
+501 ebe7866a3eb9c1f9 write u32: (-1, 13, Some('mmap access out of bounds'))
+551 3a0c0d70d4e00498 read u32: (1418121052, 0, Some(''))
+601 f21c33dd65825585 read u32: (3455221373, 0, Some(''))
+651 b5eae02317d2950c fill: ((4093, 1, -1), 2, Some('mmap is not writable'))
+701 9e08c19d376991fd fill: ((4097, -1, -1), 13, Some('negative count'))
+751 18b8bf42aa7f54de fill: ((-9223372036854775808, 4611686018427387904, -1), 13, Some('fill size overflow'))
+801 af412d5ec0cf3c3c sync: (0, 0, Some(''))
+851 83914165dc6a9256 fill: ((1, 9223372036854775807, -1), 13, Some('fill size overflow'))
+901 329fa4ed62957d6f read: ((4093, 1, ''), 2, Some('mmap is not readable'))
+951 267d07d203bf46ef read: ((4097, 300, ''), 2, Some('mmap is not readable'))
+1001 e46578dd45f05c6b read: ((-9223372036854775808, -1, ''), 13, Some('negative count'))
+1051 205fe4a857277d67 write: ((9223372036854775805, 0, -1), 13, Some('mmap access out of bounds'))
+1101 66c5a5fb89e69beb read: ((1, 9223372036854775807, ''), 13, Some('unknown mmap handle'))
+1151 de8ef5df991198bf write: ((6, 1, -1), 13, Some('unknown mmap handle'))
+1201 c052d957d01d7826 write: ((10, 300, -1), 13, Some('unknown mmap handle'))
+1251 9676f3499def3168 read u32: (-1, 13, Some('unknown mmap handle'))
+1301 64b89e959fee9167 read u32: (-1, 13, Some('unknown mmap handle'))
+1351 1a81d4d61a56fd25 tree: "dirlink 120777 0 caa83e18f46e5f54"
+[mapped_bytes output]
+exit 0
+[path_modes]
+1112 lines
+1 c2b4b9d2d1fa7891 path: 'plain'
+51 503edfb3b9ecc06d set: (0, 0, Some(''))
+101 427a928e2b617c36 set: (-1, 13, Some('invalid permissions mode'))
+151 5eb350aeb26e42fb set: (0, 0, Some(''))
+201 23fb9dddc23fe1d6 truncate: (-1, 13, Some('negative truncate size'))
+251 589c8dba65d8e507 mkfifo: (-1, 13, Some('invalid mode'))
+301 e030d817f638cca1 chmod: (0, 0, Some(''))
+351 f4a51612a1620e66 chmod: (-1, 13, Some('invalid mode'))
+401 6dfd7994ec8dbd75 chmod: (0, 0, Some(''))
+451 91c82ae0ff0d012e truncate: (0, 0, Some(''))
+501 5c2698a25d8d79a4 mkfifo: (-1, 3, Some('File exists (os error 17)'))
+551 09b1ba50785fc9a8 set: (-1, 99, Some('Too many levels of symbolic links (os error 40)'))
+601 ec5cd43e6baabeae set: (-1, 13, Some('invalid permissions mode'))
+651 f8c480ad6cedace1 set: (-1, 2, Some('Permission denied (os error 13)'))
+701 35be32eaf99801ae truncate: (-1, 1, Some('No such file or directory (os error 2)'))
+751 37b51e8027f9cf63 huge: (true, true)
+801 f0bbee90a1221a60 chmod: (0, 0, Some(''))
+851 f3935e9d46d0fb02 chmod: (-1, 13, Some('string contains interior NUL'))
+901 6ceac98b408eea3a permissions: (33152, 0, Some(''))
+951 d076c666f00d7f39 size: (-1, 1, Some('No such file or directory (os error 2)'))
+1001 251a4616e796d2ea size: (-1, 13, Some('negative truncate size'))
+1051 f57ededa486fab1d umask: (18, 0, Some(''))
+1101 e83b7cb9714c3f10 end: "masked 23 100640 4 4a60a38146055e7d"
+[path_modes output]
+exit 0
+[path_times]
+354 lines
+1 e8ccf83ceb760c36 times: ((1500000000123456789, 1, 0), 0, Some(''))
+51 073988dee3169c85 times: ((-3, -1000000000, 0), 0, Some(''))
+101 94b0528500aab161 times: ((-1, 999999999, 0), 0, Some(''))
+151 1733d3ddb951eeea times: ((-1000000001, 0, 0), 0, Some(''))
+201 ffbe80fab17b1a0b times: ((1000000000, -1, 0), 0, Some(''))
+251 d0212d7ce9ab5e53 times: ((4000000000000000007, 5, -1), 1, Some('No such file or directory (os error 2)'))
+301 d7d0fed5d9a7213f times: ((-1, -1, 0), 0, Some(''))
+351 ade406052a20ec11 now: (0, 0, Some(''))
+[path_times output]
+exit 0
+[places]
+134 lines
+1 0257a67319cefd48 path: 'plain'
+51 2f41f024d865a16a path: 'link'
+101 156585df5230e28e path: 'nul\x00name'
+[places output]
+exit 0
+[removal]
+1745 lines
+1 c3da0345da27facc remove: (0, 0, Some(''))
+51 3cbfe9fc99b5cefe tree: "deep/a/b/fff363 100644 1 af63f54c86021707"
+101 8de89a127829cfbd tree: "deep/a/b/fffffffff1269 100644 1 af63f54c86021707"
+151 b2fb6e6d52b80491 tree: "deep/a/b/ffffffffffffff554 100644 1 af63f54c86021707"
+201 ac0a6a0bfc78b652 tree: "deep/a/b/ffffffffffffffffffff1460 100644 1 af63f54c86021707"
+251 ee6c6540fc9d845c tree: "deep/a/b/fffffffffffffffffffffffff745 100644 1 af63f54c86021707"
+301 57a8ffa28e7dce29 tree: "deep/a/b/fffffffffffffffffffffffffffffff211 100644 1 af63f54c86021707"
+351 c6c3d23d134d1526 tree: "deep/a/b/ffffffffffffffffffffffffffffffffffff936 100644 1 af63f54c86021707"
+401 cc953449480ded65 tree: "deep/a/b/ffffffffffffffffffffffffffffffffffffffffff402 100644 1 af63f54c86021707"
+451 40dbc2ffe9f08f57 tree: "deep/a/b/ffffffffffffffffffffffffffffffffffffffffffffffff1128 100644 1 af63f54c86021707"
+501 6bab918944e524fe tree: "deep/a/b/fffffffffffffffffffffffffffffffffffffffffffffffffffff53 100644 1 af63f54c86021707"
+551 66c43efacf4f6ec1 tree: "deep/a/b/fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff1319 100644 1 af63f54c860
+601 e4257ac934958fd1 tree: "deep/a/b/fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff245 100644 1 af63f5
+651 eae26cc81d9e157c tree: "deep/a/b/fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff611 100644 1 
+701 6642ba5159a1c1cd tree: "deep/a/b/fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff797 100
+751 4fc7843a13f68f21 tree: "deep/a/b/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+801 bdd918c1117c8d87 tree: "deep/a/b/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+851 cc38723544ce7e32 tree: "deep/a/b/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+901 9c1bdd0efeb18913 tree: "deep/a/b/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+951 34e5075a4bc0c0b4 tree: "deep/a/b/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+1001 181282ba148cc7e0 tree: "deep/a/b/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+1051 9ad0c5a50e13b07a tree: "deep/a/b/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+1101 ff3f84c844f6d13b tree: "deep/a/b/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+1151 4344f48708d10e97 tree: "deep/a/b/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+1201 1bc0c833128c5010 tree: "deep/a/b/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+1251 f8df3a79702dc225 tree: "deep/a/b/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+1301 98994de82e7fa19f tree: "deep/a/b/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+1351 635a1319c9a42246 tree: "deep/a/b/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+1401 508860d081445afc tree: "deep/a/b/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+1451 3a522532491d94cd tree: "deep/a/b/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+1501 79b4000dbdae43d3 tree: "deep/a/b/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+1551 80e768ce63c216a6 tree: "dir/sub 40755 0 0"
+1601 587e6119b72fb92d tree: "dir 40755 0 0"
+1651 e712f589379ecc3f path: 'empty'
+1701 bcefce0aad023944 absolute: (-1, 1, Some('No such file or directory (os error 2)'))
+[removal output]
+exit 0
+[shared_memory]
+92 lines
+1 0e54abb3edad35aa memfd: ((6, 5000, 100), 0, Some(''))
+51 75047c1d1c473a7b open: (("P/x", 1, 10, -1), 13, Some('invalid shm name'))
+[shared_memory output]
+exit 0
+[watched_changes]
+33 lines
+1 1764a68d90835021 open: (100, 0, Some(''))
+[watched_changes output]
+exit 0

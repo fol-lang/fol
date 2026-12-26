@@ -1,7 +1,5 @@
 // A call on the receiver may appear inside the arguments of another call on
-// that same receiver. Lowering the object as a value used to emit a mutable
-// reborrow that nothing read, and a dead `&mut` still invalidates the live
-// shared borrows, so this shape failed rustc with E0502 (V3_MEM 4.2).
+// that same receiver (V3_MEM 4.2).
 
 use std: pkg = {"std"};
 

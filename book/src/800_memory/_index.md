@@ -92,6 +92,7 @@ Positive:
 - `examples/mem_named_lifetime_m2`
 - `examples/mem_temp_borrow_m2`
 - `examples/mem_place_borrow_m2`
+- `examples/mem_held_borrow_m2`
 - `examples/mem_edf_m2`
 - `examples/mem_dfr_capture_m2`
 - `examples/mem_dfr_capture_mut_m2`
@@ -129,6 +130,8 @@ Negative:
 - `examples/fail_mem_escaping_borrow_m2`
 - `examples/fail_mem_temp_borrow_escape_m2`
 - `examples/fail_mem_place_borrow_owner_m2`
+- `examples/fail_mem_loan_escape_container_m2`
+- `examples/fail_mem_loan_field_owner_m2`
 
 ### M3: typed pointers
 

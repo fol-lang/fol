@@ -2,6 +2,7 @@ use crate::ansi::Colored;
 use crate::OutputMode;
 
 use super::args::*;
+use super::options;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const AFTER_HELP: &str = "Run `fol <group> <command> --help` for command-specific usage.";
@@ -17,7 +18,6 @@ pub struct FrontendCli {
     pub std_root: Option<String>,
     pub package_store_root: Option<String>,
     pub dump_lowered: bool,
-    pub emit_rust: bool,
     pub keep_build_dir: bool,
     pub command: Option<FrontendCommand>,
 }
@@ -201,12 +201,12 @@ fn alias(s: &str) -> String {
 }
 
 /// Style an option flag and pad to `width` visible characters.
-fn opt(flag: &str, width: usize) -> String {
+pub(super) fn opt(flag: &str, width: usize) -> String {
     let spaces = width.saturating_sub(flag.len());
     format!("{}{}", flag.bold(), " ".repeat(spaces))
 }
 
-fn section(s: &str) -> String {
+pub(super) fn section(s: &str) -> String {
     format!("{}", s.yellow().bold())
 }
 
@@ -417,16 +417,14 @@ fn emit_help() -> String {
 {usage} fol code emit <COMMAND>
 
 {cmds}
-  {c0}  Emit generated Rust code
-  {c1}  Emit lowered IR
+  {c0}  Emit lowered IR
 
 {opts}
   {o0}, {o1}  Print help",
         usage = s("Usage:"),
         cmds = s("Commands:"),
         opts = s("Options:"),
-        c0 = cmd("rust", 7),
-        c1 = cmd("lowered", 7),
+        c0 = cmd("lowered", 7),
         o0 = opt("-h", 2),
         o1 = opt("--help", 6),
     )
@@ -476,7 +474,7 @@ fn code_subcommand_usage(sub: &str) -> String {
         "run" | "r" => "Usage: fol code run [OPTIONS] [PATH] [-- PROGRAM_ARGS...]",
         "test" | "t" => "Usage: fol code test [OPTIONS]",
         "check" | "c" | "verify" => "Usage: fol code check [OPTIONS] [PATH]",
-        "emit" | "e" | "gen" => "Usage: fol code emit <rust|lowered> [OPTIONS] [PATH]",
+        "emit" | "e" | "gen" => "Usage: fol code emit lowered [OPTIONS] [PATH]",
         "explain" => "Usage: fol code explain <CODE>",
         _ => "Usage: fol code <COMMAND> [OPTIONS]",
     }
@@ -556,7 +554,6 @@ fn parse_root(args: Vec<String>) -> Result<FrontendCli, ParseError> {
         std_root: None,
         package_store_root: None,
         dump_lowered: false,
-        emit_rust: false,
         keep_build_dir: false,
         command: None,
     };
@@ -660,7 +657,6 @@ fn parse_root_flag(
             cli.package_store_root = Some(cursor.take_value(token, "package-store-root")?)
         }
         "--dump-lowered" => cli.dump_lowered = true,
-        "--emit-rust" => cli.emit_rust = true,
         "--keep-build-dir" => cli.keep_build_dir = true,
         _ => return Err(ParseError::invalid(format!("unknown flag: {key}"))),
     }
@@ -770,7 +766,11 @@ fn parse_init_command(cursor: &mut ArgCursor) -> Result<InitCommand, ParseError>
                 cursor.advance();
                 cmd.lib = true;
             }
-            "-h" | "--help" => return Err(ParseError::help(work_subcommand_usage("init"))),
+            "-h" | "--help" => {
+                return Err(ParseError::help(options::work_options(
+                    &work_subcommand_usage("init"),
+                )))
+            }
             _ => {
                 return Err(ParseError::invalid(format!(
                     "unknown flag for init: {token}"
@@ -806,7 +806,11 @@ fn parse_new_command(cursor: &mut ArgCursor) -> Result<NewCommand, ParseError> {
                 cursor.advance();
                 lib = true;
             }
-            "-h" | "--help" => return Err(ParseError::help(work_subcommand_usage("new"))),
+            "-h" | "--help" => {
+                return Err(ParseError::help(options::work_options(
+                    &work_subcommand_usage("new"),
+                )))
+            }
             t if is_flag(t) => {
                 return Err(ParseError::invalid(format!("unknown flag for new: {t}")))
             }
@@ -904,7 +908,11 @@ fn parse_fetch_command(
                 "--locked" => cmd.locked = true,
                 "--offline" => cmd.offline = true,
                 "--refresh" => cmd.refresh = true,
-                "-h" | "--help" => return Err(ParseError::help(pack_subcommand_usage("fetch"))),
+                "-h" | "--help" => {
+                    return Err(ParseError::help(options::fetch_options(
+                        &pack_subcommand_usage("fetch"),
+                    )))
+                }
                 _ => {
                     return Err(ParseError::invalid(format!(
                         "unknown flag for fetch: {key}"
@@ -940,7 +948,11 @@ fn parse_update_command(
                     cmd.roots.package_store_root =
                         Some(cursor.take_value(&token, "package-store-root")?)
                 }
-                "-h" | "--help" => return Err(ParseError::help(pack_subcommand_usage("update"))),
+                "-h" | "--help" => {
+                    return Err(ParseError::help(options::update_options(
+                        &pack_subcommand_usage("update"),
+                    )))
+                }
                 _ => {
                     return Err(ParseError::invalid(format!(
                         "unknown flag for update: {key}"
@@ -1034,7 +1046,9 @@ fn parse_build_command(
     };
     while let Some(token) = cursor.peek() {
         if token == "-h" || token == "--help" {
-            return Err(ParseError::help(code_subcommand_usage("build")));
+            return Err(ParseError::help(options::build_options(
+                &code_subcommand_usage("build"),
+            )));
         }
         // `--` is not swallowed here: `code build` runs nothing, so there is no
         // program to forward the tail to. It reaches parse_build_flag and is
@@ -1089,7 +1103,9 @@ fn parse_run_command(
             break;
         }
         if token == "-h" || token == "--help" {
-            return Err(ParseError::help(code_subcommand_usage("run")));
+            return Err(ParseError::help(options::build_options(
+                &code_subcommand_usage("run"),
+            )));
         }
         if token == "--recheck" {
             cursor.advance();
@@ -1206,7 +1222,11 @@ fn parse_test_command(
                     };
                     cmd.options.define.push(val);
                 }
-                "-h" | "--help" => return Err(ParseError::help(code_subcommand_usage("test"))),
+                "-h" | "--help" => {
+                    return Err(ParseError::help(options::test_options(
+                        &code_subcommand_usage("test"),
+                    )))
+                }
                 _ => return Err(ParseError::invalid(format!("unknown flag for test: {key}"))),
             }
         } else {
@@ -1229,7 +1249,9 @@ fn parse_check_command(
     };
     while let Some(token) = cursor.peek() {
         if token == "-h" || token == "--help" {
-            return Err(ParseError::help(code_subcommand_usage("check")));
+            return Err(ParseError::help(options::check_options(
+                &code_subcommand_usage("check"),
+            )));
         }
         if token == "--recheck" {
             cursor.advance();
@@ -1272,7 +1294,6 @@ fn parse_emit_command(cursor: &mut ArgCursor) -> Result<EmitCommand, ParseError>
         .advance()
         .ok_or_else(|| ParseError::help(emit_help()))?;
     let subcommand = match sub {
-        "rust" => EmitSubcommand::Rust(parse_emit_rust_command(cursor)?),
         "lowered" => EmitSubcommand::Lowered(parse_emit_lowered_command(cursor)?),
         _ => {
             return Err(ParseError::invalid_subcommand(format!(
@@ -1283,50 +1304,6 @@ fn parse_emit_command(cursor: &mut ArgCursor) -> Result<EmitCommand, ParseError>
     Ok(EmitCommand {
         command: subcommand,
     })
-}
-
-fn parse_emit_rust_command(cursor: &mut ArgCursor) -> Result<EmitRustCommand, ParseError> {
-    let mut cmd = EmitRustCommand::default();
-    while let Some(token) = cursor.peek() {
-        if is_flag(token) {
-            let token = cursor.advance().unwrap().to_string();
-            let (key, _) = split_eq(&token);
-            match key {
-                "--output" => {
-                    cmd.output.output =
-                        Some(parse_output_mode(&cursor.take_value(&token, "output")?)?)
-                }
-                "--profile" => {
-                    cmd.profile.profile =
-                        Some(parse_profile(&cursor.take_value(&token, "profile")?)?)
-                }
-                "--debug" => cmd.profile.debug = true,
-                "--release" => cmd.profile.release = true,
-                "--std-root" => cmd.roots.std_root = Some(cursor.take_value(&token, "std-root")?),
-                "--package-store-root" => {
-                    cmd.roots.package_store_root =
-                        Some(cursor.take_value(&token, "package-store-root")?)
-                }
-                "--keep-build-dir" => cmd.keep_build_dir = true,
-                "-h" | "--help" => {
-                    return Err(ParseError::help(
-                        "Usage: fol code emit rust [OPTIONS] [PATH]".to_string(),
-                    ))
-                }
-                _ => {
-                    return Err(ParseError::invalid(format!(
-                        "unknown flag for emit rust: {key}"
-                    )))
-                }
-            }
-        } else if cmd.target.input.is_none() {
-            cmd.target.input = Some(cursor.advance().unwrap().to_string());
-        } else {
-            break;
-        }
-    }
-    check_profile_conflicts(&cmd.profile)?;
-    Ok(cmd)
 }
 
 fn parse_emit_lowered_command(cursor: &mut ArgCursor) -> Result<EmitLoweredCommand, ParseError> {
@@ -1352,9 +1329,9 @@ fn parse_emit_lowered_command(cursor: &mut ArgCursor) -> Result<EmitLoweredComma
                         Some(cursor.take_value(&token, "package-store-root")?)
                 }
                 "-h" | "--help" => {
-                    return Err(ParseError::help(
-                        "Usage: fol code emit lowered [OPTIONS] [PATH]".to_string(),
-                    ))
+                    return Err(ParseError::help(options::emit_options(
+                        "Usage: fol code emit lowered [OPTIONS] [PATH]",
+                    )))
                 }
                 _ => {
                     return Err(ParseError::invalid(format!(

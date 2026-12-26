@@ -60,7 +60,8 @@
 
 (thm gcd_neg () () (== (std::nums::gcd (neg 48) 18) 6) evl)
 
-(thm gcd_min_breaks () () (.brk (std::nums::gcd (neg 9223372036854775808) 1)) evl)
+(thm gcd_min () () (== (std::nums::gcd (neg 9223372036854775808) 6) 2) evl)
+(thm gcd_min_breaks () () (.brk (std::nums::gcd (neg 9223372036854775808) 0)) evl)
 
 (thm gcd_loop_nonneg () ((n nat))
   (all ((a int) (b int))

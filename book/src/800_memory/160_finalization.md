@@ -13,6 +13,18 @@ pro (File)finalize(): non = {
 };
 ```
 
+An entry claims `fin` in the same way, and its finalizer runs whichever variant
+the value is:
+
+```fol
+typ Slot()(fin): ent = { con FREE; con TAKEN: int; };
+
+pro (Slot)finalize(): non = {
+    when(self) { is(Slot::TAKEN(id)) { release(id); } * {} };
+    return;
+};
+```
+
 The finalizer is a `pro` because releasing a foreign resource is an effect. A
 `fin` type cannot also claim `copy`: a value with cleanup is not trivially
 duplicable.
@@ -91,6 +103,23 @@ var many: vec[Holder] = { { file = { descriptor = 3 } } };
 
 Hold such a value directly, or give it its own binding and transfer it with
 `[mov]`.
+
+A `fin` value behind a `ptr[shared, T]`, a `ptr[weak, T]` or a mutex is refused
+for the same reason: no single scope owns it, so nothing would run its
+finalizer. A unique `ptr[T]` and a heap `@T` own their value and finalize it.
+
+A pointer does so wherever it lies: in a binding, a record field, a shell, a
+container, or the variant that an entry holds when it is released:
+
+```fol
+typ Slot: ent = { con FREE; con TAKEN: ptr[File]; };
+
+var handle: File = { descriptor = 4 };
+var slot: Slot = Slot::TAKEN([ref]handle);
+// at scope exit: the File behind the pointer is finalized
+```
+
+An arm that takes the pointer out with `[mov]` takes over the duty as well.
 
 ## Early finalization
 

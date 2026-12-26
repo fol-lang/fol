@@ -69,6 +69,7 @@ pub(crate) const V3_MEM_M2_POSITIVES: &[V3PositiveExample] = &[
     ("examples/mem_named_lifetime_m2", None),
     ("examples/mem_temp_borrow_m2", None),
     ("examples/mem_place_borrow_m2", None),
+    ("examples/mem_held_borrow_m2", Some("74\n5\n")),
     ("examples/mem_edf_m2", Some("1\n1\n2\n")),
     ("examples/mem_dfr_capture_m2", Some("42\n")),
     ("examples/mem_dfr_capture_mut_m2", Some("5\n42\n")),
@@ -141,7 +142,7 @@ pub(crate) const V3_MEM_M1_FAILURES: &[V3FailureExample] = &[
     v3_failure!(
         "examples/fail_mem_loop_move_m1",
         "O1001",
-        "move-only binding 'slot' declared outside a repeating loop cannot be transferred from the loop body",
+        "'slot' is moved in a loop, and the next round would find it empty",
         false,
         true
     ),
@@ -225,7 +226,7 @@ pub(crate) const V3_MEM_M1_FAILURES: &[V3FailureExample] = &[
     v3_failure!(
         "examples/fail_mem_fin_reuse_m1",
         "O1001",
-        "use of moved heap-owned binding 'handle'",
+        "use of moved binding 'handle'",
         false,
         true
     ),
@@ -469,6 +470,20 @@ pub(crate) const V3_MEM_M2_FAILURES: &[V3FailureExample] = &[
         "cannot return a borrow of the owned local 'job'",
         false,
         false
+    ),
+    v3_failure!(
+        "examples/fail_mem_loan_escape_container_m2",
+        "O1001",
+        "cannot return a borrow of the owned local 'job'",
+        false,
+        true
+    ),
+    v3_failure!(
+        "examples/fail_mem_loan_field_owner_m2",
+        "O2001",
+        "owner 'job' is inaccessible while borrowed",
+        false,
+        true
     ),
 ];
 
@@ -903,7 +918,7 @@ pub(crate) const V3_NAVIGATION_PROBES: &[V3NavigationProbe] = &[
     ("examples/mem_borrow_receiver_m2", "origin", 2, Some(17)),
     ("examples/mem_mut_receiver_m2", "counter", 2, Some(17)),
     ("examples/mem_receiver_ops_m2", "tally", 2, Some(12)),
-    ("examples/mem_nested_receiver_call_m2", "tally", 2, Some(14)),
+    ("examples/mem_nested_receiver_call_m2", "tally", 2, Some(12)),
     ("examples/mem_copy_clone_m2", "origin", 2, Some(14)),
     ("examples/mem_custom_clone_m2", "original", 2, Some(16)),
     ("examples/mem_reborrow_m2", "nested", 2, Some(5)),
@@ -917,6 +932,7 @@ pub(crate) const V3_NAVIGATION_PROBES: &[V3NavigationProbe] = &[
     ("examples/mem_named_lifetime_m2", "left", 2, Some(6)),
     ("examples/mem_temp_borrow_m2", "seen", 2, Some(11)),
     ("examples/mem_place_borrow_m2", "part", 2, Some(9)),
+    ("examples/mem_held_borrow_m2", "total", 2, Some(26)),
     ("examples/mem_edf_m2", "probe", 2, Some(2)),
     ("examples/mem_dfr_capture_m2", "seen", 3, Some(11)),
     ("examples/mem_dfr_capture_mut_m2", "total", 5, Some(7)),

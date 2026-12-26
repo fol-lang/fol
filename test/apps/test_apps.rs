@@ -55,23 +55,12 @@ fn copy_dir_all(src: &Path, dst: &Path) {
     }
 }
 
-fn compile_app_keep_build_dir(entry: &Path) -> std::process::Output {
-    run_fol(&[
-        "--keep-build-dir",
-        entry.to_str().expect("fixture path should be valid utf-8"),
-    ])
-}
-
 fn compile_app_with_roots(
     entry: &Path,
     std_root: Option<&Path>,
     package_store_root: Option<&Path>,
-    keep_build_dir: bool,
 ) -> std::process::Output {
     let mut args = Vec::new();
-    if keep_build_dir {
-        args.push("--keep-build-dir".to_string());
-    }
     if let Some(std_root) = std_root {
         args.push("--std-root".to_string());
         args.push(
@@ -111,17 +100,6 @@ fn compile_app_expect_success(entry: &Path) -> std::process::Output {
     output
 }
 
-fn compile_app_keep_build_dir_expect_success(entry: &Path) -> std::process::Output {
-    let output = compile_app_keep_build_dir(entry);
-    assert!(
-        output.status.success(),
-        "expected kept-build-dir app compile success\nstdout=\n{}\nstderr=\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    output
-}
-
 fn compile_app_expect_failure(entry: &Path) -> std::process::Output {
     let output = compile_app(entry);
     assert!(
@@ -138,25 +116,10 @@ fn compile_app_with_roots_expect_success(
     std_root: Option<&Path>,
     package_store_root: Option<&Path>,
 ) -> std::process::Output {
-    let output = compile_app_with_roots(entry, std_root, package_store_root, false);
+    let output = compile_app_with_roots(entry, std_root, package_store_root);
     assert!(
         output.status.success(),
         "expected rooted app compile success\nstdout=\n{}\nstderr=\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    output
-}
-
-fn compile_app_with_roots_keep_build_dir_expect_success(
-    entry: &Path,
-    std_root: Option<&Path>,
-    package_store_root: Option<&Path>,
-) -> std::process::Output {
-    let output = compile_app_with_roots(entry, std_root, package_store_root, true);
-    assert!(
-        output.status.success(),
-        "expected rooted kept-build-dir app compile success\nstdout=\n{}\nstderr=\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
@@ -172,18 +135,6 @@ fn built_binary_path(output: &std::process::Output) -> PathBuf {
         .expect("compile success should report a binary path")
         .trim();
     PathBuf::from(binary)
-}
-
-fn emitted_crate_root(output: &std::process::Output) -> PathBuf {
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let marker = "crate_root=";
-    let root = stdout
-        .lines()
-        .find_map(|line| line.split(marker).nth(1))
-        .and_then(|tail| tail.split(" binary=").next())
-        .expect("compile success should report a crate root")
-        .trim();
-    PathBuf::from(root)
 }
 
 fn compile_and_run_app(entry: &Path) -> std::process::Output {
@@ -218,13 +169,7 @@ fn assert_exit_code(output: &std::process::Output, expected: i32) {
 }
 
 fn assert_artifact_paths_exist(output: &std::process::Output) {
-    let root = emitted_crate_root(output);
     let binary = built_binary_path(output);
-    assert!(
-        root.exists(),
-        "reported crate root should exist at '{}'",
-        root.display()
-    );
     assert!(
         binary.exists(),
         "reported binary should exist at '{}'",
@@ -265,7 +210,7 @@ fn full_v1_showcase_example_compiles_and_runs() {
     let entry =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("test/apps/showcases/full_v1_showcase/app");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&entry);
+    let compile_output = compile_app_expect_success(&entry);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = Command::new(built_binary_path(&compile_output))
@@ -281,7 +226,7 @@ fn call_binding_v1_showcase_example_compiles_and_runs() {
     let entry = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("test/apps/showcases/call_binding_v1_showcase/app");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&entry);
+    let compile_output = compile_app_expect_success(&entry);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = Command::new(built_binary_path(&compile_output))
@@ -295,7 +240,7 @@ fn call_binding_v1_showcase_example_compiles_and_runs() {
 fn call_binding_stress_fixture_compiles_and_runs() {
     let fixture = fixture_root("call_binding_stress");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -307,7 +252,7 @@ fn call_binding_stress_fixture_compiles_and_runs() {
 fn method_call_binding_stress_fixture_compiles_and_runs() {
     let fixture = fixture_root("method_call_binding_stress");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -319,7 +264,7 @@ fn method_call_binding_stress_fixture_compiles_and_runs() {
 fn generic_type_exec_fixture_compiles_and_runs() {
     let fixture = fixture_root("generic_type_exec");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -331,7 +276,7 @@ fn generic_type_exec_fixture_compiles_and_runs() {
 fn generic_standard_constraint_exec_fixture_compiles_and_runs() {
     let fixture = fixture_root("generic_standard_constraint_exec");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -344,7 +289,7 @@ fn dfr_v1_showcase_example_compiles_and_runs() {
     let entry =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("test/apps/showcases/dfr_v1_showcase/app");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&entry);
+    let compile_output = compile_app_expect_success(&entry);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = Command::new(built_binary_path(&compile_output))
@@ -467,7 +412,7 @@ fn v3_container_observations_compile_and_reuse_move_only_locals() {
     )
     .expect("observation fixture source");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&temp_root);
+    let compile_output = compile_app_expect_success(&temp_root);
     assert_artifact_paths_exist(&compile_output);
     let run_output = compile_and_run_app(&temp_root);
     assert_exit_code(&run_output, 0);
@@ -500,7 +445,7 @@ fn v3_moved_records_reinitialize_from_record_literals() {
     )
     .expect("record reinitialization fixture source");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&temp_root);
+    let compile_output = compile_app_expect_success(&temp_root);
     assert_artifact_paths_exist(&compile_output);
     let run_output = compile_and_run_app(&temp_root);
     assert_exit_code(&run_output, 0);
@@ -525,7 +470,7 @@ fn void_anonymous_invokes_execute_as_statements() {
     )
     .expect("void invoke fixture source");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&temp_root);
+    let compile_output = compile_app_expect_success(&temp_root);
     assert_artifact_paths_exist(&compile_output);
     let run_output = compile_and_run_app(&temp_root);
     assert_exit_code(&run_output, 0);
@@ -605,7 +550,7 @@ fn app_harness_assertion_helpers_cover_artifacts_and_status() {
     )
     .expect("bad source");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&ok_root);
+    let compile_output = compile_app_expect_success(&ok_root);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&ok_root);
@@ -621,7 +566,7 @@ fn app_harness_assertion_helpers_cover_artifacts_and_status() {
 fn scalar_entry_fixture_compiles_and_runs() {
     let fixture = fixture_root("scalar_entry");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -632,7 +577,7 @@ fn scalar_entry_fixture_compiles_and_runs() {
 fn bindings_and_calls_fixture_compiles_and_runs() {
     let fixture = fixture_root("bindings_and_calls");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -643,7 +588,7 @@ fn bindings_and_calls_fixture_compiles_and_runs() {
 fn control_when_fixture_compiles_and_runs() {
     let fixture = fixture_root("control_when");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -654,7 +599,7 @@ fn control_when_fixture_compiles_and_runs() {
 fn control_loop_break_fixture_compiles_and_runs() {
     let fixture = fixture_root("control_loop_break");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -665,7 +610,7 @@ fn control_loop_break_fixture_compiles_and_runs() {
 fn control_iteration_fixture_compiles_and_runs() {
     let fixture = fixture_root("control_iteration");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -676,7 +621,7 @@ fn control_iteration_fixture_compiles_and_runs() {
 fn control_sibling_iterations_use_their_exact_loop_scopes() {
     let fixture = fixture_root("control_sibling_iterations");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -687,7 +632,7 @@ fn control_sibling_iterations_use_their_exact_loop_scopes() {
 fn control_sibling_when_bodies_use_their_exact_scopes() {
     let fixture = fixture_root("control_sibling_when_scopes");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -698,7 +643,7 @@ fn control_sibling_when_bodies_use_their_exact_scopes() {
 fn procedure_call_fixture_compiles_and_runs() {
     let fixture = fixture_root("procedure_call");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -709,7 +654,7 @@ fn procedure_call_fixture_compiles_and_runs() {
 fn procedure_method_call_fixture_compiles_and_runs() {
     let fixture = fixture_root("procedure_method_call");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -720,7 +665,7 @@ fn procedure_method_call_fixture_compiles_and_runs() {
 fn same_folder_shared_scope_fixture_compiles_and_runs() {
     let fixture = fixture_root("same_folder_shared_scope");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -732,14 +677,14 @@ fn same_folder_hidden_visibility_fixture_fails_cleanly() {
     let fixture = fixture_root("same_folder_hidden_visibility");
     let output = compile_app_expect_failure(&fixture);
 
-    assert_output_contains(&output, "could not resolve");
+    assert_output_contains(&output, "'secret_value' is declared 'hid'");
 }
 
 #[test]
 fn subfolder_namespace_fixture_compiles_and_runs() {
     let fixture = fixture_root("subfolder_namespace");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -750,7 +695,7 @@ fn subfolder_namespace_fixture_compiles_and_runs() {
 fn deep_namespace_chain_fixture_compiles_and_runs() {
     let fixture = fixture_root("deep_namespace_chain");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -761,7 +706,7 @@ fn deep_namespace_chain_fixture_compiles_and_runs() {
 fn loc_plain_values_fixture_compiles_and_runs() {
     let fixture = fixture_root("loc_plain_values").join("app");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -772,7 +717,7 @@ fn loc_plain_values_fixture_compiles_and_runs() {
 fn loc_types_and_records_fixture_compiles_and_runs() {
     let fixture = fixture_root("loc_types_and_records").join("app");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -783,7 +728,7 @@ fn loc_types_and_records_fixture_compiles_and_runs() {
 fn loc_methods_fixture_compiles_and_runs() {
     let fixture = fixture_root("loc_methods").join("app");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -794,7 +739,7 @@ fn loc_methods_fixture_compiles_and_runs() {
 fn loc_recoverable_calls_fixture_compiles_and_runs() {
     let fixture = fixture_root("loc_recoverable_calls").join("app");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -806,11 +751,8 @@ fn std_basic_import_fixture_compiles_and_runs() {
     let root = fixture_root("std_basic_import");
     let app_root = root.join("app");
 
-    let compile_output = compile_app_with_roots_keep_build_dir_expect_success(
-        &app_root,
-        None,
-        Some(&bundled_std_store_root()),
-    );
+    let compile_output =
+        compile_app_with_roots_expect_success(&app_root, None, Some(&bundled_std_store_root()));
     assert_artifact_paths_exist(&compile_output);
 
     let binary = built_binary_path(&compile_output);
@@ -825,11 +767,8 @@ fn std_namespace_import_fixture_compiles_and_runs() {
     let root = fixture_root("std_namespace_import");
     let app_root = root.join("app");
 
-    let compile_output = compile_app_with_roots_keep_build_dir_expect_success(
-        &app_root,
-        None,
-        Some(&bundled_std_store_root()),
-    );
+    let compile_output =
+        compile_app_with_roots_expect_success(&app_root, None, Some(&bundled_std_store_root()));
     assert_artifact_paths_exist(&compile_output);
 
     let binary = built_binary_path(&compile_output);
@@ -843,11 +782,8 @@ fn std_namespace_import_fixture_compiles_and_runs() {
 fn std_bundled_fmt_example_compiles_and_runs() {
     let fixture = PathBuf::from("examples/std_bundled_fmt");
 
-    let compile_output = compile_app_with_roots_keep_build_dir_expect_success(
-        &fixture,
-        None,
-        Some(&bundled_std_store_root()),
-    );
+    let compile_output =
+        compile_app_with_roots_expect_success(&fixture, None, Some(&bundled_std_store_root()));
     assert_artifact_paths_exist(&compile_output);
 
     let binary = built_binary_path(&compile_output);
@@ -861,11 +797,8 @@ fn std_bundled_fmt_example_compiles_and_runs() {
 fn std_bundled_io_example_compiles_and_runs() {
     let fixture = PathBuf::from("examples/std_bundled_io");
 
-    let compile_output = compile_app_with_roots_keep_build_dir_expect_success(
-        &fixture,
-        None,
-        Some(&bundled_std_store_root()),
-    );
+    let compile_output =
+        compile_app_with_roots_expect_success(&fixture, None, Some(&bundled_std_store_root()));
     assert_artifact_paths_exist(&compile_output);
 
     let binary = built_binary_path(&compile_output);
@@ -878,11 +811,8 @@ fn std_bundled_io_example_compiles_and_runs() {
 #[test]
 fn std_explicit_pkg_example_compiles_and_runs() {
     let fixture = PathBuf::from("examples/std_explicit_pkg");
-    let compile_output = compile_app_with_roots_keep_build_dir_expect_success(
-        &fixture,
-        None,
-        Some(&bundled_std_store_root()),
-    );
+    let compile_output =
+        compile_app_with_roots_expect_success(&fixture, None, Some(&bundled_std_store_root()));
     assert_artifact_paths_exist(&compile_output);
 
     let binary = built_binary_path(&compile_output);
@@ -898,8 +828,7 @@ fn pkg_basic_import_fixture_compiles_and_runs() {
     let app_root = root.join("app");
     let pkg_root = root.join("pkg");
 
-    let compile_output =
-        compile_app_with_roots_keep_build_dir_expect_success(&app_root, None, Some(&pkg_root));
+    let compile_output = compile_app_with_roots_expect_success(&app_root, None, Some(&pkg_root));
     assert_artifact_paths_exist(&compile_output);
 
     let binary = built_binary_path(&compile_output);
@@ -915,8 +844,7 @@ fn pkg_transitive_import_fixture_compiles_and_runs() {
     let app_root = root.join("app");
     let pkg_root = root.join("pkg");
 
-    let compile_output =
-        compile_app_with_roots_keep_build_dir_expect_success(&app_root, None, Some(&pkg_root));
+    let compile_output = compile_app_with_roots_expect_success(&app_root, None, Some(&pkg_root));
     assert_artifact_paths_exist(&compile_output);
 
     let binary = built_binary_path(&compile_output);
@@ -937,11 +865,8 @@ fn mixed_loc_std_pkg_fixture_compiles_and_runs() {
     );
     copy_dir_all(&root.join("pkg/math"), &merged_store_root.join("math"));
 
-    let compile_output = compile_app_with_roots_keep_build_dir_expect_success(
-        &app_root,
-        None,
-        Some(&merged_store_root),
-    );
+    let compile_output =
+        compile_app_with_roots_expect_success(&app_root, None, Some(&merged_store_root));
     assert_artifact_paths_exist(&compile_output);
 
     let binary = built_binary_path(&compile_output);
@@ -956,7 +881,7 @@ fn mixed_loc_std_pkg_fixture_compiles_and_runs() {
 fn record_flow_fixture_compiles_and_runs() {
     let fixture = fixture_root("record_flow");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -967,7 +892,7 @@ fn record_flow_fixture_compiles_and_runs() {
 fn entry_flow_fixture_compiles_and_runs() {
     let fixture = fixture_root("entry_flow");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -978,7 +903,7 @@ fn entry_flow_fixture_compiles_and_runs() {
 fn alias_flow_fixture_compiles_and_runs() {
     let fixture = fixture_root("alias_flow");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -989,7 +914,7 @@ fn alias_flow_fixture_compiles_and_runs() {
 fn method_flow_fixture_compiles_and_runs() {
     let fixture = fixture_root("method_flow");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -1000,7 +925,7 @@ fn method_flow_fixture_compiles_and_runs() {
 fn call_niceties_fixture_compiles_and_runs() {
     let fixture = fixture_root("call_niceties");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -1012,7 +937,7 @@ fn call_niceties_fixture_compiles_and_runs() {
 fn method_call_niceties_fixture_compiles_and_runs() {
     let fixture = fixture_root("method_call_niceties");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -1065,7 +990,7 @@ fn dfr_loop_break_fixture_compiles_and_runs() {
 fn dfr_report_cleanup_fixture_compiles_and_runs() {
     let fixture = fixture_root("dfr_report_cleanup");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -1083,7 +1008,7 @@ fn dfr_report_cleanup_fixture_compiles_and_runs() {
 fn dfr_panic_cleanup_fixture_compiles_and_runs() {
     let fixture = fixture_root("dfr_panic_cleanup");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let binary = built_binary_path(&compile_output);
@@ -1104,7 +1029,7 @@ fn dfr_panic_cleanup_fixture_compiles_and_runs() {
 fn loc_call_niceties_fixture_compiles_and_runs() {
     let fixture = fixture_root("loc_call_niceties").join("app");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -1116,7 +1041,7 @@ fn loc_call_niceties_fixture_compiles_and_runs() {
 fn loc_call_binding_stress_fixture_compiles_and_runs() {
     let fixture = fixture_root("loc_call_binding_stress").join("app");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -1128,7 +1053,7 @@ fn loc_call_binding_stress_fixture_compiles_and_runs() {
 fn container_linear_fixture_compiles_and_runs() {
     let fixture = fixture_root("container_linear");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -1139,7 +1064,7 @@ fn container_linear_fixture_compiles_and_runs() {
 fn container_slice_fixture_compiles_and_runs() {
     let fixture = fixture_root("container_slice");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -1150,7 +1075,7 @@ fn container_slice_fixture_compiles_and_runs() {
 fn container_map_set_fixture_compiles_and_runs() {
     let fixture = fixture_root("container_map_set");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -1161,7 +1086,7 @@ fn container_map_set_fixture_compiles_and_runs() {
 fn container_cross_package_fixture_compiles_and_runs() {
     let fixture = fixture_root("container_cross_package").join("app");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -1172,7 +1097,7 @@ fn container_cross_package_fixture_compiles_and_runs() {
 fn intrinsics_comparison_fixture_compiles_and_runs() {
     let fixture = fixture_root("intrinsics_comparison");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -1183,7 +1108,7 @@ fn intrinsics_comparison_fixture_compiles_and_runs() {
 fn intrinsics_not_len_echo_fixture_compiles_and_runs() {
     let fixture = fixture_root("intrinsics_not_len_echo");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -1195,7 +1120,7 @@ fn intrinsics_not_len_echo_fixture_compiles_and_runs() {
 fn intrinsics_panic_check_fixture_compiles_and_runs() {
     let fixture = fixture_root("intrinsics_panic_check");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let binary = built_binary_path(&compile_output);
@@ -1216,7 +1141,7 @@ fn intrinsics_panic_check_fixture_compiles_and_runs() {
 fn recoverable_explicit_report_fixture_compiles_and_runs() {
     let fixture = fixture_root("recoverable_report");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -1233,7 +1158,7 @@ fn recoverable_explicit_report_fixture_compiles_and_runs() {
 fn recoverable_check_fixture_compiles_and_runs() {
     let fixture = fixture_root("recoverable_check");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let binary = built_binary_path(&compile_output);
@@ -1257,7 +1182,7 @@ fn recoverable_check_fixture_compiles_and_runs() {
 fn recoverable_fallback_fixture_compiles_and_runs() {
     let fixture = fixture_root("recoverable_fallback");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let binary = built_binary_path(&compile_output);
@@ -1279,7 +1204,7 @@ fn recoverable_fallback_fixture_compiles_and_runs() {
 fn recoverable_package_boundary_fixture_compiles_and_runs() {
     let fixture = fixture_root("recoverable_package_boundary").join("app");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let binary = built_binary_path(&compile_output);
@@ -1301,7 +1226,7 @@ fn recoverable_package_boundary_fixture_compiles_and_runs() {
 fn shell_optional_fixture_compiles_and_runs() {
     let fixture = fixture_root("shell_optional");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let binary = built_binary_path(&compile_output);
@@ -1323,7 +1248,7 @@ fn shell_optional_fixture_compiles_and_runs() {
 fn shell_error_fixture_compiles_and_runs() {
     let fixture = fixture_root("shell_error");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -1334,7 +1259,7 @@ fn shell_error_fixture_compiles_and_runs() {
 fn shell_vs_recoverable_boundary_fixture_compiles_and_runs() {
     let fixture = fixture_root("shell_vs_recoverable_boundary");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let binary = built_binary_path(&compile_output);
@@ -1356,7 +1281,7 @@ fn shell_vs_recoverable_boundary_fixture_compiles_and_runs() {
 fn arithmetic_operators_fixture_compiles_and_runs() {
     let fixture = fixture_root("arithmetic_operators");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -1367,7 +1292,7 @@ fn arithmetic_operators_fixture_compiles_and_runs() {
 fn boolean_logic_fixture_compiles_and_runs() {
     let fixture = fixture_root("boolean_logic");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -1378,7 +1303,7 @@ fn boolean_logic_fixture_compiles_and_runs() {
 fn string_operations_fixture_compiles_and_runs() {
     let fixture = fixture_root("string_operations");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -1390,7 +1315,7 @@ fn fail_hidden_cross_file_fixture_fails_cleanly() {
     let fixture = fixture_root("fail_hidden_cross_file");
 
     let output = compile_app_expect_failure(&fixture);
-    assert_output_contains(&output, "could not resolve");
+    assert_output_contains(&output, "'secret' is declared 'hid'");
 }
 
 #[test]
@@ -1610,7 +1535,7 @@ fn fail_missing_required_method_arg_fixture_rejects_cleanly() {
 fn anonymous_routine_fixture_compiles_and_runs() {
     let fixture = fixture_root("anonymous_routine");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -1621,7 +1546,7 @@ fn anonymous_routine_fixture_compiles_and_runs() {
 fn higher_order_function_fixture_compiles_and_runs() {
     let fixture = fixture_root("higher_order_function");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -1631,7 +1556,7 @@ fn higher_order_function_fixture_compiles_and_runs() {
 #[test]
 fn recoverable_error_propagation_fixture_compiles_and_runs() {
     let fixture = fixture_root("recoverable_error_propagation");
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
     let run_output = compile_and_run_app(&fixture);
     assert_exit_code(&run_output, 0);
@@ -1640,7 +1565,7 @@ fn recoverable_error_propagation_fixture_compiles_and_runs() {
 #[test]
 fn optional_shell_check_fixture_compiles_and_runs() {
     let fixture = fixture_root("optional_shell_check");
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
     let run_output = compile_and_run_app(&fixture);
     assert_exit_code(&run_output, 0);
@@ -1649,7 +1574,7 @@ fn optional_shell_check_fixture_compiles_and_runs() {
 #[test]
 fn empty_containers_fixture_compiles_and_runs() {
     let fixture = fixture_root("empty_containers");
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
     let run_output = compile_and_run_app(&fixture);
     assert_exit_code(&run_output, 0);
@@ -1658,7 +1583,7 @@ fn empty_containers_fixture_compiles_and_runs() {
 #[test]
 fn nested_function_calls_fixture_compiles_and_runs() {
     let fixture = fixture_root("nested_function_calls");
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
     let run_output = compile_and_run_app(&fixture);
     assert_exit_code(&run_output, 0);
@@ -1674,11 +1599,8 @@ fn std_library_known_answer_checks_pass() {
     let root = fixture_root("std_library_checks");
     let app_root = root.join("app");
 
-    let compile_output = compile_app_with_roots_keep_build_dir_expect_success(
-        &app_root,
-        None,
-        Some(&bundled_std_store_root()),
-    );
+    let compile_output =
+        compile_app_with_roots_expect_success(&app_root, None, Some(&bundled_std_store_root()));
 
     let binary = built_binary_path(&compile_output);
     let run_output = Command::new(&binary)
@@ -1812,7 +1734,7 @@ fn rust_reserved_words_as_fol_names_compile_and_run() {
     // ordinary FOL names; emitted verbatim each is a Rust syntax error.
     let fixture = fixture_root("rust_keyword_names");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -1847,7 +1769,7 @@ fn sized_widths_divide_and_take_remainders_at_run_time() {
 fn a_generic_routine_over_a_pointer_target_compiles_and_runs() {
     let fixture = fixture_root("generic_pointer_target");
 
-    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    let compile_output = compile_app_expect_success(&fixture);
     assert_artifact_paths_exist(&compile_output);
 
     let run_output = compile_and_run_app(&fixture);
@@ -1858,11 +1780,8 @@ fn a_generic_routine_over_a_pointer_target_compiles_and_runs() {
 fn unix_std_roundtrip_fixture_compiles_and_runs() {
     let root = fixture_root("unix_std_roundtrip");
     let app_root = root.join("app");
-    let compile_output = compile_app_with_roots_keep_build_dir_expect_success(
-        &app_root,
-        None,
-        Some(&bundled_std_store_root()),
-    );
+    let compile_output =
+        compile_app_with_roots_expect_success(&app_root, None, Some(&bundled_std_store_root()));
     let binary = built_binary_path(&compile_output);
     let temp = fol_testkit::TempFixture::new("unix_std_roundtrip");
     std::fs::create_dir_all(&temp).expect("temp dir should exist");
@@ -1880,9 +1799,64 @@ fn unix_std_roundtrip_fixture_compiles_and_runs() {
     );
 }
 
+/// The C library's description of a message with descriptors.
+#[repr(C)]
+struct Message {
+    name: *mut std::ffi::c_void,
+    name_len: u32,
+    parts: *mut [usize; 2],
+    part_count: usize,
+    control: *mut u64,
+    control_len: usize,
+    flags: i32,
+}
+
+extern "C" {
+    fn recvmsg(fd: i32, message: *mut Message, flags: i32) -> isize;
+}
+
+/// One message of a local socket with the files that came along.
+fn receive_with_files(
+    stream: &std::os::unix::net::UnixStream,
+) -> std::io::Result<(Vec<u8>, Vec<std::fs::File>)> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    const CLOSE_ON_EXEC: i32 = 0x4000_0000;
+    let mut bytes = vec![0u8; 4096];
+    let mut control = [0u64; 8];
+    let mut part = [bytes.as_mut_ptr() as usize, bytes.len()];
+    let mut message = Message {
+        name: std::ptr::null_mut(),
+        name_len: 0,
+        parts: &mut part,
+        part_count: 1,
+        control: control.as_mut_ptr(),
+        control_len: std::mem::size_of_val(&control),
+        flags: 0,
+    };
+    let count = unsafe { recvmsg(stream.as_raw_fd(), &mut message, CLOSE_ON_EXEC) };
+    if count < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    bytes.truncate(count as usize);
+    // A header of sixteen bytes starts with its own length.
+    let end = if message.control_len > 0 {
+        control[0] as usize
+    } else {
+        16
+    };
+    let files = (16..end).step_by(4).map(|at| {
+        let word = control[at / 8] >> (at % 8 * 8);
+        unsafe { std::fs::File::from_raw_fd(word as u32 as i32) }
+    });
+    Ok((bytes, files.collect()))
+}
+
 #[test]
 fn unix_wayland_term_showcase_runs_end_to_end_against_mock_compositor() {
-    use fol_runtime::std as rt;
+    use std::io::Write;
+    use std::os::unix::fs::FileExt;
+
     let showcase =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test/apps/showcases/unix_wayland_term");
     let temp = fol_testkit::TempFixture::new("unix_wayland_term");
@@ -1916,12 +1890,8 @@ fn unix_wayland_term_showcase_runs_end_to_end_against_mock_compositor() {
         binary.display()
     );
 
-    let listener = rt::unix_listen(
-        rt::FolStr::new(sock_path.to_string_lossy().into_owned()),
-        1,
-        4,
-    );
-    assert!(listener >= 100, "mock wayland listener should bind");
+    let listener = std::os::unix::net::UnixListener::bind(&sock_path)
+        .expect("mock wayland listener should bind");
 
     fn push_u32(out: &mut Vec<u8>, v: u32) {
         out.extend_from_slice(&v.to_le_bytes());
@@ -1951,10 +1921,11 @@ fn unix_wayland_term_showcase_runs_end_to_end_against_mock_compositor() {
     }
 
     let server = std::thread::spawn(move || {
-        let conn = rt::unix_accept(listener);
-        assert!(conn >= 100);
+        let (mut conn, _) = listener.accept().expect("client should connect");
+        conn.set_read_timeout(Some(std::time::Duration::from_millis(100)))
+            .expect("read timeout");
         let mut rx: Vec<u8> = Vec::new();
-        let mut received_fds: Vec<i64> = Vec::new();
+        let mut received_files: Vec<std::fs::File> = Vec::new();
         let mut sent_globals = false;
         let mut sent_configure = false;
         let mut saw_pong = false;
@@ -1964,30 +1935,16 @@ fn unix_wayland_term_showcase_runs_end_to_end_against_mock_compositor() {
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
-            let ready = rt::fd_poll(
-                rt::FolVec::from_items(vec![conn]),
-                rt::FolVec::from_items(vec![1]),
-                100,
-            );
-            if ready.as_slice().is_empty() {
-                continue;
-            }
-            let pkt = rt::unix_recv_fds(conn, 4096, 8);
-            if pkt.as_slice().is_empty() {
+            let (bytes, files) = match receive_with_files(&conn) {
+                Ok(message) => message,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => continue,
+                Err(_) => break,
+            };
+            if bytes.is_empty() && files.is_empty() {
                 break;
             }
-            let nbytes = pkt.as_slice()[0] as usize;
-            for &b in &pkt.as_slice()[1..1 + nbytes] {
-                rx.push(b as u8);
-            }
-            let fd_idx = 1 + nbytes;
-            let nfds = pkt.as_slice()[fd_idx] as usize;
-            for &h in &pkt.as_slice()[fd_idx + 1..fd_idx + 1 + nfds] {
-                received_fds.push(h);
-            }
-            if nbytes == 0 && nfds == 0 {
-                break;
-            }
+            rx.extend(bytes);
+            received_files.extend(files);
 
             let mut pos = 0;
             while pos + 8 <= rx.len() {
@@ -2015,7 +1972,7 @@ fn unix_wayland_term_showcase_runs_end_to_end_against_mock_compositor() {
                     let mut done_pl = Vec::new();
                     push_u32(&mut done_pl, 1);
                     reply.extend(wl_msg(cb_id, 0, &done_pl));
-                    assert!(rt::fd_write(conn, rt::FolVec::from_items(reply)) > 0);
+                    conn.write_all(&reply).expect("reply should be sent");
                     sent_globals = true;
                 } else if obj == 7 && mop == 6 && !sent_configure {
                     let mut reply = Vec::new();
@@ -2025,7 +1982,7 @@ fn unix_wayland_term_showcase_runs_end_to_end_against_mock_compositor() {
                     let mut cfg_pl = Vec::new();
                     push_u32(&mut cfg_pl, 77);
                     reply.extend(wl_msg(8, 0, &cfg_pl));
-                    assert!(rt::fd_write(conn, rt::FolVec::from_items(reply)) > 0);
+                    conn.write_all(&reply).expect("reply should be sent");
                     sent_configure = true;
                 } else if obj == 6 && mop == 3 {
                     assert_eq!(read_u32(&rx, pos + 8), 42);
@@ -2036,26 +1993,22 @@ fn unix_wayland_term_showcase_runs_end_to_end_against_mock_compositor() {
                 } else if obj == 5 && mop == 0 {
                     let pool_size = read_u32(&rx, pos + 12) as i64;
                     assert_eq!(pool_size, 320 * 200 * 4);
-                    if let Some(mfd) = received_fds.pop() {
+                    if let Some(pool) = received_files.pop() {
                         saw_pool_fd = true;
-                        let map = rt::mmap_open(mfd, 0, pool_size, 1, true);
-                        assert!(map > 0);
-                        assert_eq!(rt::mmap_read_u32(map, 0) as u32, 0xFF1E1E2E);
-                        assert_eq!(
-                            rt::mmap_read_u32(map, (16 * 320 + 16) * 4) as u32,
-                            0xFF89B4FA
-                        );
-                        assert_eq!(rt::mmap_read_u32(map, (4 * 320 + 4) * 4) as u32, 0xFFFFFFFF);
+                        let mut pixels = vec![0u8; pool_size as usize];
+                        pool.read_exact_at(&mut pixels, 0)
+                            .expect("pool should hold every pixel");
+                        assert_eq!(read_u32(&pixels, 0), 0xFF1E1E2E);
+                        assert_eq!(read_u32(&pixels, (16 * 320 + 16) * 4), 0xFF89B4FA);
+                        assert_eq!(read_u32(&pixels, (4 * 320 + 4) * 4), 0xFFFFFFFF);
                         verified_pixels = true;
-                        assert_eq!(rt::mmap_close(map), 0);
-                        assert_eq!(rt::fd_close(mfd), 0);
                     }
                 } else if obj == 1 && mop == 0 && sent_configure {
                     let cb_id = read_u32(&rx, pos + 8);
                     let mut done_pl = Vec::new();
                     push_u32(&mut done_pl, 2);
-                    let reply = wl_msg(cb_id, 0, &done_pl);
-                    assert!(rt::fd_write(conn, rt::FolVec::from_items(reply)) > 0);
+                    conn.write_all(&wl_msg(cb_id, 0, &done_pl))
+                        .expect("reply should be sent");
                     break;
                 }
                 pos += msize;
@@ -2064,11 +2017,6 @@ fn unix_wayland_term_showcase_runs_end_to_end_against_mock_compositor() {
                 rx.drain(..pos);
             }
         }
-        for leftover in received_fds {
-            let _ = rt::fd_close(leftover);
-        }
-        let _ = rt::fd_close(conn);
-        let _ = rt::fd_close(listener);
         (saw_pong, saw_ack, saw_pool_fd, verified_pixels)
     });
 

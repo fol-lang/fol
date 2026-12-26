@@ -1,0 +1,16 @@
+use std: pkg = {"std"};
+
+fun[] most(cells[bor]: vec[int], count: int): int = {
+    var end: int = .max(count, .len(cells));
+    var[mut] sum: int = 0;
+    var[mut] place: int = 0;
+    loop (place < end) { sum = sum + cells[place]; place = place + 1; };
+    return sum;
+};
+
+pro[] main(): int = {
+    var cells: vec[int] = { 4, 8, 15, 16 };
+    .echo(most([bor]cells, 2));
+    .echo(most([bor]cells, 5));
+    return 0;
+};

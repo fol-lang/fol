@@ -12,6 +12,7 @@ pub mod import_manifest;
 pub mod interface;
 pub mod json;
 pub mod layout;
+pub mod linked_import;
 pub mod manifest;
 pub mod metadata;
 pub mod sha256;
@@ -45,6 +46,10 @@ pub use interface::{
 };
 pub use json::{JsonError, JsonValue};
 pub use layout::{record_layout, size_and_align, FieldPlacement, LayoutError, RecordLayout};
+pub use linked_import::{
+    LinkedImport, LinkedImportSet, MeasuredField, MeasuredRecord, DYNAMIC_AVAILABLE_SYMBOL,
+    DYNAMIC_ERROR_SYMBOL, DYNAMIC_LOAD_SYMBOL,
+};
 pub use manifest::{
     canonical_interface_json, canonical_type_table_json, compare_surfaces, digest,
     AbiCompatibility, AbiManifest, BuildProvenance, ManifestError, MANIFEST_SCHEMA,
@@ -55,8 +60,7 @@ pub use metadata::{
 };
 pub use sha256::{format_sha256_hex, sha256, sha256_file, sha256_file_hex, sha256_hex, Sha256};
 pub use types::{
-    handle_pointee_alias, record_layout_alias, AbiEscape, AbiField, AbiMutability, AbiNullability,
-    AbiOwnership, AbiScalar, AbiType, AbiTypeId, AbiTypeTable, AbiVariant, CallbackContextSlot,
-    OPAQUE_FIELD_PREFIX,
+    AbiEscape, AbiField, AbiMutability, AbiNullability, AbiOwnership, AbiScalar, AbiType,
+    AbiTypeId, AbiTypeTable, AbiVariant, CallbackContextSlot, OPAQUE_FIELD_PREFIX,
 };
 pub use verify::{verify_export_set, verify_type, verify_type_at, AbiPosition, CandidateType};

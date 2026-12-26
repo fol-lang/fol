@@ -40,7 +40,7 @@ impl AstParser {
         let mut variant_meta = HashMap::new();
         let mut members = Vec::new();
         let mut variant_order: Vec<String> = Vec::new();
-        let mut seen_variant_names = HashSet::new();
+        let mut seen_variant_names = HashMap::new();
         let mut seen_members = HashSet::new();
         let mut tagged_variants = 0usize;
         let mut seen_tags: HashMap<i64, String> = HashMap::new();
@@ -313,11 +313,14 @@ impl AstParser {
             }
 
             for (name, name_token) in names {
-                if !seen_variant_names.insert(canonical_identifier_key(&name)) {
+                if let Some(first) =
+                    seen_variant_names.insert(canonical_identifier_key(&name), name_token.clone())
+                {
                     return Err(ParseError::from_token(
                         &name_token,
                         format!("Duplicate entry variant '{}'", name),
-                    ));
+                    )
+                    .with_first(&first, "the first variant with this name"));
                 }
                 let _ = variants.insert(name.clone(), variant_type.clone());
                 variant_order.push(name.clone());
@@ -397,14 +400,7 @@ impl AstParser {
                 "Type entry definition exceeded parser limit".to_string(),
             )
         } else {
-            ParseError {
-                kind: ParseErrorKind::Syntax,
-                message: "Type entry definition exceeded parser limit".to_string(),
-                file: None,
-                line: 0,
-                column: 0,
-                length: 0,
-            }
+            ParseError::at_end("Type entry definition exceeded parser limit".to_string())
         };
         Err(error)
     }
@@ -426,7 +422,7 @@ impl AstParser {
         let mut field_meta = HashMap::new();
         let mut field_order = Vec::new();
         let mut members = Vec::new();
-        let mut seen_field_names = HashSet::new();
+        let mut seen_field_names = HashMap::new();
         let mut seen_members = HashSet::new();
         for _ in 0..256 {
             self.skip_ignorable(tokens)?;
@@ -657,11 +653,14 @@ impl AstParser {
             }
 
             for (field_name, name_token) in field_names {
-                if !seen_field_names.insert(canonical_identifier_key(&field_name)) {
+                if let Some(first) = seen_field_names
+                    .insert(canonical_identifier_key(&field_name), name_token.clone())
+                {
                     return Err(ParseError::from_token(
                         &name_token,
                         format!("Duplicate record field '{}'", field_name),
-                    ));
+                    )
+                    .with_first(&first, "the first field with this name"));
                 }
                 let _ = fields.insert(field_name.clone(), field_type.clone());
                 if !seen_members.insert(canonical_identifier_key(&field_name)) {
@@ -713,14 +712,7 @@ impl AstParser {
                 "Type record definition exceeded parser limit".to_string(),
             )
         } else {
-            ParseError {
-                kind: ParseErrorKind::Syntax,
-                message: "Type record definition exceeded parser limit".to_string(),
-                file: None,
-                line: 0,
-                column: 0,
-                length: 0,
-            }
+            ParseError::at_end("Type record definition exceeded parser limit".to_string())
         };
         Err(error)
     }

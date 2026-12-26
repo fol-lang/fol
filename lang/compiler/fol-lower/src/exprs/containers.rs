@@ -134,34 +134,96 @@ pub(crate) fn lower_record_initializer(
     })
 }
 
+/// The value that a binding of type `type_id` starts with when its declaration
+/// gives fields a default, or `None` where it starts out as zero.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn lower_declared_defaults(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    type_id: LoweredTypeId,
+) -> Result<Option<LoweredValue>, LoweringError> {
+    let Some(crate::LoweredType::Record { fields, .. }) = type_table.get(type_id) else {
+        return Ok(None);
+    };
+    let Some(layout) = checked_record_layout(typed_package, checked_type_map, type_id) else {
+        return Ok(None);
+    };
+    let mut values = BTreeMap::new();
+    for field in &layout {
+        let Some(field_type) = fields.get(&field.name).copied() else {
+            continue;
+        };
+        let value = match &field.default {
+            Some(default) => Some(lower_expression_expected(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                Some(field_type),
+                default,
+            )?),
+            None => lower_declared_defaults(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                field_type,
+            )?,
+        };
+        if let Some(value) = value {
+            values.insert(field.name.clone(), value.local_id);
+        }
+    }
+    if values.is_empty() {
+        return Ok(None);
+    }
+    let fields = fields
+        .iter()
+        .map(|(name, field_type)| {
+            let value = values
+                .get(name)
+                .copied()
+                .unwrap_or_else(|| cursor.allocate_local(*field_type, None));
+            (name.clone(), value)
+        })
+        .collect();
+    let local_id = cursor.allocate_local(type_id, None);
+    cursor.push_instr(
+        Some(local_id),
+        LoweredInstrKind::ConstructRecord { type_id, fields },
+    )?;
+    Ok(Some(LoweredValue {
+        local_id,
+        type_id,
+        recoverable_error_type: None,
+    }))
+}
+
 /// Recover the ordered record field layout (declaration order plus defaults)
 /// for a lowered record type by reversing the checked-to-lowered type map.
-fn checked_record_layout<'a>(
-    typed_package: &'a fol_typecheck::TypedPackage,
+fn checked_record_layout(
+    typed_package: &fol_typecheck::TypedPackage,
     checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
     lowered_type_id: LoweredTypeId,
-) -> Option<&'a [fol_typecheck::RecordFieldLayout]> {
+) -> Option<Vec<fol_typecheck::RecordFieldLayout>> {
     checked_type_map
         .iter()
         .filter(|(_, lowered_id)| **lowered_id == lowered_type_id)
-        .find_map(|(checked_id, _)| {
-            typed_package
-                .program
-                .record_layout(*checked_id)
-                .or_else(|| {
-                    // A named record's lowered id comes from its `Declared`
-                    // node, but the field layout is registered on the
-                    // structural record underneath it.
-                    match typed_package.program.type_table().get(*checked_id) {
-                        Some(fol_typecheck::CheckedType::Declared { symbol, .. }) => typed_package
-                            .program
-                            .typed_symbol(*symbol)
-                            .and_then(|typed_symbol| typed_symbol.declared_type)
-                            .and_then(|declared| typed_package.program.record_layout(declared)),
-                        _ => None,
-                    }
-                })
-        })
+        .find_map(|(checked_id, _)| typed_package.program.record_layout(*checked_id))
 }
 
 /// Lower positional (ordered) record initialization `{ v0, v1, ... }`. Values
@@ -198,7 +260,6 @@ fn lower_positional_record_literal(
             "positional record initialization requires a named record type",
         ));
     };
-    let layout = layout.to_vec();
 
     let element_nodes = container_elements(elements);
     let mut lowered_fields = Vec::with_capacity(layout.len());
@@ -302,6 +363,7 @@ pub(crate) fn lower_nil_literal(
 
 pub(crate) fn apply_expected_shell_wrap(
     type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
     cursor: &mut RoutineCursor<'_>,
     expected_type: Option<LoweredTypeId>,
     value: LoweredValue,
@@ -312,9 +374,12 @@ pub(crate) fn apply_expected_shell_wrap(
     if expected_type == value.type_id {
         return Ok(value);
     }
+    let same = |left: LoweredTypeId, right: LoweredTypeId| {
+        decl_index.resolve_named(type_table, left) == decl_index.resolve_named(type_table, right)
+    };
     if matches!(
         type_table.get(value.type_id),
-        Some(crate::LoweredType::Owned { inner }) if *inner == expected_type
+        Some(crate::LoweredType::Owned { inner }) if same(*inner, expected_type)
     ) {
         let result_local = cursor.allocate_local(expected_type, None);
         cursor.push_instr(
@@ -331,7 +396,7 @@ pub(crate) fn apply_expected_shell_wrap(
     }
     if matches!(
         type_table.get(value.type_id),
-        Some(crate::LoweredType::Borrowed { inner, .. }) if *inner == expected_type
+        Some(crate::LoweredType::Borrowed { inner, .. }) if same(*inner, expected_type)
     ) {
         let result_local = cursor.allocate_local(expected_type, None);
         cursor.push_instr(
@@ -345,6 +410,26 @@ pub(crate) fn apply_expected_shell_wrap(
             type_id: expected_type,
             recoverable_error_type: None,
         });
+    }
+    if let Some(
+        crate::LoweredType::Optional { inner } | crate::LoweredType::Error { inner: Some(inner) },
+    ) = type_table.get(expected_type)
+    {
+        let boxed = matches!(
+            type_table.get(*inner),
+            Some(crate::LoweredType::Owned { inner: stored }) if same(*stored, value.type_id)
+        );
+        if boxed {
+            let owned =
+                apply_expected_shell_wrap(type_table, decl_index, cursor, Some(*inner), value)?;
+            return apply_expected_shell_wrap(
+                type_table,
+                decl_index,
+                cursor,
+                Some(expected_type),
+                owned,
+            );
+        }
     }
     match type_table.get(expected_type) {
         Some(crate::LoweredType::Owned { .. })
@@ -368,13 +453,13 @@ pub(crate) fn apply_expected_shell_wrap(
             })
         }
         Some(crate::LoweredType::Borrowed { inner, mutable })
-            if *inner == value.type_id
+            if same(*inner, value.type_id)
                 || matches!(
                     type_table.get(value.type_id),
                     Some(crate::LoweredType::Borrowed {
                         inner: actual_inner,
                         mutable: true,
-                    }) if actual_inner == inner && !*mutable
+                    }) if same(*actual_inner, *inner) && !*mutable
                 ) =>
         {
             let result_local = cursor.allocate_local(expected_type, None);
@@ -393,7 +478,7 @@ pub(crate) fn apply_expected_shell_wrap(
                 recoverable_error_type: None,
             })
         }
-        Some(crate::LoweredType::Optional { inner }) if *inner == value.type_id => {
+        Some(crate::LoweredType::Optional { inner }) if same(*inner, value.type_id) => {
             let result_local = cursor.allocate_local(expected_type, None);
             cursor.push_instr(
                 Some(result_local),
@@ -408,7 +493,7 @@ pub(crate) fn apply_expected_shell_wrap(
                 recoverable_error_type: None,
             })
         }
-        Some(crate::LoweredType::Error { inner: Some(inner) }) if *inner == value.type_id => {
+        Some(crate::LoweredType::Error { inner: Some(inner) }) if same(*inner, value.type_id) => {
             let result_local = cursor.allocate_local(expected_type, None);
             cursor.push_instr(
                 Some(result_local),
@@ -441,6 +526,13 @@ pub(crate) fn lower_container_literal(
     expected_type: Option<LoweredTypeId>,
     elements: &[AstNode],
 ) -> Result<LoweredValue, LoweringError> {
+    let expected_type = expected_type.map(|type_id| {
+        let resolved = decl_index.resolve_named(type_table, type_id);
+        match type_table.get(resolved) {
+            Some(crate::LoweredType::Record { .. }) => resolved,
+            _ => type_id,
+        }
+    });
     // A brace literal with an expected record type is positional record
     // initialization; values bind to fields in declaration order. An empty
     // one for an imported record names no field, so every field defaults.
@@ -858,7 +950,7 @@ pub(crate) fn field_access_type(
             .iter()
             .find(|(name, _)| name == field)
             .map(|(_, type_id)| *type_id),
-        Some(crate::LoweredType::Entry { variants }) => variants.get(field).copied().flatten(),
+        Some(crate::LoweredType::Entry { variants, .. }) => variants.get(field).copied().flatten(),
         Some(crate::LoweredType::Owned { inner })
         | Some(crate::LoweredType::Borrowed { inner, .. }) => {
             field_access_type(type_table, decl_index, *inner, field)

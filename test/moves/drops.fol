@@ -1,0 +1,146 @@
+use std: pkg = {"std"};
+
+typ File()(fin): rec = { id: int, tag: ptr[int] };
+pro (File)finalize(): non = { .echo(200000 + self.id); return; };
+pro (File)swallow(): int = { return self.id; };
+
+typ Pair: rec = { left: File, right: File, n: int };
+typ Hold: rec = { m: opt[File], n: int };
+typ Lent: rec = { f: ptr[File], n: int };
+typ Box(T): rec = { v: T };
+
+pro[] mk(id: int): File = {
+    .echo(100000 + id);
+    return { id = id, tag = [ref]id };
+};
+pro[] mke(id: int, bad: bol): File / int = {
+    when(bad) { case(true) { report 1; } * { return mk(id); } }
+};
+pro[] eat(f: File): non = { .echo(f.id); return; };
+pro[] pair(a: int, b: int): Pair = { return { left = mk(a), right = mk(b), n = 5 }; };
+pro[] hold(a: int): Hold = { return { m = mk(a), n = 5 }; };
+pro[] some(a: int): opt[File] = { return mk(a); };
+
+pro[] replaced(): non = {
+    var[mut] a: File = mk(1);
+    a = mk(2);
+    eat([mov]a);
+    a = mk(3);
+    a = [mov]a;
+    var[mut] p: Pair = pair(4, 5);
+    p.left = mk(6);
+    eat([mov]p.left);
+    p.left = mk(7);
+    var[mut] v: vec[File] = { mk(8), mk(9) };
+    v = { mk(10) };
+    var[mut] o: opt[File] = mk(11);
+    o = nil;
+    o = mk(12);
+    return;
+};
+
+pro[] branches(k: int, base: int): int = {
+    var a: File = mk(base);
+    var b: File = mk(base + 3);
+    var p: Pair = pair(base + 1, base + 2);
+    when(k) {
+        is(1) { eat([mov]a); }
+        is(2) { eat([mov]p.right); return 2; }
+        * { eat([mov]p.left); }
+    };
+    if (k == 3 and [mov]b.swallow() == base) { return 3; };
+    return 0;
+};
+
+pro[] loops(): non = {
+    var[mut] i: int = 0;
+    var[mut] last: File = mk(40);
+    loop(i < 4) {
+        var a: File = mk(41 + i);
+        var p: Pair = pair(51 + 2 * i, 52 + 2 * i);
+        i = i + 1;
+        if (i == 2) { eat([mov]p.left); };
+        if (i == 3) { break; };
+        last = [mov]a;
+    };
+    .echo(last.id);
+    return;
+};
+
+pro[] failing(bad: bol, base: int): Pair / int = {
+    var first: File = mk(base);
+    edf[base[cpy]] { .echo(base + 5000); };
+    dfr[first[mov]] { .echo(first.id); };
+    var left: File = mk(base + 1);
+    var right: File = mke(base + 2, bad) || report 1;
+    return { left = [mov]left, right = [mov]right, n = 1 };
+};
+
+pro[] errors(): non = {
+    if (check(failing(true, 60))) { .echo(8); };
+    var good: Pair = failing(false, 65) || pair(68, 69);
+    var spare: File = mke(70, true) || mk(71);
+    var kept: err[File] = mk(72);
+    mk(73);
+    .echo(mk(74).id);
+    return;
+};
+
+pro[] payloads(): non = {
+    var h: Hold = hold(80);
+    when(h.m) { on(f) { .echo(f.id); } * {} };
+    when([mov]h.m) { on(f) { eat([mov]f); } * {} };
+    var o: opt[File] = some(81);
+    when([bor]o) { on(f) { .echo(f.id); } * {} };
+    when(o) { on(f) { .echo(f.id); } * {} };
+    when(hold(82).m) { on(f) { .echo(f.id); } * {} };
+    var full: opt[File] = some(83);
+    var one: File = full[];
+    return;
+};
+
+pro[] pointers(): non = {
+    var a: File = mk(90);
+    var[mut] p: ptr[File] = [ref]a;
+    .echo(p[].id);
+    [drf]p = mk(91);
+    var b: File = [drf]p;
+    p = [ref]b;
+    [drf]p = mk(92);
+    var c: File = mk(93);
+    var held: Lent = { f = [ref]c, n = 1 };
+    .echo(held.f[].id);
+    var d: File = held.f[];
+    @var heap: File = mk(94);
+    @var other: File = mk(95);
+    var both: vec[@File] = { [mov]heap, [mov]other };
+    return;
+};
+
+pro[] deferred(k: int, base: int): int / int = {
+    var[mut] a: File = mk(base);
+    dfr[a[mov]] { .echo(a.id); eat([mov]a); };
+    a = mk(base + 1);
+    var e: File = mk(base + 2);
+    edf[e[mov]] { .echo(e.id); };
+    when(k) {
+        is(1) { dfr[base[cpy]] { var t: File = mk(base + 3); }; report 4; }
+        is(2) { edf { .echo(1); }; return 5; }
+        * {}
+    };
+    return 6;
+};
+
+pro[] main(): int = {
+    replaced();
+    .echo(branches(1, 20) + branches(2, 24) + branches(3, 28) + branches(4, 32));
+    loops();
+    errors();
+    payloads();
+    pointers();
+    .echo(deferred(1, 100) || 7);
+    .echo(deferred(2, 110) || 7);
+    .echo(deferred(3, 120) || 7);
+    var b: Box[File] = { v = mk(130) };
+    return 0;
+};

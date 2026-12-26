@@ -1,0 +1,114 @@
+use std: pkg = {"std"};
+
+typ Job: rec = { id: int, kind: str, size: int };
+typ Result: rec = { job: int, worker: int, answer: int };
+typ Stats: rec = { finished: int, failed: int, total: int };
+
+fun[] sum_of_squares(limit: int): int = {
+    var[mut] sum: int = 0;
+    var[mut] pos: int = 1;
+    while (pos <= limit) { sum = sum + pos * pos; pos = pos + 1; };
+    return sum;
+};
+
+fun[] count_primes(limit: int): int = {
+    var[mut] count: int = 0;
+    var[mut] candidate: int = 2;
+    while (candidate <= limit) {
+        var[mut] prime: bol = true;
+        var[mut] divisor: int = 2;
+        while (divisor * divisor <= candidate) {
+            if (candidate % divisor == 0) { prime = false; break; };
+            divisor = divisor + 1;
+        };
+        if (prime) { count = count + 1; };
+        candidate = candidate + 1;
+    };
+    return count;
+};
+
+fun[] work(job: Job): int / str = {
+    when (job.kind) {
+        is ("squares") { return sum_of_squares(job.size); }
+        is ("primes") { return count_primes(job.size); }
+        * { report "unknown kind " + job.kind; }
+    };
+};
+
+pro[] worker(id: int, jobs: chn[rx, Job], results: chn[tx, Result], stats: mux[Stats]): non = {
+    for (job in jobs[rx]) {
+        var failed: bol = check(work(job));
+        var answer: int = work(job) || 0;
+        {
+            var[mut, bor] guard: Stats = ([bor]stats).lock();
+            if (failed) { guard.failed = guard.failed + 1; } else { guard.finished = guard.finished + 1; };
+            guard.total = guard.total + answer;
+        };
+        var result: Result = { job = job.id, worker = id, answer = answer };
+        var sent: err[Result] = result | results;
+    };
+    return;
+};
+
+pro[] slow_answer(value: int): int / str = {
+    std::time::sleep_ms(1);
+    if (value < 0) { report "negative"; };
+    return value * 2;
+};
+
+pro[] main(): int = {
+    var results: chn[Result];
+    var stats: mux[Stats] = { finished = 0, failed = 0, total = 0 };
+    var kinds: vec[str] = { "squares", "primes", "naps" };
+    var[mut] next: int = 0;
+    var[mut] id: int = 0;
+    loop (id < 4) {
+        var jobs: chn[Job];
+        var feed: chn[tx, Job] = jobs[tx];
+        var input: chn[rx, Job] = jobs[rx];
+        var[mut] round: int = 0;
+        while (round < 6) {
+            var job: Job = { id = next, kind = kinds[next % 3], size = 10 * (next + 1) };
+            var sent: err[Job] = job | feed;
+            next = next + 1;
+            round = round + 1;
+        };
+        [spn]worker(id, [mov]input, results[tx], stats);
+        id = id + 1;
+    };
+    var[mut] results_seen: vec[Result] = {};
+    for (result in results[rx]) { results_seen.push(result); };
+    results_seen.sort();
+    for (result in results_seen) {
+        std::io::echo_str("job " + std::fmt::pad_int(result.job, 2) + " by " + std::fmt::int_to_str(result.worker)
+            + " = " + std::fmt::int_to_str(result.answer));
+    };
+    stats.lock();
+    std::io::echo_int(stats.finished);
+    std::io::echo_int(stats.failed);
+    std::io::echo_int(stats.total);
+    stats.unlock();
+
+    var first = slow_answer(21) | async;
+    var second = slow_answer(0 - 1) | async;
+    var one: int = (first | await) || 0;
+    var two: int = (second | await) || on (reason) {
+        std::io::echo_str("async failed: " + reason);
+        7;
+    };
+    std::io::echo_int(one + two);
+
+    var left: chn[int];
+    var right: chn[str];
+    var a: err[int] = 5 | left[tx];
+    var b: err[str] = "word" | right[tx];
+    var[mut] turns: int = 0;
+    while (turns < 2) {
+        select {
+            when left as number { std::io::echo_int(number); }
+            when right as text { std::io::echo_str(text); }
+        };
+        turns = turns + 1;
+    };
+    return 0;
+};

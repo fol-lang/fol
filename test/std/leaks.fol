@@ -1,0 +1,98 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] rss(): int = {
+    var t: str = std::fs::read_file("/proc/self/statm");
+    var p: vec[str] = std::strn::split(t, " ");
+    return std::strn::to_int(p[1], 0);
+};
+
+pro[] once(i: int): int = {
+    var doc: std::jsondoc::Doc = std::jsondoc::parse("{\"a\":[1,2,{\"b\":\"x\\ud83d\\ude00\"}],\"c\":\"zzzzzzzzzzzzzzzzzz\"}");
+    var root: int = doc.root;
+    var t: str = std::jsondoc::render([bor]doc, root);
+    var bad: std::jsondoc::Doc = std::jsondoc::parse("{\"a\":[}");
+    var m: map[str, str] = std::json::decode_flat("{\"a\":1,\"b\":\"q\"}");
+    var e: str = std::json::encode_flat(m);
+    var h: str = std::hash::sha256_hex(t);
+    var b6: str = std::codec::base64_decode(std::codec::base64_encode(t));
+    var r: vec[str] = std::csv::parse_row("a,\"b,c\",d");
+    var j: str = std::strn::join(r, "|");
+    var np: str = std::path::normalize("/a//b/../c");
+    var w: vec[str] = std::strn::split(j, "|");
+    var tl: map[str, int] = std::maps::tally(w);
+    var sl: vec[str] = std::vecs::sort(w);
+    var up: str = std::strn::to_upper(j) + std::strn::pad_left(j, 40, ".");
+    if (i % 100 == 0) {
+        var f: int = std::fs::write_atomic("l.txt", t);
+    } else {
+    };
+    var g: str = std::fs::read_streamed("l.txt", 9);
+    var g2: str = std::fs::read_streamed("/", 3);
+    var f2: int = std::fs::write_atomic("/", t);
+    return .len(e) + .len(h) + .len(b6) + .len(np) + .len(up) + .len(g);
+};
+
+pro[] open_files(): int = {
+    var fds: vec[str] = std::strn::lines(std::fs::dir_list("/proc/self/fd"));
+    return .len(fds);
+};
+
+pro[] main(): int = {
+    var before: int = open_files();
+    var[mut] i: int = 0;
+    var[mut] acc: int = 0;
+    loop (i < 2000) {
+        acc = acc + once(i);
+        i = i + 1;
+    };
+    var a: int = rss();
+    loop (i < 12000) {
+        acc = acc + once(i);
+        i = i + 1;
+    };
+    var z: int = rss();
+    b("steady", z - a < 200);
+    if (z - a >= 200) {
+        n("pages", z - a);
+    } else {
+    };
+    n("fds", open_files() - before);
+    return 0;
+};

@@ -1,0 +1,60 @@
+use std: pkg = {"std"};
+
+typ Item: rec = { name: str, value: int };
+
+std seen: pro = {
+    pro look(item: Item[bor], by: i16): int;
+    pro take(item: Item, more: opt[int]): int;
+    pro turn(item: Item[mut, bor], text: str): int;
+    pro call(f: {fun (x: int): int}, n: flt): int;
+};
+
+typ Eye()(seen): rec = { n: int, s: str };
+
+pro (Eye)look(item: Item[bor], by: i16): int = { return item.value + self.n * 5; };
+pro (Eye)take(item: Item, more: opt[int]): int = {
+    var[mut] got: int = 3;
+    when(more) { on(m) { got = m; } * { got = 4; } };
+    return .len(item.name) * 10 + item.value + got;
+};
+pro (Eye)turn(item: Item[mut, bor], text: str): int = { item.value = item.value + .len(text); return item.value; };
+pro (Eye)call(f: {fun (x: int): int}, n: flt): int = { return f(.flt_to_int(n)) + self.n; };
+
+pro[] ask(T: seen)(k: T, i: Item, more[mut, bor]: Item): int = {
+    .echo(k.look([bor]i, 5));
+    .echo(k.turn(more, "abc"));
+    var[mut] own: Item = { name = "xy", value = 4 };
+    .echo(k.turn([mut, bor]own, i.name));
+    .echo(own.value);
+    var by: int = 100;
+    .echo(k.call(fun (x: int)[by[cpy]]: int = { return x * by; }, 2.0));
+    .echo(k.take(i, 9));
+    .echo(k.take({ name = "q", value = 1 }, nil));
+    .echo(k.take(own, 5));
+    return 0;
+};
+
+pro[] size(T)(row[bor]: vec[T]): int = { return .len(row); };
+pro[] grow(T)(row[mut, bor]: vec[T], x: T): int = { row.push(x); return .len(row); };
+pro[] through(T)(row[mut, bor]: vec[T], x: T): int = { return grow(row, x) * 10 + size(row); };
+pro[] keep(own[bor]: Item): int = {
+    var[mut] row: vec[Item[bor]] = { own };
+    .echo(grow([mut, bor]row, own));
+    return row[1].value;
+};
+
+pro[] main(): int = {
+    var k: Eye = { n = 2, s = "eye" };
+    var own: Item = { name = "abcdefgh", value = 7 };
+    var[mut] other: Item = { name = "o", value = 50 };
+    ask(k, own, [mut, bor]other);
+    .echo(other.value);
+    .echo(keep([bor]other));
+    var[mut] numbers: vec[int] = { 4, 5 };
+    .echo(through([mut, bor]numbers, 8));
+    .echo(numbers[2]);
+    var[mut] words: vec[str] = { "a1", "b2" };
+    .echo(through([mut, bor]words, "c3"));
+    .echo(words[2]);
+    return 0;
+};

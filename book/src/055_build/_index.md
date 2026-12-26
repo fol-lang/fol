@@ -16,6 +16,7 @@ The build system lives in `lang/execution/fol-build`. It handles:
 Every buildable package must have a `build.fol` at its root with exactly one
 canonical entry:
 
+<!-- fol: fragment -->
 ```fol
 pro[] build(): non = {
     var build = .build();

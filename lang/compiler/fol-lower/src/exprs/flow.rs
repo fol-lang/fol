@@ -1,7 +1,7 @@
-use super::body::{lower_body_sequence, unwind_defer_scopes_to_depth};
-use super::cursor::{
-    DeferScopeKind, LoweredValue, PathFinState, RoutineCursor, WorkspaceDeclIndex,
+use super::body::{
+    lower_body_sequence, lower_value_sequence, release_temporaries, unwind_defer_scopes_to_depth,
 };
+use super::cursor::{DeferScopeKind, LoweredValue, RoutineCursor, WorkspaceDeclIndex};
 use super::expressions::lower_expression_observed;
 use crate::{
     control::{LoweredBinaryOp, LoweredInstrKind, LoweredOperand},
@@ -9,206 +9,33 @@ use crate::{
     LoweringError, LoweringErrorKind,
 };
 use fol_parser::ast::{AstNode, ChannelEndpoint, Literal, LoopCondition, SelectArm, SyntaxNodeId};
-use fol_resolver::{PackageIdentity, ScopeId, SourceUnitId, SymbolKind};
+use fol_resolver::{PackageIdentity, ScopeId, SourceUnitId, SymbolId, SymbolKind};
 use std::collections::BTreeMap;
 
 /// The block scope the resolver created for an inline body such as a `when`
 /// arm.
-///
-/// Arm bodies carry no syntax id of their own, so the scope is found from the
-/// inside out: any statement that owns a scope (a `dfr`/`edf` body, a loop, a
-/// nested block) sits under the arm's scope, so walking up from it lands on the
-/// arm. Lowering an arm body against the enclosing scope instead is what made a
-/// deferred block inside an arm fail as belonging to the wrong parent.
-fn inline_body_scope(
+pub(super) fn inline_body_scope(
     typed_package: &fol_typecheck::TypedPackage,
     parent_scope: ScopeId,
     body: &[AstNode],
 ) -> Option<ScopeId> {
-    let resolved = typed_package.program.resolved();
-    let mut found: Option<ScopeId> = None;
-    for node in body {
-        let Some(nested) = node
-            .syntax_id()
-            .and_then(|id| resolved.scope_for_syntax(id))
-        else {
-            continue;
-        };
-        let mut scope_id = nested;
-        let candidate = loop {
-            let Some(parent) = resolved.scope(scope_id).and_then(|scope| scope.parent) else {
-                break None;
-            };
-            if parent == parent_scope {
-                break Some(scope_id);
-            }
-            scope_id = parent;
-        };
-        let Some(candidate) = candidate else { continue };
-        match found {
-            // Sibling statements disagreeing means this is not one body.
-            Some(previous) if previous != candidate => return None,
-            _ => found = Some(candidate),
-        }
-    }
-    found
-}
-
-pub(crate) fn when_case_body(case: &fol_parser::ast::WhenCase) -> &[AstNode] {
-    match case {
-        fol_parser::ast::WhenCase::Case { body, .. }
-        | fol_parser::ast::WhenCase::Is { body, .. }
-        | fol_parser::ast::WhenCase::In { body, .. }
-        | fol_parser::ast::WhenCase::Has { body, .. }
-        | fol_parser::ast::WhenCase::On { body, .. }
-        | fol_parser::ast::WhenCase::Of { body, .. } => body.as_slice(),
-    }
-}
-
-pub(crate) fn when_always_terminates(
-    cases: &[fol_parser::ast::WhenCase],
-    default: Option<&[AstNode]>,
-) -> bool {
-    !cases.is_empty()
-        && cases
-            .iter()
-            .all(|case| body_always_terminates(when_case_body(case)))
-        && default.is_none_or(body_always_terminates)
-}
-
-/// Whether a bare `when` contains a continuing arm whose final node is a
-/// statement. Such a `when` must use statement lowering even when it has an
-/// exhaustive default; expression lowering requires every continuing arm to
-/// produce a value.
-pub(crate) fn when_has_statement_branch(
-    typed_package: &fol_typecheck::TypedPackage,
-    cases: &[fol_parser::ast::WhenCase],
-    default: Option<&[AstNode]>,
-) -> bool {
-    cases
-        .iter()
-        .any(|case| body_ends_with_statement(typed_package, when_case_body(case)))
-        || default.is_some_and(|body| body_ends_with_statement(typed_package, body))
-}
-
-fn body_ends_with_statement(
-    typed_package: &fol_typecheck::TypedPackage,
-    nodes: &[AstNode],
-) -> bool {
-    match nodes
-        .iter()
-        .rev()
-        .find(|node| !matches!(node, AstNode::Comment { .. }))
-    {
-        // An empty continuing arm (e.g. the synthesized default of an
-        // else-less `if`) yields no value, so the `when` can only lower as a
-        // statement.
-        None => true,
-        Some(node) => node_is_nonterminating_statement(typed_package, node),
-    }
-}
-
-fn node_is_nonterminating_statement(
-    typed_package: &fol_typecheck::TypedPackage,
-    node: &AstNode,
-) -> bool {
-    match node {
-        AstNode::Commented { node, .. } => node_is_nonterminating_statement(typed_package, node),
-        AstNode::VarDecl { .. }
-        | AstNode::DestructureDecl { .. }
-        | AstNode::FunDecl { .. }
-        | AstNode::ProDecl { .. }
-        | AstNode::AsmDecl { .. }
-        | AstNode::LogDecl { .. }
-        | AstNode::TypeDecl { .. }
-        | AstNode::UseDecl { .. }
-        | AstNode::AliasDecl { .. }
-        | AstNode::DefDecl { .. }
-        | AstNode::SegDecl { .. }
-        | AstNode::StdDecl { .. }
-        | AstNode::Assignment { .. }
-        | AstNode::LabDecl { .. }
-        | AstNode::Loop { .. }
-        | AstNode::Select { .. }
-        | AstNode::Dfr { .. }
-        | AstNode::Edf { .. }
-        | AstNode::Block { .. }
-        | AstNode::Inquiry { .. }
-        | AstNode::Program { .. } => true,
-        AstNode::When { cases, default, .. } => {
-            cases.is_empty()
-                || default.is_none()
-                || when_has_statement_branch(typed_package, cases, default.as_deref())
-        }
-        AstNode::FunctionCall {
-            surface: fol_parser::ast::CallSurface::DotIntrinsic,
-            ..
-        }
-        | AstNode::Spawn { .. }
-        | AstNode::UnaryOp {
-            op: fol_parser::ast::UnaryOperator::GiveBack,
-            ..
-        } => true,
-        AstNode::BinaryOp {
-            op: fol_parser::ast::BinaryOperator::Pipe,
-            right,
-            ..
-        } if matches!(
-            right.as_ref(),
-            AstNode::ChannelAccess {
-                endpoint: ChannelEndpoint::Tx,
-                ..
-            }
-        ) =>
-        {
-            true
-        }
-        AstNode::FunctionCall {
-            syntax_id: Some(syntax_id),
-            name,
-            ..
-        } if name != "panic" && name != "report" => call_is_valueless(typed_package, *syntax_id),
-        AstNode::QualifiedFunctionCall { path, .. } => path
-            .syntax_id()
-            .is_some_and(|syntax_id| call_is_valueless(typed_package, syntax_id)),
-        AstNode::MethodCall {
-            syntax_id: Some(syntax_id),
-            ..
-        } => call_is_valueless(typed_package, *syntax_id),
-        // Return, break, panic/report, and the expression forms either
-        // terminate their arm or are handled as value producers.
-        _ => false,
-    }
-}
-
-fn call_is_valueless(
-    typed_package: &fol_typecheck::TypedPackage,
-    syntax_id: fol_parser::ast::SyntaxNodeId,
-) -> bool {
     typed_package
         .program
-        .typed_node(syntax_id)
-        .and_then(|node| node.inferred_type)
-        .is_none()
+        .resolved()
+        .body_scope(parent_scope, body)
 }
 
-fn body_always_terminates(nodes: &[AstNode]) -> bool {
-    nodes
-        .iter()
-        .rev()
-        .find(|node| !matches!(node, AstNode::Comment { .. }))
-        .is_some_and(node_always_terminates)
-}
-
-fn node_always_terminates(node: &AstNode) -> bool {
-    match node {
-        AstNode::Comment { .. } => false,
-        AstNode::Commented { node, .. } => node_always_terminates(node),
-        AstNode::Return { .. } => true,
-        AstNode::FunctionCall { name, .. } if name == "report" || name == "panic" => true,
-        AstNode::Block { statements, .. } => body_always_terminates(statements),
-        AstNode::When { cases, default, .. } => when_always_terminates(cases, default.as_deref()),
-        _ => false,
+/// The arms of a `when` with its last arm as the default one where the arms
+/// `is (true)` and `is (false)` take every value.
+fn settle_bool_arms<'a>(
+    cases: &'a [fol_parser::ast::WhenCase],
+    default: Option<&'a [AstNode]>,
+) -> (&'a [fol_parser::ast::WhenCase], Option<&'a [AstNode]>) {
+    match cases.split_last() {
+        Some((last, rest)) if default.is_none() && fol_typecheck::bool_arms_cover(cases) => {
+            (rest, Some(last.body()))
+        }
+        _ => (cases, default),
     }
 }
 
@@ -226,6 +53,7 @@ pub(crate) fn lower_when_statement(
     cases: &[fol_parser::ast::WhenCase],
     default: Option<&[AstNode]>,
 ) -> Result<(), LoweringError> {
+    let (cases, default) = settle_bool_arms(cases, default);
     let subject = lower_switch_scrutinee(
         typed_package,
         type_table,
@@ -237,6 +65,7 @@ pub(crate) fn lower_when_statement(
         scope_id,
         expr,
     )?;
+    let subject = read_lent_number(type_table, decl_index, cursor, subject)?;
 
     if !cases.is_empty()
         && try_lower_when_statement_switch(
@@ -265,12 +94,10 @@ pub(crate) fn lower_when_statement(
             else_block: after_block,
         })?;
         cursor.switch_block(body_block)?;
-        let fin_before_branch = cursor.snapshot_fin_state();
-        let mut fallthrough_fin = Some(fin_before_branch.clone());
         if let Some(default) = default {
             let default_scope =
                 inline_body_scope(typed_package, scope_id, default).unwrap_or(scope_id);
-            let _ = lower_body_sequence(
+            lower_body_sequence(
                 typed_package,
                 type_table,
                 checked_type_map,
@@ -282,23 +109,17 @@ pub(crate) fn lower_when_statement(
                 default,
                 DeferScopeKind::Ordinary,
             )?;
-            if !cursor.current_block_terminated()? {
-                PathFinState::merge_fallthrough(&mut fallthrough_fin, &cursor.snapshot_fin_state());
-            }
         }
         if !cursor.current_block_terminated()? {
             cursor.terminate_current_block(crate::LoweredTerminator::Jump {
                 target: after_block,
             })?;
         }
-        cursor.restore_fin_state(fallthrough_fin.unwrap_or(fin_before_branch));
         cursor.switch_block(after_block)?;
         return Ok(());
     }
 
     let mut after_block = None;
-    let fin_before_when = cursor.snapshot_fin_state();
-    let mut fallthrough_fin: Option<PathFinState> = None;
 
     for (index, case) in cases.iter().enumerate() {
         // An `on(v)` branch (V3_MEM §3.3 shell choice) tests whether the shell
@@ -358,30 +179,18 @@ pub(crate) fn lower_when_statement(
 
         cursor.switch_block(body_block)?;
         if let Some((symbol, payload_type)) = on_payload {
-            let effective_payload_type = if matches!(
-                type_table.get(subject.type_id),
-                Some(crate::LoweredType::Borrowed { .. })
-            ) {
-                type_table
-                    .find(&crate::LoweredType::Borrowed {
-                        inner: payload_type,
-                        mutable: false,
-                    })
-                    .unwrap_or(payload_type)
-            } else {
-                payload_type
-            };
-            let payload_local = cursor.allocate_local(effective_payload_type, None);
-            cursor.push_instr(
-                Some(payload_local),
-                crate::LoweredInstrKind::UnwrapShell {
-                    operand: subject.local_id,
-                },
+            bind_on_payload(
+                typed_package,
+                type_table,
+                decl_index,
+                cursor,
+                &subject,
+                symbol,
+                payload_type,
             )?;
-            cursor.routine.local_symbols.insert(symbol, payload_local);
         }
         let body_scope = inline_body_scope(typed_package, scope_id, body).unwrap_or(scope_id);
-        let _ = lower_body_sequence(
+        lower_body_sequence(
             typed_package,
             type_table,
             checked_type_map,
@@ -394,13 +203,11 @@ pub(crate) fn lower_when_statement(
             DeferScopeKind::Ordinary,
         )?;
         if !cursor.current_block_terminated()? {
-            PathFinState::merge_fallthrough(&mut fallthrough_fin, &cursor.snapshot_fin_state());
             let after_block = ensure_after_block(cursor, &mut after_block);
             cursor.terminate_current_block(crate::LoweredTerminator::Jump {
                 target: after_block,
             })?;
         }
-        cursor.restore_fin_state(fin_before_when.clone());
 
         if Some(else_block) != after_block {
             cursor.switch_block(else_block)?;
@@ -408,7 +215,7 @@ pub(crate) fn lower_when_statement(
     }
 
     if let Some(default) = default {
-        if lower_default_when_body(
+        lower_default_when_body(
             typed_package,
             type_table,
             checked_type_map,
@@ -419,15 +226,9 @@ pub(crate) fn lower_when_statement(
             scope_id,
             default,
             &mut after_block,
-        )? {
-            PathFinState::merge_fallthrough(&mut fallthrough_fin, &cursor.snapshot_fin_state());
-        }
-        cursor.restore_fin_state(fin_before_when.clone());
-    } else {
-        PathFinState::merge_fallthrough(&mut fallthrough_fin, &fin_before_when);
+        )?;
     }
 
-    cursor.restore_fin_state(fallthrough_fin.unwrap_or(fin_before_when));
     if let Some(after_block) = after_block {
         cursor.switch_block(after_block)?;
     }
@@ -458,7 +259,36 @@ pub(crate) fn lower_loop_statement(
                 "loop body does not retain its exact resolved scope",
             )
         })?;
+    let never_ends = condition.never_ends(body);
     match condition {
+        LoopCondition::Condition(_) if never_ends => {
+            let header_block = cursor.create_block();
+            if let Some(syntax_id) = syntax_id {
+                cursor.routine.loop_headers.push((syntax_id, header_block));
+            }
+            cursor.terminate_current_block(crate::LoweredTerminator::Jump {
+                target: header_block,
+            })?;
+            cursor.switch_block(header_block)?;
+            lower_body_sequence(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                body_scope_id,
+                body,
+                DeferScopeKind::Loop,
+            )?;
+            if !cursor.current_block_terminated()? {
+                cursor.terminate_current_block(crate::LoweredTerminator::Jump {
+                    target: header_block,
+                })?;
+            }
+            Ok(())
+        }
         LoopCondition::Condition(condition) => {
             let header_block = cursor.create_block();
             if let Some(syntax_id) = syntax_id {
@@ -472,6 +302,7 @@ pub(crate) fn lower_loop_statement(
             })?;
 
             cursor.switch_block(header_block)?;
+            let mark = cursor.local_mark();
             let lowered_condition = lower_expression(
                 typed_package,
                 type_table,
@@ -483,6 +314,7 @@ pub(crate) fn lower_loop_statement(
                 scope_id,
                 condition,
             )?;
+            release_temporaries(type_table, decl_index, cursor, mark, None)?;
             cursor.terminate_current_block(crate::LoweredTerminator::Branch {
                 condition: lowered_condition.local_id,
                 then_block: body_block,
@@ -491,8 +323,7 @@ pub(crate) fn lower_loop_statement(
 
             cursor.switch_block(body_block)?;
             cursor.push_loop_exit(exit_block);
-            let fin_before_loop = cursor.snapshot_fin_state();
-            let _ = lower_body_sequence(
+            lower_body_sequence(
                 typed_package,
                 type_table,
                 checked_type_map,
@@ -504,11 +335,7 @@ pub(crate) fn lower_loop_statement(
                 body,
                 DeferScopeKind::Loop,
             )?;
-            let mut fin_at_exit = Some(fin_before_loop.clone());
-            if let Some(break_fin) = cursor.pop_loop_exit_with_fin() {
-                PathFinState::merge_fallthrough(&mut fin_at_exit, &break_fin);
-            }
-            cursor.restore_fin_state(fin_at_exit.unwrap_or(fin_before_loop));
+            cursor.pop_loop_exit();
             if !cursor.current_block_terminated()? {
                 cursor.terminate_current_block(crate::LoweredTerminator::Jump {
                     target: header_block,
@@ -683,7 +510,6 @@ pub(crate) fn lower_loop_statement(
             // Body: extract element, bind loop variable, run body
             cursor.switch_block(body_block)?;
             cursor.push_loop_exit(exit_block);
-            let iter_fin_before = cursor.snapshot_fin_state();
             let iter_defer_depth = cursor.defer_scope_depth();
             cursor.push_defer_scope(DeferScopeKind::Loop);
 
@@ -716,22 +542,13 @@ pub(crate) fn lower_loop_statement(
                     value: element_local,
                 },
             )?;
-            super::bindings::register_binding_cleanup(
-                typed_package,
-                type_table,
-                checked_type_map,
-                current_identity,
-                decl_index,
-                cursor,
-                binder_symbol_id,
-                binder_local,
-                binder_type_id,
-            )?;
+            cursor.register_cleanup(type_table, decl_index, binder_local, binder_type_id)?;
 
             // Optional guard condition
             if let Some(guard) = condition.as_deref() {
                 let guard_block = cursor.create_block();
                 let guard_false_block = cursor.create_block();
+                let mark = cursor.local_mark();
                 let lowered_guard = lower_expression(
                     typed_package,
                     type_table,
@@ -743,6 +560,7 @@ pub(crate) fn lower_loop_statement(
                     binder_scope_id,
                     guard,
                 )?;
+                release_temporaries(type_table, decl_index, cursor, mark, None)?;
                 let increment_block = cursor.create_block();
                 cursor.terminate_current_block(crate::LoweredTerminator::Branch {
                     condition: lowered_guard.local_id,
@@ -753,7 +571,6 @@ pub(crate) fn lower_loop_statement(
                 // Guard failed: clean up iteration binder before incrementing
                 cursor.switch_block(guard_false_block)?;
                 let saved_iter_scopes = cursor.defer_scopes_snapshot();
-                let fin_before_guard_false = cursor.snapshot_fin_state();
                 unwind_defer_scopes_to_depth(
                     typed_package,
                     type_table,
@@ -763,9 +580,9 @@ pub(crate) fn lower_loop_statement(
                     cursor,
                     iter_defer_depth,
                     false,
+                    None,
                 )?;
                 cursor.restore_defer_scopes(saved_iter_scopes);
-                cursor.restore_fin_state(fin_before_guard_false);
                 if !cursor.current_block_terminated()? {
                     cursor.terminate_current_block(crate::LoweredTerminator::Jump {
                         target: increment_block,
@@ -774,8 +591,7 @@ pub(crate) fn lower_loop_statement(
 
                 // Guard passed: run body
                 cursor.switch_block(guard_block)?;
-                let fin_before_branch = cursor.snapshot_fin_state();
-                let _ = lower_body_sequence(
+                lower_body_sequence(
                     typed_package,
                     type_table,
                     checked_type_map,
@@ -796,8 +612,8 @@ pub(crate) fn lower_loop_statement(
                     cursor,
                     iter_defer_depth,
                     false,
+                    None,
                 )?;
-                cursor.restore_fin_state(fin_before_branch);
                 if !cursor.current_block_terminated()? {
                     cursor.terminate_current_block(crate::LoweredTerminator::Jump {
                         target: increment_block,
@@ -833,8 +649,7 @@ pub(crate) fn lower_loop_statement(
                 })?;
             } else {
                 // No guard: run body directly
-                let fin_before_branch = cursor.snapshot_fin_state();
-                let _ = lower_body_sequence(
+                lower_body_sequence(
                     typed_package,
                     type_table,
                     checked_type_map,
@@ -855,8 +670,8 @@ pub(crate) fn lower_loop_statement(
                     cursor,
                     iter_defer_depth,
                     false,
+                    None,
                 )?;
-                cursor.restore_fin_state(fin_before_branch);
 
                 // Increment index
                 if !cursor.current_block_terminated()? {
@@ -887,11 +702,7 @@ pub(crate) fn lower_loop_statement(
                     })?;
                 }
             }
-            let mut fin_at_exit = Some(iter_fin_before.clone());
-            if let Some(break_fin) = cursor.pop_loop_exit_with_fin() {
-                PathFinState::merge_fallthrough(&mut fin_at_exit, &break_fin);
-            }
-            cursor.restore_fin_state(fin_at_exit.unwrap_or(iter_fin_before));
+            cursor.pop_loop_exit();
 
             cursor.switch_block(exit_block)?;
             Ok(())
@@ -991,7 +802,6 @@ fn lower_channel_iteration(
 
     cursor.switch_block(body_block)?;
     cursor.push_loop_exit(exit_block);
-    let iter_fin_before = cursor.snapshot_fin_state();
     let iter_defer_depth = cursor.defer_scope_depth();
     cursor.push_defer_scope(DeferScopeKind::Loop);
     let element_local = cursor.allocate_local(binder_type_id, None);
@@ -1008,22 +818,13 @@ fn lower_channel_iteration(
             value: element_local,
         },
     )?;
-    super::bindings::register_binding_cleanup(
-        typed_package,
-        type_table,
-        checked_type_map,
-        current_identity,
-        decl_index,
-        cursor,
-        binder_symbol_id,
-        binder_local,
-        binder_type_id,
-    )?;
+    cursor.register_cleanup(type_table, decl_index, binder_local, binder_type_id)?;
 
     if let Some(guard) = condition {
         let guard_body_block = cursor.create_block();
         let guard_false_block = cursor.create_block();
         let continue_block = cursor.create_block();
+        let mark = cursor.local_mark();
         let lowered_guard = super::expressions::lower_expression(
             typed_package,
             type_table,
@@ -1035,6 +836,7 @@ fn lower_channel_iteration(
             binder_scope_id,
             guard,
         )?;
+        release_temporaries(type_table, decl_index, cursor, mark, None)?;
         cursor.terminate_current_block(crate::LoweredTerminator::Branch {
             condition: lowered_guard.local_id,
             then_block: guard_body_block,
@@ -1042,7 +844,6 @@ fn lower_channel_iteration(
         })?;
         cursor.switch_block(guard_false_block)?;
         let saved_iter_scopes = cursor.defer_scopes_snapshot();
-        let fin_before_guard_false = cursor.snapshot_fin_state();
         unwind_defer_scopes_to_depth(
             typed_package,
             type_table,
@@ -1052,17 +853,16 @@ fn lower_channel_iteration(
             cursor,
             iter_defer_depth,
             false,
+            None,
         )?;
         cursor.restore_defer_scopes(saved_iter_scopes);
-        cursor.restore_fin_state(fin_before_guard_false);
         if !cursor.current_block_terminated()? {
             cursor.terminate_current_block(crate::LoweredTerminator::Jump {
                 target: continue_block,
             })?;
         }
         cursor.switch_block(guard_body_block)?;
-        let fin_before_branch = cursor.snapshot_fin_state();
-        let _ = lower_body_sequence(
+        lower_body_sequence(
             typed_package,
             type_table,
             checked_type_map,
@@ -1083,8 +883,8 @@ fn lower_channel_iteration(
             cursor,
             iter_defer_depth,
             false,
+            None,
         )?;
-        cursor.restore_fin_state(fin_before_branch);
         if !cursor.current_block_terminated()? {
             cursor.terminate_current_block(crate::LoweredTerminator::Jump {
                 target: continue_block,
@@ -1092,8 +892,7 @@ fn lower_channel_iteration(
         }
         cursor.switch_block(continue_block)?;
     } else {
-        let fin_before_branch = cursor.snapshot_fin_state();
-        let _ = lower_body_sequence(
+        lower_body_sequence(
             typed_package,
             type_table,
             checked_type_map,
@@ -1114,19 +913,15 @@ fn lower_channel_iteration(
             cursor,
             iter_defer_depth,
             false,
+            None,
         )?;
-        cursor.restore_fin_state(fin_before_branch);
     }
     if !cursor.current_block_terminated()? {
         cursor.terminate_current_block(crate::LoweredTerminator::Jump {
             target: header_block,
         })?;
     }
-    let mut fin_at_exit = Some(iter_fin_before.clone());
-    if let Some(break_fin) = cursor.pop_loop_exit_with_fin() {
-        PathFinState::merge_fallthrough(&mut fin_at_exit, &break_fin);
-    }
-    cursor.restore_fin_state(fin_at_exit.unwrap_or(iter_fin_before));
+    cursor.pop_loop_exit();
     cursor.switch_block(exit_block)?;
     Ok(())
 }
@@ -1154,7 +949,7 @@ pub(crate) fn lower_select_statement(
             )
         })?;
     let header_block = cursor.create_block();
-    let exit_block = cursor.create_block();
+    let mut after_block = None;
     cursor.terminate_current_block(crate::LoweredTerminator::Jump {
         target: header_block,
     })?;
@@ -1162,8 +957,6 @@ pub(crate) fn lower_select_statement(
 
     let mut used_scopes = std::collections::BTreeSet::new();
     let mut channels = Vec::with_capacity(arms.len());
-    let fin_before_select = cursor.snapshot_fin_state();
-    let mut fallthrough_fin: Option<PathFinState> = None;
     for arm in arms {
         let channel_node = match &arm.channel {
             AstNode::ChannelAccess {
@@ -1280,8 +1073,8 @@ pub(crate) fn lower_select_statement(
                 value: value_local,
             },
         )?;
-        cursor.restore_fin_state(fin_before_select.clone());
-        let _ = lower_body_sequence(
+        cursor.register_next_scope_cleanup(type_table, decl_index, binder_local, element_type);
+        lower_body_sequence(
             typed_package,
             type_table,
             checked_type_map,
@@ -1294,11 +1087,9 @@ pub(crate) fn lower_select_statement(
             DeferScopeKind::Ordinary,
         )?;
         if !cursor.current_block_terminated()? {
-            PathFinState::merge_fallthrough(&mut fallthrough_fin, &cursor.snapshot_fin_state());
-            cursor
-                .terminate_current_block(crate::LoweredTerminator::Jump { target: exit_block })?;
+            let target = ensure_after_block(cursor, &mut after_block);
+            cursor.terminate_current_block(crate::LoweredTerminator::Jump { target })?;
         }
-        cursor.restore_fin_state(fin_before_select.clone());
         cursor.switch_block(next_arm_block)?;
     }
 
@@ -1318,8 +1109,7 @@ pub(crate) fn lower_select_statement(
                     })
             })
             .unwrap_or(scope_id);
-        cursor.restore_fin_state(fin_before_select.clone());
-        let _ = lower_body_sequence(
+        lower_body_sequence(
             typed_package,
             type_table,
             checked_type_map,
@@ -1332,13 +1122,10 @@ pub(crate) fn lower_select_statement(
             DeferScopeKind::Ordinary,
         )?;
         if !cursor.current_block_terminated()? {
-            PathFinState::merge_fallthrough(&mut fallthrough_fin, &cursor.snapshot_fin_state());
-            cursor
-                .terminate_current_block(crate::LoweredTerminator::Jump { target: exit_block })?;
+            let target = ensure_after_block(cursor, &mut after_block);
+            cursor.terminate_current_block(crate::LoweredTerminator::Jump { target })?;
         }
-        cursor.restore_fin_state(fin_before_select.clone());
     } else {
-        PathFinState::merge_fallthrough(&mut fallthrough_fin, &fin_before_select);
         let mut all_closed = None;
         for channel in channels {
             let closed = cursor.allocate_local(bool_type, None);
@@ -1358,6 +1145,7 @@ pub(crate) fn lower_select_statement(
                 closed
             });
         }
+        let exit_block = ensure_after_block(cursor, &mut after_block);
         let wait_block = cursor.create_block();
         cursor.terminate_current_block(crate::LoweredTerminator::Branch {
             condition: all_closed.ok_or_else(|| {
@@ -1375,8 +1163,9 @@ pub(crate) fn lower_select_statement(
             target: header_block,
         })?;
     }
-    cursor.restore_fin_state(fallthrough_fin.unwrap_or(fin_before_select));
-    cursor.switch_block(exit_block)?;
+    if let Some(after_block) = after_block {
+        cursor.switch_block(after_block)?;
+    }
     Ok(())
 }
 
@@ -1392,9 +1181,9 @@ fn lower_default_when_body(
     scope_id: ScopeId,
     default: &[AstNode],
     after_block: &mut Option<LoweredBlockId>,
-) -> Result<bool, LoweringError> {
+) -> Result<(), LoweringError> {
     let default_scope = inline_body_scope(typed_package, scope_id, default).unwrap_or(scope_id);
-    let _ = lower_body_sequence(
+    lower_body_sequence(
         typed_package,
         type_table,
         checked_type_map,
@@ -1411,9 +1200,8 @@ fn lower_default_when_body(
         cursor.terminate_current_block(crate::LoweredTerminator::Jump {
             target: after_block,
         })?;
-        return Ok(true);
     }
-    Ok(false)
+    Ok(())
 }
 
 fn ensure_after_block(
@@ -1436,7 +1224,9 @@ pub(crate) fn lower_when_expression(
     expr: &AstNode,
     cases: &[fol_parser::ast::WhenCase],
     default: Option<&[AstNode]>,
+    expected_type: Option<LoweredTypeId>,
 ) -> Result<LoweredValue, LoweringError> {
+    let (cases, default) = settle_bool_arms(cases, default);
     let subject = lower_switch_scrutinee(
         typed_package,
         type_table,
@@ -1448,6 +1238,7 @@ pub(crate) fn lower_when_expression(
         scope_id,
         expr,
     )?;
+    let subject = read_lent_number(type_table, decl_index, cursor, subject)?;
 
     if !cases.is_empty() {
         if let Some(value) = try_lower_when_expression_switch(
@@ -1462,6 +1253,7 @@ pub(crate) fn lower_when_expression(
             &subject,
             cases,
             default,
+            expected_type,
         )? {
             return Ok(value);
         }
@@ -1475,8 +1267,6 @@ pub(crate) fn lower_when_expression(
 
     let join_block = cursor.create_block();
     let mut join_local = None;
-    let fin_before_when = cursor.snapshot_fin_state();
-    let mut fallthrough_fin: Option<PathFinState> = None;
 
     for (index, case) in cases.iter().enumerate() {
         // See `lower_when_statement`: `on(v)` tests shell presence and binds the
@@ -1535,30 +1325,19 @@ pub(crate) fn lower_when_expression(
 
         cursor.switch_block(body_block)?;
         if let Some((symbol, payload_type)) = on_payload {
-            let effective_payload_type = if matches!(
-                type_table.get(subject.type_id),
-                Some(crate::LoweredType::Borrowed { .. })
-            ) {
-                type_table
-                    .find(&crate::LoweredType::Borrowed {
-                        inner: payload_type,
-                        mutable: false,
-                    })
-                    .unwrap_or(payload_type)
-            } else {
-                payload_type
-            };
-            let payload_local = cursor.allocate_local(effective_payload_type, None);
-            cursor.push_instr(
-                Some(payload_local),
-                crate::LoweredInstrKind::UnwrapShell {
-                    operand: subject.local_id,
-                },
+            bind_on_payload(
+                typed_package,
+                type_table,
+                decl_index,
+                cursor,
+                &subject,
+                symbol,
+                payload_type,
             )?;
-            cursor.routine.local_symbols.insert(symbol, payload_local);
         }
         let body_scope = inline_body_scope(typed_package, scope_id, body).unwrap_or(scope_id);
-        let branch_value = lower_body_sequence(
+        cursor.taken_value = Some(expected_type);
+        let branch_value = lower_value_sequence(
             typed_package,
             type_table,
             checked_type_map,
@@ -1568,12 +1347,7 @@ pub(crate) fn lower_when_expression(
             source_unit_id,
             body_scope,
             body,
-            DeferScopeKind::Ordinary,
         )?;
-        if !cursor.current_block_terminated()? {
-            PathFinState::merge_fallthrough(&mut fallthrough_fin, &cursor.snapshot_fin_state());
-        }
-        cursor.restore_fin_state(fin_before_when.clone());
         lower_when_branch_value(cursor, &mut join_local, branch_value, join_block)?;
 
         if else_block != join_block {
@@ -1582,7 +1356,8 @@ pub(crate) fn lower_when_expression(
     }
 
     let default_scope = inline_body_scope(typed_package, scope_id, default).unwrap_or(scope_id);
-    let default_value = lower_body_sequence(
+    cursor.taken_value = Some(expected_type);
+    let default_value = lower_value_sequence(
         typed_package,
         type_table,
         checked_type_map,
@@ -1592,12 +1367,7 @@ pub(crate) fn lower_when_expression(
         source_unit_id,
         default_scope,
         default,
-        DeferScopeKind::Ordinary,
     )?;
-    if !cursor.current_block_terminated()? {
-        PathFinState::merge_fallthrough(&mut fallthrough_fin, &cursor.snapshot_fin_state());
-    }
-    cursor.restore_fin_state(fallthrough_fin.unwrap_or(fin_before_when));
     lower_when_branch_value(cursor, &mut join_local, default_value, join_block)?;
 
     cursor.switch_block(join_block)?;
@@ -1874,6 +1644,136 @@ fn is_lowered_int_type(
     )
 }
 
+/// Bind the name of an `on(v)` arm to the payload of the shell in `subject`,
+/// taking the payload out or viewing it as the type of the name says.
+#[allow(clippy::too_many_arguments)]
+fn bind_on_payload(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    subject: &LoweredValue,
+    symbol: SymbolId,
+    payload_type: LoweredTypeId,
+) -> Result<(), LoweringError> {
+    let is_view = |type_id| {
+        matches!(
+            type_table.get(type_id),
+            Some(crate::LoweredType::Borrowed { .. })
+        )
+    };
+    let view_of = |inner| {
+        type_table.find(&crate::LoweredType::Borrowed {
+            inner,
+            mutable: false,
+        })
+    };
+    let shell_type = match type_table.get(subject.type_id) {
+        Some(crate::LoweredType::Borrowed { inner, .. }) => *inner,
+        _ => subject.type_id,
+    };
+    let holds_payload = matches!(
+        type_table.get(shell_type),
+        Some(
+            crate::LoweredType::Optional { inner } | crate::LoweredType::Error { inner: Some(inner) }
+        ) if *inner == payload_type
+    );
+    let mut shell = subject.local_id;
+    let mut payload = payload_type;
+    if is_view(subject.type_id) && holds_payload {
+        payload = view_of(payload_type).unwrap_or(payload_type);
+    } else if !holds_payload && !is_view(subject.type_id) {
+        let type_id = view_of(subject.type_id).ok_or_else(|| {
+            LoweringError::with_kind(
+                LoweringErrorKind::InvalidInput,
+                "the scrutinee of an 'on' branch does not retain a borrowed shell type",
+            )
+        })?;
+        shell = cursor.allocate_local(type_id, None);
+        cursor.push_instr(
+            Some(shell),
+            LoweredInstrKind::ConstructBorrow {
+                type_id,
+                owner: subject.local_id,
+                path: Vec::new(),
+                mutable: false,
+            },
+        )?;
+    }
+    let local = cursor.allocate_local(payload, None);
+    cursor.push_instr(
+        Some(local),
+        LoweredInstrKind::UnwrapShell { operand: shell },
+    )?;
+    cursor.routine.local_symbols.insert(symbol, local);
+    if let Some(crate::LoweredType::Borrowed { inner, .. }) = type_table.get(payload) {
+        super::payloads::note_view(
+            typed_package,
+            type_table,
+            decl_index,
+            cursor,
+            symbol,
+            local,
+            shell_type,
+            *inner,
+        );
+    }
+    Ok(())
+}
+
+/// Makes the name of an entry arm look at the payload that the switch bound.
+fn view_entry_payload(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    binding: Option<(SymbolId, LoweredTypeId, ScopeId)>,
+) -> Result<(), LoweringError> {
+    let Some((symbol, payload, _)) =
+        binding.filter(|(symbol, ..)| typed_package.program.payload_view(*symbol).is_some())
+    else {
+        return Ok(());
+    };
+    if let Some(local) = cursor.routine.local_symbols.get(&symbol).copied() {
+        super::payloads::view_local(
+            typed_package,
+            type_table,
+            decl_index,
+            cursor,
+            symbol,
+            local,
+            payload,
+        )?;
+    }
+    Ok(())
+}
+
+/// Reads a value that is a borrow of a number, truth or character.
+pub(crate) fn read_lent_number(
+    type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    subject: LoweredValue,
+) -> Result<LoweredValue, LoweringError> {
+    let Some(crate::LoweredType::Borrowed { inner, .. }) = type_table.get(subject.type_id) else {
+        return Ok(subject);
+    };
+    match type_table.get(strip_borrow_and_owned_type(type_table, decl_index, *inner)) {
+        Some(crate::LoweredType::Builtin(builtin))
+            if !matches!(builtin, crate::LoweredBuiltinType::Str) =>
+        {
+            super::containers::apply_expected_shell_wrap(
+                type_table,
+                decl_index,
+                cursor,
+                Some(*inner),
+                subject,
+            )
+        }
+        _ => Ok(subject),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn lower_switch_scrutinee(
     typed_package: &fol_typecheck::TypedPackage,
@@ -1891,7 +1791,7 @@ fn lower_switch_scrutinee(
     } = strip_comments_ast(expr)
     {
         if options.contains(&fol_parser::ast::OwnershipOption::Borrow) {
-            if let Some((owner, path, target_ty)) = super::expressions::lower_local_place_path(
+            if let Some((owner, path, target_ty)) = super::expressions::lower_lent_place_path(
                 typed_package,
                 type_table,
                 checked_type_map,
@@ -1939,9 +1839,22 @@ fn lower_switch_scrutinee(
         }
     }
     let stripped = strip_comments_ast(expr);
+    if let Some((view, _)) = super::expressions::lower_entry_view(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        stripped,
+    )? {
+        return Ok(view);
+    }
     if matches!(
         stripped,
-        AstNode::FieldAccess { .. } | AstNode::IndexAccess { .. }
+        AstNode::Identifier { .. } | AstNode::FieldAccess { .. } | AstNode::IndexAccess { .. }
     ) {
         let mark = cursor.instruction_mark();
         if let Some((owner, path, target_ty)) = super::expressions::lower_local_place_path(
@@ -1955,12 +1868,19 @@ fn lower_switch_scrutinee(
             scope_id,
             stripped,
         )? {
-            let target_is_move_shell = !path.is_empty()
+            let target_is_move_shell = !cursor.routine.mutex_params.contains(&owner)
                 && type_table.moves_on_transfer(target_ty)
                 && matches!(
                     type_table.get(target_ty),
                     Some(crate::LoweredType::Optional { .. } | crate::LoweredType::Error { .. })
                 );
+            if target_is_move_shell && path.is_empty() {
+                return Ok(LoweredValue {
+                    local_id: owner,
+                    type_id: target_ty,
+                    recoverable_error_type: None,
+                });
+            }
             if target_is_move_shell {
                 if let Some(borrow_ty) = type_table.find(&crate::LoweredType::Borrowed {
                     inner: target_ty,
@@ -2190,10 +2110,11 @@ fn plan_entry_switch_arms<'a>(
                                 format!("entry pattern binding '{name}' lost its lowering symbol"),
                             )
                         })?;
-                        let payload_type = typed_package
-                            .program
-                            .typed_symbol(binding_symbol)
-                            .and_then(|s| s.declared_type)
+                        let program = &typed_package.program;
+                        let payload_type = program
+                            .payload_view(binding_symbol)
+                            .map(|view| view.payload)
+                            .or_else(|| program.typed_symbol(binding_symbol)?.declared_type)
                             .and_then(|checked| checked_type_map.get(&checked).copied())
                             .ok_or_else(|| {
                                 LoweringError::with_kind(
@@ -2337,18 +2258,14 @@ fn try_lower_when_statement_switch(
         arm_blocks.push(block);
     }
     let mut after_block = None;
-    let mut has_fallthrough = false;
     let default_block = match default {
         Some(_) => Some(cursor.create_block()),
         None if is_int_switch => {
             let after = ensure_after_block(cursor, &mut after_block);
-            has_fallthrough = true;
             Some(after)
         }
         None => None,
     };
-    let fin_before_switch = cursor.snapshot_fin_state();
-    let mut fallthrough_fin: Option<PathFinState> = None;
     cursor.terminate_current_block(crate::LoweredTerminator::Switch {
         scrutinee: subject.local_id,
         cases: switch_cases,
@@ -2366,17 +2283,17 @@ fn try_lower_when_statement_switch(
                 arm_scope,
                 body,
                 ..
-            } => (
-                *body,
-                binding
+            } => {
+                view_entry_payload(typed_package, type_table, decl_index, cursor, *binding)?;
+                let scope = binding
                     .map(|(_, _, scope)| scope)
                     .or(*arm_scope)
                     .or_else(|| inline_body_scope(typed_package, scope_id, body))
-                    .unwrap_or(scope_id),
-            ),
+                    .unwrap_or(scope_id);
+                (*body, scope)
+            }
         };
-        cursor.restore_fin_state(fin_before_switch.clone());
-        let _ = lower_body_sequence(
+        lower_body_sequence(
             typed_package,
             type_table,
             checked_type_map,
@@ -2389,18 +2306,14 @@ fn try_lower_when_statement_switch(
             DeferScopeKind::Ordinary,
         )?;
         if !cursor.current_block_terminated()? {
-            PathFinState::merge_fallthrough(&mut fallthrough_fin, &cursor.snapshot_fin_state());
             let after = ensure_after_block(cursor, &mut after_block);
             cursor.terminate_current_block(crate::LoweredTerminator::Jump { target: after })?;
-            has_fallthrough = true;
         }
-        cursor.restore_fin_state(fin_before_switch.clone());
     }
 
     if let (Some(default_body), Some(default_block)) = (default, default_block) {
         cursor.switch_block(default_block)?;
-        cursor.restore_fin_state(fin_before_switch.clone());
-        if lower_default_when_body(
+        lower_default_when_body(
             typed_package,
             type_table,
             checked_type_map,
@@ -2411,17 +2324,9 @@ fn try_lower_when_statement_switch(
             scope_id,
             default_body,
             &mut after_block,
-        )? {
-            PathFinState::merge_fallthrough(&mut fallthrough_fin, &cursor.snapshot_fin_state());
-            has_fallthrough = true;
-        }
-        cursor.restore_fin_state(fin_before_switch.clone());
-    } else if default.is_none() && is_int_switch {
-        PathFinState::merge_fallthrough(&mut fallthrough_fin, &fin_before_switch);
+        )?;
     }
 
-    let _ = has_fallthrough;
-    cursor.restore_fin_state(fallthrough_fin.unwrap_or(fin_before_switch));
     if let Some(after) = after_block {
         cursor.switch_block(after)?;
     }
@@ -2441,6 +2346,7 @@ fn try_lower_when_expression_switch(
     subject: &LoweredValue,
     cases: &[fol_parser::ast::WhenCase],
     default: Option<&[AstNode]>,
+    expected_type: Option<LoweredTypeId>,
 ) -> Result<Option<LoweredValue>, LoweringError> {
     let planned = if is_lowered_entry_type(type_table, decl_index, subject.type_id) {
         plan_entry_switch_arms(typed_package, checked_type_map, source_unit_id, cases)?
@@ -2479,8 +2385,6 @@ fn try_lower_when_expression_switch(
         arm_blocks.push(block);
     }
     let default_block = default.map(|_| cursor.create_block());
-    let fin_before_switch = cursor.snapshot_fin_state();
-    let mut fallthrough_fin: Option<PathFinState> = None;
     cursor.terminate_current_block(crate::LoweredTerminator::Switch {
         scrutinee: subject.local_id,
         cases: switch_cases,
@@ -2499,17 +2403,18 @@ fn try_lower_when_expression_switch(
                 arm_scope,
                 body,
                 ..
-            } => (
-                *body,
-                binding
+            } => {
+                view_entry_payload(typed_package, type_table, decl_index, cursor, *binding)?;
+                let scope = binding
                     .map(|(_, _, scope)| scope)
                     .or(*arm_scope)
                     .or_else(|| inline_body_scope(typed_package, scope_id, body))
-                    .unwrap_or(scope_id),
-            ),
+                    .unwrap_or(scope_id);
+                (*body, scope)
+            }
         };
-        cursor.restore_fin_state(fin_before_switch.clone());
-        let branch_value = lower_body_sequence(
+        cursor.taken_value = Some(expected_type);
+        let branch_value = lower_value_sequence(
             typed_package,
             type_table,
             checked_type_map,
@@ -2519,21 +2424,16 @@ fn try_lower_when_expression_switch(
             source_unit_id,
             body_scope,
             body,
-            DeferScopeKind::Ordinary,
         )?;
-        if !cursor.current_block_terminated()? {
-            PathFinState::merge_fallthrough(&mut fallthrough_fin, &cursor.snapshot_fin_state());
-        }
-        cursor.restore_fin_state(fin_before_switch.clone());
         lower_when_branch_value(cursor, &mut join_local, branch_value, join_block)?;
     }
 
     if let (Some(default_body), Some(default_block)) = (default, default_block) {
         cursor.switch_block(default_block)?;
-        cursor.restore_fin_state(fin_before_switch.clone());
         let default_scope =
             inline_body_scope(typed_package, scope_id, default_body).unwrap_or(scope_id);
-        let default_value = lower_body_sequence(
+        cursor.taken_value = Some(expected_type);
+        let default_value = lower_value_sequence(
             typed_package,
             type_table,
             checked_type_map,
@@ -2543,16 +2443,10 @@ fn try_lower_when_expression_switch(
             source_unit_id,
             default_scope,
             default_body,
-            DeferScopeKind::Ordinary,
         )?;
-        if !cursor.current_block_terminated()? {
-            PathFinState::merge_fallthrough(&mut fallthrough_fin, &cursor.snapshot_fin_state());
-        }
-        cursor.restore_fin_state(fin_before_switch.clone());
         lower_when_branch_value(cursor, &mut join_local, default_value, join_block)?;
     }
 
-    cursor.restore_fin_state(fallthrough_fin.unwrap_or(fin_before_switch));
     cursor.switch_block(join_block)?;
     let value = join_local.ok_or_else(|| {
         LoweringError::with_kind(

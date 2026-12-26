@@ -45,13 +45,32 @@ pro[exp] compare_swap(slot: Counter, expected: int, desired: int): int = {
     return .atomic_cas(slot.handle, expected, desired);
 };
 
+// A missing handle never swaps, also when -1 is expected.
 pro[exp] swapped(slot: Counter, expected: int, desired: int): bol = {
-    return .atomic_cas(slot.handle, expected, desired) == expected;
+    if (.atomic_cas(slot.handle, expected, desired) != expected) {
+        return false;
+    } else {
+    };
+    return expected != 0 - 1 or is_live(slot);
+};
+
+// A missing handle always loads 0 and swaps to -1. A counter that shows both in
+// a row changed in between, so the question is asked again.
+pro is_live(slot: Counter): bol = {
+    var[mut] tries: int = 0;
+    loop (tries < 64) {
+        if (.atomic_load(slot.handle) != 0 or .atomic_cas(slot.handle, 0, 0) != 0 - 1) {
+            return true;
+        } else {
+        };
+        tries = tries + 1;
+    };
+    return false;
 };
 
 // Atomically adds `delta` capped at `ceiling` using a CAS retry loop.
 pro[exp] add_saturating(slot: Counter, delta: int, ceiling: int): int = {
-    if (slot.handle <= 0) {
+    if (is_live(slot) == false) {
         return 0;
     } else {
     };
@@ -76,10 +95,6 @@ pro[exp] add_saturating(slot: Counter, delta: int, ceiling: int): int = {
         if (actual == seen) {
             settled = wanted;
             return wanted;
-        } else {
-        };
-        if (actual == 0 - 1 and .atomic_load(slot.handle) == 0) {
-            return 0;
         } else {
         };
         seen = actual;

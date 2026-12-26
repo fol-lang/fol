@@ -1,0 +1,56 @@
+fun[] is_word(code: int): bol = {
+    if (code >= 48 and code <= 57 or code >= 65 and code <= 90 or code == 95 or code >= 97 and code <= 122) { return true; };
+    return false;
+};
+
+fun[] is_low(code: int): int = {
+    if (code >= -20 and code <= -7 or code == 3 or code >= 10 and code <= 12 or code == 43) { return 5; };
+    return code;
+};
+
+fun[] distance(code: int): int = {
+    if (code == 43 or code >= 48 and code <= 57) { return 1000; };
+    return code - 48;
+};
+
+fun[] is_wide(code: int): bol = {
+    return code >= 100 and code <= 163 or code == 99 or code == 164;
+};
+
+fun[] far(code: int): int = {
+    if (code >= 1000000 and code <= 1000009 or code == 1000059) { return 2; };
+    if (code == 9223372036854775807 or code >= 9223372036854775800 and code <= 9223372036854775802) { return 3; };
+    return 1;
+};
+
+pro[] main(): int = {
+    var[mut] code: int = -400;
+    var[mut] sum: int = 1;
+    var[mut] words: int = 0;
+    loop (code < 400) {
+        if (is_word(code)) { words = words + code; };
+        if (is_wide(code)) { words = words + 100000; };
+        sum = (sum * 31 + is_low(code) * 7 + distance(code) + 5000) % 10000019;
+        code = code + 1;
+    };
+    .echo(words); .echo(sum);
+    var[mut] at_now: int = 0;
+    var[mut] mixed: int = 77;
+    var[mut] hits: int = 0;
+    loop (at_now < 5000) {
+        mixed = (mixed * 1103 + 12345) % 1000003;
+        var letter: int = mixed % 128;
+        if (letter >= 48 and letter <= 57 or letter == 59) {
+            hits = hits + letter;
+        } else {
+            hits = (hits * 3 + letter) % 1000003;
+        };
+        at_now = at_now + 1;
+    };
+    .echo(hits);
+    .echo(far(999999)); .echo(far(1000000)); .echo(far(1000009)); .echo(far(1000010));
+    .echo(far(1000059)); .echo(far(-1000059)); .echo(far(9223372036854775807));
+    .echo(far(9223372036854775803)); .echo(far(9223372036854775802)); .echo(far(9223372036854775799));
+    .echo(far(-9223372036854775807));
+    return 0;
+};

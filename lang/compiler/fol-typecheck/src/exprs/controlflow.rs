@@ -6,12 +6,12 @@ use fol_resolver::{ResolvedProgram, SymbolKind};
 
 use super::helpers::{
     apparent_type_id, ensure_assignable, invalid_binary_operator_error, is_equality_type,
-    loop_body_scope, merge_recoverable_effects, node_origin, plain_value_expr, record_symbol_type,
-    reject_recoverable_error_shell_conversion, unsupported_node_surface, with_node_origin,
+    is_v1_assignable, loop_body_scope, merge_recoverable_effects, node_origin, plain_value_expr,
+    record_symbol_type, reject_recoverable_error_shell_conversion, unsupported_node_surface,
+    with_node_origin,
 };
 use super::{
-    type_body, type_body_transferring_value, type_inline_body, type_node,
-    type_node_with_expectation,
+    type_body, type_body_with_expectation, type_inline_body, type_node, type_node_with_expectation,
 };
 use super::{TypeContext, TypedExpr};
 
@@ -22,8 +22,19 @@ pub(crate) fn type_when(
     expr: &AstNode,
     cases: &[WhenCase],
     default: Option<&[AstNode]>,
+    expected_type: Option<crate::CheckedTypeId>,
 ) -> Result<TypedExpr, TypecheckError> {
-    let selector_raw = type_node(typed, resolved, context, expr)?;
+    let discards_value = context.discards_value;
+    let failures = typed.failure_count();
+    let selector_raw = type_node(
+        typed,
+        resolved,
+        TypeContext {
+            discards_value: false,
+            ..context
+        },
+        expr,
+    )?;
     let selector_expr = plain_value_expr(
         typed,
         context,
@@ -49,7 +60,10 @@ pub(crate) fn type_when(
             ));
         };
         let entry_flow = typed.ownership_flow_state();
-        let default_expr = type_inline_body(typed, resolved, context, default, true)?;
+        let default_expr = type_arm_body(typed, resolved, context, default, None);
+        if typed.failure_count() > failures {
+            return Err(TypecheckError::reported());
+        }
         let mut branch_flows = vec![entry_flow.clone()];
         if !default_expr.is_never(typed) {
             branch_flows.push(typed.ownership_flow_state());
@@ -149,13 +163,41 @@ pub(crate) fn type_when(
                         ));
                     }
                 };
-                decls::record_symbol_type(typed, symbol, payload_type)?;
+                let view = super::payloads::bind_payload(
+                    typed,
+                    resolved,
+                    expr,
+                    selector_type,
+                    symbol,
+                    payload_type,
+                );
+                decls::record_symbol_type(typed, symbol, view.unwrap_or(payload_type))?;
                 let body_context = TypeContext {
                     scope_id: on_scope,
                     ..context
                 };
                 let body_entry_flow = typed.ownership_flow_state();
-                let body_type = type_body_transferring_value(typed, resolved, body_context, body)?;
+                if view.is_none()
+                    && super::bindings::ownership_moves_on_transfer(typed, payload_type)
+                {
+                    super::bindings::track_value_transfer(
+                        typed,
+                        resolved,
+                        context,
+                        Some(expr),
+                        selector_type,
+                    )?;
+                }
+                let body_type = type_body_with_expectation(
+                    typed,
+                    resolved,
+                    body_context,
+                    body,
+                    true,
+                    true,
+                    expected_type,
+                );
+                let body_type = settle_arm(typed, body_type);
                 if !body_type.is_never(typed) {
                     branch_flows.push(typed.ownership_flow_state());
                 }
@@ -167,11 +209,12 @@ pub(crate) fn type_when(
                     typed,
                     resolved,
                     context,
+                    expr,
                     selector_type,
-                    selector_apparent,
                     selector_entry_variants.as_ref(),
                     value,
                     body,
+                    expected_type,
                     &mut branch_flows,
                 )? {
                     covered_entry_variants.insert(variant_name);
@@ -222,7 +265,7 @@ pub(crate) fn type_when(
                     }
                 }
                 let body_entry_flow = typed.ownership_flow_state();
-                let body_type = type_inline_body(typed, resolved, context, body, true)?;
+                let body_type = type_arm_body(typed, resolved, context, body, expected_type);
                 if !body_type.is_never(typed) {
                     branch_flows.push(typed.ownership_flow_state());
                 }
@@ -251,6 +294,11 @@ pub(crate) fn type_when(
                 )?;
                 let condition_type =
                     condition_expr.required_value("when condition does not have a type")?;
+                if is_true_literal(condition)
+                    && !is_v1_assignable(typed, selector_value_type, condition_type)?
+                {
+                    return Err(not_a_condition_error(typed, resolved, expr, selector_type));
+                }
                 ensure_assignable(
                     typed,
                     selector_value_type,
@@ -277,7 +325,7 @@ pub(crate) fn type_when(
                     }
                 }
                 let body_entry_flow = typed.ownership_flow_state();
-                let body_type = type_inline_body(typed, resolved, context, body, true)?;
+                let body_type = type_arm_body(typed, resolved, context, body, expected_type);
                 if !body_type.is_never(typed) {
                     branch_flows.push(typed.ownership_flow_state());
                 }
@@ -295,14 +343,13 @@ pub(crate) fn type_when(
     }
 
     let default_expr = if let Some(default) = default {
-        let default_expr = type_inline_body(typed, resolved, context, default, true)?;
+        let default_expr = type_arm_body(typed, resolved, context, default, expected_type);
         if !default_expr.is_never(typed) {
             branch_flows.push(typed.ownership_flow_state());
         }
         Some(default_expr)
     } else if let Some(variants) = &selector_entry_variants {
-        let ordered_names: Vec<String> = if let Some(layout) = typed.entry_layout(selector_apparent)
-        {
+        let ordered_names: Vec<String> = if let Some(layout) = typed.entry_layout(selector_type) {
             layout.iter().map(|variant| variant.name.clone()).collect()
         } else {
             variants.keys().cloned().collect()
@@ -326,6 +373,8 @@ pub(crate) fn type_when(
             ));
         }
         None
+    } else if bool_arms_cover(cases) {
+        None
     } else {
         return Err(unsupported_node_surface(
             resolved,
@@ -334,19 +383,15 @@ pub(crate) fn type_when(
         ));
     };
 
+    if typed.failure_count() > failures {
+        return Err(TypecheckError::reported());
+    }
+
     typed.merge_ownership_flows(&entry_flow, &branch_flows);
     let mut all_branches: Vec<&TypedExpr> = case_types.iter().collect();
     if let Some(default_expr) = default_expr.as_ref() {
         all_branches.push(default_expr);
     }
-    let expected = if let Some(default_expr) = default_expr.as_ref() {
-        default_expr.value_type
-    } else {
-        all_branches
-            .iter()
-            .find_map(|branch| branch.value_type.filter(|_| !branch.is_never(typed)))
-            .or_else(|| all_branches.iter().find_map(|branch| branch.value_type))
-    };
 
     let branch_effects = all_branches
         .iter()
@@ -360,17 +405,175 @@ pub(crate) fn type_when(
         branch_effects,
     )?;
 
-    let Some(expected) = expected else {
+    if discards_value && all_branches.iter().any(|branch| !branch.is_never(typed)) {
+        return Ok(TypedExpr::none().with_optional_effect(merged));
+    }
+    let Some(arm_types) = all_branches
+        .iter()
+        .map(|branch| branch.value_type)
+        .collect::<Option<Vec<_>>>()
+    else {
         return Ok(TypedExpr::none().with_optional_effect(merged));
     };
+    let value_type = common_arm_type(typed, resolved, expr, &arm_types, expected_type)?;
+    Ok(TypedExpr::maybe_value(value_type).with_optional_effect(merged))
+}
 
-    for branch in &all_branches {
-        let Some(actual) = branch.value_type else {
-            return Ok(TypedExpr::none().with_optional_effect(merged));
-        };
-        ensure_assignable(typed, expected, actual, "when branch".to_string(), None)?;
+/// Whether the arms `is (true)` and `is (false)` are both among `cases`.
+pub fn bool_arms_cover(cases: &[WhenCase]) -> bool {
+    [true, false].iter().all(|wanted| {
+        cases.iter().any(|case| {
+            matches!(
+                case,
+                WhenCase::Is { value, .. } if matches!(
+                    super::helpers::strip_comments(value),
+                    AstNode::Literal(fol_parser::ast::Literal::Boolean(value)) if value == wanted
+                )
+            )
+        })
+    })
+}
+
+/// The entry type that the pattern `path` names, with the arguments of the
+/// matched value where the type is generic.
+fn named_pattern_entry(
+    typed: &mut TypedProgram,
+    selector_type: crate::CheckedTypeId,
+    symbol_id: fol_resolver::SymbolId,
+    path: &str,
+) -> Result<crate::CheckedTypeId, TypecheckError> {
+    let selector_value = super::bindings::owned_or_borrowed_inner(typed, selector_type);
+    if let Some(crate::CheckedType::Declared { symbol, .. }) =
+        typed.type_table().get(selector_value)
+    {
+        if *symbol == symbol_id {
+            return Ok(selector_value);
+        }
     }
-    Ok(TypedExpr::value(expected).with_optional_effect(merged))
+    super::helpers::declared_type_of_name(typed, symbol_id)
+        .or_else(|| {
+            typed
+                .typed_symbol(symbol_id)
+                .and_then(|symbol| symbol.declared_type)
+        })
+        .ok_or_else(|| {
+            TypecheckError::new(
+                TypecheckErrorKind::Internal,
+                format!("entry pattern '{path}' lost its checked type"),
+            )
+        })
+}
+
+fn is_true_literal(node: &AstNode) -> bool {
+    matches!(
+        super::helpers::strip_comments(node),
+        AstNode::Literal(fol_parser::ast::Literal::Boolean(true))
+    )
+}
+
+/// The error for an `if` or `when` that tests a value which is no `bol`.
+fn not_a_condition_error(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    selector: &AstNode,
+    selector_type: crate::CheckedTypeId,
+) -> TypecheckError {
+    let mut message = format!(
+        "the condition has to be a 'bol' but it is '{}'",
+        super::helpers::describe_type(typed, selector_type)
+    );
+    let is_shell = apparent_type_id(typed, selector_type).is_ok_and(|apparent| {
+        matches!(
+            typed.type_table().get(apparent),
+            Some(crate::CheckedType::Optional { .. } | crate::CheckedType::Error { .. })
+        )
+    });
+    message.push_str(if is_shell {
+        "; test the shell with 'when (value) { on (inner) { ... } * { ... } }'"
+    } else {
+        "; compare it with something, as in 'value != 0'"
+    });
+    with_node_origin(
+        resolved,
+        selector,
+        TypecheckErrorKind::IncompatibleType,
+        message,
+    )
+}
+
+/// The type that the arms of a value-giving `when` share.
+fn common_arm_type(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    expr: &AstNode,
+    arm_types: &[crate::CheckedTypeId],
+    expected_type: Option<crate::CheckedTypeId>,
+) -> Result<Option<crate::CheckedTypeId>, TypecheckError> {
+    let never = typed.builtin_types().never;
+    let mut valued = arm_types.iter().copied().filter(|arm| *arm != never);
+    let Some(first) = valued.next() else {
+        return Ok(arm_types.first().copied());
+    };
+    let mut other = None;
+    for arm in valued {
+        if arm != first {
+            other = Some(arm);
+            break;
+        }
+    }
+    let Some(other) = other else {
+        return Ok(Some(first));
+    };
+    if let Some(expected) = expected_type {
+        for arm in arm_types.iter().copied().filter(|arm| *arm != never) {
+            ensure_assignable(
+                typed,
+                expected,
+                arm,
+                "when branch".to_string(),
+                node_origin(resolved, expr),
+            )?;
+        }
+        return Ok(Some(expected));
+    }
+    let mut pairwise = true;
+    for arm in arm_types.iter().copied().filter(|arm| *arm != never) {
+        pairwise &= apparent_type_id(typed, arm)? == apparent_type_id(typed, first)?
+            && is_v1_assignable(typed, first, arm)?;
+    }
+    if pairwise {
+        return Ok(Some(first));
+    }
+    Err(with_node_origin(
+        resolved,
+        expr,
+        TypecheckErrorKind::IncompatibleType,
+        format!(
+            "the branches of this when give '{}' and '{}'; every branch has to give the same type",
+            super::helpers::describe_type(typed, first),
+            super::helpers::describe_type(typed, other)
+        ),
+    ))
+}
+
+/// Types the body of one `when` arm. A failing arm is reported and stands for
+/// one that never ends, so the other arms are still checked.
+fn type_arm_body(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    context: TypeContext,
+    body: &[AstNode],
+    expected_type: Option<crate::CheckedTypeId>,
+) -> TypedExpr {
+    let result = type_inline_body(typed, resolved, context, body, true, expected_type);
+    settle_arm(typed, result)
+}
+
+fn settle_arm(typed: &mut TypedProgram, result: Result<TypedExpr, TypecheckError>) -> TypedExpr {
+    result.unwrap_or_else(|error| {
+        typed.report_error(error);
+        TypedExpr::value(typed.builtin_types().never)
+    })
 }
 
 fn entry_variant_name_from_expr(node: &AstNode) -> Option<String> {
@@ -386,13 +589,14 @@ fn try_type_entry_is_case(
     typed: &mut TypedProgram,
     resolved: &ResolvedProgram,
     context: TypeContext,
+    scrutinee: &AstNode,
     selector_type: crate::CheckedTypeId,
-    selector_apparent: crate::CheckedTypeId,
     selector_entry_variants: Option<
         &std::collections::BTreeMap<String, Option<crate::CheckedTypeId>>,
     >,
     value: &AstNode,
     body: &[AstNode],
+    expected_type: Option<crate::CheckedTypeId>,
     branch_flows: &mut Vec<crate::model::OwnershipFlowState>,
 ) -> Result<Option<(String, TypedExpr)>, TypecheckError> {
     match super::helpers::strip_comments(value) {
@@ -470,26 +674,10 @@ fn try_type_entry_is_case(
                     &lowered_args,
                     origin.clone(),
                 )?
-            } else if has_generic_params
-                && matches!(
-                    typed.type_table().get(selector_type),
-                    Some(crate::CheckedType::Declared { symbol, .. }) if *symbol == symbol_id
-                )
-            {
-                selector_type
             } else {
-                typed
-                    .typed_symbol(symbol_id)
-                    .and_then(|symbol| symbol.declared_type)
-                    .ok_or_else(|| {
-                        TypecheckError::new(
-                            TypecheckErrorKind::Internal,
-                            format!("entry pattern '{}' lost its checked type", path.joined()),
-                        )
-                    })?
+                named_pattern_entry(typed, selector_type, symbol_id, &path.joined())?
             };
-            let entry_apparent = apparent_type_id(typed, entry_type)?;
-            if entry_apparent != selector_apparent {
+            if !super::helpers::same_assignment_type(typed, selector_type, entry_type)? {
                 let message = format!(
                     "entry pattern '{}' matches '{}', not scrutinee type '{}'",
                     path.joined(),
@@ -507,9 +695,11 @@ fn try_type_entry_is_case(
             }
             let variant_name = path.segments.last().map(String::as_str).unwrap_or("");
             let Some(payload_opt) = variants.get(variant_name).copied() else {
-                let message = format!(
-                    "entry type '{}' does not expose a variant named '{variant_name}'",
-                    super::helpers::describe_type(typed, entry_type)
+                let message = super::helpers::unknown_variant_message(
+                    typed,
+                    entry_type,
+                    variant_name,
+                    variants,
                 );
                 return Err(match origin {
                     Some(origin) => TypecheckError::with_origin(
@@ -570,7 +760,15 @@ fn try_type_entry_is_case(
                         &[SymbolKind::ValueBinding],
                         name,
                     )?;
-                    decls::record_symbol_type(typed, symbol, payload_type)?;
+                    let view = super::payloads::bind_payload(
+                        typed,
+                        resolved,
+                        scrutinee,
+                        selector_type,
+                        symbol,
+                        payload_type,
+                    );
+                    decls::record_symbol_type(typed, symbol, view.unwrap_or(payload_type))?;
                     scope
                 }
                 AstNode::Wildcard { .. } => resolved
@@ -603,7 +801,16 @@ fn try_type_entry_is_case(
                 ..context
             };
             let body_entry_flow = typed.ownership_flow_state();
-            let body_type = type_body_transferring_value(typed, resolved, body_context, body)?;
+            let body_type = type_body_with_expectation(
+                typed,
+                resolved,
+                body_context,
+                body,
+                true,
+                true,
+                expected_type,
+            );
+            let body_type = settle_arm(typed, body_type);
             if !body_type.is_never(typed) {
                 branch_flows.push(typed.ownership_flow_state());
             }
@@ -636,28 +843,8 @@ fn try_type_entry_is_case(
             let Some(variants) = selector_entry_variants else {
                 return Ok(None);
             };
-            let has_generic_params = typed
-                .typed_symbol(symbol_id)
-                .is_some_and(|symbol| !symbol.generic_params.is_empty());
-            let entry_type = if has_generic_params
-                && matches!(
-                    typed.type_table().get(selector_type),
-                    Some(crate::CheckedType::Declared { symbol, .. }) if *symbol == symbol_id
-                ) {
-                selector_type
-            } else {
-                typed
-                    .typed_symbol(symbol_id)
-                    .and_then(|symbol| symbol.declared_type)
-                    .ok_or_else(|| {
-                        TypecheckError::new(
-                            TypecheckErrorKind::Internal,
-                            format!("entry pattern '{}' lost its checked type", path.joined()),
-                        )
-                    })?
-            };
-            let entry_apparent = apparent_type_id(typed, entry_type)?;
-            if entry_apparent != selector_apparent {
+            let entry_type = named_pattern_entry(typed, selector_type, symbol_id, &path.joined())?;
+            if !super::helpers::same_assignment_type(typed, selector_type, entry_type)? {
                 let message = format!(
                     "entry pattern '{}' matches '{}', not scrutinee type '{}'",
                     path.joined(),
@@ -675,9 +862,11 @@ fn try_type_entry_is_case(
             }
             let variant_name = path.segments.last().map(String::as_str).unwrap_or("");
             let Some(payload_opt) = variants.get(variant_name).copied() else {
-                let message = format!(
-                    "entry type '{}' does not expose a variant named '{variant_name}'",
-                    super::helpers::describe_type(typed, entry_type)
+                let message = super::helpers::unknown_variant_message(
+                    typed,
+                    entry_type,
+                    variant_name,
+                    variants,
                 );
                 return Err(match origin {
                     Some(origin) => TypecheckError::with_origin(
@@ -688,11 +877,11 @@ fn try_type_entry_is_case(
                     None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
                 });
             };
-            let has_default = typed.entry_layout(entry_apparent).is_none_or(|layout| {
+            let has_default = typed.entry_layout(entry_type).is_none_or(|layout| {
                 layout
                     .iter()
                     .find(|v| v.name == variant_name)
-                    .is_none_or(|v| v.has_default)
+                    .is_none_or(|v| v.default.is_some())
             });
             if payload_opt.is_some() && !has_default {
                 let message = format!(
@@ -714,7 +903,7 @@ fn try_type_entry_is_case(
             }
             typed.record_node_type(syntax_id, context.source_unit_id, entry_type)?;
             let body_entry_flow = typed.ownership_flow_state();
-            let body_type = type_inline_body(typed, resolved, context, body, true)?;
+            let body_type = type_arm_body(typed, resolved, context, body, expected_type);
             if !body_type.is_never(typed) {
                 branch_flows.push(typed.ownership_flow_state());
             }
@@ -734,6 +923,8 @@ pub(crate) fn type_loop(
     body: &[AstNode],
 ) -> Result<TypedExpr, TypecheckError> {
     let body_scope = loop_body_scope(resolved, syntax_id)?;
+    let endless = condition.is_always_true();
+    let never_ends = condition.never_ends(body);
     match condition {
         LoopCondition::Condition(condition) => {
             let loop_context = TypeContext {
@@ -745,29 +936,31 @@ pub(crate) fn type_loop(
                 scope_id: context.scope_id,
                 ..loop_context
             };
-            let condition_raw = type_node(typed, resolved, condition_context, condition)?;
-            let condition_type = plain_value_expr(
-                typed,
-                condition_context,
-                condition_raw,
-                node_origin(resolved, condition),
-                "loop condition",
-            )?
-            .required_value("loop condition does not have a type")?;
-            ensure_assignable(
-                typed,
-                typed.builtin_types().bool_,
-                condition_type,
-                "loop condition".to_string(),
-                None,
-            )?;
-            let body_entry_flow = typed.ownership_flow_state();
-            let body_expr = type_body(typed, resolved, loop_context, body)?;
-            let mut continuation_flows = vec![body_entry_flow.clone()];
-            if !body_expr.is_never(typed) {
-                continuation_flows.push(typed.ownership_flow_state());
-            }
-            typed.merge_ownership_flows(&body_entry_flow, &continuation_flows);
+            type_loop_rounds(typed, resolved, body_scope, endless, |typed| {
+                let condition_raw = type_node(typed, resolved, condition_context, condition)?;
+                let condition_type = plain_value_expr(
+                    typed,
+                    condition_context,
+                    condition_raw,
+                    node_origin(resolved, condition),
+                    "loop condition",
+                )?
+                .required_value("loop condition does not have a type")?;
+                ensure_assignable(
+                    typed,
+                    typed.builtin_types().bool_,
+                    condition_type,
+                    "loop condition".to_string(),
+                    None,
+                )?;
+                let tested = typed.ownership_flow_state();
+                let body_expr = type_body(typed, resolved, loop_context, body)?;
+                let back = (!body_expr.is_never(typed)).then(|| typed.ownership_flow_state());
+                Ok(LoopRound {
+                    tested,
+                    back: back.into_iter().collect(),
+                })
+            })?;
         }
         LoopCondition::Iteration {
             var,
@@ -793,6 +986,11 @@ pub(crate) fn type_loop(
                     channel,
                 )?;
                 super::reject_sender_capture_receive(typed, resolved, channel)?;
+                super::helpers::reject_bound_guard_boundary(
+                    typed,
+                    "blocking channel iteration",
+                    node_origin(resolved, iterable),
+                )?;
                 let channel_raw = type_node(typed, resolved, context, channel)?;
                 let channel_type = plain_value_expr(
                     typed,
@@ -822,7 +1020,11 @@ pub(crate) fn type_loop(
                 )?
                 .required_value("loop iterable does not have a type")?;
                 let element_type = iterable_element_type(typed, iterable_type)?;
-                if super::bindings::ownership_moves_on_transfer(typed, iterable_type) {
+                let collection_type = match typed.type_table().get(iterable_type) {
+                    Some(crate::CheckedType::Borrowed { inner, .. }) => *inner,
+                    _ => iterable_type,
+                };
+                if super::bindings::ownership_moves_on_transfer(typed, collection_type) {
                     return Err(with_node_origin(
                         resolved,
                         iterable,
@@ -874,38 +1076,113 @@ pub(crate) fn type_loop(
                 inside_deferred_block: context.inside_deferred_block,
                 inside_error_deferred_block: context.inside_error_deferred_block,
                 field_projection_root: false,
+                lends_place: false,
+                reads_unlent_field: false,
                 direct_spawn_anonymous: false,
                 direct_binding_anonymous: false,
+                discards_value: false,
             };
-            if let Some(condition) = condition.as_deref() {
-                let guard_raw = type_node(typed, resolved, loop_context, condition)?;
-                let condition_type = plain_value_expr(
-                    typed,
-                    loop_context,
-                    guard_raw,
-                    node_origin(resolved, condition),
-                    "loop guard",
-                )?
-                .required_value("loop guard does not have a type")?;
-                ensure_assignable(
-                    typed,
-                    typed.builtin_types().bool_,
-                    condition_type,
-                    "loop guard".to_string(),
-                    None,
-                )?;
-            }
-            let body_entry_flow = typed.ownership_flow_state();
-            let body_expr = type_body(typed, resolved, loop_context, body)?;
-            let mut continuation_flows = vec![body_entry_flow.clone()];
-            if !body_expr.is_never(typed) {
-                continuation_flows.push(typed.ownership_flow_state());
-            }
-            typed.merge_ownership_flows(&body_entry_flow, &continuation_flows);
+            let received = match super::helpers::strip_comments(iterable) {
+                AstNode::ChannelAccess { channel, .. } => Some(channel),
+                _ => None,
+            };
+            type_loop_rounds(typed, resolved, body_scope, false, |typed| {
+                if let Some(channel) = received {
+                    type_node(typed, resolved, context, channel)?;
+                }
+                if let Some(condition) = condition.as_deref() {
+                    let guard_raw = type_node(typed, resolved, loop_context, condition)?;
+                    let condition_type = plain_value_expr(
+                        typed,
+                        loop_context,
+                        guard_raw,
+                        node_origin(resolved, condition),
+                        "loop guard",
+                    )?
+                    .required_value("loop guard does not have a type")?;
+                    ensure_assignable(
+                        typed,
+                        typed.builtin_types().bool_,
+                        condition_type,
+                        "loop guard".to_string(),
+                        None,
+                    )?;
+                }
+                let tested = typed.ownership_flow_state();
+                let mut back = vec![tested.clone()];
+                let body_expr = type_body(typed, resolved, loop_context, body)?;
+                if !body_expr.is_never(typed) {
+                    back.push(typed.ownership_flow_state());
+                }
+                Ok(LoopRound { tested, back })
+            })?;
         }
     }
 
-    Ok(TypedExpr::none())
+    Ok(if never_ends {
+        TypedExpr::value(typed.builtin_types().never)
+    } else {
+        TypedExpr::none()
+    })
+}
+
+/// The ownership at the edges of one round of a loop.
+struct LoopRound {
+    /// After the condition or guard, before the body.
+    tested: crate::model::OwnershipFlowState,
+    /// On each way back to the start.
+    back: Vec<crate::model::OwnershipFlowState>,
+}
+
+/// Types the rounds of a loop: one from the ownership before the loop and, when
+/// a way back to the start carries a move of an outer binding, one that starts
+/// with that move. Continues with the ownership of every way out.
+fn type_loop_rounds(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    loop_scope: fol_resolver::ScopeId,
+    endless: bool,
+    mut round: impl FnMut(&mut TypedProgram) -> Result<LoopRound, TypecheckError>,
+) -> Result<(), TypecheckError> {
+    let mut start = typed.ownership_flow_state();
+    let failures = typed.failure_count();
+    typed.enter_loop_round(false);
+    let first = round(typed);
+    let mut exits = typed.leave_loop_round(false);
+    let mut last = first?;
+
+    let outer = |symbol| {
+        resolved.symbol(symbol).is_some_and(|symbol| {
+            !super::scope_is_same_or_ancestor(resolved, loop_scope, symbol.scope)
+        })
+    };
+    let mut carried = false;
+    for back in &last.back {
+        carried |= start.carry_moves(back, outer);
+    }
+    if carried && typed.failure_count() == failures {
+        let reported = typed.reported_error_count();
+        typed.restore_ownership_flow(&start);
+        typed.enter_loop_round(true);
+        let repeated = round(typed);
+        exits = typed.leave_loop_round(true);
+        typed.keep_first_error_since(reported);
+        last = repeated?;
+    }
+
+    if endless {
+        for (exit, back) in exits
+            .iter_mut()
+            .flat_map(|exit| last.back.first().map(|back| (exit, back)))
+        {
+            exit.carry_returned_borrows(back);
+        }
+    } else {
+        exits.push(last.tested.clone());
+        exits.append(&mut last.back);
+    }
+    typed.merge_ownership_flows(&last.tested, &exits);
+    Ok(())
 }
 
 pub(crate) fn type_select(
@@ -1060,7 +1337,11 @@ pub(crate) fn type_select(
         branch_flows.push(entry_flow.clone());
     }
     typed.merge_ownership_flows(&entry_flow, &branch_flows);
-    Ok(TypedExpr::none())
+    Ok(if branch_flows.is_empty() {
+        TypedExpr::value(typed.builtin_types().never)
+    } else {
+        TypedExpr::none()
+    })
 }
 
 pub(crate) fn type_return(
@@ -1132,11 +1413,24 @@ pub(crate) fn type_return(
     // A returned borrow must originate outside the routine. Returning a borrow
     // of an owned local or by-value parameter leaves the borrow dangling after
     // the routine returns, so it is rejected. Borrows of already-borrowed
-    // sources are handled by the reborrow rule elsewhere.
-    if matches!(
-        typed.type_table().get(actual),
-        Some(crate::CheckedType::Borrowed { .. })
-    ) {
+    // sources are handled by the reborrow rule elsewhere, and a borrow that is
+    // read out of the value holding it is followed by the loan analysis.
+    let place = match super::helpers::strip_comments(value) {
+        AstNode::OwnershipOp {
+            options, operand, ..
+        } if options.contains(&fol_parser::ast::OwnershipOption::Borrow) => operand,
+        value => value,
+    };
+    let read_out = matches!(
+        super::helpers::strip_comments(place),
+        AstNode::FieldAccess { .. } | AstNode::IndexAccess { .. } | AstNode::PatternAccess { .. }
+    );
+    if !read_out
+        && matches!(
+            typed.type_table().get(actual),
+            Some(crate::CheckedType::Borrowed { .. })
+        )
+    {
         // A borrow of a temporary has no owner to trace; it dangles the moment
         // the enclosing expression ends, so it can never be returned.
         if super::calls::is_borrow_of_temporary(value) {

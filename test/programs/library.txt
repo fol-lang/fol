@@ -1,0 +1,19 @@
+ann until day 15
+ben: every copy of Dune is out
+ann until day 15
+ann: already 2 loans
+cat: no member cat
+ben: no book 9
+125
+ann: owes 125 cents
+125
+ann until day 34
+no book 2
+Ariel,Dune
+Dune,Emma
+Emma
+- ann takes Dune
+- ann takes Cosmos
+- ann returns Dune
+- ann takes Emma
+exit 4

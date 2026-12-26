@@ -308,9 +308,13 @@ fn plan_member_execution_from_build_source(
         return Err(FrontendError::new(
             FrontendErrorKind::InvalidInput,
             format!(
-                "workspace member '{}' must declare a semantic `pro[] build(): non` entry",
-                member.package_name
+                "package '{}' declares nothing to build in '{}'",
+                member.package_name,
+                member.member_root.join("build.fol").display()
             ),
+        )
+        .with_note(
+            "declare an artifact, e.g. `graph.add_exe({ name = \"app\", root = \"src/main.fol\" })`",
         ));
     };
     crate::compile::validate_build_dependency_queries_with_eval(
@@ -790,6 +794,16 @@ fn artifact_selection(
         fol_backend::BackendFolModel::Std => fol_backend::BackendFolModel::Memo,
         other => other,
     };
+    let linked = linked_artifacts(graph, artifact.artifact_id)
+        .into_iter()
+        .filter_map(|id| {
+            evaluated
+                .artifacts
+                .iter()
+                .find(|candidate| candidate.artifact_id == id)
+        })
+        .map(|provider| artifact_selection(member, graph, evaluated, provider))
+        .collect();
     crate::compile::FrontendArtifactExecutionSelection {
         package_root: member.member_root.clone(),
         label: artifact.name.clone(),
@@ -823,7 +837,40 @@ fn artifact_selection(
             graph: graph.clone(),
             artifact_id: artifact.artifact_id,
         }),
+        linked,
     }
+}
+
+/// Every artifact that `artifact` links, directly or through another, with
+/// providers before the artifacts that need them. A cycle yields nothing, and
+/// resolving the link plan reports it.
+fn linked_artifacts(
+    graph: &fol_package::BuildGraph,
+    artifact: fol_package::BuildArtifactId,
+) -> Vec<fol_package::BuildArtifactId> {
+    fn visit(
+        graph: &fol_package::BuildGraph,
+        artifact: fol_package::BuildArtifactId,
+        path: &mut Vec<fol_package::BuildArtifactId>,
+        ordered: &mut Vec<fol_package::BuildArtifactId>,
+    ) -> bool {
+        if path.contains(&artifact) {
+            return false;
+        }
+        path.push(artifact);
+        let acyclic = graph
+            .artifact_links_for(artifact)
+            .all(|provider| ordered.contains(&provider) || visit(graph, provider, path, ordered));
+        path.pop();
+        ordered.push(artifact);
+        acyclic
+    }
+    let mut ordered = Vec::new();
+    if !visit(graph, artifact, &mut Vec::new(), &mut ordered) {
+        return Vec::new();
+    }
+    ordered.pop();
+    ordered
 }
 
 fn backend_fol_model(

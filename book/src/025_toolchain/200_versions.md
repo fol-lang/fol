@@ -4,13 +4,15 @@
 
 Each `$FOL_HOME/toolchains/v<version>/` directory is a closed world:
 
-- **`folc`** — the engine binary for that exact language version.
+- **`folc`** — the engine binary for that exact language version. It carries
+  the runtime that it links into programs.
 - **`std/`** — the standard library sources that version was released with.
   `folc` finds them *next to its own binary*, so a v0.2.1 engine can never
   accidentally compile against a v0.4.0 standard library.
-- **`runtime/`** — the runtime crate sources. `folc` emits Rust and compiles
-  it against this crate; shipping it inside the toolchain is what makes the
-  directory self-sufficient on a machine that has no FOL checkout.
+
+The runtime library that compiled programs link is not a separate directory. Its
+assembly sources are embedded in `folc`, which assembles them the first time a
+target needs them, so the engine and its runtime are always the same version.
 
 Because nothing inside a toolchain references anything outside it, installing,
 removing, or switching versions can never corrupt another version. The shared

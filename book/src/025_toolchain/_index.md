@@ -36,8 +36,7 @@ $FOL_HOME/
 ├── toolchains/
 │   ├── v0.2.1/            ← one immutable toolchain per version
 │   │   ├── folc           ← the engine binary
-│   │   ├── std/           ← the standard library, exactly as released
-│   │   └── runtime/       ← the runtime crate sources folc compiles against
+│   │   └── std/           ← the standard library, exactly as released
 │   └── dev.toml           ← a *linked* toolchain (see below)
 ├── pkg/                   ← third-party packages, shared by all versions
 │   ├── cache/git/         ← one clone per git repository
@@ -45,10 +44,11 @@ $FOL_HOME/
 └── config                 ← the default toolchain (`default = 0.2.1`)
 ```
 
-A toolchain directory is **self-contained**: `folc` resolves `std/` and
-`runtime/` relative to its own binary, so nothing else on the machine — no
-environment variables, no source checkout — is needed for it to compile and
-run programs.
+A toolchain directory is **self-contained**: `folc` resolves `std/` relative to
+its own binary and has the runtime library embedded in it, so it needs no
+environment variables, no source checkout, and no Rust toolchain. The one thing
+it takes from the machine is a C compiler driver (`cc`, or the one `CC` names)
+with `ar`, which it links programs with.
 
 ## Where packages are read from and written to
 
@@ -88,6 +88,7 @@ explicit or declared store, the download stays in the project.
 A project declares which toolchain it wants on the **first comment line of
 `build.fol`**:
 
+<!-- fol: fragment -->
 ```fol
 //fol 0.2.1
 
@@ -127,7 +128,7 @@ Releases carry exactly two kinds of assets per target
 (FOL is Linux-only — `x86_64-linux` and `aarch64-linux`):
 
 - `fol-compiler-and-lib-v<version>-<target>.tar.gz` — the toolchain:
-  `folc` + `std/` + `runtime/`, unpacked verbatim into
+  `folc` + `std/`, unpacked verbatim into
   `$FOL_HOME/toolchains/v<version>/`
 - `fol-v<version>-<target>` — the `fol` binary itself, ready to drop on `PATH`
 
@@ -140,12 +141,17 @@ rename next to the old binary, so a failed or interrupted update leaves the old
 manager working. A `fol` installed by a package manager, in a directory you
 cannot write, is refused with a pointer to that package manager.
 
+Update the manager before you install a toolchain that is newer than it. The
+archive layout can change between releases: a `fol` older than 0.8.0 reports the
+archive of 0.8.0 or later as incomplete, because it expects a `runtime/`
+directory in it.
+
 ## System toolchains
 
 A distribution can ship complete toolchains read-only in
 `/usr/lib/fol/toolchains/` (or the absolute directory `FOL_SYSTEM_TOOLCHAINS`
-names), laid out exactly like `$FOL_HOME/toolchains/` — `v<version>/folc`,
-`std/`, `runtime/`. `fol self list` shows them as `(system, read-only)`, they
+names), laid out exactly like `$FOL_HOME/toolchains/` — `v<version>/folc`
+and `std/`. `fol self list` shows them as `(system, read-only)`, they
 take part in selection and can be the default, and `fol self remove` refuses
 them. A version installed in `FOL_HOME` takes precedence over the system copy
 of the same version.
@@ -154,7 +160,7 @@ of the same version.
 
 ```console
 fol self install 0.2.1              # fetch a released toolchain
-fol self install 0.2.1 --from .     # copy folc + std + runtime from a built source tree
+fol self install 0.2.1 --from .     # copy folc + std from a built source tree
 fol self link dev ~/code/fol        # register a source checkout as toolchain "dev"
 fol self default 0.2.1              # set the default toolchain
 fol self list                       # show installed toolchains, default marked

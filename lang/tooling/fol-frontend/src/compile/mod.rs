@@ -23,9 +23,16 @@ pub(crate) struct FrontendArtifactExecutionSelection {
     pub optimize: fol_package::BuildOptimizeMode,
     pub c_imports: Vec<fol_package::BuildCImportAttachment>,
     pub graph_binding: Option<FrontendArtifactGraphBinding>,
+    /// The artifacts of the same graph that this one links, providers first.
+    pub linked: Vec<FrontendArtifactExecutionSelection>,
 }
 
 impl FrontendArtifactExecutionSelection {
+    fn artifact_key(&self) -> Option<(std::path::PathBuf, fol_package::BuildArtifactId)> {
+        let binding = self.graph_binding.as_ref()?;
+        Some((self.package_root.clone(), binding.artifact_id))
+    }
+
     /// Whether this selection produces something with a `main`.
     ///
     /// A library or object has none, and looking for one turns a correct
@@ -139,11 +146,6 @@ pub(crate) fn build_evaluation_inputs(
         resolved.ensure_buildable().map_err(|error| {
             FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
         })?;
-        if resolved.execution() == fol_types::TargetExecution::Hosted {
-            fol_backend::preflight::ensure_target_toolchain_available(&resolved).map_err(
-                |error| FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string()),
-            )?;
-        }
         inputs.target = Some(resolved);
     }
     if let Some(optimize) = &config.build_optimize_override {
@@ -214,7 +216,7 @@ pub(crate) fn evaluate_package_build(
         &build_path,
         &source,
     )
-    .map_err(|error| FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string()))?;
+    .map_err(FrontendError::from)?;
 
     let snapshots: Vec<(String, String)> = evaluated
         .as_ref()
@@ -426,11 +428,12 @@ fn artifact_scopes_overlap(left: &Path, right: &Path) -> bool {
 
 fn isolated_artifact_source_scope(
     package_root: &Path,
+    artifact_label: &str,
     root_module: &str,
     model: fol_backend::BackendFolModel,
     capabilities: &[DeclaredArtifactCapability],
 ) -> FrontendResult<(std::path::PathBuf, std::path::PathBuf)> {
-    let selected_root = canonical_artifact_root(package_root, root_module, root_module)?;
+    let selected_root = canonical_artifact_root(package_root, artifact_label, root_module)?;
     let selected_scope = selected_root
         .parent()
         .map(Path::to_path_buf)
@@ -775,6 +778,9 @@ pub(crate) fn member_check_scopes(
     for (index, artifact) in declared.artifacts.iter().enumerate() {
         let (source_scope, _) = isolated_artifact_source_scope(
             member_root,
+            evaluated_artifacts
+                .get(index)
+                .map_or(&artifact.root_module, |artifact| &artifact.name),
             &artifact.root_module,
             contract.fol_model,
             &declared.artifacts,
@@ -842,6 +848,7 @@ pub fn build_workspace_for_profile_with_config(
                 optimize,
                 c_imports: Vec::new(),
                 graph_binding: None,
+                linked: Vec::new(),
             })
         })
         .collect::<FrontendResult<Vec<_>>>()?;
@@ -891,6 +898,23 @@ pub(crate) fn build_selected_artifacts_for_profile_with_config(
     .map(|(result, _, _)| result)
 }
 
+/// The selections with the artifacts they link before them, each once.
+fn with_linked_artifacts(
+    selections: &[FrontendArtifactExecutionSelection],
+) -> Vec<&FrontendArtifactExecutionSelection> {
+    let mut ordered: Vec<&FrontendArtifactExecutionSelection> = Vec::new();
+    for selection in selections
+        .iter()
+        .flat_map(|selection| selection.linked.iter().chain([selection]))
+    {
+        let key = selection.artifact_key();
+        if key.is_none() || ordered.iter().all(|other| other.artifact_key() != key) {
+            ordered.push(selection);
+        }
+    }
+    ordered
+}
+
 fn build_selected_artifacts_inner(
     workspace: &FrontendWorkspace,
     config: &FrontendConfig,
@@ -933,7 +957,8 @@ fn build_selected_artifacts_inner(
 
     crate::progress::with_active_progress(progress.handle(), || -> FrontendResult<()> {
         let mut materialized_generated_installs = std::collections::BTreeSet::new();
-        for selection in selections {
+        let mut produced = std::collections::BTreeMap::new();
+        for selection in with_linked_artifacts(selections) {
             let (lowered, summary) = compile_member_workspace_targeted_with_proofs(
                 workspace,
                 config,
@@ -961,11 +986,7 @@ fn build_selected_artifacts_inner(
             selection.target.ensure_buildable().map_err(|error| {
                 FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
             })?;
-            // Provider declarations and files are checked before the toolchain probe.
             let resolved_imports = check_c_import_providers(workspace, config, selection)?;
-            fol_backend::preflight::ensure_target_toolchain_available(&selection.target).map_err(
-                |error| FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string()),
-            )?;
 
             if !selection.c_imports.is_empty() {
                 crate::progress::report_stage(
@@ -978,7 +999,6 @@ fn build_selected_artifacts_inner(
             let prepared_interop = crate::interop::prepare_h7_interop_for_selection(
                 selection,
                 config,
-                &output_root,
                 &resolved_imports,
             )?;
             let interop_reports = prepared_interop
@@ -991,8 +1011,9 @@ fn build_selected_artifacts_inner(
                 selection.target.clone(),
                 selection.optimize,
             );
-            selected_backend_config.auxiliary_rust_plan =
-                prepared_interop.map(|prepared| prepared.backend_plan);
+            if let Some(prepared) = prepared_interop {
+                selected_backend_config.linked_imports = Some(prepared.linked_imports);
+            }
             selected_backend_config.sanitizers = requested_sanitizers(config)?;
             // The plan reaches the backend whole, rather than as the three fields
             // `backend_config` copies out of it.
@@ -1002,11 +1023,26 @@ fn build_selected_artifacts_inner(
             // Resolve and validate the native link plan before anything is built:
             // a wrong-target archive must fail here, not inside `ld`.
             if let Some(binding) = &selection.graph_binding {
-                let link_plan =
+                let mut link_plan =
                     fol_package::resolve_link_plan(&binding.graph, binding.artifact_id, &[])
                         .map_err(|error| {
                             FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
+                                .with_diagnostics(&[error])
                         })?;
+                for atom in &mut link_plan.atoms {
+                    let fol_package::LinkAtomOrigin::LocalArtifact { artifact } = &atom.origin
+                    else {
+                        continue;
+                    };
+                    let built = selection
+                        .linked
+                        .iter()
+                        .find(|linked| linked.label == *artifact)
+                        .and_then(|linked| produced.get(&linked.artifact_key()?));
+                    if let Some(path) = built {
+                        atom.path = Some(String::clone(path));
+                    }
+                }
                 // Every error is reported, each under its own code: the first one is
                 // rarely the only one, and fixing them one run at a time is slow.
                 let errors = link_plan.validate();
@@ -1091,19 +1127,11 @@ fn build_selected_artifacts_inner(
                 &output_root,
             )?;
             if let fol_backend::BackendArtifact::FirmwareImage {
-                crate_root,
                 image_path,
                 link_map_path,
                 board,
             } = artifact
             {
-                if Path::new(&crate_root).is_dir() {
-                    result.artifacts.push(FrontendArtifactSummary::new(
-                        FrontendArtifactKind::EmittedRust,
-                        format!("{}-crate", selection.label),
-                        Some(std::path::PathBuf::from(crate_root)),
-                    ));
-                }
                 let label = format!("{}@{}", selection.label, board.as_str());
                 result.artifacts.push(FrontendArtifactSummary::new(
                     FrontendArtifactKind::FirmwareImage,
@@ -1118,18 +1146,10 @@ fn build_selected_artifacts_inner(
                 continue;
             }
             if let fol_backend::BackendArtifact::BrowserModule {
-                crate_root,
                 module_path,
                 abi_path,
             } = artifact
             {
-                if Path::new(&crate_root).is_dir() {
-                    result.artifacts.push(FrontendArtifactSummary::new(
-                        FrontendArtifactKind::EmittedRust,
-                        format!("{}-crate", selection.label),
-                        Some(crate_root.into()),
-                    ));
-                }
                 for (kind, path) in [
                     (FrontendArtifactKind::WasmModule, module_path),
                     (FrontendArtifactKind::WasmAbi, abi_path),
@@ -1143,7 +1163,7 @@ fn build_selected_artifacts_inner(
                 continue;
             }
             let fol_backend::BackendArtifact::CompiledBinary {
-                crate_root,
+                build_dir,
                 binary_path,
             } = artifact
             else {
@@ -1152,12 +1172,14 @@ fn build_selected_artifacts_inner(
                     "build command expected a compiled backend artifact",
                 ));
             };
-            let crate_root = std::path::PathBuf::from(crate_root);
-            if crate_root.exists() {
+            if let Some(key) = selection.artifact_key() {
+                produced.insert(key, binary_path.clone());
+            }
+            if let Some(build_dir) = build_dir {
                 result.artifacts.push(FrontendArtifactSummary::new(
-                    FrontendArtifactKind::EmittedRust,
-                    format!("{}-crate", selection.label),
-                    Some(crate_root),
+                    FrontendArtifactKind::BuildDirectory,
+                    format!("{}-build", selection.label),
+                    Some(std::path::PathBuf::from(build_dir)),
                 ));
             }
             // Report the product's real role. Everything used to be `Binary`, so a
@@ -1674,183 +1696,6 @@ pub fn test_package(
     package_name: &str,
 ) -> FrontendResult<FrontendCommandResult> {
     test_package_with_config(workspace, &FrontendConfig::default(), package_name)
-}
-
-pub fn emit_rust_with_config(
-    workspace: &FrontendWorkspace,
-    config: &FrontendConfig,
-) -> FrontendResult<FrontendCommandResult> {
-    crate::fetch::sync_local_dependencies_with_config(workspace, config)?;
-    let output_root = workspace.build_root.join("emit").join("rust");
-    let mut result = FrontendCommandResult::new("emit rust", "emitted 0 Rust crate(s)");
-    let mut emitted = 0usize;
-    result.artifacts.push(FrontendArtifactSummary::new(
-        FrontendArtifactKind::BuildRoot,
-        "emit-rust-root",
-        Some(output_root.clone()),
-    ));
-
-    let profile = config.profile_override.unwrap_or(FrontendProfile::Release);
-    let selections =
-        crate::build_route::resolve_workspace_build_selections(workspace, config, profile)?;
-
-    let total_items = if selections.is_empty() {
-        workspace.members.len()
-    } else {
-        selections.len()
-    };
-    let progress = crate::progress::BuildProgress::start(
-        config.output.mode,
-        total_items.saturating_mul(6),
-        "rust",
-    );
-    crate::progress::with_active_progress(progress.handle(), || -> FrontendResult<()> {
-        if !selections.is_empty() {
-            for selection in &selections {
-                let lowered = compile_member_workspace_targeted(workspace, config, selection)?;
-                if lowered.entry_candidates().is_empty() && selection.requires_entry_point() {
-                    continue;
-                }
-                crate::progress::report_stage(
-                    crate::progress::StageKind::Emit,
-                    selection.label.as_str(),
-                    Some("rust".to_string()),
-                    true,
-                );
-                let mut selected_backend_config = backend_config(
-                    config,
-                    selection.fol_model,
-                    selection.target.clone(),
-                    selection.optimize,
-                );
-                selected_backend_config.mode = fol_backend::BackendMode::EmitSource;
-                selected_backend_config.keep_build_dir = true;
-                selected_backend_config.artifact_plan = selection.resolved_plan();
-                if let Some(binding) = &selection.graph_binding {
-                    if let Some(artifact) =
-                        binding.graph.artifacts().get(binding.artifact_id.index())
-                    {
-                        if !artifact.abi_exports.is_empty() {
-                            let (major, minor) = artifact.abi_version.unwrap_or((0, 0));
-                            selected_backend_config.abi_exports =
-                                Some(fol_backend::AbiExportRequestSet {
-                                    major,
-                                    minor,
-                                    exports: artifact
-                                        .abi_exports
-                                        .iter()
-                                        .map(|export| fol_lower::abi::AbiExportRequest {
-                                            routine: export.routine.clone(),
-                                            symbol: export.symbol.clone(),
-                                            handle: export.handle.as_ref().map(|domain| {
-                                                fol_lower::abi::AbiExportHandle {
-                                                    domain: domain.clone(),
-                                                    role: export
-                                                        .handle_role
-                                                        .as_deref()
-                                                        .and_then(
-                                                            fol_lower::abi::AbiExportHandleRole::from_keyword,
-                                                        )
-                                                        .unwrap_or(
-                                                            fol_lower::abi::AbiExportHandleRole::Produces,
-                                                        ),
-                                                    destroy: export.destroy.clone(),
-                                                }
-                                            }),
-                                        })
-                                        .collect(),
-                                });
-                        }
-                    }
-                }
-                let backend_session = fol_backend::BackendSession::new(lowered);
-                let artifact = fol_backend::emit_backend_artifact(
-                    &backend_session,
-                    &selected_backend_config,
-                    &output_root,
-                )
-                .map_err(|error| {
-                    FrontendError::new(FrontendErrorKind::CommandFailed, error.to_string())
-                })?;
-                let fol_backend::BackendArtifact::RustSourceCrate { root, .. } = artifact else {
-                    return Err(FrontendError::new(
-                        FrontendErrorKind::Internal,
-                        "emit rust expected a backend source artifact",
-                    ));
-                };
-                emitted += 1;
-                result.artifacts.push(FrontendArtifactSummary::new(
-                    FrontendArtifactKind::EmittedRust,
-                    selection.label.as_str(),
-                    Some(std::path::PathBuf::from(root)),
-                ));
-            }
-            return Ok(());
-        }
-
-        for member in &workspace.members {
-            let label = member
-                .root
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("package");
-            let contract =
-                package_wide_runtime_contract_for_package(&member.root, "emit rust", config)?;
-            let fol_model = contract.fol_model;
-            let lowered =
-                compile_member_workspace_for_model(workspace, config, &member.root, fol_model)?;
-            crate::progress::report_stage(
-                crate::progress::StageKind::Emit,
-                label,
-                Some("rust".to_string()),
-                true,
-            );
-            let backend_session = fol_backend::BackendSession::new(lowered);
-            let artifact = fol_backend::emit_backend_artifact(
-                &backend_session,
-                &fol_backend::BackendConfig {
-                    mode: fol_backend::BackendMode::EmitSource,
-                    keep_build_dir: true,
-                    ..backend_config(
-                        config,
-                        fol_model,
-                        config.backend_machine_target().map_err(|error| {
-                            FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
-                        })?,
-                        fol_package::BuildOptimizeMode::ReleaseSafe,
-                    )
-                },
-                &output_root,
-            )
-            .map_err(|error| {
-                FrontendError::new(FrontendErrorKind::CommandFailed, error.to_string())
-            })?;
-            let fol_backend::BackendArtifact::RustSourceCrate { root, .. } = artifact else {
-                return Err(FrontendError::new(
-                    FrontendErrorKind::Internal,
-                    "emit rust expected a backend source artifact",
-                ));
-            };
-            emitted += 1;
-            result.artifacts.push(FrontendArtifactSummary::new(
-                FrontendArtifactKind::EmittedRust,
-                label,
-                Some(std::path::PathBuf::from(root)),
-            ));
-        }
-        Ok(())
-    })?;
-    let timing = progress.finish();
-
-    result.summary = format!(
-        "emitted {emitted} Rust crate(s) into {}",
-        output_root.display()
-    );
-    Ok(result.with_timing(timing))
-}
-
-pub fn emit_rust(workspace: &FrontendWorkspace) -> FrontendResult<FrontendCommandResult> {
-    emit_rust_with_config(workspace, &FrontendConfig::default())
 }
 
 pub fn emit_lowered_with_config(
@@ -2954,6 +2799,7 @@ fn compile_member_workspace_targeted_with_proofs(
     };
     let (source_scope, canonical_root) = isolated_artifact_source_scope(
         package_root,
+        &selection.label,
         root_module,
         fol_model,
         &selection.artifact_capabilities,
@@ -2998,7 +2844,10 @@ fn compile_member_workspace_targeted_with_proofs(
                 package_root.display(),
                 root_module
             ),
-        ));
+        )
+        .with_note(format!(
+            "declare `fun[] main(): int = {{ return 0; }};` in '{root_module}'"
+        )));
     }
     Ok((lowered.with_entry_candidates(matching_candidates), summary))
 }
@@ -3419,7 +3268,7 @@ fn effective_output_profile(
         return Ok(requested);
     };
     // Evaluated artifact optimization is authoritative after graph planning,
-    // so an explicit optimize override cannot leave rustc output under the
+    // so an explicit optimize override cannot leave output under the
     // opposite frontend profile directory.
     let effective = first.output_profile();
     if selections
@@ -3577,15 +3426,17 @@ fn announce_selected_artifact(
         fol_backend::BackendFolModel::Memo => "memo",
         fol_backend::BackendFolModel::Std => "std",
     };
-    let line = format!(
-        "{} {} {} {} {} {}",
-        "building".cyan().bold(),
-        selection.label.as_str().bold(),
-        format!("[{kind}]").yellow(),
-        "for".dim(),
-        selection.target.as_str().bright_black(),
-        format!("({model})").dim(),
-    );
+    let line = crate::ansi::for_stderr(|| {
+        format!(
+            "{} {} {} {} {} {}",
+            "building".cyan().bold(),
+            selection.label.as_str().bold(),
+            format!("[{kind}]").yellow(),
+            "for".dim(),
+            selection.target.as_str().bright_black(),
+            format!("({model})").dim(),
+        )
+    });
     crate::progress::emit_above(&line);
 }
 
@@ -3772,15 +3623,26 @@ fn run_compile_action(
         produced: None,
     };
     let staging = output_root.join(".fol/action-staging");
-    fol_package::build_materialize::materialize_with(
-        &graph,
-        &[],
-        &[compile],
-        &staging,
-        &staging.join("published"),
-        &mut executor,
-    )
-    .map_err(|error| FrontendError::new(FrontendErrorKind::CommandFailed, error.to_string()))?;
+    use fol_package::build_materialize::{materialize_with, wait_while_locked, MaterializeError};
+    wait_while_locked(|| {
+        materialize_with(
+            &graph,
+            &[],
+            &[compile],
+            &staging,
+            &staging.join("published"),
+            &mut executor,
+        )
+    })
+    .map_err(|error| {
+        let message = match error {
+            MaterializeError::DelegatedActionFailed { error, .. } => {
+                format!("could not build '{label}': {error}")
+            }
+            other => other.to_string(),
+        };
+        FrontendError::new(FrontendErrorKind::CommandFailed, message)
+    })?;
 
     executor
         .produced

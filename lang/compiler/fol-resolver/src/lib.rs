@@ -44,6 +44,7 @@ pub use model::{
     ResolvedScope, ResolvedSourceUnit, ResolvedSymbol, ResolvedWorkspace, ScopeKind, SymbolKind,
 };
 pub use session::{PackageIdentity, PackageSourceKind, ResolverConfig, ResolverSession};
+pub use traverse::closest_name;
 
 pub type ResolverResult<T> = Result<T, Vec<ResolverError>>;
 

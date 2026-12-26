@@ -64,7 +64,7 @@ fn frontend_parse_failures_keep_structured_help_notes() {
     .expect("json render should succeed");
 
     assert!(error.message().contains("unknown emit subcommand"));
-    assert!(json.contains("fol --help"));
+    assert!(json.contains("fol code emit --help"));
 }
 
 #[test]

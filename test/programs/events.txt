@@ -1,0 +1,13 @@
+Hi!
+6
+50020
+2
+click=3
+ignored=2
+key=3
+resize=1
+tick=2
+13
+20
+20
+exit 0

@@ -1,0 +1,19 @@
+6
+81
+86
+beta
+none
+empty
+a
+bc
+1x
+2yy
+zzz
+8
+2:to,be,or,is
+3:not,all
+4:that
+crate north
+apple
+380
+exit 0

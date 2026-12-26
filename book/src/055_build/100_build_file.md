@@ -49,6 +49,7 @@ use filesystem or network APIs, or contain more than one canonical entry.
 
 The entry must match exactly:
 
+<!-- fol: fragment -->
 ```fol
 pro[] build(): non = {
     var build = .build();

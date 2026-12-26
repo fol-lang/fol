@@ -2,7 +2,6 @@
 
 #[macro_use]
 pub mod r#mod;
-pub mod rust_ident;
 pub mod scalar;
 pub mod target;
 

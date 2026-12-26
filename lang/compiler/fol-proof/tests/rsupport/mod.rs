@@ -106,3 +106,27 @@ pub fn front_path(
         });
     Ok((input, lowered))
 }
+
+/// The compiled object of `lowered`.
+pub fn object_bytes(
+    lowered: &fol_lower::LoweredWorkspace,
+    config: &fol_backend::BackendConfig,
+) -> Vec<u8> {
+    let session = fol_backend::BackendSession::new(lowered.clone());
+    let plan = fol_backend::direct::check_direct_eligibility(&session, config).expect("eligible");
+    fol_backend::direct::emit_native_object(&session, config, &plan).expect("object")
+}
+
+/// The names in the compiled object of `lowered` that start with `prefix`.
+pub fn object_names(
+    lowered: &fol_lower::LoweredWorkspace,
+    config: &fol_backend::BackendConfig,
+    prefix: &str,
+) -> std::collections::BTreeSet<String> {
+    object_bytes(lowered, config)
+        .split(|byte| !byte.is_ascii_graphic())
+        .filter_map(|word| std::str::from_utf8(word).ok())
+        .filter(|word| word.starts_with(prefix))
+        .map(str::to_owned)
+        .collect()
+}

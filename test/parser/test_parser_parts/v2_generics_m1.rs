@@ -258,7 +258,7 @@ fn test_v2_m1_parser_rejects_missing_generic_parameter_names() {
 
     let first = errors.first().expect("parser should report a first error");
     assert!(
-        first.message.contains("Expected generic parameter name"),
+        first.message.contains("Expected parameter name"),
         "missing generic names should keep the explicit parser wording, got: {}",
         first.message
     );
@@ -273,7 +273,7 @@ fn test_v2_m1_parser_rejects_repeated_generic_separators() {
 
     let first = errors.first().expect("parser should report a first error");
     assert!(
-        first.message.contains("Expected generic parameter name")
+        first.message.contains("Expected parameter name")
             || first.message.contains("Expected parameter name after ','"),
         "repeated separators should fail in the generic header, got: {}",
         first.message
@@ -291,7 +291,7 @@ fn test_v2_m1_parser_rejects_broken_generic_header_punctuation() {
     assert!(
         first
             .message
-            .contains("Expected ',', ';', or ')' after generic parameter")
+            .contains("Expected ',', ';', or ')' after parameter")
             || first.message.contains("Expected ')'"),
         "broken generic punctuation should fail explicitly, got: {}",
         first.message

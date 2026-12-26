@@ -1,0 +1,141 @@
+use std: pkg = {"std"};
+
+typ Slot(V): rec = {
+    key: str,
+    value: V,
+    newer: int,
+    older: int,
+};
+
+typ Cache(V): rec = {
+    slots: vec[Slot[V]],
+    index: map[str, int],
+    capacity: int,
+    newest: int,
+    oldest: int,
+    hits: int,
+    misses: int,
+};
+
+fun[] new_cache(V: clone)(capacity: int, sample: V): Cache[V] = {
+    var[mut] slots: vec[Slot[V]] = {};
+    return {
+        slots = slots,
+        index = {},
+        capacity = capacity,
+        newest = 0 - 1,
+        oldest = 0 - 1,
+        hits = 0,
+        misses = 0,
+    };
+};
+
+pro (Cache[V][mut, bor])unlink(V: clone)(pos: int): non = {
+    var newer: int = self.slots[pos].newer;
+    var older: int = self.slots[pos].older;
+    if (newer >= 0) { self.slots[newer].older = older; } else { self.newest = older; };
+    if (older >= 0) { self.slots[older].newer = newer; } else { self.oldest = newer; };
+    return;
+};
+
+pro (Cache[V][mut, bor])front(V: clone)(pos: int): non = {
+    self.slots[pos].newer = 0 - 1;
+    self.slots[pos].older = self.newest;
+    if (self.newest >= 0) { self.slots[self.newest].newer = pos; };
+    self.newest = pos;
+    if (self.oldest < 0) { self.oldest = pos; };
+    return;
+};
+
+pro (Cache[V][mut, bor])get(V: clone)(key: str): opt[V] = {
+    var place: opt[int] = self.index.get(key);
+    when (place) {
+        on (pos) {
+            self.hits = self.hits + 1;
+            self.unlink(pos);
+            self.front(pos);
+            return self.slots[pos].value;
+        }
+        * {
+            self.misses = self.misses + 1;
+            return nil;
+        }
+    };
+};
+
+pro (Cache[V][mut, bor])put(V: clone)(key: str, value: V): opt[str] = {
+    var place: opt[int] = self.index.get(key);
+    when (place) {
+        on (pos) {
+            self.slots[pos].value = value;
+            self.unlink(pos);
+            self.front(pos);
+            return nil;
+        }
+        * {}
+    };
+    if (.len(self.slots) < self.capacity) {
+        self.slots.push({ key = key, value = value, newer = 0 - 1, older = 0 - 1 });
+        var pos: int = .len(self.slots) - 1;
+        var before: opt[int] = self.index.insert(key, pos);
+        self.front(pos);
+        return nil;
+    };
+    var victim: int = self.oldest;
+    var evicted: str = self.slots[victim].key;
+    self.unlink(victim);
+    var dropped: opt[int] = self.index.remove(evicted);
+    self.slots[victim].key = key;
+    self.slots[victim].value = value;
+    var before: opt[int] = self.index.insert(key, victim);
+    self.front(victim);
+    return evicted;
+};
+
+fun (Cache[V][bor])order(V: clone)(): str = {
+    var[mut] keys: vec[str] = {};
+    var[mut] pos: int = self.newest;
+    while (pos >= 0) {
+        keys.push(self.slots[pos].key);
+        pos = self.slots[pos].older;
+    };
+    return std::strn::join(keys, " ");
+};
+
+typ Page: rec = { title: str, size: int };
+
+pro[] main(): int = {
+    var[mut] numbers: Cache[int] = new_cache(3, 0);
+    for (word in { "one", "two", "three", "one", "four", "two", "one" }) {
+        var known: opt[int] = numbers.get(word);
+        when (known) {
+            on (value) { std::io::echo_str("hit " + word + " " + std::fmt::int_to_str(value)); }
+            * {
+                var evicted: opt[str] = numbers.put(word, .len(word));
+                when (evicted) {
+                    on (old) { std::io::echo_str("miss " + word + ", evicts " + old); }
+                    * { std::io::echo_str("miss " + word); }
+                };
+            }
+        };
+        std::io::echo_str("  " + numbers.order());
+    };
+    std::io::echo_int(numbers.hits);
+    std::io::echo_int(numbers.misses);
+
+    var blank: Page = { title = "", size = 0 };
+    var[mut] pages: Cache[Page] = new_cache(2, blank);
+    var a: opt[str] = pages.put("/", { title = "home", size = 10 });
+    var b: opt[str] = pages.put("/a", { title = "about", size = 20 });
+    var c: opt[str] = pages.put("/", { title = "home2", size = 11 });
+    var d: opt[str] = pages.put("/b", { title = "blog", size = 30 });
+    std::io::echo_str(pages.order());
+    var home: opt[Page] = pages.get("/");
+    std::io::echo_str(home[].title);
+    when (pages.get("/a")) {
+        on (page) { std::io::echo_str("still " + page.title); }
+        * { std::io::echo_str("about is gone"); }
+    };
+    when (d) { on (value) {} * { return 1; } };
+    return 0;
+};

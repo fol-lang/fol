@@ -1,0 +1,31 @@
+[caught_faults]
+completed: 0
+turn: 0
+completed: 0
+turn: 1
+completed: 0
+turn: 2
+descriptors kept: 0
+children kept: 0
+[caught_faults output]
+exit 0
+out "before the fault\n"
+out "after the fault\n"
+out "from a thread\n"
+out "before the fault\n"
+out "after the fault\n"
+out "from a thread\n"
+out "before the fault\n"
+out "after the fault\n"
+out "from a thread\n"
+err "after the fault\n"
+err "from a thread\n"
+err "after the fault\n"
+err "from a thread\n"
+err "after the fault\n"
+err "from a thread\n"
+[crowded_output]
+12 lines
+1 ff7e7b061e159e5f received: 7184800
+[crowded_output output]
+exit 0

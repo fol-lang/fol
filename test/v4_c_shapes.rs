@@ -1278,6 +1278,27 @@ const CALLS: &[Call] = &[
                \x20   var status: i32 = prb::probe([mut, bor]out);\n\
                \x20   .echo(.len(out));\n    .echo(out[2]);\n",
         prints: &["3", "7"] },
+    // A failing status leaves nothing written, whatever the provider touched.
+    Call { shape: "written_buffer_with_count_pointer", header: None,
+        overlay: Some("[routine.probe]\nerror = \"status\"\nstatus_ok = [0]\nstatus_error = [1]\n\
+                       out = \"n\"\nwritten_buffer = \"out\"\nwritten_length = \"n\"\n\
+                       written_capacity = 8\n"),
+        defs: Some("int32_t probe(uint8_t *out, unsigned int *n){ \
+                    static int calls; out[0] = 9; *n = 2; return calls++ ? 1 : 0; }"),
+        main: "    var out: vec[u8] = {0, 0, 0, 0, 0, 0, 0, 0};\n\
+               \x20   .echo(prb::probe([mut, bor]out) || 77);\n    .echo(.len(out));\n\
+               \x20   var again: vec[u8] = {0, 0, 0, 0, 0, 0, 0, 0};\n\
+               \x20   .echo(prb::probe([mut, bor]again) || 77);\n    .echo(.len(again));\n",
+        prints: &["2", "2", "77", "0"] },
+    // A lent array is empty when the provider returns NULL, whatever it counted.
+    Call { shape: "buffer_pair_signed_length",
+        header: Some("const int32_t *probe(int32_t k, size_t *n);"),
+        overlay: Some("[routine.probe]\nerror = \"infallible\"\nborrowed_array_length = \"n\"\n"),
+        defs: Some("static const int32_t held[3] = {4, 5, 6}; \
+                    const int32_t *probe(int32_t k, size_t *n){ *n = 3; return k ? held : 0; }"),
+        main: "    var some: vec[int[32]] = prb::probe(1);\n    .echo(.len(some));\n    .echo(some[2]);\n\
+               \x20   var none: vec[int[32]] = prb::probe(0);\n    .echo(.len(none));\n",
+        prints: &["3", "6", "0"] },
     // ---- owned handles ------------------------------------------------------
     Call { shape: "handle_typedef_to_pointer", header: None, overlay: None,
         defs: Some("#include <stdlib.h>\nstruct S { int32_t v; }; \

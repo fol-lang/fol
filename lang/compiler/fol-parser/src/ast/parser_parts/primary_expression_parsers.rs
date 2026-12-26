@@ -22,21 +22,17 @@ impl AstParser {
         open_token: &fol_lexer::lexer::stage3::element::Element,
     ) -> Result<AstNode, ParseError> {
         let mut fields = Vec::new();
-        let mut closed = false;
-        // Bounded to stop a runaway loop on malformed input, not to cap real
-        // data: a fixed array standing in for an emulator's RAM or a font table
-        // is legitimately thousands of elements long.
-        for _ in 0..65_536 {
+        loop {
             self.skip_ignorable(tokens)?;
             let token = tokens.curr(false)?;
             if matches!(token.key(), KEYWORD::Symbol(SYMBOL::CurlyC)) {
                 let _ = tokens.bump();
-                closed = true;
                 break;
             }
 
             let name =
                 Self::expect_named_label(&token, "Expected field name in record initializer")?;
+            let syntax_id = self.record_syntax_origin(&token);
             let _ = tokens.bump();
             self.skip_ignorable(tokens)?;
 
@@ -51,7 +47,11 @@ impl AstParser {
             self.skip_ignorable(tokens)?;
 
             let value = self.parse_logical_expression(tokens)?;
-            fields.push(crate::ast::RecordInitField { name, value });
+            fields.push(crate::ast::RecordInitField {
+                syntax_id,
+                name,
+                value,
+            });
             self.skip_ignorable(tokens)?;
 
             let sep = tokens.curr(false)?;
@@ -66,27 +66,18 @@ impl AstParser {
                     Ok(KEYWORD::Symbol(SYMBOL::CurlyC))
                 ) {
                     let _ = tokens.bump();
-                    closed = true;
                     break;
                 }
                 continue;
             }
             if matches!(sep.key(), KEYWORD::Symbol(SYMBOL::CurlyC)) {
                 let _ = tokens.bump();
-                closed = true;
                 break;
             }
 
             return Err(ParseError::from_token(
                 &sep,
                 "Expected ',', ';', or '}' in record initializer".to_string(),
-            ));
-        }
-
-        if !closed {
-            return Err(ParseError::from_token(
-                open_token,
-                "Record initializer exceeds maximum field count (256)".to_string(),
             ));
         }
 
@@ -579,17 +570,17 @@ impl AstParser {
             });
         }
 
+        let mut first_comments = self.collect_comment_nodes(tokens)?;
+        self.skip_layout(tokens)?;
         if self.lookahead_is_record_init_field(tokens) {
             return self.parse_record_init_fields_after_open(tokens, &open);
         }
 
         let mut elements = Vec::new();
-        // Bounded to stop a runaway loop on malformed input, not to cap real
-        // data: a fixed array standing in for an emulator's RAM or a font table
-        // is legitimately thousands of elements long.
-        for _ in 0..65_536 {
+        loop {
             self.skip_layout(tokens)?;
-            let pending_comments = self.collect_comment_nodes(tokens)?;
+            let mut pending_comments = std::mem::take(&mut first_comments);
+            pending_comments.extend(self.collect_comment_nodes(tokens)?);
             let token = tokens.curr(false)?;
 
             if !pending_comments.is_empty()

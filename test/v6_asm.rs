@@ -133,38 +133,7 @@ fun[] main(): int = {
     let (ok, out, err) = run_folc(root, &["code", "check", "src/main.fol"]);
     assert!(ok, "folc check failed:\nstdout:\n{out}\nstderr:\n{err}");
 
-    // 2. Emit Rust and assert the asm routines emit ONLY extern "C" bridges (zero lowered body!)
-    let (ok, rust_out, err) = run_folc(root, &["code", "emit", "rust", "src/main.fol"]);
-    assert!(
-        ok,
-        "folc emit rust failed:\nstdout:\n{rust_out}\nstderr:\n{err}"
-    );
-    fn collect_rs(dir: &Path, out: &mut String) {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for e in entries.flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    collect_rs(&p, out);
-                } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
-                    if let Ok(text) = std::fs::read_to_string(&p) {
-                        out.push_str(&text);
-                    }
-                }
-            }
-        }
-    }
-    let mut emitted_rs = String::new();
-    collect_rs(&root.join("target"), &mut emitted_rs);
-    assert!(
-        emitted_rs.contains("extern \"C\""),
-        "expected extern \"C\" bridge in emitted Rust:\n{emitted_rs}"
-    );
-    assert!(
-        emitted_rs.contains("__fol_asm_"),
-        "expected __fol_asm_ link symbol in emitted Rust:\n{emitted_rs}"
-    );
-
-    // 3. Build and execute the native binary when the host supports popcnt.
+    // 2. Build and execute the native binary when the host supports popcnt.
     #[cfg(target_arch = "x86_64")]
     if !std::arch::is_x86_feature_detected!("popcnt") {
         fol_testkit::skip("host CPU lacks required x86_64 popcnt instruction");
@@ -603,34 +572,6 @@ fun[] main(): int = {
     )
     .unwrap();
 
-    // 1. Emit Rust and confirm `asm[inline]` emits `core::arch::asm!` with NO `extern "C"`.
-    let (ok, out, err) = run_folc(root, &["code", "emit", "rust", "src/main.fol"]);
-    assert!(ok, "emit rust failed:\n{out}\n{err}");
-    let mut emitted_rs = String::new();
-    fn collect_rs(dir: &std::path::Path, out: &mut String) {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for e in entries.flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    collect_rs(&p, out);
-                } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
-                    if let Ok(text) = std::fs::read_to_string(&p) {
-                        out.push_str(&text);
-                    }
-                }
-            }
-        }
-    }
-    collect_rs(&root.join("target"), &mut emitted_rs);
-    assert!(
-        emitted_rs.contains("core::arch::asm!"),
-        "expected asm[inline] to emit core::arch::asm!, got:\n{emitted_rs}"
-    );
-    assert!(
-        !emitted_rs.contains("extern \"C\""),
-        "expected asm[inline] leaf routines to bypass extern \"C\" bridge"
-    );
-
     #[cfg(target_arch = "x86_64")]
     let host_supports_run = std::arch::is_x86_feature_detected!("bmi2")
         && std::arch::is_x86_feature_detected!("popcnt");
@@ -896,34 +837,6 @@ pro[] main(): int = {
 "#,
     )
     .unwrap();
-
-    // Verify fence_inl does NOT emit `nomem` or `pure`, and rem_inl does NOT emit `pure`.
-    let (ok, out, err) = run_folc(root, &["code", "emit", "rust", "src/main.fol"]);
-    assert!(ok, "emit rust failed:\n{out}\n{err}");
-    let mut emitted_rs = String::new();
-    fn collect_rs(dir: &std::path::Path, out: &mut String) {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for e in entries.flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    collect_rs(&p, out);
-                } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
-                    if let Ok(text) = std::fs::read_to_string(&p) {
-                        out.push_str(&text);
-                    }
-                }
-            }
-        }
-    }
-    collect_rs(&root.join("target"), &mut emitted_rs);
-    assert!(
-        emitted_rs.contains("#[repr(C)]"),
-        "expected Padded passed to standalone .asm ptr to get #[repr(C)]"
-    );
-    assert!(
-        !emitted_rs.contains("options(nostack, nomem, pure"),
-        "expected fence/cas/idiv inline asm to omit `pure`"
-    );
 
     let (ok, out, err) = run_folc(root, &["code", "run", "src/main.fol"]);
     assert!(ok, "round2 regression run failed:\n{out}\n{err}");
@@ -1263,35 +1176,6 @@ pro[] main(): int = {
     )
     .unwrap();
 
-    let (ok, out, err) = run_folc(root, &["code", "emit", "rust", "src/main.fol"]);
-    assert!(ok, "emit rust for feature dispatch failed:\n{out}\n{err}");
-    let mut emitted_rs = String::new();
-    fn collect_rs(dir: &std::path::Path, out: &mut String) {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for e in entries.flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    collect_rs(&p, out);
-                } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
-                    if let Ok(text) = std::fs::read_to_string(&p) {
-                        out.push_str(&text);
-                    }
-                }
-            }
-        }
-    }
-    collect_rs(&root.join("target"), &mut emitted_rs);
-    assert!(
-        emitted_rs.contains("AtomicU8")
-            && emitted_rs.contains("is_x86_feature_detected!(\"avx2\")")
-            && emitted_rs.contains("is_x86_feature_detected!(\"fma\")")
-            && emitted_rs.contains("is_x86_feature_detected!(\"sse4.2\")")
-            && emitted_rs.contains("__f0")
-            && emitted_rs.contains("__base")
-            && emitted_rs.contains("__fallback"),
-        "expected cached AtomicU8 feature dispatch in emitted Rust:\n{emitted_rs}"
-    );
-
     let (ok, out, err) = run_folc(root, &["code", "run", "src/main.fol"]);
     assert!(ok, "feature-gated asm run failed:\n{out}\n{err}");
 }
@@ -1435,31 +1319,6 @@ pro[] main(): int = {
 "#,
     )
     .unwrap();
-
-    let (ok, out, err) = run_folc(root, &["code", "emit", "rust", "src/main.fol"]);
-    assert!(ok, "emit rust for slice hoisting failed:\n{out}\n{err}");
-    let mut emitted_rs = String::new();
-    fn collect_rs(dir: &std::path::Path, out: &mut String) {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for e in entries.flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    collect_rs(&p, out);
-                } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
-                    if let Ok(text) = std::fs::read_to_string(&p) {
-                        out.push_str(&text);
-                    }
-                }
-            }
-        }
-    }
-    collect_rs(&root.join("target"), &mut emitted_rs);
-    assert!(
-        emitted_rs.contains("__fol_slice_")
-            && emitted_rs.contains("rt::slice_get_ref")
-            && emitted_rs.contains("rt::slice_get_mut"),
-        "expected loop-invariant slice hoisting in emitted Rust:\n{emitted_rs}"
-    );
 
     let (ok, out, err) = run_folc(root, &["code", "run", "src/main.fol"]);
     assert!(ok, "slice-hoisted run failed:\n{out}\n{err}");

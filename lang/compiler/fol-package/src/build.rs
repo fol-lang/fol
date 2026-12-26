@@ -62,21 +62,15 @@ pub fn parse_package_build(path: &Path) -> Result<PackageBuildDefinition, Packag
         )
     })?;
     let mut stream = FileStream::from_file(path_str).map_err(|error| {
-        PackageError::new(
-            PackageErrorKind::InvalidInput,
-            format!(
-                "package loader could not read package build file '{}': {}",
-                path.display(),
-                error
-            ),
-        )
+        let context = format!("could not read the build file '{}'", path.display());
+        PackageError::from_stream(&error, &context)
     })?;
     let mut lexer = Elements::init(&mut stream);
     let has_bracketed_pro_build = has_bracketed_pro_build_header(&lexer);
     let mut parser = AstParser::new();
     let parsed = parser
         .parse_package(&mut lexer)
-        .map_err(|errors| build_parse_error(path, errors))?;
+        .map_err(PackageError::from_syntax)?;
 
     if !has_bracketed_pro_build {
         return Err(missing_canonical_build_error(None));
@@ -123,42 +117,6 @@ fn has_bracketed_pro_build_header(lexer: &Elements) -> bool {
 
 pub fn parse_package_build_mode(path: &Path) -> Result<PackageBuildMode, PackageError> {
     parse_package_build(path).map(|build| build.mode())
-}
-
-fn build_parse_error(path: &Path, diagnostics: Vec<fol_diagnostics::Diagnostic>) -> PackageError {
-    let mut iter = diagnostics.into_iter();
-    let first = iter
-        .next()
-        .expect("build parser should produce at least one error");
-    let origin = first.primary_location().map(|loc| SyntaxOrigin {
-        file: loc.file.as_deref().map(Into::into),
-        line: loc.line,
-        column: loc.column,
-        length: loc.length.unwrap_or(1),
-    });
-    let message = format!(
-        "package loader could not parse package build file '{}': {}",
-        path.display(),
-        first.message
-    );
-    let mut error = match origin {
-        Some(origin) => PackageError::with_origin(PackageErrorKind::InvalidInput, message, origin),
-        None => PackageError::new(PackageErrorKind::InvalidInput, message),
-    };
-    for extra in iter {
-        if let Some(loc) = extra.primary_location() {
-            error = error.with_related_origin(
-                SyntaxOrigin {
-                    file: loc.file.as_deref().map(Into::into),
-                    line: loc.line,
-                    column: loc.column,
-                    length: loc.length.unwrap_or(1),
-                },
-                extra.message.clone(),
-            );
-        }
-    }
-    error
 }
 
 pub fn extract_package_build_definition(
@@ -271,10 +229,8 @@ mod tests {
         let error =
             parse_package_build(&build_path).expect_err("Old def build headers should fail");
 
-        assert_eq!(error.kind(), PackageErrorKind::InvalidInput);
-        assert!(error
-            .to_string()
-            .contains("package loader could not parse package build file"));
+        assert!(matches!(error.kind(), PackageErrorKind::Syntax(_)));
+        assert!(error.to_string().contains("found 'non'"), "{error}");
 
         fs::remove_dir_all(build_path.parent().unwrap()).ok();
     }
@@ -319,7 +275,7 @@ mod tests {
         let error = parse_package_build(&build_path)
             .expect_err("Malformed build files should preserve parse-error origins");
 
-        assert_eq!(error.kind(), PackageErrorKind::InvalidInput);
+        assert!(matches!(error.kind(), PackageErrorKind::Syntax(_)));
         let origin = error
             .origin()
             .expect("Malformed build parse failures should keep exact origins");

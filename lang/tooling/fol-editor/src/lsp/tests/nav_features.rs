@@ -1207,6 +1207,10 @@ fn lsp_stdio_async_proof_worker_emits_progress_and_deferred_diagnostics_and_hand
     );
     push_msg(
         &mut input,
+        fol_json::json!({ "jsonrpc": "2.0", "id": 78, "method": "shutdown", "params": null }),
+    );
+    push_msg(
+        &mut input,
         fol_json::json!({
             "jsonrpc": "2.0",
             "method": "exit",

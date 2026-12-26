@@ -1,0 +1,149 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] e(name: str): non = {
+    var k: int = std::os::error_kind();
+    std::io::write("   " + name + " kind=" + .int_to_str(k) + " " + std::os::error() + "\n");
+    return;
+};
+
+pro[] main(): int = {
+    var hi: int = 9223372036854775807;
+    var lo: int = 0 - hi - 1;
+    std::os::set_env("TZ", "UTC");
+    var ts: vec[int] = {0, -1, 951782400, 951868800, 68169600, -2208988800, -62135596800, -62167219200, 1709164800, 4107456000, 1465154705, 253402300799, 253402300800, hi, lo};
+    var[mut] i: int = 0;
+    loop (i < .len(ts)) {
+        vi("lp " + .int_to_str(ts[i]), std::time::local_parts(ts[i]));
+        n(" of", std::time::local_offset(ts[i]));
+        i = i + 1;
+    };
+    b("nw", std::time::now_ms() > 1700000000000);
+    b("nn", std::time::now_ns() / 1000000 - std::time::now_ms() < 100);
+    var m: int = std::time::mono_ns();
+    n("sl", std::time::sleep_ms(3));
+    n("sln", std::time::sleep_ns(100));
+    b("el", std::time::mono_ns() - m >= 3000000);
+    n("sl0", std::time::sleep_ms(0));
+    n("sl-", std::time::sleep_ms(-5));
+    n("sll", std::time::sleep_ms(lo));
+    n("snl", std::time::sleep_ns(lo));
+    var mz: u64 = std::time::monotonic_ns();
+    var z: u64 = 0;
+    b("mz", mz > z);
+    vi("tp", .time_parts(951782400000));
+    n("fp", .time_from_parts(.time_parts(951782400000)));
+    n("co", std::term::cols());
+    n("ro", std::term::rows());
+    b("it", std::term::isatty(0));
+    b("it-", std::term::isatty(hi));
+    s("tn", std::term::tty_name(0));
+    vi("ts", std::term::tty_size(0));
+    e("ts");
+    vi("ga", std::term::getattr(0));
+    e("ga");
+    var e0: vec[int] = {};
+    n("sa", std::term::setattr(0, 0, e0));
+    e("sa");
+    n("gp", std::term::getpgrp(0));
+    e("gp");
+    n("sp", std::term::setpgrp(0, 1));
+    e("sp");
+    var pt: vec[int] = std::term::pty_open(80, 24, 0, 0);
+    vi("ptz", std::term::tty_size(pt[1]));
+    b("ptt", std::term::isatty(pt[1]));
+    var tat: vec[int] = std::term::getattr(pt[1]);
+    n("at", .len(tat));
+    n("sa", std::term::setattr(pt[1], std::term::TCSANOW, tat));
+    n("sa9", std::term::setattr(pt[1], 9, tat));
+    e("sa9");
+    n("rz", std::term::pty_resize(pt[0], 100, 50, 0, 0));
+    vi("ptz", std::term::tty_size(pt[1]));
+    n("rz-", std::term::pty_resize(pt[0], -1, 99999999, 0, 0));
+    e("rz-");
+    var ar: vec[str] = {"-c", "tty >/dev/null && echo ok"};
+    var en: vec[str] = {};
+    var c: int = std::term::pty_spawn(pt[1], "/bin/sh", ar, "", en);
+    std::unix::close(pt[1]);
+    s("pto", .str_from_bytes(std::unix::read(pt[0], 100)));
+    n("ptw", std::os::await_child(c));
+    vi("pto-", std::term::pty_open(-1, 24, 0, 0));
+    e("pto-");
+    vi("ptoh", std::term::pty_open(70000, hi, 0, 0));
+    e("ptoh");
+    var k: std::sync::Counter = std::sync::counter(5);
+    n("ck", std::sync::read(k));
+    n("ad", std::sync::add(k, 3));
+    n("nx", std::sync::next(k));
+    n("wr", std::sync::write(k, hi));
+    n("ov", std::sync::add(k, 1));
+    n("rd", std::sync::read(k));
+    n("cs", std::sync::compare_swap(k, lo, 1));
+    b("sw", std::sync::swapped(k, 1, 2));
+    b("sw-", std::sync::swapped(k, 1, 2));
+    n("as", std::sync::add_saturating(k, 5, 6));
+    n("as", std::sync::add_saturating(k, hi, 6));
+    n("as", std::sync::add_saturating(k, hi, hi));
+    n("as", std::sync::add_saturating(k, lo, hi));
+    n("as", std::sync::add_saturating(k, lo, hi));
+    n("as", std::sync::add_saturating(k, 1, lo));
+    std::sync::write(k, -1);
+    n("asm", std::sync::add_saturating(k, 0, 9));
+    var bad: std::sync::Counter = { handle = 99 };
+    n("bd", std::sync::read(bad));
+    n("bd", std::sync::write(bad, 1));
+    n("bd", std::sync::add(bad, 1));
+    n("bd", std::sync::add_saturating(bad, 1, 5));
+    b("bd", std::sync::swapped(bad, 0, 5));
+    b("bd1", std::sync::swapped(bad, -1, 5));
+    b("co", std::sync::cores() > 0);
+    b("tt", std::sync::this_thread() == std::sync::this_thread());
+    n("rx", std::sync::relax());
+    std::io::echo_int(lo);
+    std::io::echo_str("s\u{e9}");
+    std::io::echo_bool(true);
+    std::io::echo_chr('x');
+    std::io::write_err("err\n");
+    n("rk", std::io::read_key());
+    n("rkm", std::io::read_key_ms(5));
+    n("rk-", std::io::read_key_ms(lo));
+    std::term::raw_mode(true);
+    std::term::raw_mode(false);
+    return 0;
+};

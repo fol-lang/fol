@@ -1,0 +1,122 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vf(name: str, v: vec[flt]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .flt_to_str_exact(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+typ P: rec = { k: int, tag: str };
+
+pro[] main(): int = {
+    var lo: int = 0 - 9223372036854775807 - 1;
+    var hi: int = 9223372036854775807;
+    var e: vec[int] = {};
+    var o: vec[int] = {7};
+    var m: vec[int] = {3, 1, 2, 3, hi, lo, 0, -1, 1};
+    vi("se", std::vecs::sort(e));
+    vi("so", std::vecs::sort(o));
+    vi("sm", std::vecs::sort(m));
+    vi("m", m);
+    var st: vec[str] = {"b", "a", "", "\u{e9}", "ab", "Z", "\u{65e5}"};
+    vs("ss", std::vecs::sort(st));
+    var inf: flt = std::strn::to_flt("inf", 0.0);
+    var nan: flt = inf - inf;
+    var fl: vec[flt] = {3.0, nan, -0.0, 0.0, inf, 0.0 - inf, 1.0, nan, 2.0};
+    vf("sf", std::vecs::sort_flt(fl));
+    var f2: vec[flt] = {3.0, 1.0, 2.0, -0.0, 0.0};
+    vf("sf2", std::vecs::sort_flt(f2));
+    vi("re", std::vecs::reverse(e));
+    vi("rm", std::vecs::reverse(m));
+    b("ise", std::vecs::is_sorted(e));
+    b("iso", std::vecs::is_sorted(o));
+    b("ism", std::vecs::is_sorted(m));
+    var du: vec[int] = {1,1,2,2,2,3};
+    b("isd", std::vecs::is_sorted(du));
+    n("ix", std::vecs::index_of(m, 3));
+    n("ix-", std::vecs::index_of(m, 99));
+    n("ixe", std::vecs::index_of(e, 99));
+    b("co", std::vecs::contains(m, lo));
+    n("bs", std::vecs::binary_search(du, 3));
+    n("bs1", std::vecs::binary_search(du, 0));
+    n("bse", std::vecs::binary_search(e, 0));
+    n("bs4", std::vecs::binary_search(du, 4));
+    n("bso", std::vecs::binary_search(o, 7));
+    n("mn", std::vecs::min_of(m, 5));
+    n("mx", std::vecs::max_of(m, 5));
+    n("mne", std::vecs::min_of(e, 5));
+    n("mxe", std::vecs::max_of(e, 5));
+    vi("fl", std::vecs::fill(3, 9));
+    vi("fl0", std::vecs::fill(0, 9));
+    vi("fl-", std::vecs::fill(lo, 9));
+    vi("s1", std::vecs::slice(m, 1, 2));
+    vi("s2", std::vecs::slice(m, -1, 2));
+    vi("s3", std::vecs::slice(m, 7, hi));
+    vi("s4", std::vecs::slice(m, hi, hi));
+    vi("s5", std::vecs::slice(m, lo, hi));
+    vi("s6", std::vecs::slice(m, 0, lo));
+    vi("s7", std::vecs::slice(e, 0, 5));
+    vi("s8", std::vecs::slice(m, 0, hi));
+    vi("s9", std::vecs::slice(m, 1, hi));
+    vi("c", std::vecs::concat(o, m));
+    vi("ce", std::vecs::concat(e, e));
+    vi("d", std::vecs::dedup_sorted(du));
+    vi("de", std::vecs::dedup_sorted(e));
+    n("sum", std::vecs::sum_int(du));
+    n("sume", std::vecs::sum_int(e));
+    vi("r", std::vecs::range_int(-2, 3));
+    vi("r0", std::vecs::range_int(3, 3));
+    vi("r-", std::vecs::range_int(3, -3));
+    vi("rh", std::vecs::range_int(hi - 2, hi));
+    vi("rlo", std::vecs::range_int(lo, lo + 2));
+    var ps: vec[P] = {{k = 2, tag = "a"}, {k = 1, tag = "b"}, {k = 2, tag = "0"}, {k = 1, tag = "a"}};
+    var q: vec[P] = std::vecs::sort(ps);
+    var[mut] i: int = 0;
+    loop (i < .len(q)) {
+        s("p", .int_to_str(q[i].k) + q[i].tag);
+        i = i + 1;
+    };
+    return 0;
+};

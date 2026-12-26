@@ -341,7 +341,7 @@ fn operator_typing_rejects_invalid_scalar_pairs_and_pointer_operators() {
             error.kind() == TypecheckErrorKind::InvalidInput
                 && error
                     .message()
-                    .contains("binary operator 'Add' is not valid")
+                    .contains("operator '+' does not work on 'bol' and 'int'")
         }),
         "Expected an invalid arithmetic-operator diagnostic, got: {errors:?}"
     );
@@ -350,7 +350,7 @@ fn operator_typing_rejects_invalid_scalar_pairs_and_pointer_operators() {
             error.kind() == TypecheckErrorKind::InvalidInput
                 && error
                     .message()
-                    .contains("binary operator 'And' is not valid")
+                    .contains("operator 'and' does not work on 'int' and 'int'")
         }),
         "Expected an invalid logical-operator diagnostic, got: {errors:?}"
     );
@@ -1082,8 +1082,8 @@ fn indexed_element_assignment_rejects_the_shapes_it_cannot_honour() {
              };\n",
         ),
         (
-            "map is growth, not replacement",
-            "container growth",
+            "map takes its keys through insert",
+            "'.insert(key, value)'",
             "fun[] main(): int = {\n\
                  var[mut] ages: map[str, int] = { {\"ada\", 1} };\n\
                  ages[\"ada\"] = 2;\n\
@@ -1223,7 +1223,8 @@ fn container_methods_reject_a_moved_receiver() {
     assert!(
         errors.iter().any(|error| {
             error.kind() == TypecheckErrorKind::Ownership
-                && error.message() == "use of moved binding 'cells'"
+                && error.message()
+                    == "use of moved binding 'cells'; to keep it, pass '[cln]cells' instead of '[mov]cells'"
         }),
         "Expected a moved-receiver diagnostic, got: {errors:?}"
     );

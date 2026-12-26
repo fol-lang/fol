@@ -39,6 +39,15 @@ Current milestone note:
   conservatively move-only because the routine cannot prove that every future
   instantiation is clone-safe; forwarding it therefore moves rather than
   deep-cloning a unique value
+- a call through a constraint treats its receiver as the routine of the concrete
+  type declares it. A `[bor]` or `[mut, bor]` receiver borrows the value, which
+  stays usable. A by-value receiver takes a value that is `lin`, runs a
+  finalizer or cannot be cloned, so an instance that uses the value again is
+  refused at the call. A default body of the standard has no receiver and leaves
+  the value alone
+- an instance with a `lin` type has to release or pass on each of its values on
+  every path, as [linear resources](../800_memory/170_linear.md) describes. A
+  body that drops one is refused for that type and stays usable for others
 - an unresolved generic parameter cannot cross `[>]` or `| async` until FOL
   defines a thread-safety and lifetime contract for generics; calls whose
   arguments infer concrete thread-safe types remain valid
@@ -76,11 +85,13 @@ Current milestone note:
   examples without claiming broader generic-aware completion than the shipped
   editor currently provides
 - generic error shells remain outside the current shipped Milestone 1 routine subset
-- recursive value edges remain rejected because they have no finite inline
-  layout. V3 owned heap recursion is now supported: an edge such as
-  `opt @Node` lowers nominally to `Option<Box<Node>>`. Recursive generic
-  instantiation through an inline container remains outside the shipped generic
-  subset, pinned by `examples/fail_generic_recursive_m1m2`
+- a generic type may hold more of itself in a container, such as
+  `typ Tree(T): rec = { value: T, below: vec[Tree[T]] }`, or behind an owned
+  edge such as `opt @Tree[T]`. By value it has no finite layout and is refused,
+  pinned by `examples/fail_generic_recursive_m1m2`; see
+  [Recursive types](../400_type/200_container.md#recursive-types)
+- a parameter that becomes a set member or a map key declares its order:
+  `typ Bag(T: ord): rec = { seen: set[T] }`
 - generic types are not part of `V1`; they now belong to the shipped narrow
   full-`V2` contract instead
 - examples here should be read as:

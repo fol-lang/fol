@@ -1,0 +1,2 @@
+exit 2, 0 + 57
+fol: command-line argument #2 is not a valid `u8`: `300`

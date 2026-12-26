@@ -8,13 +8,11 @@ use super::expressions::{
     direct_local_identifier_value, lower_channel_send, lower_expression, lower_expression_expected,
     lower_invoke, lower_method_receiver,
 };
-use super::flow::{
-    lower_loop_statement, lower_when_statement, when_always_terminates, when_has_statement_branch,
-};
+use super::flow::{lower_loop_statement, lower_when_statement};
 use crate::{ids::LoweredTypeId, LoweredPackage, LoweredRoutine, LoweringError, LoweringErrorKind};
 use fol_intrinsics::{select_intrinsic, IntrinsicSurface};
 use fol_parser::ast::{AstNode, BinaryOperator, ChannelEndpoint};
-use fol_resolver::{PackageIdentity, ReferenceKind, ScopeId, SourceUnitId, SymbolKind};
+use fol_resolver::{PackageIdentity, ReferenceKind, ScopeId, SourceUnitId, SymbolId, SymbolKind};
 use std::collections::BTreeMap;
 
 pub(crate) fn lower_routine_bodies(
@@ -174,9 +172,13 @@ fn lower_body_nodes(
     next_routine_index: &mut usize,
 ) -> Result<Vec<LoweredRoutine>, LoweringError> {
     let entry_block = routine.entry_block;
+    let returns_unit = matches!(
+        routine.signature.and_then(|id| type_table.get(id)),
+        Some(crate::LoweredType::Routine(signature)) if signature.return_type.is_none()
+    );
     let mut cursor = RoutineCursor::new(routine, entry_block);
     cursor.next_routine_index = *next_routine_index;
-    cursor.routine.body_result = lower_body_sequence(
+    cursor.routine.body_result = lower_sequence(
         typed_package,
         type_table,
         checked_type_map,
@@ -187,12 +189,9 @@ fn lower_body_nodes(
         scope_id,
         nodes,
         DeferScopeKind::Ordinary,
+        !returns_unit,
     )?
     .map(|value| value.local_id);
-    let returns_unit = matches!(
-        cursor.routine.signature.and_then(|id| type_table.get(id)),
-        Some(crate::LoweredType::Routine(signature)) if signature.return_type.is_none()
-    );
     if returns_unit && !cursor.current_block_terminated()? {
         cursor.terminate_current_block(crate::LoweredTerminator::Return { value: None })?;
     }
@@ -201,6 +200,7 @@ fn lower_body_nodes(
     Ok(cursor.anonymous_routines)
 }
 
+/// Lowers a body whose last value nobody uses.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn lower_body_sequence(
     typed_package: &fol_typecheck::TypedPackage,
@@ -213,27 +213,81 @@ pub(crate) fn lower_body_sequence(
     scope_id: ScopeId,
     nodes: &[AstNode],
     defer_scope_kind: DeferScopeKind,
-) -> Result<Option<super::cursor::LoweredValue>, LoweringError> {
+) -> Result<(), LoweringError> {
+    lower_sequence(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        nodes,
+        defer_scope_kind,
+        false,
+    )
+    .map(|_| ())
+}
+
+/// Lowers a body and hands its last value to the caller.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lower_value_sequence(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    nodes: &[AstNode],
+) -> Result<Option<LoweredValue>, LoweringError> {
+    lower_sequence(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        nodes,
+        DeferScopeKind::Ordinary,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lower_sequence(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    nodes: &[AstNode],
+    defer_scope_kind: DeferScopeKind,
+    keeps_value: bool,
+) -> Result<Option<LoweredValue>, LoweringError> {
+    let taken_value = cursor.taken_value.take();
     let entry_depth = cursor.defer_scope_depth();
     cursor.push_defer_scope(defer_scope_kind);
-    // At the routine's outermost scope, a `fin` value received by value is owned
-    // by this routine, so this routine finalizes it when the scope exits (unless
-    // it is moved onward). Register each fin parameter for finalization here
-    // (V3_MEM §6.1 move-with-finalization).
     if entry_depth == 0 {
-        register_fin_params(
-            typed_package,
-            type_table,
-            checked_type_map,
-            current_identity,
-            decl_index,
-            cursor,
-        )?;
+        register_owned_params(type_table, decl_index, cursor)?;
     }
     let mut final_value = None;
+    let last = nodes
+        .iter()
+        .rposition(|node| !matches!(node, AstNode::Comment { .. }));
 
-    for node in nodes {
-        if let Some(value) = lower_body_node(
+    for (index, node) in nodes.iter().enumerate() {
+        cursor.begin_statement();
+        cursor.taken_value = taken_value.filter(|_| last == Some(index));
+        let from = cursor.local_mark();
+        let value = lower_body_node(
             typed_package,
             type_table,
             checked_type_map,
@@ -243,11 +297,43 @@ pub(crate) fn lower_body_sequence(
             source_unit_id,
             scope_id,
             node,
-        )? {
-            final_value = Some(value);
+        )
+        .map_err(|error| {
+            let resolved = typed_package.program.resolved();
+            let origin = node
+                .min_syntax_id()
+                .and_then(|syntax_id| resolved.syntax_index().origin(syntax_id).cloned());
+            error.with_fallback_origin(origin)
+        })?;
+        let diverges = fol_typecheck::never_returns(&typed_package.program, node);
+        if diverges && !cursor.current_block_terminated()? {
+            cursor.terminate_current_block(crate::LoweredTerminator::Unreachable)?;
+        }
+        if value.is_some() {
+            final_value = value;
         }
         if cursor.current_block_terminated()? {
             break;
+        }
+        let kept = value.filter(|_| keeps_value && Some(index) == last);
+        release_temporaries(
+            type_table,
+            decl_index,
+            cursor,
+            from,
+            kept.map(|value| value.local_id),
+        )?;
+        cursor.begin_statement();
+    }
+    cursor.taken_value = None;
+    if cursor.current_block_terminated()? {
+        final_value = None;
+    }
+    if let (Some(value), Some(expected)) = (final_value, taken_value) {
+        if value.recoverable_error_type.is_none() {
+            final_value = Some(super::containers::apply_expected_shell_wrap(
+                type_table, decl_index, cursor, expected, value,
+            )?);
         }
     }
 
@@ -261,10 +347,29 @@ pub(crate) fn lower_body_sequence(
             cursor,
             entry_depth,
             false,
+            final_value
+                .filter(|_| keeps_value)
+                .map(|value| value.local_id),
         )?;
     }
 
     Ok(final_value)
+}
+
+/// Ends the lifetime of the unnamed values made since `from`, except `kept`.
+pub(crate) fn release_temporaries(
+    type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    from: usize,
+    kept: Option<crate::LoweredLocalId>,
+) -> Result<(), LoweringError> {
+    for local in cursor.temporaries(type_table, decl_index, from) {
+        if Some(local) != kept {
+            cursor.push_instr(None, crate::LoweredInstrKind::DropLocal { local })?;
+        }
+    }
+    Ok(())
 }
 
 fn lower_lexical_drops(
@@ -293,261 +398,22 @@ fn lower_mutex_unlocks(
     Ok(())
 }
 
-/// Register every `fin`-typed parameter of the current routine for finalization
-/// at its outermost scope exit. A fin value received by value is owned by the
-/// callee, which must finalize it (V3_MEM §6.1). Moved-onward params are skipped
-/// at emission via the same move-state check as locals.
-fn register_fin_params(
-    typed_package: &fol_typecheck::TypedPackage,
-    type_table: &crate::LoweredTypeTable,
-    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
-    current_identity: &PackageIdentity,
-    decl_index: &WorkspaceDeclIndex,
-    cursor: &mut RoutineCursor<'_>,
-) -> Result<(), LoweringError> {
-    // The receiver of a method (param 0 when the routine has a receiver) is not
-    // auto-finalized: it is owned by the caller, and for the `finalize` method
-    // itself finalizing the receiver would recurse infinitely.
-    let param_start = if cursor.routine.receiver_type.is_some() {
-        1
-    } else {
-        0
-    };
-    let fin_params: Vec<(
-        crate::ids::LoweredLocalId,
-        LoweredTypeId,
-        fol_resolver::SymbolId,
-    )> = cursor
-        .routine
-        .params
-        .iter()
-        .skip(param_start)
-        .filter_map(|param| {
-            let type_id = cursor.routine.locals.get(*param)?.type_id?;
-            if !matches!(
-                type_table.get(type_id),
-                Some(crate::LoweredType::Record {
-                    finalized: true,
-                    ..
-                })
-            ) {
-                return None;
-            }
-            let symbol = cursor
-                .routine
-                .local_symbols
-                .iter()
-                .find_map(|(symbol, local)| (*local == *param).then_some(*symbol))?;
-            Some((*param, type_id, symbol))
-        })
-        .collect();
-    for (param, type_id, symbol) in fin_params {
-        let (_callee_identity, callee) = super::calls::resolve_method_target(
-            typed_package,
-            checked_type_map,
-            current_identity,
-            decl_index,
-            "finalize",
-            type_id,
-            None,
-        )?;
-        cursor.register_finalization(
-            type_table,
-            super::cursor::FinalizeEntry {
-                local: param,
-                symbol,
-                callee,
-                secondary_callee: None,
-                path: Vec::new(),
-                form: None,
-            },
-        )?;
-    }
-
-    // A parameter that merely *holds* `fin` values finalizes them through their
-    // field paths, exactly as a local does. Ownership moved with the value, so
-    // the callee is the one that must release them.
-    let holder_params: Vec<(crate::ids::LoweredLocalId, fol_resolver::SymbolId)> = cursor
-        .routine
-        .params
-        .iter()
-        .skip(param_start)
-        .filter_map(|param| {
-            let symbol = cursor
-                .routine
-                .local_symbols
-                .iter()
-                .find_map(|(symbol, local)| (*local == *param).then_some(*symbol))?;
-            Some((*param, symbol))
-        })
-        .collect();
-    for (param, symbol) in holder_params {
-        let Some(checked) = typed_package
-            .program
-            .typed_symbol(symbol)
-            .and_then(|symbol| symbol.declared_type)
-        else {
-            continue;
-        };
-        if typed_package.program.type_resolves_to_fin(checked) {
-            continue;
-        }
-        for fin_path in super::fin_paths::fin_field_paths(typed_package, checked)? {
-            let Some(lowered_field) = checked_type_map.get(&fin_path.type_id) else {
-                continue;
-            };
-            let (_callee_identity, callee) = super::calls::resolve_method_target(
-                typed_package,
-                checked_type_map,
-                current_identity,
-                decl_index,
-                "finalize",
-                *lowered_field,
-                None,
-            )?;
-            let secondary_callee = match fin_path.secondary_type_id {
-                Some(secondary_type) => {
-                    let Some(lowered_secondary) = checked_type_map.get(&secondary_type) else {
-                        continue;
-                    };
-                    let (_secondary_identity, secondary) = super::calls::resolve_method_target(
-                        typed_package,
-                        checked_type_map,
-                        current_identity,
-                        decl_index,
-                        "finalize",
-                        *lowered_secondary,
-                        None,
-                    )?;
-                    Some(secondary)
-                }
-                None => None,
-            };
-            cursor.register_finalization(
-                type_table,
-                super::cursor::FinalizeEntry {
-                    local: param,
-                    symbol,
-                    callee,
-                    secondary_callee,
-                    path: fin_path.path,
-                    form: fin_path.form,
-                },
-            )?;
-        }
-    }
-    Ok(())
-}
-
-fn emit_single_finalization(
+/// Registers the parameters that this routine owns and has to finalize.
+fn register_owned_params(
     type_table: &crate::LoweredTypeTable,
     decl_index: &WorkspaceDeclIndex,
     cursor: &mut RoutineCursor<'_>,
-    entry: &super::cursor::FinalizeEntry,
 ) -> Result<(), LoweringError> {
-    let mut target = entry.local;
-    for field in &entry.path {
-        let base_type = cursor
+    for param in cursor.routine.params.clone() {
+        let owned = cursor
             .routine
             .locals
-            .get(target)
-            .and_then(|local| local.type_id);
-        let field_type = base_type
-            .and_then(|base_type| {
-                super::containers::field_access_type(type_table, decl_index, base_type, field)
-            })
-            .ok_or_else(|| {
-                LoweringError::with_kind(
-                    LoweringErrorKind::InvalidInput,
-                    format!(
-                        "finalizer path field '.{field}' does not map to a lowered record field"
-                    ),
-                )
-            })?;
-        let step = cursor.allocate_local(field_type, None);
-        cursor.push_instr(
-            Some(step),
-            crate::LoweredInstrKind::FieldAccess {
-                base: target,
-                field: field.clone(),
-            },
-        )?;
-        target = step;
-    }
-    match entry.form {
-        Some(form) => drop(cursor.push_instr(
-            None,
-            crate::LoweredInstrKind::FinalizeEach {
-                container: target,
-                callee: entry.callee,
-                secondary_callee: entry.secondary_callee,
-                form,
-            },
-        )?),
-        None => drop(cursor.push_instr(
-            None,
-            crate::LoweredInstrKind::Call {
-                callee: entry.callee,
-                args: vec![target],
-                error_type: None,
-            },
-        )?),
-    }
-    Ok(())
-}
-
-/// Emit each `fin` local's custom finalizer at scope exit in reverse
-/// initialization order, skipping bindings already finalized or moved on this path.
-fn lower_finalizations(
-    type_table: &crate::LoweredTypeTable,
-    decl_index: &WorkspaceDeclIndex,
-    cursor: &mut RoutineCursor<'_>,
-    finalizations: Vec<super::cursor::FinalizeEntry>,
-) -> Result<(), LoweringError> {
-    for entry in finalizations.into_iter().rev() {
-        if cursor.current_block_terminated()? {
-            break;
+            .get(param)
+            .and_then(|local| local.type_id)
+            .is_some_and(|type_id| decl_index.owns_release(type_table, type_id));
+        if owned && !cursor.routine.mutex_params.contains(&param) {
+            cursor.register_lexical_drop(param)?;
         }
-        if cursor.is_definitely_consumed(&entry.symbol) {
-            continue;
-        }
-        if cursor.maybe_consumed.contains(&entry.symbol) {
-            if let Some(flag_local) = cursor.fin_drop_flags.get(&entry.symbol).copied() {
-                let bool_type = cursor
-                    .routine
-                    .locals
-                    .get(flag_local)
-                    .and_then(|local| local.type_id)
-                    .ok_or_else(|| {
-                        LoweringError::with_kind(
-                            LoweringErrorKind::Internal,
-                            "fin drop-flag local lost its bool type",
-                        )
-                    })?;
-                let cond_local = cursor.allocate_local(bool_type, None);
-                cursor.push_instr(
-                    Some(cond_local),
-                    crate::LoweredInstrKind::LoadLocal { local: flag_local },
-                )?;
-                let fin_block = cursor.create_block();
-                let cont_block = cursor.create_block();
-                cursor.terminate_current_block(crate::LoweredTerminator::Branch {
-                    condition: cond_local,
-                    then_block: fin_block,
-                    else_block: cont_block,
-                })?;
-                cursor.switch_block(fin_block)?;
-                emit_single_finalization(type_table, decl_index, cursor, &entry)?;
-                if !cursor.current_block_terminated()? {
-                    cursor.terminate_current_block(crate::LoweredTerminator::Jump {
-                        target: cont_block,
-                    })?;
-                }
-                cursor.switch_block(cont_block)?;
-                continue;
-            }
-        }
-        emit_single_finalization(type_table, decl_index, cursor, &entry)?;
     }
     Ok(())
 }
@@ -562,6 +428,7 @@ pub(crate) fn unwind_defer_scopes_to_depth(
     cursor: &mut RoutineCursor<'_>,
     target_depth: usize,
     error_exit: bool,
+    kept: Option<crate::LoweredLocalId>,
 ) -> Result<(), LoweringError> {
     while cursor.defer_scope_depth() > target_depth {
         if cursor.current_block_terminated()? {
@@ -570,9 +437,31 @@ pub(crate) fn unwind_defer_scopes_to_depth(
         }
         while let Some(deferred) = cursor.pop_top_defer_entry() {
             if !error_exit && deferred.error_only {
+                for (_, local) in deferred.captured.into_iter().rev() {
+                    cursor.push_instr(None, crate::LoweredInstrKind::DropLocal { local })?;
+                }
                 continue;
             }
-            let _ = lower_body_sequence(
+            let mut outer = Vec::with_capacity(deferred.captured.len());
+            for (symbol, local) in deferred.captured {
+                outer.push((symbol, cursor.routine.local_symbols.insert(symbol, local)));
+                let held = cursor.routine.locals.get(local);
+                if let Some(type_id) = held.and_then(|local| local.type_id) {
+                    if typed_package.program.payload_view(symbol).is_some() {
+                        super::payloads::view_local(
+                            typed_package,
+                            type_table,
+                            decl_index,
+                            cursor,
+                            symbol,
+                            local,
+                            type_id,
+                        )?;
+                    }
+                    cursor.register_next_scope_cleanup(type_table, decl_index, local, type_id);
+                }
+            }
+            lower_body_sequence(
                 typed_package,
                 type_table,
                 checked_type_map,
@@ -584,6 +473,12 @@ pub(crate) fn unwind_defer_scopes_to_depth(
                 &deferred.body,
                 DeferScopeKind::Ordinary,
             )?;
+            for (symbol, local) in outer {
+                match local {
+                    Some(local) => cursor.routine.local_symbols.insert(symbol, local),
+                    None => cursor.routine.local_symbols.remove(&symbol),
+                };
+            }
             if cursor.current_block_terminated()? {
                 break;
             }
@@ -595,10 +490,78 @@ pub(crate) fn unwind_defer_scopes_to_depth(
             break;
         }
         lower_mutex_unlocks(cursor, scope.mutex_guards)?;
-        lower_finalizations(type_table, decl_index, cursor, scope.finalizations)?;
+        release_temporaries(type_table, decl_index, cursor, scope.statement_from, kept)?;
         lower_lexical_drops(cursor, scope.lexical_drops)?;
     }
     Ok(())
+}
+
+/// Takes the value of a `[mov]`, `[cpy]` or `[cln]` capture into a local that
+/// only the deferred block reads.
+#[allow(clippy::too_many_arguments)]
+fn lower_deferred_capture(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    capture: &fol_parser::ast::RoutineCapture,
+) -> Result<Option<(SymbolId, crate::LoweredLocalId)>, LoweringError> {
+    let Some(operation) = capture
+        .operation
+        .filter(|operation| *operation != fol_parser::ast::OwnershipOption::Borrow)
+    else {
+        return Ok(None);
+    };
+    let Some(symbol) = capture
+        .syntax_id
+        .and_then(|syntax_id| {
+            typed_package
+                .program
+                .resolved()
+                .reference_at(syntax_id, ReferenceKind::Identifier)
+        })
+        .and_then(|reference| reference.resolved)
+        .filter(|symbol| {
+            cursor
+                .routine
+                .local_symbols
+                .get(symbol)
+                .is_some_and(|local| !cursor.routine.mutex_params.contains(local))
+        })
+    else {
+        return Ok(None);
+    };
+    let taken = lower_expression(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        &AstNode::OwnershipOp {
+            syntax_id: None,
+            options: vec![operation],
+            operand: Box::new(AstNode::Identifier {
+                syntax_id: capture.syntax_id,
+                name: capture.name.clone(),
+            }),
+        },
+    )?;
+    let held = cursor.allocate_local(taken.type_id, Some(capture.name.clone()));
+    cursor.push_instr(
+        None,
+        crate::LoweredInstrKind::StoreLocal {
+            local: held,
+            value: taken.local_id,
+        },
+    )?;
+    Ok(Some((symbol, held)))
 }
 
 fn nested_scope_for_syntax(
@@ -637,6 +600,7 @@ fn nested_scope_for_syntax(
     Ok(scope_id)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lower_all_active_defers(
     typed_package: &fol_typecheck::TypedPackage,
     type_table: &crate::LoweredTypeTable,
@@ -645,6 +609,7 @@ fn lower_all_active_defers(
     decl_index: &WorkspaceDeclIndex,
     cursor: &mut RoutineCursor<'_>,
     error_exit: bool,
+    kept: Option<crate::LoweredLocalId>,
 ) -> Result<(), LoweringError> {
     let saved_scopes = cursor.defer_scopes_snapshot();
     let result = unwind_defer_scopes_to_depth(
@@ -656,6 +621,7 @@ fn lower_all_active_defers(
         cursor,
         0,
         error_exit,
+        kept,
     );
     cursor.restore_defer_scopes(saved_scopes);
     result
@@ -682,6 +648,7 @@ fn lower_defers_until_loop_exit(
         cursor,
         loop_depth,
         false,
+        None,
     );
     cursor.restore_defer_scopes(saved_scopes);
     result
@@ -704,6 +671,7 @@ pub(crate) fn lower_report_terminator(
         decl_index,
         cursor,
         true,
+        lowered,
     )?;
     if !cursor.current_block_terminated()? {
         cursor.terminate_current_block(crate::LoweredTerminator::Report { value: lowered })?;
@@ -728,9 +696,13 @@ pub(crate) fn lower_panic_terminator(
         decl_index,
         cursor,
         false,
+        lowered,
     )?;
     if !cursor.current_block_terminated()? {
-        cursor.terminate_current_block(crate::LoweredTerminator::Panic { value: lowered })?;
+        cursor.terminate_current_block(crate::LoweredTerminator::Panic {
+            value: lowered,
+            place: cursor.place.clone(),
+        })?;
     }
     Ok(())
 }
@@ -747,19 +719,51 @@ pub(crate) fn lower_body_node(
     scope_id: ScopeId,
     node: &AstNode,
 ) -> Result<Option<super::cursor::LoweredValue>, LoweringError> {
+    let outer = cursor.enter_node(typed_package, node);
+    let lowered = lower_body_node_inner(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        node,
+    );
+    cursor.place = outer;
+    lowered
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lower_body_node_inner(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    node: &AstNode,
+) -> Result<Option<super::cursor::LoweredValue>, LoweringError> {
+    let taken_value = cursor.taken_value.take();
     match node {
         AstNode::Comment { .. } => Ok(None),
-        AstNode::Commented { node, .. } => lower_body_node(
-            typed_package,
-            type_table,
-            checked_type_map,
-            current_identity,
-            decl_index,
-            cursor,
-            source_unit_id,
-            scope_id,
-            node,
-        ),
+        AstNode::Commented { node, .. } => {
+            cursor.taken_value = taken_value;
+            lower_body_node(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                node,
+            )
+        }
         AstNode::VarDecl {
             syntax_id,
             name,
@@ -856,17 +860,7 @@ pub(crate) fn lower_body_node(
                     },
                 )?;
                 cursor.routine.local_symbols.insert(symbol, element_local);
-                super::bindings::register_binding_cleanup(
-                    typed_package,
-                    type_table,
-                    checked_type_map,
-                    current_identity,
-                    decl_index,
-                    cursor,
-                    symbol,
-                    element_local,
-                    binding_type,
-                )?;
+                cursor.register_cleanup(type_table, decl_index, element_local, binding_type)?;
             }
             Ok(None)
         }
@@ -991,6 +985,7 @@ pub(crate) fn lower_body_node(
                     decl_index,
                     cursor,
                     false,
+                    Some(lowered.local_id),
                 )?;
                 if !cursor.current_block_terminated()? {
                     cursor.terminate_current_block(crate::LoweredTerminator::Return {
@@ -1008,6 +1003,7 @@ pub(crate) fn lower_body_node(
                     decl_index,
                     cursor,
                     false,
+                    None,
                 )?;
                 if !cursor.current_block_terminated()? {
                     cursor.terminate_current_block(crate::LoweredTerminator::Return {
@@ -1208,10 +1204,13 @@ pub(crate) fn lower_body_node(
             expr,
             cases,
             default,
-        } if cases.is_empty()
-            || default.is_none()
-            || when_has_statement_branch(typed_package, cases, default.as_deref())
-            || when_always_terminates(cases, default.as_deref()) =>
+        } if taken_value.is_none()
+            || cases.is_empty()
+            || fol_typecheck::arms_always_leave(
+                &typed_package.program,
+                cases,
+                default.as_deref(),
+            ) =>
         {
             lower_when_statement(
                 typed_package,
@@ -1267,7 +1266,6 @@ pub(crate) fn lower_body_node(
                 cursor,
             )?;
             if !cursor.current_block_terminated()? {
-                cursor.record_loop_break_fin();
                 cursor.terminate_current_block(crate::LoweredTerminator::Jump {
                     target: exit_block,
                 })?;
@@ -1280,18 +1278,38 @@ pub(crate) fn lower_body_node(
         AstNode::Dfr {
             syntax_id,
             body,
-            captures: _,
+            captures,
         }
         | AstNode::Edf {
             syntax_id,
             body,
-            captures: _,
+            captures,
         } => {
             let error_only = matches!(node, AstNode::Edf { .. });
             let construct = if error_only { "edf block" } else { "dfr block" };
             let deferred_scope_id =
                 nested_scope_for_syntax(typed_package, *syntax_id, scope_id, construct)?;
-            cursor.register_defer(source_unit_id, deferred_scope_id, body, error_only)?;
+            let mut captured = Vec::new();
+            for capture in captures {
+                captured.extend(lower_deferred_capture(
+                    typed_package,
+                    type_table,
+                    checked_type_map,
+                    current_identity,
+                    decl_index,
+                    cursor,
+                    source_unit_id,
+                    scope_id,
+                    capture,
+                )?);
+            }
+            cursor.register_defer(
+                source_unit_id,
+                deferred_scope_id,
+                body,
+                error_only,
+                captured,
+            )?;
             Ok(None)
         }
         AstNode::Block {
@@ -1300,7 +1318,7 @@ pub(crate) fn lower_body_node(
         } => {
             let block_scope_id =
                 nested_scope_for_syntax(typed_package, *syntax_id, scope_id, "block")?;
-            let _ = lower_body_sequence(
+            lower_body_sequence(
                 typed_package,
                 type_table,
                 checked_type_map,
@@ -1374,6 +1392,26 @@ pub(crate) fn lower_body_node(
                 | super::helpers::ContainerCallOutcome::Value(_) => return Ok(None),
                 super::helpers::ContainerCallOutcome::NotContainer => {}
             }
+            // The callee of a call through a constraint is known once the type
+            // parameters are.
+            if syntax_id
+                .is_some_and(|syntax_id| typed_package.program.is_constraint_call_site(syntax_id))
+            {
+                return super::constraints::lower_constraint_call(
+                    typed_package,
+                    type_table,
+                    checked_type_map,
+                    current_identity,
+                    decl_index,
+                    cursor,
+                    source_unit_id,
+                    scope_id,
+                    *syntax_id,
+                    object,
+                    method,
+                    args,
+                );
+            }
             // The callee is only known after the object is lowered, so the
             // object's value is computed before anyone can say whether it is
             // needed. Remember where it starts in case it is not.
@@ -1389,64 +1427,6 @@ pub(crate) fn lower_body_node(
                 scope_id,
                 object,
             )?;
-            // Constraint calls on generic parameters defer callee resolution
-            // to monomorphization; emit the placeholder instruction instead
-            // of resolving a concrete routine here.
-            if syntax_id
-                .is_some_and(|syntax_id| typed_package.program.is_constraint_call_site(syntax_id))
-            {
-                let typed_node =
-                    syntax_id.and_then(|syntax_id| typed_package.program.typed_node(syntax_id));
-                let result_type = typed_node
-                    .and_then(|node| node.inferred_type)
-                    .and_then(|checked_type| checked_type_map.get(&checked_type).copied());
-                let error_type = typed_node
-                    .and_then(|node| node.recoverable_effect)
-                    .and_then(|effect| checked_type_map.get(&effect.error_type).copied());
-                let mut lowered_args = vec![receiver.local_id];
-                for arg in args {
-                    let value = lower_expression(
-                        typed_package,
-                        type_table,
-                        checked_type_map,
-                        current_identity,
-                        decl_index,
-                        cursor,
-                        source_unit_id,
-                        scope_id,
-                        arg,
-                    )?;
-                    lowered_args.push(value.local_id);
-                }
-                let default_callee = super::calls::resolve_constraint_default_callee(
-                    typed_package,
-                    type_table,
-                    current_identity,
-                    decl_index,
-                    cursor,
-                    method,
-                    receiver.type_id,
-                    *syntax_id,
-                );
-                let result_local =
-                    result_type.map(|result_type| cursor.allocate_local(result_type, None));
-                cursor.push_instr(
-                    result_local,
-                    crate::control::LoweredInstrKind::ConstraintCall {
-                        method: method.clone(),
-                        args: lowered_args,
-                        error_type,
-                        default_callee,
-                    },
-                )?;
-                return Ok(result_local
-                    .zip(result_type)
-                    .map(|(local_id, type_id)| LoweredValue {
-                        local_id,
-                        type_id,
-                        recoverable_error_type: error_type,
-                    }));
-            }
             let (callee_identity, callee) = resolve_method_target(
                 typed_package,
                 checked_type_map,
@@ -1473,21 +1453,35 @@ pub(crate) fn lower_body_node(
                     )
                 })?
                 .to_vec();
-            let (receiver_arg, deferred_receiver_borrow) = lower_method_receiver(
-                typed_package,
-                type_table,
-                checked_type_map,
-                current_identity,
-                decl_index,
-                cursor,
-                source_unit_id,
-                scope_id,
-                receiver_mark,
-                object,
-                receiver.local_id,
-                param_types.first().copied(),
-            )?;
-            let mut lowered_args = vec![receiver_arg];
+            let has_receiver = decl_index.routine_has_receiver(&callee_identity, callee);
+            let skipped = usize::from(has_receiver);
+            let (mut lowered_args, deferred_receiver_borrow) = if has_receiver {
+                let (receiver_arg, deferred) = lower_method_receiver(
+                    typed_package,
+                    type_table,
+                    checked_type_map,
+                    current_identity,
+                    decl_index,
+                    cursor,
+                    source_unit_id,
+                    scope_id,
+                    receiver_mark,
+                    object,
+                    receiver.local_id,
+                    param_types.first().copied(),
+                )?;
+                (vec![receiver_arg], deferred)
+            } else {
+                super::expressions::leave_place(
+                    typed_package,
+                    type_table,
+                    decl_index,
+                    cursor,
+                    receiver_mark,
+                    object,
+                );
+                (Vec::new(), None)
+            };
             let param_names = decl_index
                 .routine_param_names(&callee_identity, callee)
                 .ok_or_else(|| {
@@ -1507,11 +1501,11 @@ pub(crate) fn lower_body_node(
                 })?;
             let ordered_args = super::calls::bind_lowered_call_arguments(
                 args,
-                param_names.get(1..).unwrap_or(&[]),
-                param_defaults.defaults.get(1..).unwrap_or(&[]),
+                param_names.get(skipped..).unwrap_or(&[]),
+                param_defaults.defaults.get(skipped..).unwrap_or(&[]),
                 param_defaults
                     .variadic_index
-                    .map(|index| index.saturating_sub(1)),
+                    .map(|index| index.saturating_sub(skipped)),
                 method,
             )?;
             lowered_args.extend(
@@ -1519,7 +1513,14 @@ pub(crate) fn lower_body_node(
                     .iter()
                     .enumerate()
                     .map(|(index, arg)| {
-                        let expected = param_types.get(index + 1).copied();
+                        let expected = super::calls::call_parameter_type(
+                            typed_package,
+                            type_table,
+                            checked_type_map,
+                            *syntax_id,
+                            index,
+                            param_types.get(index + skipped).copied(),
+                        );
                         match arg {
                             super::calls::BoundLoweredCallArg::Explicit(arg) => {
                                 lower_expression_expected(
@@ -1543,7 +1544,7 @@ pub(crate) fn lower_body_node(
                                     cursor,
                                     &callee_identity,
                                     callee,
-                                    param_index + 1,
+                                    param_index + skipped,
                                     expected,
                                 )
                             }
@@ -1587,6 +1588,12 @@ pub(crate) fn lower_body_node(
             if let Some((borrow_local, instruction)) = deferred_receiver_borrow {
                 cursor.push_instr(Some(borrow_local), instruction)?;
             }
+            let result_type = super::helpers::call_result_type(
+                typed_package,
+                checked_type_map,
+                result_type,
+                error_type,
+            );
             match result_type {
                 Some(result_type) => {
                     let result_local = cursor.allocate_local(result_type, None);
@@ -1621,7 +1628,7 @@ pub(crate) fn lower_body_node(
             LoweringErrorKind::Unsupported,
             "yield lowering is not yet supported",
         )),
-        _ => lower_expression(
+        _ => lower_expression_expected(
             typed_package,
             type_table,
             checked_type_map,
@@ -1630,6 +1637,7 @@ pub(crate) fn lower_body_node(
             cursor,
             source_unit_id,
             scope_id,
+            taken_value.flatten(),
             node,
         )
         .map(Some),

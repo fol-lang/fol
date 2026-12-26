@@ -1,0 +1,8 @@
+t=80000
+sat=50000
+sw=false
+sw0=false
+swl=true
+swn=false
+as=0
+asz=1

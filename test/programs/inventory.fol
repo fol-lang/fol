@@ -1,0 +1,162 @@
+use std: pkg = {"std"};
+
+typ Category: ent = {
+    con Tool;
+    con Food;
+    con Toy;
+};
+
+typ Item: rec = {
+    sku: str,
+    name: str,
+    category: Category,
+    price: int,
+    quantity: int,
+};
+
+typ Inventory: rec = {
+    items: map[str, Item],
+    log: vec[str],
+    next_sku: int,
+};
+
+typ Line: rec = { total: int, name: str };
+
+fun[] category_name(category: Category): str = {
+    when (category) {
+        is (Category::Tool) { return "tool"; }
+        is (Category::Food) { return "food"; }
+        is (Category::Toy) { return "toy"; }
+    };
+};
+
+fun[] money(cents: int): str = {
+    var whole: int = cents / 100;
+    var rest: int = cents % 100;
+    return std::fmt::int_to_str(whole) + "." + std::fmt::pad_int(rest, 2);
+};
+
+fun[] empty_inventory(): Inventory = {
+    return { items = {}, log = {}, next_sku = 1 };
+};
+
+pro (Inventory[mut, bor])note(text: str): non = {
+    self.log.push(text);
+    return;
+};
+
+pro (Inventory[mut, bor])add(name: str, category: Category, price: int, quantity: int): str = {
+    var sku: str = "SKU-" + std::fmt::pad_int(self.next_sku, 3);
+    self.next_sku = self.next_sku + 1;
+    var item: Item = {
+        sku = sku,
+        name = name,
+        category = category,
+        price = price,
+        quantity = quantity,
+    };
+    var displaced: opt[Item] = self.items.insert(sku, item);
+    when (displaced) {
+        on (old) { panic "duplicate " + old.sku; }
+        * { self.log.push("added " + name); }
+    };
+    return sku;
+};
+
+pro (Inventory[mut, bor])take(sku: str, amount: int): int / str = {
+    var found: opt[Item] = self.items.get(sku);
+    when (found) {
+        on (item) {
+            if (item.quantity < amount) {
+                report "only " + std::fmt::int_to_str(item.quantity) + " of " + item.name;
+            } else {};
+            var[mut] changed: Item = item;
+            changed.quantity = item.quantity - amount;
+            var old: opt[Item] = self.items.insert(sku, changed);
+            self.log.push("took " + std::fmt::int_to_str(amount) + " " + item.name);
+            return item.price * amount;
+        }
+        * { report "no such sku " + sku; }
+    };
+};
+
+fun (Inventory[bor])value(): int = {
+    var[mut] total: int = 0;
+    for (item in self.items.values()) {
+        total = total + item.price * item.quantity;
+    };
+    return total;
+};
+
+fun (Inventory[bor])by_value(): vec[Line] = {
+    var[mut] lines: vec[Line] = {};
+    for (item in self.items.values()) {
+        lines.push({ total = item.price * item.quantity, name = item.name });
+    };
+    lines.sort();
+    return std::vecs::reverse(lines);
+};
+
+fun (Inventory[bor])count_in(category: Category): int = {
+    var[mut] count: int = 0;
+    for (item in self.items.values()) {
+        if (category_name(item.category) == category_name(category)) {
+            count = count + 1;
+        } else {};
+    };
+    return count;
+};
+
+pro[] report_all(inventory[bor]: Inventory): non = {
+    std::io::echo_str("-- stock --");
+    for (sku in inventory.items.keys()) {
+        var item: opt[Item] = inventory.items.get(sku);
+        var there: Item = item[];
+        std::io::echo_str(sku + " " + std::strn::pad_right(there.name, 8, " ")
+            + std::strn::pad_left(money(there.price), 8, " ")
+            + std::strn::pad_left(std::fmt::int_to_str(there.quantity), 5, " ")
+            + " " + category_name(there.category));
+    };
+    std::io::echo_str("total " + money(inventory.value()));
+};
+
+pro[] main(): int = {
+    var[mut] shop: Inventory = empty_inventory();
+    var hammer: str = [mut, bor]shop.add("hammer", Category::Tool, 1299, 10);
+    var apple: str = [mut, bor]shop.add("apple", Category::Food, 45, 200);
+    var robot: str = [mut, bor]shop.add("robot", Category::Toy, 3999, 3);
+    var saw: str = shop.add("saw", Category::Tool, 1850, 4);
+    report_all([bor]shop);
+
+    var orders: vec[Line] = {
+        { total = 2, name = hammer },
+        { total = 250, name = apple },
+        { total = 3, name = robot },
+        { total = 1, name = "SKU-999" },
+        { total = 1, name = robot },
+    };
+    var[mut] income: int = 0;
+    for (order in orders) {
+        var earned: int = shop.take(order.name, order.total) || on (reason) {
+            std::io::echo_str("refused: " + reason);
+            0;
+        };
+        income = income + earned;
+    };
+    std::io::echo_str("income " + money(income));
+    report_all([bor]shop);
+
+    for (line in shop.by_value()) {
+        std::io::echo_str(line.name + " " + money(line.total));
+    };
+    std::io::echo_int(shop.count_in(Category::Tool));
+    std::io::echo_int(shop.count_in(Category::Food));
+    shop.note("closed");
+    for (entry in shop.log) {
+        std::io::echo_str("* " + entry);
+    };
+    var gone: opt[Item] = shop.items.remove(saw);
+    std::io::echo_bool(shop.items.contains(saw));
+    std::io::echo_int(.len(shop.items));
+    return 0;
+};

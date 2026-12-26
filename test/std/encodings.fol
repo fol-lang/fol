@@ -1,0 +1,76 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] main(): int = {
+    var lo: int = 0 - 9223372036854775807 - 1;
+    var hi: int = 9223372036854775807;
+    if (lo > hi) {
+        n("x", hi);
+    };
+    var ts: vec[str] = {"", "f", "fo", "foo", "foob", "fooba", "foobar", "\u{e9}\u{65e5}", "\u{0}\u{1}", "Man"};
+    var[mut] i: int = 0;
+    loop (i < .len(ts)) {
+        var t: str = ts[i];
+        s("t", std::codec::hex_encode(t) + " " + std::codec::base64_encode(t) + " " + std::codec::crc32_hex(t));
+        n("c", std::codec::crc32(t));
+        b("rh", std::codec::hex_decode(std::codec::hex_encode(t)) == t);
+        b("rb", std::codec::base64_decode(std::codec::base64_encode(t)) == t);
+        i = i + 1;
+    };
+    var hs: vec[str] = {"4", "4g", "g4", "4A4b", "ff", "c3a9", "c3", " 41", "0x41", "\u{e9}", "4142\n", "00"};
+    i = 0;
+    loop (i < .len(hs)) {
+        var d: str = std::codec::hex_decode(hs[i]);
+        s("hd " + hs[i], d);
+        n("l", .len(d));
+        i = i + 1;
+    };
+    var bs: vec[str] = {"Zg==", "Zh==", "Zg=", "Zg", "Z===", "====", "=", "Zg=a", "Zm9v\n", "Zm 9v", "Zm9v=", "Zm9vZg==Zm9v", "/w==", "_-_-", "Zm9-", "Zm8=", "Zm9=", "\u{e9}\u{e9}", "AA==AA==", "Z=g=", "Zm9vYmFy"};
+    i = 0;
+    loop (i < .len(bs)) {
+        var d: str = std::codec::base64_decode(bs[i]);
+        s("bd " + bs[i], d);
+        n("l", .len(d));
+        i = i + 1;
+    };
+    s("ck", std::codec::crc32_hex("123456789"));
+    s("ck2", std::codec::crc32_hex("The quick brown fox jumps over the lazy dog"));
+    s("ck3", std::codec::crc32_hex(std::strn::repeat("a", 1000)));
+    return 0;
+};

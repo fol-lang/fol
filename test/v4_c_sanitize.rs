@@ -5,8 +5,7 @@
 //! now because a sanitizer lane added *after* those slices would only ever
 //! confirm what was already believed; added before, it can contradict them.
 //!
-//! What is instrumented is the **C side**, in both directions. Generated Rust
-//! is not: the pinned stable rustc refuses `-Zsanitizer`.
+//! What is instrumented is the **C side**, in both directions. FOL code is not.
 //!
 //! - Export: the consumer is compiled with `-fsanitize=address,undefined` and
 //!   linked against the FOL static library.
@@ -395,8 +394,8 @@ mod import_side {
 
     /// The GCC the C import path binds with, if it can build a sanitized binary.
     ///
-    /// rustc links through `cc`, so the provider is compiled by the GCC family
-    /// that owns the runtime the link pulls in.
+    /// The build links through the same compiler, so one sanitizer runtime
+    /// serves the provider and the program.
     fn import_compiler(scratch: &Path) -> Option<(String, PathBuf)> {
         let temp = fol_testkit::interop_temp()?;
         let candidates = [
@@ -417,6 +416,7 @@ mod import_side {
         let mut command = Command::new(env!("CARGO_BIN_EXE_folc"));
         command
             .current_dir(root)
+            .env("CC", compiler)
             .env("FOL_INTEROP_GCC", compiler)
             .env("FOL_INTEROP_TEMP", temp)
             .env_remove("FOL_SANITIZE")

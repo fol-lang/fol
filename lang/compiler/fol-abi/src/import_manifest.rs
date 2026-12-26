@@ -687,8 +687,7 @@ fn render_routine(routine: &ImportedRoutine) -> String {
         .as_ref()
         .map(|parameter| format!("\"releases_kept\":{},", quoted(parameter)))
         .unwrap_or_default();
-    // Written only when declared, and every field in declaration order: the
-    // adapter's mirror of the record is built from it.
+    // Written only when declared, and every field in declaration order.
     let table = routine
         .callback_table
         .as_ref()

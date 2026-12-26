@@ -288,6 +288,7 @@ pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write + Send>(
                     };
                     let method = notification.method.clone();
                     let should_exit = method == "exit";
+                    let shut_down = server.session.shutdown_requested;
                     let notif_uri = notification
                         .params
                         .as_ref()
@@ -350,6 +351,12 @@ pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write + Send>(
                         }
                     }
                     if should_exit {
+                        if !shut_down {
+                            return Err(EditorError::new(
+                                EditorErrorKind::InvalidInput,
+                                "the client sent `exit` without a `shutdown` request",
+                            ));
+                        }
                         break;
                     }
                 }

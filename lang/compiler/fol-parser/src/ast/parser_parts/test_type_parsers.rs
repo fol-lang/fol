@@ -15,7 +15,7 @@ impl AstParser {
         let _ = tokens.bump();
 
         let mut values = Vec::new();
-        for _ in 0..64 {
+        loop {
             self.skip_ignorable(tokens)?;
             let token = tokens.curr(false)?;
 

@@ -12,6 +12,7 @@ pub struct BuiltinTypeIds {
     pub char_: CheckedTypeId,
     pub str_: CheckedTypeId,
     pub never: CheckedTypeId,
+    pub nothing: CheckedTypeId,
 }
 
 impl BuiltinTypeIds {
@@ -31,6 +32,7 @@ impl BuiltinTypeIds {
             char_: table.intern_builtin(BuiltinType::Char(fol_types::CharEncoding::DEFAULT)),
             str_: table.intern_builtin(BuiltinType::Str),
             never: table.intern_builtin(BuiltinType::Never),
+            nothing: table.intern_builtin(BuiltinType::Nothing),
         }
     }
 }
@@ -39,9 +41,9 @@ mod tests {
     use super::BuiltinTypeIds;
 
     /// How many distinct types `install` interns: one per integer width, one
-    /// per float width, and one each for bol, chr, str, and never.
+    /// per float width, and one each for bol, chr, str, never, and non.
     fn scalar_type_count() -> usize {
-        fol_types::IntWidth::ALL.len() + fol_types::FloatWidth::ALL.len() + 4
+        fol_types::IntWidth::ALL.len() + fol_types::FloatWidth::ALL.len() + 5
     }
     use crate::types::{BuiltinType, CheckedType, TypeTable};
 
@@ -50,7 +52,7 @@ mod tests {
         let mut table = TypeTable::new();
         let builtins = BuiltinTypeIds::install(&mut table);
 
-        // One interned type per width, plus bol/chr/str/never.
+        // One interned type per width, plus bol/chr/str/never/non.
         assert_eq!(table.len(), scalar_type_count());
         assert_eq!(
             table.get(builtins.int),
@@ -81,6 +83,10 @@ mod tests {
         assert_eq!(
             table.get(builtins.never),
             Some(&CheckedType::Builtin(BuiltinType::Never))
+        );
+        assert_eq!(
+            table.get(builtins.nothing),
+            Some(&CheckedType::Builtin(BuiltinType::Nothing))
         );
     }
 

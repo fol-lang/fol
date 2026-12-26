@@ -9,7 +9,7 @@ FOL has a prover in the style of Lean. Propositions are types, proofs are terms,
 tactics build terms, and a small kernel checks every term. `fol code check`
 rejects a program whose proofs do not check and prints the goal that is left.
 Proofs, propositions, and proof-only definitions are erased before lowering, so
-they cost nothing at run time: a program emits byte-identical Rust with and
+they cost nothing at run time: a program compiles to byte-identical code with and
 without them.
 
 ## Three modes
@@ -286,7 +286,7 @@ arithmetic on every width is exact.
 ## Contracts and invariants
 
 Executable declarations can carry inline proof obligations checked by the same
-kernel and erased completely from generated Rust:
+kernel and erased completely from the compiled program:
 
 - `fun[req = P, ens = Q]` states a precondition `P` and postcondition `Q` (with
   `res` naming the return value). Callers reuse the proven contract modularly

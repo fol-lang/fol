@@ -25,14 +25,11 @@ fn plan_member_execution(
     super::super::plan_member_execution(&workspace, member, config)
 }
 
-fn emitted_main_rs_from_result(result: &crate::FrontendCommandResult) -> String {
-    let crate_root = result
-        .artifacts
-        .iter()
-        .find(|artifact| artifact.kind == FrontendArtifactKind::EmittedRust)
-        .and_then(|artifact| artifact.path.clone())
-        .expect("routed build should keep an emitted Rust crate artifact");
-    fs::read_to_string(crate_root.join("src/main.rs")).expect("generated main.rs")
+fn assert_binary_exists(result: &crate::FrontendCommandResult) {
+    assert!(result.artifacts.iter().any(|artifact| {
+        artifact.kind == FrontendArtifactKind::Binary
+            && artifact.path.as_ref().is_some_and(|path| path.is_file())
+    }));
 }
 
 /// A target that is not the host and that V4 still builds for.
@@ -467,33 +464,12 @@ fn assert_routed_profile_case(
         .and_then(|artifact| artifact.path.as_ref())
         .expect("build result should report the compiled binary");
     assert!(binary.starts_with(build_root.join("bin").join(&target_directory)));
-    let local_runtime = build_root
-        .join("fol-backend/runtime")
-        .join(&target_directory)
-        .join(expected_backend_profile.as_str());
-    let shared_runtime = std::env::var_os("FOL_CACHE_DIR")
-        .map(|v| std::path::PathBuf::from(v).join("runtime"))
-        .or_else(|| {
-            std::env::var_os("XDG_CACHE_HOME")
-                .map(|v| std::path::PathBuf::from(v).join("fol/runtime"))
-        })
-        .or_else(|| {
-            std::env::var_os("HOME").map(|v| std::path::PathBuf::from(v).join(".cache/fol/runtime"))
-        })
-        .map(|root| {
-            root.join(&target_directory)
-                .join(expected_backend_profile.as_str())
-        });
-    assert!(
-        local_runtime.is_dir() || shared_runtime.as_ref().is_some_and(|p| p.is_dir()),
-        "rustc runtime output identity must match the effective backend profile"
-    );
 
     fs::remove_dir_all(root).ok();
 }
 
 #[test]
-fn requested_release_profiles_semantic_graph_and_rustc_consistently() {
+fn requested_release_profiles_semantic_graph_and_backend_consistently() {
     assert_routed_profile_case(
         "release_default",
         FrontendConfig::default(),
@@ -980,7 +956,7 @@ fn execute_workspace_build_route_accepts_dynamic_len_for_mem_model_artifacts() {
 }
 
 #[test]
-fn execute_workspace_build_route_emits_core_runtime_module_imports() {
+fn execute_workspace_build_route_builds_for_the_core_tier() {
     let root = fol_testkit::TempFixture::new("fol_frontend_build_route_emit_core");
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(
@@ -1031,14 +1007,16 @@ fn execute_workspace_build_route_emits_core_runtime_module_imports() {
     )
     .expect("core-model routed build should succeed");
 
-    let main_rs = emitted_main_rs_from_result(&result);
-    assert!(main_rs.contains("use fol_runtime::core as rt_model;"));
+    assert!(result
+        .summary
+        .contains("capability_mode=core, bundled_std=0/1"));
+    assert_binary_exists(&result);
 
     fs::remove_dir_all(root).ok();
 }
 
 #[test]
-fn execute_workspace_build_route_emits_mem_runtime_module_imports() {
+fn execute_workspace_build_route_builds_for_the_memo_tier() {
     let root = fol_testkit::TempFixture::new("fol_frontend_build_route_emit_alloc");
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(
@@ -1093,14 +1071,16 @@ fn execute_workspace_build_route_emits_mem_runtime_module_imports() {
     )
     .expect("memo-model routed build should succeed");
 
-    let main_rs = emitted_main_rs_from_result(&result);
-    assert!(main_rs.contains("use fol_runtime::memo as rt_model;"));
+    assert!(result
+        .summary
+        .contains("capability_mode=memo, bundled_std=0/1"));
+    assert_binary_exists(&result);
 
     fs::remove_dir_all(root).ok();
 }
 
 #[test]
-fn execute_workspace_build_route_emits_std_runtime_module_imports() {
+fn execute_workspace_build_route_builds_for_the_std_tier() {
     let root = fol_testkit::TempFixture::new("fol_frontend_build_route_emit_std");
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(
@@ -1160,8 +1140,8 @@ fn execute_workspace_build_route_emits_std_runtime_module_imports() {
     )
     .expect("hosted-tier routed build should succeed");
 
-    let main_rs = emitted_main_rs_from_result(&result);
-    assert!(main_rs.contains("use fol_runtime::std as rt_model;"));
+    assert!(result.summary.contains("bundled_std=1/1"));
+    assert_binary_exists(&result);
 
     fs::remove_dir_all(root).ok();
 }

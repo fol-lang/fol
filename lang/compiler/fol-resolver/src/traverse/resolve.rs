@@ -67,6 +67,17 @@ pub fn resolve_lexical_symbol_of_kinds(
         current_scope = program.scope(scope_id).and_then(|scope| scope.parent);
     }
 
+    if let Some(error) = withheld_name_error(
+        program,
+        starting_scope,
+        name,
+        name,
+        allowed_kinds,
+        &origin,
+        true,
+    ) {
+        return Err(error);
+    }
     Err(with_unresolved_name_suggestion(
         error_with_optional_origin(
             ResolverErrorKind::UnresolvedName,
@@ -124,22 +135,33 @@ pub fn resolve_imported_symbol_of_kinds(
 
     match matches.as_slice() {
         [symbol] => Ok(symbol.id),
-        [] => Err(with_unresolved_name_suggestion(
-            error_with_optional_origin(
-                ResolverErrorKind::UnresolvedName,
-                format!(
-                    "could not resolve {} '{}'",
-                    missing_role.unwrap_or("name"),
-                    name
-                ),
-                origin.clone(),
-            ),
+        [] => Err(withheld_name_error(
             program,
             starting_scope,
             name,
+            name,
             allowed_kinds,
-            origin.as_ref(),
-        )),
+            &origin,
+            true,
+        )
+        .unwrap_or_else(|| {
+            with_unresolved_name_suggestion(
+                error_with_optional_origin(
+                    ResolverErrorKind::UnresolvedName,
+                    format!(
+                        "could not resolve {} '{}'",
+                        missing_role.unwrap_or("name"),
+                        name
+                    ),
+                    origin.clone(),
+                ),
+                program,
+                starting_scope,
+                name,
+                allowed_kinds,
+                origin.as_ref(),
+            )
+        })),
         _ => Err(ambiguity_error_with_optional_origin(
             lexical_ambiguity_message(name, missing_role, &matches),
             origin,
@@ -290,6 +312,8 @@ fn resolve_qualified_from_root(
         &path.joined(),
         missing_role,
         origin.clone(),
+        path.final_syntax_id()
+            .and_then(|syntax_id| program.syntax_index().origin(syntax_id)),
         crosses_import,
     )
 }
@@ -378,6 +402,7 @@ fn resolve_symbol_in_scope(
     full_path: &str,
     missing_role: &str,
     origin: Option<fol_parser::ast::SyntaxOrigin>,
+    name_origin: Option<&fol_parser::ast::SyntaxOrigin>,
     require_exported: bool,
 ) -> Result<SymbolId, ResolverError> {
     let canonical_name = fol_types::canonical_identifier_key(name);
@@ -401,11 +426,10 @@ fn resolve_symbol_in_scope(
             .filter(import_visible_symbol)
             .collect::<Vec<_>>();
         if exported.is_empty() {
-            return Err(error_with_optional_origin(
-                ResolverErrorKind::UnresolvedName,
-                format!(
-                    "'{full_path}' names a declaration that is not exported; mark it '[exp]' in its package to import it"
-                ),
+            return Err(name_not_visible(
+                full_path,
+                false,
+                matching_symbols[0].origin.clone(),
                 origin,
             ));
         }
@@ -426,18 +450,29 @@ fn resolve_symbol_in_scope(
 
     match matching_symbols.as_slice() {
         [symbol] => Ok(symbol.id),
-        [] => Err(with_unresolved_name_suggestion(
-            error_with_optional_origin(
-                ResolverErrorKind::UnresolvedName,
-                format!("could not resolve {} '{}'", missing_role, full_path),
-                origin.clone(),
-            ),
+        [] => Err(withheld_name_error(
             program,
             scope_id,
             name,
+            full_path,
             allowed_kinds,
-            origin.as_ref(),
-        )),
+            &origin,
+            false,
+        )
+        .unwrap_or_else(|| {
+            with_unresolved_name_suggestion(
+                error_with_optional_origin(
+                    ResolverErrorKind::UnresolvedName,
+                    format!("could not resolve {} '{}'", missing_role, full_path),
+                    origin,
+                ),
+                program,
+                scope_id,
+                name,
+                allowed_kinds,
+                name_origin,
+            )
+        })),
         _ => Err(ambiguity_error_with_optional_origin(
             format!(
                 "{} '{}' is ambiguous; candidates: {}",
@@ -448,6 +483,55 @@ fn resolve_symbol_in_scope(
             origin,
             &matching_symbols,
         )),
+    }
+}
+
+/// The error for a name that is declared but not visible from `scope_id`, or
+/// with `outwards` from any scope around it.
+fn withheld_name_error(
+    program: &ResolvedProgram,
+    scope_id: ScopeId,
+    name: &str,
+    shown_name: &str,
+    allowed_kinds: &[SymbolKind],
+    origin: &Option<fol_parser::ast::SyntaxOrigin>,
+    outwards: bool,
+) -> Option<ResolverError> {
+    let mut current = Some(scope_id);
+    while let Some(scope_id) = current {
+        if let Some(symbol) = program.withheld_symbol(scope_id, name, allowed_kinds) {
+            return Some(name_not_visible(
+                shown_name,
+                symbol.hidden,
+                symbol.origin,
+                origin.clone(),
+            ));
+        }
+        current = program
+            .scope(scope_id)
+            .filter(|_| outwards)
+            .and_then(|scope| scope.parent);
+    }
+    None
+}
+
+fn name_not_visible(
+    name: &str,
+    hidden: bool,
+    declared: Option<fol_parser::ast::SyntaxOrigin>,
+    origin: Option<fol_parser::ast::SyntaxOrigin>,
+) -> ResolverError {
+    let message = if hidden {
+        format!("'{name}' is declared 'hid', so only the file that declares it can use it")
+    } else {
+        format!(
+            "'{name}' names a declaration that is not exported; mark it '[exp]' in its package to import it"
+        )
+    };
+    let error = error_with_optional_origin(ResolverErrorKind::UnresolvedName, message, origin);
+    match declared {
+        Some(declared) => error.with_related_origin(declared, "declared here"),
+        None => error,
     }
 }
 
@@ -470,6 +554,11 @@ fn with_unresolved_name_suggestion(
     allowed_kinds: &[SymbolKind],
     origin: Option<&fol_parser::ast::SyntaxOrigin>,
 ) -> ResolverError {
+    if let Some(help) = fol_diagnostics::foreign_name_advice(name)
+        .or_else(|| fol_diagnostics::foreign_word_advice(name))
+    {
+        return error.with_help(help);
+    }
     let Some(origin) = origin else {
         return error;
     };
@@ -595,7 +684,6 @@ fn closest_visible_symbol_name(
     name: &str,
     allowed_kinds: &[SymbolKind],
 ) -> Option<String> {
-    let needle = fol_types::canonical_identifier_key(name);
     let mut candidates = std::collections::BTreeSet::new();
     let mut current_scope = Some(starting_scope);
 
@@ -624,6 +712,12 @@ fn closest_visible_symbol_name(
         current_scope = program.scope(scope_id).and_then(|scope| scope.parent);
     }
 
+    closest_name(name, candidates)
+}
+
+/// The candidate that is most likely meant by a misspelled `name`.
+pub fn closest_name(name: &str, candidates: impl IntoIterator<Item = String>) -> Option<String> {
+    let needle = fol_types::canonical_identifier_key(name);
     candidates
         .into_iter()
         .filter(|candidate| fol_types::canonical_identifier_key(candidate) != needle)

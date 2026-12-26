@@ -3,7 +3,7 @@ use crate::session::{LoadedPackage, PackageIdentity};
 use crate::{ResolverError, ResolverErrorKind};
 use fol_package::PreparedPackage;
 use fol_parser::ast::{
-    FolType, ParsedDeclScope, ParsedDeclVisibility, ParsedPackage, ParsedSourceUnitKind,
+    AstNode, FolType, ParsedDeclScope, ParsedDeclVisibility, ParsedPackage, ParsedSourceUnitKind,
     SyntaxIndex, SyntaxNodeId, SyntaxOrigin, UsePathSegment,
 };
 use std::collections::BTreeMap;
@@ -373,6 +373,17 @@ impl PartialEq for UnmountedSymbolIndex {
     }
 }
 
+/// A declaration of an imported package that the import does not make visible.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WithheldSymbol {
+    scope: ScopeId,
+    canonical_name: String,
+    kind: SymbolKind,
+    /// Declared 'hid', so not even its own package sees it.
+    pub(crate) hidden: bool,
+    pub(crate) origin: Option<SyntaxOrigin>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedProgram {
     syntax: std::sync::Arc<ParsedPackage>,
@@ -416,6 +427,22 @@ pub struct ResolvedProgram {
     pub imports: IdTable<ImportId, ResolvedImport>,
     imports_by_scope: BTreeMap<ScopeId, Vec<ImportId>>,
     unmounted_symbol_index: UnmountedSymbolIndex,
+    withheld_symbols: Vec<WithheldSymbol>,
+    /// The scopes of the bodies without a syntax id of their own, by the first
+    /// id inside of them. Bodies that start with each other share an id.
+    body_scopes: BTreeMap<SyntaxNodeId, Vec<ScopeId>>,
+}
+
+impl WithheldSymbol {
+    fn new(scope: ScopeId, symbol: &ResolvedSymbol) -> Self {
+        Self {
+            scope,
+            canonical_name: symbol.canonical_name.clone(),
+            kind: symbol.kind,
+            hidden: symbol.declaration_scope == Some(ParsedDeclScope::File),
+            origin: symbol.origin.clone(),
+        }
+    }
 }
 
 impl ResolvedProgram {
@@ -514,7 +541,67 @@ impl ResolvedProgram {
             imports: IdTable::new(),
             imports_by_scope: BTreeMap::new(),
             unmounted_symbol_index: UnmountedSymbolIndex::default(),
+            withheld_symbols: Vec::new(),
+            body_scopes: BTreeMap::new(),
         }
+    }
+
+    pub(crate) fn record_body_scope(&mut self, body: &[AstNode], scope_id: ScopeId) {
+        if let Some(first) = body.iter().find_map(AstNode::first_syntax_id) {
+            self.body_scopes.entry(first).or_default().push(scope_id);
+        }
+    }
+
+    /// The block scope below `parent` that belongs to `body`. A body in which
+    /// nothing has a syntax id has none.
+    pub fn body_scope(&self, parent: ScopeId, body: &[AstNode]) -> Option<ScopeId> {
+        let first = body.iter().find_map(AstNode::first_syntax_id)?;
+        self.body_scopes.get(&first)?.iter().find_map(|scope_id| {
+            let mut scope_id = *scope_id;
+            loop {
+                let above = self.scope(scope_id)?.parent?;
+                if above == parent {
+                    return Some(scope_id);
+                }
+                scope_id = above;
+            }
+        })
+    }
+
+    /// The declaration that a lookup of `name` in `scope_id` would find if it
+    /// were visible there: a 'hid' one, or one that its package does not export.
+    pub(crate) fn withheld_symbol(
+        &self,
+        scope_id: ScopeId,
+        name: &str,
+        allowed_kinds: &[SymbolKind],
+    ) -> Option<WithheldSymbol> {
+        let canonical_name = fol_types::canonical_identifier_key(name);
+        let wanted = |kind: &SymbolKind| allowed_kinds.is_empty() || allowed_kinds.contains(kind);
+        let imported = self.withheld_symbols.iter().find(|symbol| {
+            symbol.scope == scope_id
+                && symbol.canonical_name == canonical_name
+                && wanted(&symbol.kind)
+        });
+        imported.cloned().or_else(|| {
+            self.file_scopes_below(scope_id)
+                .flat_map(|scope| self.symbols_named_in_scope(scope, &canonical_name))
+                .find(|symbol| {
+                    symbol.declaration_scope == Some(ParsedDeclScope::File) && wanted(&symbol.kind)
+                })
+                .map(|symbol| WithheldSymbol::new(scope_id, symbol))
+        })
+    }
+
+    /// The scopes of the source files whose namespace has the scope `parent`.
+    fn file_scopes_below(&self, parent: ScopeId) -> impl Iterator<Item = ScopeId> + '_ {
+        self.source_units
+            .iter()
+            .map(|unit| unit.scope_id)
+            .filter(move |scope| {
+                self.scope(*scope)
+                    .is_some_and(|scope| scope.parent == Some(parent))
+            })
     }
 
     /// Creates a `BuildStdlib` scope and wires every `Build` source unit's
@@ -763,6 +850,12 @@ impl ResolvedProgram {
     ) -> Option<&ResolvedReference> {
         self.references_at(syntax_id)
             .find(|reference| reference.kind == kind)
+    }
+
+    /// The binding of the enclosing scope that `capture` names.
+    pub fn captured_symbol(&self, capture: &fol_parser::ast::RoutineCapture) -> Option<SymbolId> {
+        self.reference_at(capture.syntax_id?, ReferenceKind::Identifier)?
+            .resolved
     }
 
     pub fn reference_count(&self) -> usize {
@@ -1077,10 +1170,18 @@ impl ResolvedProgram {
         &mut self,
         loaded: &LoadedPackage,
         source_unit_id: SourceUnitId,
-        _foreign_scope_id: ScopeId,
+        foreign_scope_id: ScopeId,
         foreign_symbols: &[SymbolId],
         mounted_scope: ScopeId,
     ) -> Result<(), ResolverError> {
+        for file_scope in loaded.program.file_scopes_below(foreign_scope_id) {
+            for symbol in loaded.program.symbols_in_scope(file_scope) {
+                if symbol.declaration_scope == Some(ParsedDeclScope::File) {
+                    self.withheld_symbols
+                        .push(WithheldSymbol::new(mounted_scope, symbol));
+                }
+            }
+        }
         for foreign_symbol_id in foreign_symbols {
             let Some(symbol) = loaded.program.symbol(*foreign_symbol_id) else {
                 continue;
@@ -1090,10 +1191,12 @@ impl ResolvedProgram {
             // not be re-exported, or any package that imports both the
             // library and the library's dependency collides on the
             // transitive copies.
-            if symbol.visibility != Some(ParsedDeclVisibility::Exported)
-                || symbol.kind == SymbolKind::ImportAlias
-                || symbol.mounted_from.is_some()
-            {
+            if symbol.kind == SymbolKind::ImportAlias || symbol.mounted_from.is_some() {
+                continue;
+            }
+            if symbol.visibility != Some(ParsedDeclVisibility::Exported) {
+                self.withheld_symbols
+                    .push(WithheldSymbol::new(mounted_scope, symbol));
                 continue;
             }
             self.insert_mounted_symbol(

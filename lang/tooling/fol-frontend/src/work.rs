@@ -1,7 +1,6 @@
 use crate::{
     select_package_store_root, FrontendArtifactKind, FrontendArtifactSummary,
-    FrontendCommandResult, FrontendConfig, FrontendError, FrontendErrorKind, FrontendResult,
-    FrontendWorkspace,
+    FrontendCommandResult, FrontendConfig, FrontendError, FrontendResult, FrontendWorkspace,
 };
 use fol_build::{evaluate_build_source, BuildEvaluationInputs, BuildEvaluationRequest};
 use fol_package::available_bundled_std_root;
@@ -86,21 +85,7 @@ pub fn work_status(
 ) -> FrontendResult<FrontendCommandResult> {
     let lockfile_path = workspace.root.root.join("fol.lock");
     let lockfile = if lockfile_path.is_file() {
-        Some(
-            fol_package::parse_package_lockfile(&std::fs::read_to_string(&lockfile_path).map_err(
-                |error| {
-                    FrontendError::new(
-                        FrontendErrorKind::CommandFailed,
-                        format!(
-                            "could not read lockfile '{}': {}",
-                            lockfile_path.display(),
-                            error
-                        ),
-                    )
-                },
-            )?)
-            .map_err(FrontendError::from)?,
-        )
+        Some(fol_package::read_package_lockfile(&lockfile_path).map_err(FrontendError::from)?)
     } else {
         None
     };

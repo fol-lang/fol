@@ -282,13 +282,7 @@ pub mod identity {
     ///
     /// The list is an allowlist rather than a denylist of secret-looking names:
     /// a denylist fails open, and the failure is a leaked credential.
-    pub const PUBLIC_ENVIRONMENT_NAMES: &[&str] = &[
-        "FOL_MODEL",
-        "FOL_PROFILE",
-        "FOL_TARGET",
-        "CARGO_BUILD_TARGET",
-        "RUSTC_BOOTSTRAP",
-    ];
+    pub const PUBLIC_ENVIRONMENT_NAMES: &[&str] = &["FOL_MODEL", "FOL_PROFILE", "FOL_TARGET"];
 
     /// Classify one environment entry for determinism data.
     pub fn classify_environment(name: &str, value: &str) -> EnvironmentValue {

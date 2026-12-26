@@ -4,9 +4,8 @@ use fol_resolver::{ReferenceKind, ResolvedProgram};
 
 use super::helpers::{
     apparent_type_id, invalid_binary_operator_error, invalid_unary_operator_error,
-    is_equality_type, is_error_shell_type, is_ordered_type, merge_recoverable_effects, node_origin,
-    observe_context, plain_value_expr, unsupported_binary_surface, unwrap_shell_result_type,
-    with_node_origin,
+    is_equality_type, is_ordered_type, merge_recoverable_effects, node_origin, observe_context,
+    plain_value_expr, unsupported_binary_surface, unwrap_shell_result_type, with_node_origin,
 };
 use super::type_node;
 use super::type_node_with_expectation;
@@ -110,15 +109,6 @@ pub(crate) fn type_binary_op(
                 unreachable!("channel-send guard preserves the endpoint shape")
             };
             super::helpers::require_direct_channel_binding(resolved, context.scope_id, channel)?;
-            let value_raw = type_node(typed, resolved, context, left)?;
-            let value_type = plain_value_expr(
-                typed,
-                context,
-                value_raw,
-                node_origin(resolved, left),
-                "channel send value",
-            )?
-            .required_value("channel send value does not have a type")?;
             let channel_raw = type_node(typed, resolved, context, channel)?;
             let channel_type = plain_value_expr(
                 typed,
@@ -129,6 +119,16 @@ pub(crate) fn type_binary_op(
             )?
             .required_value("channel send target does not have a type")?;
             let element_type = super::helpers::channel_element_type(typed, channel_type)?;
+            let value_raw =
+                type_node_with_expectation(typed, resolved, context, left, Some(element_type))?;
+            let value_type = plain_value_expr(
+                typed,
+                context,
+                value_raw,
+                node_origin(resolved, left),
+                "channel send value",
+            )?
+            .required_value("channel send value does not have a type")?;
             super::helpers::ensure_assignable(
                 typed,
                 element_type,
@@ -205,24 +205,21 @@ pub(crate) fn type_binary_op(
             )?;
             // A `| async` stage produces a scoped eventual; it is never detached.
             super::apply_spawn_argument_boundary(typed, resolved, left, false)?;
-            let value_type = observed.value_type.ok_or_else(|| {
-                TypecheckError::new(
-                    TypecheckErrorKind::InvalidInput,
-                    "| async requires a call that yields a value",
-                )
-            })?;
+            let value_type = observed.value_type.unwrap_or(typed.builtin_types().nothing);
             let error_type = observed.recoverable_effect.map(|effect| effect.error_type);
-            if super::helpers::type_contains_shared_pointer(typed, value_type)
-                || error_type
-                    .is_some_and(|error| super::helpers::type_contains_shared_pointer(typed, error))
-            {
-                let message =
-                    "an async result containing shared Rc pointers cannot cross the task boundary";
-                return Err(node_origin(resolved, left).map_or_else(
-                    || TypecheckError::new(TypecheckErrorKind::Ownership, message),
-                    |origin| {
-                        TypecheckError::with_origin(TypecheckErrorKind::Ownership, message, origin)
-                    },
+            let blocker = std::iter::once(value_type)
+                .chain(error_type)
+                .find_map(|part| super::helpers::crossing_blocker(typed, part));
+            if let Some(blocker) = blocker {
+                return Err(with_node_origin(
+                    resolved,
+                    left,
+                    TypecheckErrorKind::Ownership,
+                    format!(
+                        "an async result containing {} cannot cross the task boundary: {}",
+                        blocker.contents(),
+                        blocker.refusal()
+                    ),
                 ));
             }
             let eventual = typed.type_table_mut().intern(CheckedType::Eventual {
@@ -280,14 +277,16 @@ pub(crate) fn type_binary_op(
                 "await",
                 node_origin(resolved, left),
             )?;
-            mark_awaited_eventual_binding(typed, resolved, context, left)?;
-            return Ok(TypedExpr::value(value_type).with_optional_effect(
+            mark_awaited_eventual_binding(typed, resolved, left)?;
+            let awaited = (value_type != typed.builtin_types().nothing).then_some(value_type);
+            return Ok(TypedExpr::maybe_value(awaited).with_optional_effect(
                 error_type.map(|error_type| crate::RecoverableCallEffect { error_type }),
             ));
         }
         BinaryOperator::PipeOr => {
             return type_pipe_or(typed, resolved, context, left, right, expected_type)
         }
+        BinaryOperator::Pipe => return type_sender_send(typed, resolved, context, left, right),
         _ => {}
     }
 
@@ -295,8 +294,21 @@ pub(crate) fn type_binary_op(
     // one-character text literal is a `chr`, so `text == "a"` was rejected for
     // comparing a `str` with a `chr` even though `text + "a"` was accepted. Only
     // literal operands are reshaped; anything else types exactly as before.
-    let left_is_literal = matches!(super::helpers::strip_comments(left), AstNode::Literal(_));
-    let right_is_literal = matches!(super::helpers::strip_comments(right), AstNode::Literal(_));
+    let left_is_literal = super::helpers::is_constant_operand(left);
+    let right_is_literal = super::helpers::is_constant_operand(right);
+    let destination = expected_type
+        .map(|expected| super::literals::stored_value_type(typed, expected))
+        .filter(|stored| {
+            super::helpers::is_arithmetic(op)
+                && matches!(
+                    typed.type_table().get(*stored),
+                    Some(CheckedType::Builtin(
+                        crate::BuiltinType::Int(_)
+                            | crate::BuiltinType::Float(_)
+                            | crate::BuiltinType::Str
+                    ))
+                )
+        });
     let type_operand = |typed: &mut TypedProgram,
                         node: &AstNode,
                         shape: Option<crate::CheckedTypeId>|
@@ -322,8 +334,9 @@ pub(crate) fn type_binary_op(
         let left_expr = type_operand(typed, left, shape)?;
         (left_expr, right_expr)
     } else {
-        let left_expr = type_operand(typed, left, None)?;
-        let right_expr = type_operand(typed, right, None)?;
+        let shape = destination.filter(|_| left_is_literal && right_is_literal);
+        let left_expr = type_operand(typed, left, shape)?;
+        let right_expr = type_operand(typed, right, shape)?;
         (left_expr, right_expr)
     };
     let left_type =
@@ -332,6 +345,8 @@ pub(crate) fn type_binary_op(
         right_expr.required_value("binary operator right operand does not have a type")?;
     let left_apparent = apparent_type_id(typed, left_type)?;
     let right_apparent = apparent_type_id(typed, right_type)?;
+    let (left_apparent, right_apparent) =
+        narrow_entry_variant_reads(typed, left, right, left_apparent, right_apparent);
     let merged_effect = merge_recoverable_effects(
         typed,
         node_origin(resolved, left).or_else(|| node_origin(resolved, right)),
@@ -407,9 +422,12 @@ pub(crate) fn type_binary_op(
             )),
         },
         BinaryOperator::Eq | BinaryOperator::Ne => {
-            let (left_apparent, right_apparent) =
-                narrow_entry_variant_reads(typed, left, right, left_apparent, right_apparent);
-            if left_apparent == right_apparent && is_equality_type(typed, left_apparent) {
+            if super::helpers::same_operand_type(
+                typed,
+                (left_type, left_apparent),
+                (right_type, right_apparent),
+            )? && is_equality_type(typed, left_apparent)
+            {
                 Ok(TypedExpr::value(typed.builtin_types().bool_)
                     .with_optional_effect(merged_effect))
             } else {
@@ -419,8 +437,6 @@ pub(crate) fn type_binary_op(
             }
         }
         BinaryOperator::Lt | BinaryOperator::Le | BinaryOperator::Gt | BinaryOperator::Ge => {
-            let (left_apparent, right_apparent) =
-                narrow_entry_variant_reads(typed, left, right, left_apparent, right_apparent);
             if left_apparent == right_apparent && is_ordered_type(typed, left_apparent) {
                 Ok(TypedExpr::value(typed.builtin_types().bool_)
                     .with_optional_effect(merged_effect))
@@ -454,80 +470,79 @@ pub(crate) fn type_binary_op(
             right,
             "type testing operator 'is' is not yet supported",
         )),
-        BinaryOperator::Pipe => {
-            // A send through a first-class sender value: `value | sender`, where
-            // `sender` is a `chn[tx, T]` binding, parameter, or clone (V3_MEM
-            // §8.2). Senders are clone-capable, so — unlike the unique receiver —
-            // they need no direct-binding restriction. The result is the same
-            // must-handle `err[T]` a `value | channel[tx]` send produces.
-            if !typed.capability_model().supports_processor() {
-                return Err(unsupported_binary_surface(
-                    resolved,
-                    left,
-                    right,
-                    "channel send requires hosted std support; declare the bundled internal standard dependency",
-                ));
-            }
-            let sender_raw = type_node(typed, resolved, context, right)?;
-            let sender_type = plain_value_expr(
-                typed,
-                context,
-                sender_raw,
-                node_origin(resolved, right),
-                "channel send target",
-            )?
-            .required_value("channel send target does not have a type")?;
-            let sender_apparent = super::helpers::apparent_type_id(typed, sender_type)?;
-            let element_type = match typed.type_table().get(sender_apparent) {
-                Some(CheckedType::ChannelSender { element_type }) => *element_type,
-                _ => {
-                    return Err(unsupported_binary_surface(
-                        resolved,
-                        left,
-                        right,
-                        "the pipe target must be a channel transmitter ('channel[tx]' or a 'chn[tx, T]' sender value)",
-                    ));
-                }
-            };
-            let value_raw = type_node(typed, resolved, context, left)?;
-            let value_type = plain_value_expr(
-                typed,
-                context,
-                value_raw,
-                node_origin(resolved, left),
-                "channel send value",
-            )?
-            .required_value("channel send value does not have a type")?;
-            super::helpers::ensure_assignable(
-                typed,
-                element_type,
-                value_type,
-                "channel send value".to_string(),
-                node_origin(resolved, left),
-            )?;
-            super::bindings::reject_untagged_owned_transfer(
-                typed,
-                resolved,
-                left,
-                value_type,
-                "sent on a channel",
-            )?;
-            super::bindings::track_value_transfer(
-                typed,
-                resolved,
-                context,
-                Some(left),
-                value_type,
-            )?;
-            let send_result = typed.type_table_mut().intern(CheckedType::Error {
-                inner: Some(element_type),
-            });
-            Ok(TypedExpr::value(send_result))
-        }
-        BinaryOperator::PipeOr => {
+        BinaryOperator::Pipe | BinaryOperator::PipeOr => {
             unreachable!("handled before plain binary typing")
         }
     }
+}
+
+fn type_sender_send(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    context: TypeContext,
+    left: &AstNode,
+    right: &AstNode,
+) -> Result<TypedExpr, TypecheckError> {
+    // A send through a first-class sender value: `value | sender`, where
+    // `sender` is a `chn[tx, T]` binding, parameter, or clone. The result is
+    // the must-handle `err[T]` of a `value | channel[tx]` send.
+    if !typed.capability_model().supports_processor() {
+        return Err(unsupported_binary_surface(
+            resolved,
+            left,
+            right,
+            "channel send requires hosted std support; declare the bundled internal standard dependency",
+        ));
+    }
+    let sender_raw = type_node(typed, resolved, context, right)?;
+    let sender_type = plain_value_expr(
+        typed,
+        context,
+        sender_raw,
+        node_origin(resolved, right),
+        "channel send target",
+    )?
+    .required_value("binary operator right operand does not have a type")?;
+    let sender_apparent = super::helpers::apparent_type_id(typed, sender_type)?;
+    let element_type = match typed.type_table().get(sender_apparent) {
+        Some(CheckedType::ChannelSender { element_type }) => *element_type,
+        _ => {
+            return Err(unsupported_binary_surface(
+                resolved,
+                left,
+                right,
+                "the pipe target must be a channel transmitter ('channel[tx]' or a 'chn[tx, T]' sender value)",
+            ));
+        }
+    };
+    let value_raw = type_node_with_expectation(typed, resolved, context, left, Some(element_type))?;
+    let value_type = plain_value_expr(
+        typed,
+        context,
+        value_raw,
+        node_origin(resolved, left),
+        "channel send value",
+    )?
+    .required_value("channel send value does not have a type")?;
+    super::helpers::ensure_assignable(
+        typed,
+        element_type,
+        value_type,
+        "channel send value".to_string(),
+        node_origin(resolved, left),
+    )?;
+    super::bindings::reject_untagged_owned_transfer(
+        typed,
+        resolved,
+        left,
+        value_type,
+        "sent on a channel",
+    )?;
+    super::bindings::track_value_transfer(typed, resolved, context, Some(left), value_type)?;
+    let send_result = typed.type_table_mut().intern(CheckedType::Error {
+        inner: Some(element_type),
+    });
+    Ok(TypedExpr::value(send_result))
 }
 
 pub(crate) fn type_pipe_or(
@@ -548,30 +563,14 @@ pub(crate) fn type_pipe_or(
         left,
         expected_type,
     )?;
-    let Some(success_type) = observed_left.value_type else {
-        return Err(node_origin(resolved, left).map_or_else(
-            || {
-                TypecheckError::new(
-                    TypecheckErrorKind::InvalidInput,
-                    "left side of '||' must produce a value result",
-                )
-            },
-            |origin| {
-                TypecheckError::with_origin(
-                    TypecheckErrorKind::InvalidInput,
-                    "left side of '||' must produce a value result",
-                    origin,
-                )
-            },
-        ));
-    };
     let Some(left_effect) = observed_left.recoverable_effect else {
-        let message = if observed_left
-            .value_type
-            .map(|type_id| is_error_shell_type(typed, type_id))
-            .transpose()?
-            .unwrap_or(false)
-        {
+        let left_type = match observed_left.value_type {
+            Some(type_id) => typed.type_table().get(apparent_type_id(typed, type_id)?),
+            None => None,
+        };
+        let message = if matches!(left_type, Some(CheckedType::Optional { .. })) {
+            "'||' answers a call that can fail, not an optional; take the optional apart with 'when (value) { on (held) { ... } * { ... } }'"
+        } else if matches!(left_type, Some(CheckedType::Error { .. })) {
             "'||' handles recoverable '/ ErrorType' expressions (direct calls or awaited recoverable eventuals), not err[...] shell values"
         } else {
             "'||' requires a recoverable expression with '/ ErrorType' on the left (a direct call or awaited recoverable eventual)"
@@ -582,11 +581,18 @@ pub(crate) fn type_pipe_or(
         ));
     };
 
+    let success_type = observed_left.value_type;
+    let success = TypedExpr::maybe_value(success_type);
+
     // The fallback executes only when the observed call reports an error.
     // Preserve the post-call success flow as its own continuation so a
     // fallback-only reinitialization cannot erase a move that remains visible
     // when the call succeeds.
     let success_flow = typed.ownership_flow_state();
+    let fallback_origin = |error: TypecheckError| match node_origin(resolved, left) {
+        Some(origin) => error.with_fallback_origin(origin),
+        None => error,
+    };
     let stripped_right = super::helpers::strip_comments(right);
     if let AstNode::FunctionCall {
         name,
@@ -631,7 +637,7 @@ pub(crate) fn type_pipe_or(
                 "reporting from the routine",
             )?;
             typed.restore_ownership_flow(&success_flow);
-            return Ok(TypedExpr::value(success_type));
+            return Ok(success);
         }
     }
 
@@ -663,6 +669,7 @@ pub(crate) fn type_pipe_or(
         crate::decls::record_symbol_type(typed, binding_symbol, left_effect.error_type)?;
         let handler_context = TypeContext {
             scope_id: handler_scope,
+            discards_value: context.discards_value || success_type.is_none(),
             ..context
         };
         let fallback = super::type_body_with_expectation(
@@ -670,10 +677,14 @@ pub(crate) fn type_pipe_or(
             resolved,
             handler_context,
             body,
+            success_type.is_some(),
             true,
-            true,
-            Some(success_type),
-        )?;
+            success_type,
+        )
+        .map_err(fallback_origin)?;
+        if success_type.is_none() {
+            reject_fallback_value(resolved, body)?;
+        }
         let fallback = plain_value_expr(
             typed,
             handler_context,
@@ -681,11 +692,16 @@ pub(crate) fn type_pipe_or(
             origin.clone(),
             "'|| on(...)' handler",
         )?;
-        let result = match fallback.value_type {
-            Some(actual) if actual == typed.builtin_types().never => {
-                Ok(TypedExpr::value(success_type).with_optional_effect(fallback.recoverable_effect))
+        let mut continuation_flows = vec![success_flow.clone()];
+        if !fallback.is_never(typed) {
+            continuation_flows.push(typed.ownership_flow_state());
+        }
+        let result = match (fallback.value_type, success_type) {
+            (Some(actual), _) if actual == typed.builtin_types().never => {
+                Ok(success.with_optional_effect(fallback.recoverable_effect))
             }
-            Some(actual) => {
+            (_, None) => Ok(success.with_optional_effect(fallback.recoverable_effect)),
+            (Some(actual), Some(success_type)) => {
                 super::helpers::ensure_assignable(
                     typed,
                     success_type,
@@ -693,9 +709,9 @@ pub(crate) fn type_pipe_or(
                     "'|| on(...)' handler".to_string(),
                     origin,
                 )?;
-                Ok(TypedExpr::value(success_type).with_optional_effect(fallback.recoverable_effect))
+                Ok(success.with_optional_effect(fallback.recoverable_effect))
             }
-            None => Err(origin.map_or_else(
+            (None, Some(_)) => Err(origin.map_or_else(
                 || {
                     TypecheckError::new(
                         TypecheckErrorKind::InvalidInput,
@@ -711,11 +727,32 @@ pub(crate) fn type_pipe_or(
                 },
             )),
         };
-        typed.restore_ownership_flow(&success_flow);
+        typed.merge_ownership_flows(&success_flow, &continuation_flows);
         return result;
     }
 
-    let fallback = type_node_with_expectation(typed, resolved, context, right, Some(success_type))?;
+    let fallback = match stripped_right {
+        AstNode::Block { statements, .. } => super::type_inline_body(
+            typed,
+            resolved,
+            TypeContext {
+                discards_value: context.discards_value || success_type.is_none(),
+                ..context
+            },
+            statements,
+            success_type.is_some(),
+            success_type,
+        ),
+        _ => type_node_with_expectation(typed, resolved, context, right, success_type),
+    }
+    .map_err(fallback_origin)?;
+    let gives_value = fallback.value_type.is_some() && !fallback.is_never(typed);
+    match stripped_right {
+        _ if success_type.is_some() => {}
+        AstNode::Block { statements, .. } => reject_fallback_value(resolved, statements)?,
+        _ if gives_value => return Err(fallback_value_error(resolved, right)),
+        _ => {}
+    }
     let fallback = plain_value_expr(
         typed,
         context,
@@ -724,11 +761,12 @@ pub(crate) fn type_pipe_or(
         "recoverable-error fallback",
     )?;
 
-    let result = match fallback.value_type {
-        Some(actual) if actual == typed.builtin_types().never => {
-            Ok(TypedExpr::value(success_type).with_optional_effect(fallback.recoverable_effect))
+    let result = match (fallback.value_type, success_type) {
+        (Some(actual), _) if actual == typed.builtin_types().never => {
+            Ok(success.with_optional_effect(fallback.recoverable_effect))
         }
-        Some(actual) => {
+        (_, None) => Ok(success.with_optional_effect(fallback.recoverable_effect)),
+        (Some(actual), Some(success_type)) => {
             super::helpers::ensure_assignable(
                 typed,
                 success_type,
@@ -736,9 +774,9 @@ pub(crate) fn type_pipe_or(
                 "recoverable-error fallback".to_string(),
                 node_origin(resolved, right),
             )?;
-            Ok(TypedExpr::value(success_type).with_optional_effect(fallback.recoverable_effect))
+            Ok(success.with_optional_effect(fallback.recoverable_effect))
         }
-        None => Err(node_origin(resolved, right).map_or_else(
+        (None, Some(_)) => Err(node_origin(resolved, right).map_or_else(
             || {
                 TypecheckError::new(
                     TypecheckErrorKind::InvalidInput,
@@ -763,15 +801,37 @@ pub(crate) fn type_pipe_or(
     Ok(result)
 }
 
+/// Refuses a fallback block that ends in a value nobody takes.
+fn reject_fallback_value(
+    resolved: &ResolvedProgram,
+    body: &[AstNode],
+) -> Result<(), TypecheckError> {
+    let last = body
+        .iter()
+        .rfind(|node| !matches!(node, AstNode::Comment { .. }));
+    match last {
+        Some(node) if super::is_pure_read(node) => Err(fallback_value_error(resolved, node)),
+        _ => Ok(()),
+    }
+}
+
+fn fallback_value_error(resolved: &ResolvedProgram, node: &AstNode) -> TypecheckError {
+    with_node_origin(
+        resolved,
+        node,
+        TypecheckErrorKind::InvalidInput,
+        "the call before '||' gives no value when it succeeds, so its fallback cannot give one; handle the error in a block, as in '|| on (e) { ... }', or leave with 'report', 'return' or 'panic'",
+    )
+}
+
 fn mark_awaited_eventual_binding(
     typed: &mut TypedProgram,
     resolved: &ResolvedProgram,
-    context: TypeContext,
     node: &AstNode,
 ) -> Result<(), TypecheckError> {
     let AstNode::Identifier {
         syntax_id: Some(syntax_id),
-        name,
+        ..
     } = super::helpers::strip_comments(node)
     else {
         return Ok(());
@@ -782,7 +842,6 @@ fn mark_awaited_eventual_binding(
     else {
         return Ok(());
     };
-    super::bindings::reject_repeated_outer_move(resolved, context, node, symbol, name)?;
     if let Some(origin) = node_origin(resolved, node) {
         typed.mark_eventual_awaited(symbol, origin);
     }
@@ -999,18 +1058,30 @@ pub(crate) fn type_ownership_op(
                 )
             })?;
         if let Some(move_origin) = typed.moved_binding_origin(symbol).cloned() {
+            if let Some(error) =
+                typed.repeated_move_error(symbol, None, &move_origin, Some(origin.clone()))
+            {
+                return Err(error);
+            }
             return Err(TypecheckError::with_origin(
                 TypecheckErrorKind::Ownership,
-                "cannot borrow from an owner whose value was already moved",
+                format!(
+                    "cannot borrow from '{0}', whose value was already moved; borrow it before the move, or give '{0}' a new value first",
+                    super::bindings::owner_name(resolved, symbol)
+                ),
                 origin,
             )
             .with_related_origin(move_origin, "ownership moved here"));
         }
-        if let Some(conflict) = typed.active_borrow_for_owner(symbol).cloned() {
+        let lent_field = super::bindings::borrow_source_field(operand);
+        if let Some(conflict) = typed.active_borrow_of_field(symbol, lent_field).cloned() {
             if conflict.mutable || mutable {
                 return Err(TypecheckError::with_origin(
                     TypecheckErrorKind::BorrowConflict,
-                    "borrow conflicts with an active borrow of the same owner",
+                    format!(
+                        "borrow conflicts with an active borrow of the same owner '{}'",
+                        super::bindings::owner_name(resolved, symbol)
+                    ),
                     origin,
                 )
                 .with_related_origin(conflict.origin, "conflicting borrow created here"));
@@ -1022,6 +1093,9 @@ pub(crate) fn type_ownership_op(
                 "mutable borrow requires an owner declared with 'var[mut]'",
                 origin,
             ));
+        }
+        if mutable {
+            super::places::reject_change_through(typed, resolved, operand, Some(origin.clone()))?;
         }
         super::bindings::reject_reborrow_source(typed, symbol, origin)?;
         let owner_type = typed
@@ -1051,7 +1125,11 @@ pub(crate) fn type_ownership_op(
             let _ = type_node(typed, resolved, context, operand)?;
             super::bindings::owned_or_borrowed_inner(typed, owner_type)
         } else {
-            let accessed_raw = type_node(typed, resolved, context, operand)?;
+            let place_context = super::TypeContext {
+                lends_place: true,
+                ..context
+            };
+            let accessed_raw = type_node(typed, resolved, place_context, operand)?;
             let accessed = plain_value_expr(
                 typed,
                 context,
@@ -1081,6 +1159,8 @@ pub(crate) fn type_ownership_op(
     )?;
     let operand_type =
         operand_expr.required_value("ownership operation operand does not have a type")?;
+    let operand_type =
+        super::payloads::viewed_payload_type(typed, resolved, operand).unwrap_or(operand_type);
 
     if new && typed.capability_model() == crate::TypecheckCapabilityModel::Core {
         return Err(with_node_origin(
@@ -1142,6 +1222,7 @@ pub(crate) fn type_ownership_op(
                             "task borrow created here",
                         ));
                     }
+                    typed.note_move_way(origin.clone(), crate::model::MoveWay::Stated);
                     typed.mark_binding_moved(symbol, origin);
                 }
             }
@@ -1154,7 +1235,9 @@ pub(crate) fn type_ownership_op(
                     if let (Some(symbol), Some(origin)) =
                         (resolve_symbol(*syntax_id), node_origin(resolved, operand))
                     {
-                        typed.mark_field_moved(symbol, field, origin);
+                        if !super::bindings::names_type(resolved, symbol) {
+                            typed.mark_field_moved(symbol, field, origin);
+                        }
                     }
                 }
             }
@@ -1307,9 +1390,7 @@ pub(crate) fn type_unary_op(
             })?;
         // A deferred (`dfr`/`edf`) block that reads this borrower re-extends its
         // loan to the scope exit where the block runs, so the loan cannot end
-        // early: emitted Rust keeps the reference alive across the give-back and
-        // rejects any interleaving owner access. Reject the early give-back at
-        // the source instead of silently disagreeing with the backend.
+        // early.
         if let Some(deferred_use) = typed.first_deferred_binding_use(symbol) {
             let deferred_origin = deferred_use.origin.clone();
             return Err(TypecheckError::with_origin(
@@ -1324,9 +1405,8 @@ pub(crate) fn type_unary_op(
         // A guard-VALUE binding (`var[mut, bor] guard = ([bor]mux).lock()`)
         // guards its mutex owner; giving the guard back releases the lock early
         // (V3_MEM §8.3: "'[end]guard' or NLL unlocks it"). Lowering emits a
-        // matching `MutexUnlock` (drops the Rust guard now), so a subsequent
-        // spawn/await/blocking-receive/blocking-select is no longer gated and
-        // the emitted Rust still borrow-checks.
+        // matching `MutexUnlock`, so a subsequent
+        // spawn/await/blocking-receive/blocking-select is no longer gated.
         let released_mutex = typed
             .typed_symbol(symbol)
             .is_some_and(|guard_symbol| guard_symbol.is_mutex_guard)
@@ -1412,6 +1492,8 @@ pub(crate) fn type_unary_op(
     )?;
     let operand_type =
         operand_expr.required_value("unary operator operand does not have a type")?;
+    let operand_type =
+        super::payloads::viewed_payload_type(typed, resolved, operand).unwrap_or(operand_type);
     let apparent = apparent_type_id(typed, operand_type)?;
 
     match op {
@@ -1545,7 +1627,7 @@ pub(crate) fn type_unary_op(
 
 /// The generic parameter's name when it does not promise `capability`. `clone`
 /// is satisfied by either bound, since anything copyable also clones.
-fn generic_parameter_missing_capability(
+pub(super) fn generic_parameter_missing_capability(
     typed: &TypedProgram,
     type_id: crate::CheckedTypeId,
     capability: &str,

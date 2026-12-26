@@ -1,7 +1,7 @@
 # Eventuals
 
 Eventuals are a `V3` processor feature and are `std`-only. They use operating-
-system threads; FOL does not use Rust `async`/`await`, futures, Tokio,
+system threads; FOL does not use an async runtime, polled futures,
 continuations, or colored routines.
 
 The package therefore selects `fol_model = "memo"` for the artifact and
@@ -65,7 +65,23 @@ Thread-safe move-only results can cross back through an eventual. The producer
 transfers the result into the eventual and `| await` transfers it to the
 awaiting routine; neither step clones it. Unique pointers are one shipped
 example of this rule. A result containing `ptr[shared, T]` is still rejected
-because its `Rc` representation cannot cross the OS-thread boundary.
+because its non-atomic reference count cannot cross the OS-thread boundary.
+
+A `non` routine can run as a task too. Its eventual is an `evt[non]` or, when it
+can fail, an `evt[non / E]`, and awaiting it gives no value:
+
+```fol
+pro[] store(count: int): non / str = {
+    if (count > 9) { report "full"; };
+    return;
+};
+
+pro[] main(): int = {
+    var pending: evt[non / str] = store(12) | async;
+    pending | await || on(err) { .echo(err); };
+    return 0;
+};
+```
 
 Error behavior stays identical to the synchronous call. An infallible call
 awaits to `T`. A routine declared as `T / E` remains recoverable after await and

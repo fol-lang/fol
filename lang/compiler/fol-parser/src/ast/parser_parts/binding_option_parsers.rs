@@ -56,14 +56,16 @@ impl AstParser {
                 .iter()
                 .find(|existing| self.binding_options_conflict(existing, &option))
             {
-                return Err(ParseError::from_token(
-                    &token,
+                let label = Self::binding_option_label(&option);
+                let message = if *existing == option {
+                    format!("Duplicate binding option '{label}'")
+                } else {
                     format!(
-                        "Conflicting binding option '{}' with '{}'",
-                        Self::binding_option_label(existing),
-                        Self::binding_option_label(&option)
-                    ),
-                ));
+                        "Conflicting binding option '{}' with '{label}'",
+                        Self::binding_option_label(existing)
+                    )
+                };
+                return Err(ParseError::from_token(&token, message));
             }
 
             parsed_options.push(option);
@@ -115,14 +117,7 @@ impl AstParser {
         let error = if let Ok(token) = tokens.curr(false) {
             ParseError::from_token(&token, "Binding options exceeded parser limit".to_string())
         } else {
-            ParseError {
-                kind: ParseErrorKind::Syntax,
-                message: "Binding options exceeded parser limit".to_string(),
-                file: None,
-                line: 0,
-                column: 0,
-                length: 0,
-            }
+            ParseError::at_end("Binding options exceeded parser limit".to_string())
         };
         Err(error)
     }

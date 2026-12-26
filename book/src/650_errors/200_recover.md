@@ -28,7 +28,9 @@ This means:
 - the call result is not a storable plain value
 
 `report expr` must match the declared error type. A routine that declares one
-needs both exits — a `return` for the value and a `report` for the error:
+needs both exits — a `return` for the value and a `report` for the error. Only
+one that runs an [endless loop](../200_expressions/200_sta/100_control.md#endless-loops)
+may do without the `return`:
 
 ```fol
 fun read_code(path: str): int / str = {
@@ -141,6 +143,35 @@ fun must_succeed(path: str): int = {
 };
 ```
 
+### Calls that give nothing
+
+A `non / ErrorType` routine either succeeds without a value or fails. Its calls
+are handled in the same ways, except that the fallback has no value to stand in
+for: it handles the error and goes on, or it leaves.
+
+```fol
+pro[] store(count: int): non / str = {
+    if (count > 9) { report "full"; };
+    return;
+};
+
+pro[] store_all(counts: vec[int]): non / str = {
+    for (count in counts) { store(count) || report; };
+    return;
+};
+
+pro[] main(): int = {
+    store(3) || panic "has room";
+    store(12) || on(err) { .echo(err); };
+    store(12) || { .echo("skipped"); };
+    store(12) || store(4) || return 1;
+    if (check(store_all({ 1, 20 }))) { return 2; };
+    return 0;
+};
+```
+
+A fallback that gives a value, such as `store(12) || 0`, is refused.
+
 ## `err[...]` is the storable error form
 
 `err[...]` is a normal value type. It is a nil-able shell: `nil` is the
@@ -163,11 +194,14 @@ fun unwrap(value: Failure): str = {
 
 Because it is nil-able, an `err[T]` scrutinee also drives `when ... on ... *`:
 `on(payload)` binds the stored error and `*` takes the `nil` (no-error) branch.
+A payload that must be moved stays in the shell until the arm takes it with
+`[mov]payload`.
 Postfix `[uwp]value` and inner-place `value[]` unwrap the stored error and panic on
 `nil`.
 
 This is different from:
 
+<!-- fol: fragment -->
 ```fol
 fun read_code(path: str): int / str = { ... }
 ```
@@ -197,13 +231,12 @@ For backend work:
 
 - `/ ErrorType` routine calls lower through the recoverable runtime ABI
 - `err[...]` remains a separate shell/value runtime type
-- a recoverable executable entry is adapted through the shared backend-only
-  `fol_runtime::process` seam in every runtime model; it does not require
-  bundled `std`
+- a recoverable executable entry is adapted by the entry code the backend emits,
+  in every runtime model; it does not require bundled `std`
 
-That process adapter translates the entry outcome for the generated host
-wrapper. It is not importable source API, does not promote `core` or `memo` to
-the hosted tier, and is present for execution support regardless of whether the
-program declares bundled `std`.
+That entry code turns the entry's outcome into the process's exit status. It is
+not importable source API, does not promote `core` or `memo` to the hosted tier,
+and is present for execution support regardless of whether the program declares
+bundled `std`.
 
 Those two categories are intentionally not merged.

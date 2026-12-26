@@ -1,0 +1,20 @@
+use std: pkg = {"std"};
+pro say(x: int): non = { .echo(x); return; };
+pro twice(f: {pro (x: int): non}, x: int): non = { f(x); f(x + 1); return; };
+pro hard(x: int): non / int = { if (x > 5) { report x; } else {}; .echo(x); return; };
+pro[] main(): int = {
+    var f: {pro (x: int): non} = say;
+    f(3);
+    twice(say, 10);
+    var g = pro[](x: int): non = { .echo(x * 100); return; };
+    g(1);
+    twice(g, 2);
+    var base: int = 7;
+    var h = pro[](x: int)[base[cpy]]: non = { .echo(x + base); return; };
+    h(1);
+    twice(pro[](x: int): non = { .echo(0 - x); return; }, 4);
+    var e: {pro (x: int): non / int} = hard;
+    e(3) || on (problem) { .echo("no"); };
+    e(9) || on (problem) { .echo(problem); };
+    return 0;
+};

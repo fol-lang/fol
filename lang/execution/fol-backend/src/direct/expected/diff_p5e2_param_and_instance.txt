@@ -1,0 +1,6 @@
+exit 0, 31 + 0
+9
+true
+false
+0
+set{1, 2, 3, 4}

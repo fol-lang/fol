@@ -1,0 +1,671 @@
+[arguments]
+count: (4, 0, Some(''))
+program: ("as expected", 0, Some(''))
+argument: ((1, Some('child_case')), 0, Some(''))
+argument: ((1, Some('--exact')), 0, Some(''))
+argument: ((1, Some('--nocapture')), 0, Some(''))
+argument: ((1, Some('--test-threads=1')), 0, Some(''))
+argument: ((0, Some('')), 0, Some(''))
+argument: ((0, Some('')), 0, Some(''))
+argument: ((0, Some('')), 0, Some(''))
+argument: ((0, Some('')), 0, Some(''))
+argument: ((0, Some('')), 0, Some(''))
+argument: ((0, Some('')), 0, Some(''))
+process: true
+processors: ("as expected", 0, Some(''))
+usage: (([true, true, true, true, true], true), 0, Some(''))
+usage: (([true, true, true, true, true], true), 0, Some(''))
+usage: (([true, true, true, true, true], true), 0, Some(''))
+descriptors kept: 0
+children kept: 0
+[arguments output]
+exit 0
+[children]
+running: ([0, 0], 0, Some(''))
+exited: ([1, 6], 0, Some(''))
+again: ([-1, 0], 13, Some('unknown child handle'))
+again: ([-1, 0], 13, Some('unknown child handle'))
+signalled: (Some([2, 1]), 0, Some(''))
+unknown: ([-1, 0], 13, Some('unknown child handle'))
+unknown: ([-1, 0], 13, Some('unknown child handle'))
+unknown: ([-1, 0], 13, Some('unknown child handle'))
+unknown: ([-1, 0], 13, Some('unknown child handle'))
+unknown: ([-1, 0], 13, Some('unknown child handle'))
+second waiter: ([-1, 0], 13, Some('child wait already in progress'))
+second waiter: ([0, 0], 0, Some(''))
+first waiter: [1, 2]
+after both: ([-1, 0], 13, Some('unknown child handle'))
+spawn_io: (4, 0, Some(''))
+close: (0, 0, Some(''))
+piped: 'plain text \xc3\xa9\n'
+exited: ([1, 0], 0, Some(''))
+sink: Some('oops\n')
+streams: (([-1, -1, -1], 5), 0, Some(''))
+exited: ([1, 0], 0, Some(''))
+streams: (([0, 0, 0], 6), 0, Some(''))
+exited: ([1, 0], 0, Some(''))
+streams: (([0, 0], -1), 13, Some('expected three child streams'))
+exited: ([-1, 0], 13, Some('unknown child handle'))
+streams: (([], -1), 13, Some('expected three child streams'))
+exited: ([-1, 0], 13, Some('unknown child handle'))
+streams: (([0, 0, 0, 0], -1), 13, Some('expected three child streams'))
+exited: ([-1, 0], 13, Some('unknown child handle'))
+streams: (([-2, 0, 0], -1), 13, Some('invalid child stream selector'))
+exited: ([-1, 0], 13, Some('unknown child handle'))
+streams: (([0, 999, 0], -1), 13, Some('unknown file handle'))
+exited: ([-1, 0], 13, Some('unknown child handle'))
+streams: (([0, 0, 104], -1), 13, Some('unknown file handle'))
+exited: ([-1, 0], 13, Some('unknown child handle'))
+streams: (([102, 102, 102], 7), 0, Some(''))
+exited: ([1, 1], 0, Some(''))
+missing: (-1, 1, Some('No such file or directory (os error 2)'))
+threads agree: true
+threads agree: true
+threads agree: true
+threads agree: true
+threads agree: true
+threads agree: true
+threads agree: true
+threads agree: true
+descriptors kept: 0
+children kept: 0
+[children output]
+exit 0
+out "to stdout\n"
+err "to stderr\n"
+[clocks]
+wall clock: true
+starts near zero: true
+steady clock: (true, true, true)
+sleep_ms: (30, 0, Some(''))
+slept: true
+sleep_ns: (0, 0, Some(''))
+slept: true
+woke: true
+sleep_ms: (0, 0, Some(''))
+slept: true
+sleep_ns: (0, 0, Some(''))
+slept: true
+woke: true
+sleep_ms: (-1, 0, Some(''))
+slept: true
+sleep_ns: (0, 0, Some(''))
+slept: true
+woke: true
+sleep_ms: (-9223372036854775808, 0, Some(''))
+slept: true
+sleep_ns: (0, 0, Some(''))
+slept: true
+woke: true
+descriptors kept: 0
+children kept: 0
+[clocks output]
+exit 0
+[datagrams]
+405 lines
+1 3b38e2a6602eea1b bind: (("127.0.0.1:0", 100), 0, Some(''))
+51 deaccf0ee97d342a received: [None, None]
+101 84f6bf02636d44a4 received: [None, None]
+151 e772597e40bacc86 received: [None, None]
+201 7ba2ab5548e79f46 received: [None, None]
+251 17c2fa6efee79724 received: [None, Some('to [::1]:Q')]
+301 a77c1090bc1245e4 received: [None, None]
+351 9679514a7ffdb9cf received: [None, None]
+401 add4e743c1c8f030 unknown: (-1, 13, Some('invalid socket, byte count or octet'))
+[datagrams output]
+exit 0
+[descriptors]
+80 lines
+1 b1488508fc1d6081 pipe: ((100, 101), 0, Some(''))
+51 bc2d52a1f8363cfe close: (-1, 13, Some('unknown file descriptor handle'))
+[descriptors output]
+exit 0
+[directories]
+current: (Some('<root>'), 0, Some(''))
+relative: (0, 0, Some(''))
+relative dir: (0, 0, Some(''))
+relative dir: (0, 0, Some(''))
+current raw: (Some('<root>/dir\xef\xbf\xbd'), 0, Some(''))
+current gone: (Some(''), 0, Some(''))
+current deep: (Some(<5025 bytes c8d0b6c4fc2154a6>), 0, Some(''))
+home: (Some('/some/where'), 0, Some(''))
+temp: (Some('/some/where'), 0, Some(''))
+home: (Some(''), 0, Some(''))
+temp: (Some(''), 0, Some(''))
+home: (Some(''), 0, Some(''))
+temp: (Some('bad\xef\xbf\xbd'), 0, Some(''))
+home: (Some('rel/'), 0, Some(''))
+temp: (Some('rel/'), 0, Some(''))
+home: (Some(''), 0, Some(''))
+temp: (Some('/tmp'), 0, Some(''))
+temp file: ((true, Some('0'), Some((true, '<root>/dir/pre-')), 33188), 0, Some(''))
+temp file: ((true, Some('0'), Some((true, '<root>/dir/env')), 33188), 0, Some(''))
+temp file: ((true, Some('0'), Some((true, '<root>/dir/')), 33188), 0, Some(''))
+temp file: ((true, Some('0'), Some((true, '<root>/dir/sub/x')), 33188), 0, Some(''))
+temp file: ((true, None, None, 0), 1, Some('No such file or directory (os error 2)'))
+temp file: ((true, None, None, 0), 1, Some('No such file or directory (os error 2)'))
+temp file: ((true, None, None, 0), 13, Some('file name contained an unexpected NUL byte'))
+temp file: ((true, Some('0'), Some((true, 'new/\xc3\xa9')), 33188), 0, Some(''))
+temp file: ((true, Some('0'), Some((true, 'new/slash')), 33188), 0, Some(''))
+temp file: ((true, Some('0'), Some((true, '<root>/absolute')), 33188), 0, Some(''))
+temp file: ((true, None, None, 0), 99, Some('File name too long (os error 36)'))
+descriptors kept: 0
+children kept: 0
+[directories output]
+exit 0
+[environment]
+223 lines
+1 17ec14bcf15de119 name: 'FOL_T'
+51 4908512ad0623aaf C view: None
+101 44d5dcb190147448 set: (-1, 13, Some('an environment variable name must be non-empty without \'=\' or NUL, and a value
+151 737939329a6e3f0f name: 'FOL_\xc3\xa9'
+201 ec5fdf86fabe96f2 C view: None
+[environment output]
+exit 0
+[extended_children]
+121 lines
+1 5fc4818a7ad2660e spawn: (('sh', 0, 1), 0, Some(''))
+51 f490ec4910f5df70 wait: ([1, 5], 0, Some(''))
+101 a0d48e83ae3c0b97 printed: 'end\n'
+[extended_children output]
+exit 0
+out "inherited\n"
+[feeds]
+echo back: ([Some('0'), Some(<2400000 bytes 5e3ec2c286f46265>), Some('')], 0, Some(''))
+echo back: ([Some('0'), Some('text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text'), Some('')], 0, Some(''))
+binary: ([Some('0'), Some(<5437345 bytes 7fecf87ae0074444>), Some('')], 0, Some(''))
+binary: ([Some('0'), Some('\xef\xbf\xbd\x13\xef\xbf\xbd )Y\xef\xbf\xbd7Q2\x10_\xef\xbf\xbd\xef\xbf\xbd>N}\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\x1f\xef\xbf\xbd0_\xef\xbf\xbd\xef\xbf\xbd<T\x13\x01>\xef\xbf\xbdw%( \xef\xab\x8b\xef\xbf\xbd\x0bZ\xef\xbf\xbd:\xef\xbf\xbd\x0b\xef\xbf\xbd\"{Q\x0c\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd@Y\xef\xbf\xbd\x14\xef\xbf\xbd\xef\xbf\xbd\xd2\xa7\xef\xbf\xbd\xef\xbf\xbd\x10;e\x13x3c\xef\xbf\xbd2mqx\xef\xbf\xbd\xef\xbf\xbd`\xde\xa1n\xef\xbf\xbd\x16\\2\xc4\xae\xef\xbf\xbd\xef\xbf\xbdg\x19\xd7\xa1\x17#O'), Some('')], 0, Some(''))
+both ways: ([Some('0'), Some(<2400000 bytes 5e3ec2c286f46265>), Some(<2400000 bytes 5e3ec2c286f46265>)], 0, Some(''))
+both ways: ([Some('0'), Some('text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text'), Some('text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text \xc3\xa9 text')], 0, Some(''))
+closed early: ([Some('0'), Some('text \xc3\xa9 te'), Some('')], 0, Some(''))
+closed early: ([Some('0'), Some('text \xc3\xa9 te'), Some('')], 0, Some(''))
+ignored: ([Some('9'), Some(''), Some('')], 0, Some(''))
+ignored: ([Some('9'), Some(''), Some('')], 0, Some(''))
+ignored but alive: ([Some('8'), Some('late\n'), Some('')], 0, Some(''))
+ignored but alive: ([Some('8'), Some('late\n'), Some('')], 0, Some(''))
+empty: ([Some('0'), Some('end\n'), Some('')], 0, Some(''))
+empty: ([Some('0'), Some('end\n'), Some('')], 0, Some(''))
+errors first: ([Some('0'), Some('2400000\n'), Some(<500000 bytes 2d08b1d4a7711005>)], 0, Some(''))
+errors first: ([Some('0'), Some('100\n'), Some(<500000 bytes 2d08b1d4a7711005>)], 0, Some(''))
+killed: ([Some('-1'), Some(''), Some('')], 0, Some(''))
+killed: ([Some('-1'), Some(''), Some('')], 0, Some(''))
+left open: ([Some('0'), Some('abc'), Some('')], 0, Some(''))
+left open: ([Some('0'), Some('abc'), Some('')], 0, Some(''))
+missing: ([Some('-1'), Some(''), Some('')], 0, Some(''))
+denied: ([Some('-1'), Some(''), Some('')], 0, Some(''))
+descriptors kept: 0
+children kept: 0
+[feeds output]
+exit 0
+[file_changes]
+1005 lines
+1 8ad9d3a4e2dc508c path: 'plain'
+51 09f978f670039a50 make_dir: (-1, 3, Some('File exists (os error 17)'))
+101 84e6438fdb30d4b0 tree: "bin/tool 100755 31 7c06350d05f06795"
+151 6782cb9c874c70ff tree: "gone 40755 0 0"
+201 478fbc9411afe3e1 copy to: (-1, 1, Some('No such file or directory (os error 2)'))
+251 76d5df79ea8f55e7 tree: "bin/denied 100644 22 239184dfe38766ad"
+301 a6994e2b545b11b4 tree: "fifo 10600 0 0"
+351 5542a8689dda153c write: (-1, 99, Some('Is a directory (os error 21)'))
+401 1ad8b4460453e0d6 tree: "bad\\xffname 100644 8 9a5747f897b8dc48"
+451 b1578d0f13b24144 tree: "dir/one/two 40755 0 0"
+501 0347ae301cca197c tree: "plain 100644 1000 5733b2010e360f8d"
+551 5e58c76b7f083f35 rename back: (0, 0, Some(''))
+601 5acc46e724c43595 tree: "dir 40755 0 0"
+651 8d0472d0f503a504 remove: (0, 0, Some(''))
+701 d78376e357e6154a rename back: (-1, 99, Some('Not a directory (os error 20)'))
+751 35d054b34a731c13 tree: "bin/tool 100755 31 7c06350d05f06795"
+801 efcb5fa485081287 tree: "gone/one/two 40755 0 0"
+851 a47f58cb65de420b path: 'nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
+901 81e3e5473a92984f write: (-1, 99, Some('File name too long (os error 36)'))
+951 c3ec96b1bdea1bd4 tree: "dir/sub 40755 0 0"
+1001 de317f66f6b3faba end: "plain 100644 1000 5733b2010e360f8d"
+[file_changes output]
+exit 0
+[file_metadata]
+226 lines
+1 0644858c3d3aefe0 stat: ("as expected", 0, Some(''))
+51 2f1d253bb7d6b8d7 stat: ("as expected", 0, Some(''))
+101 0166ef30c4eb698a stat: ("as expected", 0, Some(''))
+151 7d3b24a7a179e4eb size: ("as expected", 0, Some(''))
+201 ca183f3d3febfa6c chown: (("negative", "plain", 0, -1), 13, Some('invalid uid or gid'))
+[file_metadata output]
+exit 0
+[file_queries]
+260 lines
+1 d91d1db498ea8cf2 path: (6, '/plain')
+51 7491c69296c23a72 read_file: ((0, Some('')), 99, Some('Is a directory (os error 21)'))
+101 cbcbd67da4907e36 size: ("as expected", 0, Some(''))
+151 6ed5ad8b5e8cc90b exists: (0, 1, Some('No such file or directory (os error 2)'))
+201 32aabd51989da488 mtime: (-1, 0, Some(''))
+251 cc59169e83b01862 is_dir: (0, 0, Some(''))
+[file_queries output]
+exit 0
+[inotify]
+watch: (1, 0, Some(''))
+watch again: (1, 0, Some(''))
+watch file: (2, 0, Some(''))
+ready: ([100, 1], 0, Some(''))
+events: '\x01\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x10\x00\x00\x00created\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'
+refused: (-1, 1, Some('No such file or directory (os error 2)'))
+refused: (-1, 13, Some('string contains interior NUL'))
+refused: (-1, 13, Some('invalid inotify mask'))
+refused: (-1, 13, Some('Invalid argument (os error 22)'))
+refused: (-1, 13, Some('invalid inotify mask'))
+refused: (-1, 2, Some('Permission denied (os error 13)'))
+refused: (-1, 13, Some('Invalid argument (os error 22)'))
+refused: (-1, 13, Some('unknown file descriptor handle'))
+not a watcher: (-1, 13, Some('Invalid argument (os error 22)'))
+close: (0, 0, Some(''))
+closed: (-1, 13, Some('unknown file descriptor handle'))
+descriptors kept: 0
+children kept: 0
+[inotify output]
+exit 0
+[interrupted]
+sleep: (100, 0, Some(''))
+sleep: (0, 0, Some(''))
+slept: true
+status: (3, 0, Some(''))
+status: (3, 0, Some(''))
+status: (3, 0, Some(''))
+status: (3, 0, Some(''))
+status: (3, 0, Some(''))
+status: (3, 0, Some(''))
+status: (3, 0, Some(''))
+status: (3, 0, Some(''))
+status: (3, 0, Some(''))
+status: (3, 0, Some(''))
+capture: ([Some('0'), Some(<2000000 bytes 7d0add343371e7a5>), Some('')], 0, Some(''))
+input: ([Some('0'), Some(<2400000 bytes 4e4986265e7ee25>), Some('')], 0, Some(''))
+wait: ([1, 0], 0, Some(''))
+poll: ([], 0, Some(''))
+poll: ([], 0, Some(''))
+waited: true
+lock: (0, 0, Some(''))
+write: (0, 0, Some(''))
+received: true
+key: (107, 0, Some(''))
+no key: (-2, 0, Some(''))
+copy: (0, 0, Some(''))
+descriptors kept: 0
+children kept: 0
+[interrupted output]
+exit 0
+[keyboard]
+no terminal: ((80, 24), 0, Some(''))
+raw without terminal: (0, 0, Some(''))
+size: ((80, 24), 0, Some(''))
+size: ((80, 24), 0, Some(''))
+size: ((80, 24), 0, Some(''))
+cooked: ([32767, 5, 191, 35835], [7, 3])
+raw: (0, 0, Some(''))
+attributes: (([32767, 5, 191, 35835], [7, 3]), true)
+raw: (1, 0, Some(''))
+attributes: (([31252, 4, 191, 2992], [1, 0]), false)
+raw: (1, 0, Some(''))
+attributes: (([31252, 4, 191, 2992], [1, 0]), false)
+raw: (0, 0, Some(''))
+attributes: (([32767, 5, 191, 35835], [7, 3]), true)
+raw: (0, 0, Some(''))
+attributes: (([32767, 5, 191, 35835], [7, 3]), true)
+raw: (1, 0, Some(''))
+attributes: (([31252, 4, 191, 2992], [1, 0]), false)
+no key: (-2, 0, Some(''))
+time passed: true
+no key: (-2, 0, Some(''))
+no key: (-2, 0, Some(''))
+key: (97, 0, Some(''))
+key: (98, 0, Some(''))
+key: (3, 0, Some(''))
+key: (255, 0, Some(''))
+late key: (122, 0, Some(''))
+cooked again: (0, 0, Some(''))
+attributes: true
+descriptors kept: 2
+children kept: 0
+[keyboard output]
+exit 0
+[locks]
+exclusive: (0, 0, Some(''))
+conflict: (-1, 11, Some('Resource temporarily unavailable (os error 11)'))
+conflict: (-1, 11, Some('Resource temporarily unavailable (os error 11)'))
+shared: (0, 0, Some(''))
+shared: (0, 0, Some(''))
+upgrade: (-1, 11, Some('Resource temporarily unavailable (os error 11)'))
+waited: (0, 0, Some(''))
+time passed: true
+handle: (0, 0, Some(''))
+handle: (-1, 13, Some('unknown file handle'))
+handle: (-1, 13, Some('unknown file handle'))
+handle: (-1, 13, Some('unknown file handle'))
+handle: (-1, 13, Some('unknown file handle'))
+handle: (-1, 13, Some('unknown file handle'))
+handle: (-1, 13, Some('unknown file handle'))
+handle: (-1, 13, Some('unknown file handle'))
+handle: (-1, 13, Some('unknown file handle'))
+close: (0, 0, Some(''))
+close: (0, 0, Some(''))
+close: (0, 0, Some(''))
+close: (-1, 13, Some('unknown file handle'))
+close: (0, 0, Some(''))
+open: (-1, 13, Some('invalid file open mode'))
+open: (-1, 13, Some('invalid file open mode'))
+open: (-1, 1, Some('No such file or directory (os error 2)'))
+open: (-1, 99, Some('Is a directory (os error 21)'))
+open: (-1, 2, Some('Permission denied (os error 13)'))
+descriptors kept: 0
+children kept: 0
+[locks output]
+exit 0
+[mappings]
+6022 lines
+1 ce10666560158ba5 refused: ((-1, 1, 3, -1), 13, Some('invalid mmap offset or length'))
+51 fc9b40cafe6fd543 filled: 18246157911132135808
+101 07539dc0a5390f1f blitted: 14131285796573646911
+151 5e0c30c7078da746 filled: 16138044168930400532
+201 ff30d1c4db7ab731 blitted: 14654394936568851101
+251 ad1fd789c8d8188e filled: 7716837644767677138
+301 f58af10896ba603c blitted: 15219304520095928116
+351 dba560adcc4cb7da filled: 3666994048389859583
+401 3064c26e62d81422 blitted: 2573083870530688761
+451 60596e6c428aecd4 filled: 137251952364285017
+501 266b153b49e1deca blitted: 1484994280701668705
+551 9a84c74ec810d5d4 filled: 2066497953455788039
+601 5fc21ffaa8478bb0 blitted: 9102722785153474667
+651 a32eddb63d5f025b filled: 8288905995267785608
+701 e190bd98920a4986 blitted: 8774036829253870028
+751 a7fcdca5e5eda7fa filled: 3597273238961385379
+801 6c8a3f340495c308 blitted: 17163369991969202780
+851 98ff77b5bdc4dbb4 filled: 9332149648394431574
+901 ee5e660abab8571a blitted: 15367066338770792390
+951 9a05507c01e8f15d filled: 18441622738710269347
+1001 beca73170569c83e blitted: 18185322041758323872
+1051 d23e54d1268b92c7 filled: 2437462758072633802
+1101 1fb4b1d352c32ca7 blitted: 13757033748616877867
+1151 79e6c801876436df filled: 11897468430681032475
+1201 634c1701a32a35be blitted: 16156316009179428843
+1251 b5b4e6648b164a7f filled: 11727865903761493694
+1301 9a66ba144262821c blitted: 335394462954093135
+1351 de16d561ae2635c2 filled: 17115809527253893771
+1401 027619cc195f3754 blitted: 6432690398060888108
+1451 bd114eaba32c9ec8 filled: 6692513887113867716
+1501 1a64b3f162260563 blitted: 786405360281599953
+1551 f34876ea6661b172 filled: 15672055172736762738
+1601 3fec1450461b5a79 blitted: 484282058654634697
+1651 ada6336ae337f017 filled: 17471235263385402485
+1701 487d4b0801bfb027 blitted: 6999249629037389877
+1751 133073960e27ec0c filled: 7103978109407874929
+1801 9dc8b368a3077b7b blitted: 8148479937057489809
+1851 9ed11879d53c5906 filled: 15916628230312046085
+1901 07f338e2da59d1e6 blitted: 7965420400243898890
+1951 69b2afa92d912def filled: 4368798451360627585
+2001 83f4f72c1779a59b blitted: 17271199399471971909
+2051 3c04f3e337fb2a0d filled: 6691355990036861419
+2101 aa15c9e2410e0a2e blitted: 438800322323901089
+2151 500afe2e0ad0aba0 filled: 4717767786874715214
+2201 c7d7fc4660eb74d0 blitted: 2766045416497931169
+2251 f59a281d7c335c13 filled: 15440105918381548253
+2301 d8801768269b6054 blitted: 16576436334184117106
+2351 ccfc920cdae7fd03 filled: 17059822096372191272
+2401 3bfea93ade54f0aa blitted: 13131925359485782165
+2451 a5060214b5d22ec4 filled: 14225078220351691508
+2501 4326a9cf344bddd6 blitted: 12545980280005774955
+2551 32748f3eb31be42d filled: 15747015598507305213
+2601 81b65f074df49e04 blitted: 3007274810083434076
+2651 4259674c2a6a70c7 filled: 12206113519099217558
+2701 d6fefd8995658b53 blitted: 2461824837664455023
+2751 982f1e8dec7a877c filled: 3824339462712636019
+2801 3f714a8e7bb56d17 blitted: 8426055242412986812
+2851 5d67ec4b4432ca84 filled: 15490982609477686902
+2901 a602e432b850cab8 blitted: 8222628392357177521
+2951 4cf8f8ce83b533f2 filled: 15647820000224928578
+3001 6f524fcb53fdd35d blitted: 5129184828871917902
+3051 5377cd394ee0f0e1 filled: 1806326046429184754
+3101 c27bd139575d3d83 blitted: 8964735290572785359
+3151 5703fa2fd6d9b290 filled: 18052671082183680794
+3201 b08103c4b3fa371d blitted: 16717107617084120337
+3251 8e731d3e6e05f2dc filled: 14651304176860769444
+3301 c02f0fb943331cbb blitted: 8254327845624070894
+3351 3bf8cb5ceda1bf46 filled: 12658506793558472191
+3401 722bcf4b476e6c62 blitted: 9462419452043515423
+3451 404a243ad2f783c4 filled: 8718330258727315078
+3501 fc5704a382e62f67 blitted: 17209797947668862282
+3551 e37ff5f42dc05bb7 filled: 13575499418569644996
+3601 7b4481c19dc57712 blitted: 5884484473172344362
+3651 0e9a37e6369a7553 filled: 17408676789853437515
+3701 e92c096558201d93 blitted: 15210656803955674456
+3751 481aed3ba2ecaccd filled: 2981813713477981142
+3801 994629580be359ab blitted: 15095395957159810293
+3851 b8b37e5aa0db42e6 filled: 9763832492601339742
+3901 0334309529eb2ac9 blitted: 9578133926767592635
+3951 4f27816070da4e28 filled: 10194505729545900435
+4001 af581c8191420ab4 blitted: 5227814170007590618
+4051 a679239d708f2e24 filled: 16416257373081772687
+4101 78632367219d0209 blitted: 11223843578481814408
+4151 e7a8c8d2c93a35c1 filled: 16562224498906917648
+4201 57146dcc30cefaa0 blitted: 14178240696884671586
+4251 c4b08f2c25e5c32e filled: 5838269336034707499
+4301 8bfbac117037a8cf blitted: 6283464903006423632
+4351 b7da5c18eca01546 filled: 1690421318955098949
+4401 c1b30fb20f93c6cb blitted: 12061078463445681068
+4451 b284cb5ba81ac885 filled: 8659366644936132323
+4501 652c4be7a5166dc9 blitted: 2112435306311566439
+4551 1af8cc013005736e filled: 12704190945651305447
+4601 edf84564f15edcc2 blitted: 2507766711309194694
+4651 2fbfb68e66873c24 filled: 2985654754555091758
+4701 a365f442a90d3c5d blitted: 7460121136857745643
+4751 82a4724340c0772f filled: 11581586845910412855
+4801 423121a00519cec0 blitted: 6681767286592485492
+4851 1971a237c1e6f359 filled: 6325546023902371694
+4901 c719b628eb43ecfe blitted: 17418993555987172775
+4951 c56006b1cd68a85d filled: 14798051104053076133
+5001 472af4d6b637a157 blitted: 14893230596051364118
+5051 70a8315e3a41e757 filled: 16275600391677179046
+5101 209ca09645b0f488 blitted: 13338345500120162919
+5151 9049a78c4815036c filled: 11970524426010723266
+5201 840b9cc9fa5b8ccc blitted: 181722217964970995
+5251 2e3c8df94c624004 filled: 10685383215076305849
+5301 ae2c559a76479ac7 blitted: 6169625705901781645
+5351 afe6d76b24f8ea9f filled: 808888741874730922
+5401 f92ec2f60661a66c blitted: 17026598847690675723
+5451 5a3a2021d1baf761 filled: 10308847782380810951
+5501 504d3c521b0414ca blitted: 15424410278187357545
+5551 ac56125605e32f9d filled: 11121004702350825798
+5601 e169421b46302971 blitted: 3441210937899445375
+5651 ef0118ad74dce144 filled: 14903847558395985085
+5701 acd30c4b0a59d8b3 blitted: 1215592316234779358
+5751 d64b8591ea51c46a filled: 2068969525723605673
+5801 2b68678678e58c8a blitted: 8453864308696409106
+5851 49c71ab980cf2b56 filled: 5084065841438933356
+5901 25d5e6ed444361e6 blitted: 11460007429689545121
+5951 f70a03f48ae32cae filled: 11171849840340355505
+6001 0fe936d96772d166 blitted: 5335855402538773236
+[mappings output]
+exit 0
+[no_descriptors]
+read: ((0, Some('')), 99, Some('Too many open files (os error 24)'))
+append: (-1, 99, Some('Too many open files (os error 24)'))
+copy: (-1, 99, Some('Too many open files (os error 24)'))
+size: (14, 99, Some('Too many open files (os error 24)'))
+pipe: ([-1, -1], 99, Some('Too many open files (os error 24)'))
+open: (-1, 99, Some('Too many open files (os error 24)'))
+pty: ([-1, -1], 99, Some('Too many open files (os error 24)'))
+timer: (-1, 99, Some('Too many open files (os error 24)'))
+adopt: (-1, 99, Some('Bad file descriptor (os error 9)'))
+capture: ([Some('-1'), Some(''), Some('')], 99, Some('Bad file descriptor (os error 9)'))
+input: ([Some('-1'), Some(''), Some('')], 99, Some('Bad file descriptor (os error 9)'))
+status: (127, 99, Some('Bad file descriptor (os error 9)'))
+spawn: ((1, [1, 127]), 0, Some(''))
+discard: (-1, 99, Some('Too many open files (os error 24)'))
+connect: (-1, 99, Some('Too many open files (os error 24)'))
+raw: (0, 99, Some('Too many open files (os error 24)'))
+key: (-2, 99, Some('Too many open files (os error 24)'))
+open: (105, 0, Some(''))
+descriptors kept: 0
+children kept: 0
+[no_descriptors output]
+exit 0
+err "true: error while loading shared libraries: libacl.so.1: cannot open shared object file: Error 24\n"
+err "true: error while loading shared libraries: libacl.so.1: cannot open shared object file: Error 24\n"
+[passed_descriptors]
+nothing: (0, 0, Some(''))
+bytes: (5, 0, Some(''))
+received: (5, [])
+one: (1, 0, Some(''))
+received: (1, [Some("<root>/plain")])
+three: (1000, 0, Some(''))
+received: (1000, [Some("<root>/plain"), Some("<root>/empty"), Some("<root>/dir/inner")])
+standard: (1, 0, Some(''))
+received: 1
+no bytes: (0, 0, Some(''))
+unknown: (-1, 13, Some('unknown file descriptor handle'))
+unknown: (-1, 13, Some('unknown file descriptor handle'))
+not a socket: (-1, 99, Some('Socket operation on non-socket (os error 88)'))
+too many: (-1, 13, Some('Invalid argument (os error 22)'))
+many: (1, 0, Some(''))
+peer gone: (-1, 10, Some('Broken pipe (os error 32)'))
+close: (0, 0, Some(''))
+descriptors kept: 0
+children kept: 0
+[passed_descriptors output]
+exit 0
+[piped_keys]
+no key: (-2, 0, Some(''))
+all keys: true
+end: (-1, 0, Some(''))
+end: (-1, 0, Some(''))
+end: (-1, 0, Some(''))
+descriptors kept: 0
+children kept: 0
+[piped_keys output]
+exit 0
+[randomness]
+bytes: ((-1, 0), 0, Some(''))
+bytes: ((0, 0), 0, Some(''))
+bytes: ((-9223372036854775808, 0), 0, Some(''))
+bytes: ((9223372036854775807, 0), 13, Some('random_bytes count exceeds maximum chunk size'))
+bytes: ((1099511627776, 0), 13, Some('random_bytes count exceeds maximum chunk size'))
+bytes: ((1, 1, true, true), 0, Some(''))
+bytes: ((7, 7, true, true), 0, Some(''))
+bytes: ((1023, 1023, true, true), 0, Some(''))
+bytes: ((1024, 1024, true, true), 0, Some(''))
+bytes: ((1025, 1025, true, true), 0, Some(''))
+bytes: ((100000, 100000, true, true), 0, Some(''))
+bytes: ((5000000, 5000000, true, true), 0, Some(''))
+int: ((0, 0, true, 1), 0, Some(''))
+int: ((5, 1, true, 1), 0, Some(''))
+int: ((0, 1, true, 1), 0, Some(''))
+int: ((-3, 4, true, 7), 0, Some(''))
+int: ((-9223372036854775808, 9223372036854775807, true, 4000), 0, Some(''))
+int: ((9223372036854775806, 9223372036854775807, true, 1), 0, Some(''))
+int: ((-9223372036854775808, -9223372036854775806, true, 2), 0, Some(''))
+int: ((0, 1000, true, 1), 0, Some(''))
+float: ((true, true, true), 0, Some(''))
+threads draw apart: true
+descriptors kept: 1
+children kept: 0
+[randomness output]
+exit 0
+[runs]
+350 lines
+1 dced564ff2a0f06e status: (-1, 0, Some(''))
+51 0679a3637476b2a4 spawn: (-1, 1, Some('No such file or directory (os error 2)'))
+101 d9f58b248da40e00 wait: ([-1, 0], 13, Some('unknown child handle'))
+151 abb2e0911f61d369 status: (-1, 13, Some('unknown child handle'))
+201 79489450846f1c77 spawn: (-1, 99, Some('Exec format error (os error 8)'))
+251 0022bc2f3f0716d1 wait: ([-1, 0], 13, Some('unknown child handle'))
+301 6b81144a7bfec5af input: ([Some('7'), Some('out\n'), Some('err\n')], 0, Some(''))
+[runs output]
+22 lines
+1 b9b476df26216fad exit 0
+[streams]
+connect: (100, 0, Some(''))
+close on exec: 1
+write: (0, 0, Some(''))
+received: true
+write nothing: (0, 0, Some(''))
+write broken: (0, 0, Some(''))
+received: 'a\xef\xbf\xbdb'
+try: ((65537, 0, -1), 13, Some('invalid socket, byte count or octet'))
+try: ((10, 11, -1), 13, Some('invalid socket, byte count or octet'))
+try: ((10, -1, -1), 13, Some('invalid socket, byte count or octet'))
+try: ((10, 10, 0), 0, Some(''))
+try: ((0, 0, 0), 0, Some(''))
+try: ((10, 4, 6), 0, Some(''))
+try: ((10, 9223372036854775807, -1), 13, Some('invalid socket, byte count or octet'))
+try full: (-1, 11, Some('Resource temporarily unavailable (os error 11)'))
+received: true
+peer gone: (Some(()), 10, Some('Broken pipe (os error 32)'))
+peer gone: (-1, 10, Some('Broken pipe (os error 32)'))
+not a stream: (-1, 13, Some('unknown socket handle'))
+not a stream: (-1, 13, Some('invalid socket, byte count or octet'))
+not a stream: (-1, 13, Some('unknown socket handle'))
+not a stream: (-1, 13, Some('invalid socket, byte count or octet'))
+not a stream: (-1, 13, Some('unknown socket handle'))
+not a stream: (-1, 13, Some('invalid socket, byte count or octet'))
+not a stream: (-1, 13, Some('unknown socket handle'))
+not a stream: (-1, 13, Some('invalid socket, byte count or octet'))
+not a stream: (-1, 13, Some('unknown socket handle'))
+not a stream: (-1, 13, Some('invalid socket, byte count or octet'))
+close: (0, 0, Some(''))
+close: (-1, 13, Some('unknown socket handle'))
+closed: (-1, 13, Some('unknown socket handle'))
+listen: (102, 0, Some(''))
+accept: (103, 0, Some(''))
+accept nothing: (-1, 13, Some('unknown socket handle'))
+connect refused: (-1, 4, Some('Connection refused (os error 111)'))
+listen taken: (-1, 8, Some('Address already in use (os error 98)'))
+close: (0, 0, Some(''))
+close: (0, 0, Some(''))
+descriptors kept: 0
+children kept: 0
+[streams output]
+exit 0
+[terminal_children]
+spawn: (1, 0, Some(''))
+close: (0, 0, Some(''))
+printed: 'typed\r\n22 77\r\nterminal\r\ndirect\r\n<root>\r\nset\r\ngot typed\r\n4\r\n'
+wait: ([1, 3], 0, Some(''))
+spawn: (2, 0, Some(''))
+close: (0, 0, Some(''))
+printed: 'typed\r\n22 77\r\nterminal\r\ndirect\r\n<root>/dir\r\n\r\ngot typed\r\n4\r\n'
+wait: ([1, 3], 0, Some(''))
+spawn: (3, 0, Some(''))
+close: (0, 0, Some(''))
+printed: 'typed\r\nscript -c\r\n'
+wait: ([1, 4], 0, Some(''))
+spawn: (-1, 1, Some('No such file or directory (os error 2)'))
+close: (0, 0, Some(''))
+wait: ([-1, 0], 13, Some('unknown child handle'))
+spawn: (-1, 1, Some('No such file or directory (os error 2)'))
+close: (0, 0, Some(''))
+wait: ([-1, 0], 13, Some('unknown child handle'))
+spawn: (6, 0, Some(''))
+close: (0, 0, Some(''))
+printed: 'typed\r\n22 77\r\nterminal\r\ndirect\r\n<root>\r\n\r\ngot typed\r\n4\r\n'
+wait: ([1, 3], 0, Some(''))
+not a terminal: (-1, 99, Some('Inappropriate ioctl for device (os error 25)'))
+not a terminal: (-1, 13, Some('unknown file descriptor handle'))
+not a terminal: (-1, 13, Some('unknown file descriptor handle'))
+descriptors kept: 0
+children kept: 0
+[terminal_children output]
+exit 0
+[terminals]
+79 lines
+1 4b7dc570020fb088 pty: (([80, 24, 0, 0], [100, 101]), 0, Some(''))
+51 8ac87311e03530a0 size: (('\x00\x00\x00\x00\x00\x00\x00\x00', 0), 0, Some(''))
+[terminals output]
+exit 0
+[thread_errors]
+clean: ((), 0, Some(''))
+missing: (-1, 1, Some('No such file or directory (os error 2)'))
+other threads: [(0, 0), (0, 99), (0, 1), (0, 99), (0, 1), (0, 99), (0, 1), (0, 99), (0, 1), (0, 99), (0, 1), (0, 99), (0, 1), (0, 99), (0, 1), (0, 99), (0, 1), (0, 99), (0, 1), (0, 99), (0, 1), (0, 99), (0, 1), (0, 99), (0, 1), (0, 99), (0, 1), (0, 99), (0, 1), (0, 99), (0, 1), (0, 99), (0, 1), (0, 99), (0, 1), (0, 99), (0, 1), (0, 99), (0, 1), (0, 99)]
+kept: ((), 1, Some('No such file or directory (os error 2)'))
+reset: (0, 0, Some(''))
+full output: ((), 99, Some('No space left on device (os error 28)'))
+reset: (0, 0, Some(''))
+[thread_errors output]
+exit 0
+out "lostkept"

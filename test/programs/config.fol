@@ -1,0 +1,122 @@
+use std: pkg = {"std"};
+
+typ Setting: ent = { con Text: str; con Number: int; con Switch: bol; con Many: vec[str]; };
+typ Section: rec = { name: str, settings: map[str, Setting] };
+typ Config: rec = { sections: vec[Section], defaults: map[str, Setting] };
+typ Limits: rec = { workers: int = 4, verbose: bol = false, root: str = "/srv", tags: vec[str], timeout: opt[int] };
+
+typ Fault: rec = { line: int, text: str };
+
+fun[] parse_value(text: str): Setting / str = {
+    if (.len(text) == 0) { report "empty value"; };
+    if (text == "on" or text == "yes") { return Setting::Switch(true); };
+    if (text == "off" or text == "no") { return Setting::Switch(false); };
+    if (std::strn::starts_with(text, "[")) {
+        if (not std::strn::ends_with(text, "]")) { report "list without an end"; };
+        var inner: str = std::strn::sub(text, 1, .len(text) - 2);
+        var[mut] items: vec[str] = {};
+        for (item in std::strn::split(inner, ",")) {
+            var clean: str = std::strn::trim(item);
+            if (.len(clean) > 0) { items.push(clean); };
+        };
+        return Setting::Many(items);
+    };
+    if (std::strn::starts_with(text, "'")) { return Setting::Text(std::strn::strip_suffix(std::strn::strip_prefix(text, "'"), "'")); };
+    var number: int = std::strn::to_int(text, 0 - 987654321);
+    if (number == 0 - 987654321) { return Setting::Text(text); };
+    return Setting::Number(number);
+};
+
+fun[] strip_comment(line: str): str = {
+    var hash: int = std::strn::find(line, "#");
+    if (hash < 0) { return std::strn::trim(line); };
+    return std::strn::trim(std::strn::sub(line, 0, hash));
+};
+
+fun[] parse_config(source: str): Config / Fault = {
+    var[mut] config: Config = { sections = {}, defaults = {} };
+    var[mut] current: Section = { name = "", settings = {} };
+    var[mut] number: int = 0;
+    for (raw in std::strn::split(source, "\n")) {
+        number = number + 1;
+        var line: str = strip_comment(raw);
+        if (std::strn::starts_with(line, "[") and std::strn::ends_with(line, "]") and not std::strn::contains(line, "=")) {
+            if (.len(current.name) > 0) { config.sections.push(current); } else { config.defaults = current.settings; };
+            current = { name = std::strn::sub(line, 1, .len(line) - 2), settings = {} };
+        } else if (.len(line) > 0) {
+            var split: int = std::strn::find(line, "=");
+            if (split <= 0) { report { line = number, text = "expected name = value" }; };
+            var name: str = std::strn::trim(std::strn::sub(line, 0, split));
+            var value: Setting = parse_value(std::strn::trim(std::strn::sub(line, split + 1, .len(line) - split - 1))) || on (reason) {
+                report { line = number, text = name + ": " + reason };
+            };
+            var old: opt[Setting] = current.settings.insert(name, value);
+            when (old) { on (first) { report { line = number, text = name + " appears twice" }; } * {} };
+        };
+    };
+    if (.len(current.name) > 0) { config.sections.push(current); } else { config.defaults = current.settings; };
+    return config;
+};
+
+fun (Config[bor])get(section: str, name: str): opt[Setting] = {
+    for (part in self.sections) {
+        if (part.name == section) {
+            when (part.settings.get(name)) { on (setting) { return setting; } * {} };
+        };
+    };
+    return self.defaults.get(name);
+};
+
+fun[] show(setting: Setting): str = {
+    when (setting) {
+        is (Setting::Text(text)) { return "'" + text + "'"; }
+        is (Setting::Number(number)) { return std::fmt::int_to_str(number); }
+        is (Setting::Switch(flag)) { return when (flag) { is true -> "on"; * -> "off"; }; }
+        is (Setting::Many(items)) { return "[" + std::strn::join(items, ", ") + "]"; }
+    };
+};
+
+fun (Config[bor])limits(section: str): Limits = {
+    var[mut] limits: Limits = { tags = {}, timeout = nil };
+    when (self.get(section, "workers")) {
+        on (setting) { when (setting) { is (Setting::Number(number)) { limits.workers = number; } * {} }; }
+        * {}
+    };
+    when (self.get(section, "verbose")) {
+        on (setting) { when (setting) { is (Setting::Switch(flag)) { limits.verbose = flag; } * {} }; }
+        * {}
+    };
+    when (self.get(section, "root")) { on (setting) { limits.root = show(setting); } * {} };
+    when (self.get(section, "tags")) {
+        on (setting) { when (setting) { is (Setting::Many(items)) { limits.tags = items; } * {} }; }
+        * {}
+    };
+    when (self.get(section, "timeout")) {
+        on (setting) { when (setting) { is (Setting::Number(number)) { limits.timeout = number; } * {} }; }
+        * {}
+    };
+    return limits;
+};
+
+fun (Limits)text(): str = {
+    var[mut] timeout: str = "never";
+    when (self.timeout) { on (seconds) { timeout = std::fmt::int_to_str(seconds) + "s"; } * {} };
+    return std::fmt::int_to_str(self.workers) + " " + std::fmt::bol_to_str(self.verbose) + " " + self.root + " "
+        + std::strn::join(self.tags, "+") + " " + timeout;
+};
+
+pro[] main(): int = {
+    var source: str = "# defaults\nworkers = 8\nverbose = no\n\n[web]\nroot = '/var/www' # path\ntags = [ fast, , public ]\ntimeout = 30\n[jobs]\nworkers = -2\nverbose = on\ntags = []\n";
+    var config: Config = parse_config(source) || on (fault) { std::io::echo_str(fault.text); return 1; };
+    for (section in { "web", "jobs", "none" }) { std::io::echo_str(section + ": " + config.limits(section).text()); };
+    for (part in config.sections) {
+        for (name in part.settings.keys()) { std::io::echo_str(part.name + "." + name + " = " + show(part.settings[name])); };
+    };
+    for (wrong in { "a = 1\nb", "a =", "x = 1\n\nx = 2", "[s]\nl = [1, 2", "= 4" }) {
+        var ignored: Config = parse_config(wrong) || on (fault) {
+            std::io::echo_str("line " + std::fmt::int_to_str(fault.line) + ": " + fault.text);
+            config;
+        };
+    };
+    return .len(config.sections);
+};

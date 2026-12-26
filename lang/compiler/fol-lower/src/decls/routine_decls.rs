@@ -5,6 +5,7 @@ use crate::{
 use fol_parser::ast::{AstNode, ParsedSourceUnitKind};
 use fol_resolver::{SourceUnitId, SymbolId, SymbolKind};
 use fol_typecheck::CheckedType;
+use std::collections::BTreeSet;
 
 use super::symbol_lookup::{find_routine_symbol_for_item, find_symbol_in_scope_or_descendants};
 use super::type_decls::lower_symbol_signature;
@@ -314,6 +315,27 @@ pub fn lower_routine_declarations(
 
 // Routine lowering receives the routine declaration fields plus shared IR
 // state; grouping them would duplicate the typed routine representation.
+/// The fields of a record that hold linear values.
+fn linear_fields(
+    program: &fol_typecheck::TypedProgram,
+    record: fol_typecheck::CheckedTypeId,
+) -> BTreeSet<String> {
+    let declared = match program.type_table().get(record) {
+        Some(fol_typecheck::CheckedType::Declared { symbol, .. }) => program
+            .typed_symbol(*symbol)
+            .and_then(|symbol| symbol.declared_type),
+        _ => None,
+    };
+    match program.type_table().get(declared.unwrap_or(record)) {
+        Some(fol_typecheck::CheckedType::Record { fields }) => fields
+            .iter()
+            .filter(|(_, field)| program.type_resolves_to_lin(**field))
+            .map(|(name, _)| name.clone())
+            .collect(),
+        _ => BTreeSet::new(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn lower_routine_decl(
     typed_package: &fol_typecheck::TypedPackage,
@@ -366,6 +388,10 @@ pub fn lower_routine_decl(
             .get(&receiver_type)
             .copied()
     });
+    routine.linear_receiver = typed_symbol
+        .receiver_type
+        .filter(|receiver| typed_package.program.type_resolves_to_lin(*receiver))
+        .map(|receiver| linear_fields(&typed_package.program, receiver));
     routine.generic_bounds = collect_generic_bounds(typed_package, typed_symbol.declared_type);
     let entry_block = routine.blocks.push(LoweredBlock {
         id: crate::LoweredBlockId(0),

@@ -901,8 +901,8 @@ fn test_cli_json_typecheck_nested_record_mismatches_keep_exact_locations() {
     );
     assert_eq!(first["code"], "T1003");
     assert_eq!(first["location"]["line"], 8);
-    assert_eq!(first["location"]["column"], 17);
-    assert_eq!(first["location"]["length"], 1);
+    assert_eq!(first["location"]["column"], 19);
+    assert_eq!(first["location"]["length"], 2);
     assert!(
         first["location"]["file"]
             .as_str()
@@ -1175,64 +1175,23 @@ fn test_backend_cli_build_mode_reports_compiled_binary_path() {
 }
 
 #[test]
-fn test_backend_cli_emit_rust_mode_reports_generated_crate_root() {
-    use std::fs;
-
-    let temp_root = unique_temp_root("backend_cli_emit");
-    fs::create_dir_all(&temp_root).expect("Should create backend emit fixture dir");
-    let fixture = write_backend_scalar_fixture(&temp_root);
-
-    let output = run_fol(&[
-        "--emit-rust",
-        "--keep-build-dir",
-        fixture
-            .to_str()
-            .expect("Backend emit fixture path should be valid utf-8"),
-    ]);
-
-    assert!(
-        output.status.success(),
-        "Backend emit mode should succeed: stdout=\n{}\nstderr=\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let root_marker = "root=";
-    let root_path = stdout
-        .lines()
-        .find_map(|line| line.split(root_marker).nth(1))
-        .and_then(|line| line.split(" files=").next())
-        .expect("Emit mode should report a generated crate root")
-        .trim();
-
-    assert!(
-        Path::new(root_path).exists(),
-        "Reported generated Rust crate root should exist at '{}'",
-        root_path
-    );
-
-    fs::remove_dir_all(&temp_root).ok();
-}
-
-#[test]
 fn test_backend_cli_surfaces_build_failures_as_backend_diagnostics() {
     use std::fs;
 
     let temp_root = unique_temp_root("backend_cli_fail");
     fs::create_dir_all(&temp_root).expect("Should create backend failure fixture dir");
     let fixture = write_backend_scalar_fixture(&temp_root);
-    let missing_runtime = temp_root.join("missing-runtime");
+    let missing_compiler = temp_root.join("missing-cc");
 
     let output = run_fol_with_env(
         &[fixture
             .to_str()
             .expect("Backend failure fixture path should be valid utf-8")],
         &[(
-            "FOL_BACKEND_RUNTIME_PATH",
-            missing_runtime
+            "CC",
+            missing_compiler
                 .to_str()
-                .expect("Missing runtime path should be valid utf-8"),
+                .expect("Missing compiler path should be valid utf-8"),
         )],
     );
 
@@ -1243,8 +1202,8 @@ fn test_backend_cli_surfaces_build_failures_as_backend_diagnostics() {
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("BackendBuildFailure"),
-        "Backend failure diagnostics should preserve backend error identity, got:\n{}",
+        stdout.contains("missing-cc' did not start") && stdout.contains("set CC to one"),
+        "A missing C compiler should be named with a way out, got:\n{}",
         stdout
     );
 

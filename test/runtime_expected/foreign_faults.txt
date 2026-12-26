@@ -1,0 +1,148 @@
+[abort inside an attempt]
+signal 6
+0
+
+[abort text]
+signal 6
+value 42 and {} �
+
+[after an ended callback]
+exit 101
+fol runtime fault: division by zero
+
+[buffer alignment]
+exit 101
+fol runtime fault: invalid alignment
+
+[callback faults to load]
+signal 6
+fol interop fault: failed to dynamically load 'libno.so': <dlerror>
+fol runtime fault: a FOL callback passed to 'qsort' panicked. A callback has no channel to report a failure through, and unwinding into C is undefined, so the process is ending here rather than returning a value nobody computed.
+
+[callback inside an attempt]
+signal 6
+fol runtime fault: division by zero
+fol runtime fault: a FOL callback passed to 'qsort' panicked. A callback has no channel to report a failure through, and unwinding into C is undefined, so the process is ending here rather than returning a value nobody computed.
+
+[callback running across a fork]
+signal 6
+fol runtime fault: division by zero
+fol runtime fault: a FOL callback passed to 'qsort' panicked. A callback has no channel to report a failure through, and unwinding into C is undefined, so the process is ending here rather than returning a value nobody computed.
+fol runtime fault: division by zero
+fol runtime fault: a FOL callback passed to 'qsort' panicked. A callback has no channel to report a failure through, and unwinding into C is undefined, so the process is ending here rather than returning a value nobody computed.
+
+[callback running on an ended thread]
+exit 101
+fol runtime fault: division by zero
+
+[closure released through a binding]
+signal 6
+fol runtime fault: a FOL callback passed to 'qsort' was invoked outside the call that passed it -- either after that call returned, or from another thread. A callback is valid for the duration of one call and nothing else.
+
+[copy overflow]
+exit 101
+fol runtime fault: allocation size overflow
+
+[fault in a callback]
+signal 6
+fol runtime fault: division by zero
+fol runtime fault: a FOL callback passed to 'sym�bol' panicked. A callback has no channel to report a failure through, and unwinding into C is undefined, so the process is ending here rather than returning a value nobody computed.
+
+[fault text]
+exit 101
+count 18446744073709551615 of {} is bad �
+
+[fault text without a number]
+exit 101
+plain {
+
+[ignored abort signal]
+signal 6
+text
+
+[innermost callback is named]
+signal 6
+fol runtime fault: division by zero
+fol runtime fault: a FOL callback passed to 'inner' panicked. A callback has no channel to report a failure through, and unwinding into C is undefined, so the process is ending here rather than returning a value nobody computed.
+
+[kept at another site]
+signal 6
+fol runtime fault: a FOL callback passed to 'qsort' was invoked outside the call that passed it -- either after that call returned, or from another thread. A callback is valid for the duration of one call and nothing else.
+
+[kept by an ended thread]
+signal 6
+fol runtime fault: a FOL callback passed to 'qsort' was invoked outside the call that passed it -- either after that call returned, or from another thread. A callback is valid for the duration of one call and nothing else.
+
+[kept by another thread]
+signal 6
+fol runtime fault: a FOL callback passed to 'qsort' was invoked outside the call that passed it -- either after that call returned, or from another thread. A callback is valid for the duration of one call and nothing else.
+
+[library name]
+exit 101
+fol interop fault: failed to dynamically load 'x\u{0}y': library path contains interior NUL
+
+[list holding NUL]
+signal 6
+refused list
+
+[loan of a caught fault]
+signal 6
+fol runtime fault: a FOL callback passed to 'qsort' was invoked outside the call that passed it -- either after that call returned, or from another thread. A callback is valid for the duration of one call and nothing else.
+
+[loan of an ended thread]
+signal 6
+fol runtime fault: a FOL callback passed to 'qsort' was invoked outside the call that passed it -- either after that call returned, or from another thread. A callback is valid for the duration of one call and nothing else.
+
+[loan of another thread]
+signal 6
+fol runtime fault: a FOL callback passed to 'qsort' was invoked outside the call that passed it -- either after that call returned, or from another thread. A callback is valid for the duration of one call and nothing else.
+
+[long text]
+exit 101
+fol runtime fault: string length overflow
+
+[missing library]
+exit 101
+fol interop fault: failed to dynamically load 'libnothing�.so': <dlerror>
+
+[missing symbol]
+exit 101
+fol interop fault: symbol 'no � symbol' not found in 'libc.so.6'
+
+[never lent]
+signal 6
+fol runtime fault: a FOL callback passed to 'qsort' was invoked outside the call that passed it -- either after that call returned, or from another thread. A callback is valid for the duration of one call and nothing else.
+
+[null context]
+signal 6
+fol runtime fault: 'qsort' invoked a FOL callback with a null context. The context is the closure FOL lent for the duration of the call; a null one means the callback was invoked outside that call.
+
+[null kept context]
+signal 6
+fol runtime fault: 'sym�bol' invoked a FOL callback with a null context. The context is the closure FOL lent for the duration of the call; a null one means the callback was invoked outside that call.
+
+[null text]
+exit 101
+fol runtime fault: foreign string pointer was null
+
+[out of scope in an attempt]
+signal 6
+fol runtime fault: a FOL callback passed to 'qsort' was invoked outside the call that passed it -- either after that call returned, or from another thread. A callback is valid for the duration of one call and nothing else.
+
+[released closure]
+signal 6
+fol runtime fault: a FOL callback passed to 'qsort' was invoked outside the call that passed it -- either after that call returned, or from another thread. A callback is valid for the duration of one call and nothing else.
+
+[returned loan]
+signal 6
+fol runtime fault: a FOL callback passed to 'sym�bol' was invoked outside the call that passed it -- either after that call returned, or from another thread. A callback is valid for the duration of one call and nothing else.
+
+[text fault in a callback]
+signal 6
+fol runtime fault: why
+fol runtime fault: a FOL callback passed to 'qsort' panicked. A callback has no channel to report a failure through, and unwinding into C is undefined, so the process is ending here rather than returning a value nobody computed.
+
+[text holding NUL]
+signal 6
+refused 0 text
+

@@ -92,7 +92,7 @@ Update:
 - `fol-lower`
 - `fol-runtime`
 - `fol-backend`
-- emitted-code and end-to-end execution tests
+- generated-code and end-to-end execution tests
 
 ## 5. Frontend And Build Routing
 

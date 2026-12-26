@@ -3,10 +3,15 @@ pub mod bindings;
 pub mod calls;
 pub mod containers;
 pub mod controlflow;
+pub mod globals;
 pub mod helpers;
 pub mod literals;
+mod loan_ends;
 pub(crate) mod logic;
 pub mod operators;
+pub(crate) mod payloads;
+pub(crate) mod places;
+pub(crate) mod recovery;
 pub mod references;
 
 use crate::{
@@ -20,13 +25,13 @@ use fol_parser::ast::{
 };
 use fol_resolver::{ReferenceKind, ResolvedProgram, ScopeId, SourceUnitId, SymbolId, SymbolKind};
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) use helpers::loop_body_scope;
 use helpers::{
     binding_kind_for, describe_type, ensure_assignable, ensure_assignable_target, internal_error,
     node_origin, origin_for, plain_value_expr, unsupported_node_surface, with_node_origin,
 };
-pub(crate) use helpers::{inline_body_block_scope, loop_body_scope};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ErrorCallMode {
@@ -48,9 +53,7 @@ pub(crate) struct TypeContext {
     /// True only while an argument is being passed from one `mux[T]`
     /// parameter to another. Every other whole-value use stays forbidden.
     pub(crate) allow_mutex_handle: bool,
-    /// Exact body scope of the innermost repeating loop. Transfers from
-    /// bindings declared outside this scope would execute more than once and
-    /// therefore cannot consume a move-only value.
+    /// Exact body scope of the innermost repeating loop, which a `break` leaves.
     pub(crate) repeating_loop_scope: Option<ScopeId>,
     /// True while typing a dfr/edf body. Mutex guard transitions are lexical
     /// today and cannot be replayed safely when deferred execution runs.
@@ -63,6 +66,11 @@ pub(crate) struct TypeContext {
     /// surviving field, so the whole-value "partially moved" rejection is
     /// suppressed here and enforced only for genuine whole-value reads.
     pub(crate) field_projection_root: bool,
+    /// True while typing the place that a borrow lends.
+    pub(crate) lends_place: bool,
+    /// True only while typing the `job` in a lent `job.field` when no other
+    /// loan covers that field.
+    pub(crate) reads_unlent_field: bool,
     /// True only while typing an anonymous routine that is the direct task of
     /// a spawn. Direct-spawn captures thread as one-shot task arguments;
     /// value-position captures build a callable-many-times closure environment
@@ -73,6 +81,9 @@ pub(crate) struct TypeContext {
     /// only there: the closure is a local, nonescaping value whose loans are
     /// tied to the enclosing scope (V3_MEM section 5.3).
     pub(crate) direct_binding_anonymous: bool,
+    /// True while typing a statement whose value nothing takes. The arms of
+    /// such a `when` need no common type.
+    pub(crate) discards_value: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -116,15 +127,16 @@ impl TypedExpr {
         self,
         message: impl Into<String>,
     ) -> Result<CheckedTypeId, TypecheckError> {
-        self.value_type
-            .ok_or_else(|| TypecheckError::new(TypecheckErrorKind::InvalidInput, message))
+        self.value_type.ok_or_else(|| {
+            TypecheckError::new(TypecheckErrorKind::InvalidInput, message)
+                .with_note("; it gives no value, as a call of a routine without a result")
+        })
     }
 }
 
 pub fn type_program(typed: &mut TypedProgram) -> TypecheckResult<()> {
     let resolved = typed.shared_resolved();
     let syntax = resolved.syntax();
-    let mut errors = Vec::new();
 
     for (source_unit_index, source_unit) in syntax.source_units.iter().enumerate() {
         if source_unit.kind == ParsedSourceUnitKind::Build {
@@ -155,18 +167,28 @@ pub fn type_program(typed: &mut TypedProgram) -> TypecheckResult<()> {
             inside_deferred_block: false,
             inside_error_deferred_block: false,
             field_projection_root: false,
+            lends_place: false,
+            reads_unlent_field: false,
             direct_spawn_anonymous: false,
             direct_binding_anonymous: false,
+            discards_value: false,
         };
         for item in &source_unit.items {
             if item.node.is_erased_declaration() {
                 continue;
             }
-            if let Err(error) = type_node(typed, &resolved, context, &item.node) {
-                errors.push(crate::decls::locate_at_item(&resolved, item, error));
+            let first = typed.reported_error_count();
+            let outcome = type_node(typed, &resolved, context, &item.node);
+            typed.locate_reported_errors(first, |error| {
+                crate::decls::locate_at_item(&resolved, item, error)
+            });
+            if let Err(error) = outcome {
+                let error = crate::decls::locate_at_item(&resolved, item, error);
+                recovery::report_statement_error(typed, &resolved, context, &item.node, error);
             }
         }
     }
+    let mut errors = typed.take_reported_errors();
 
     if errors.is_empty() {
         if let Err(error) = crate::channel_analysis::validate_endpoint_lifecycles(typed) {
@@ -178,6 +200,10 @@ pub fn type_program(typed: &mut TypedProgram) -> TypecheckResult<()> {
         if let Err(error) = crate::linear_analysis::validate_linear_resources(typed) {
             errors.push(error);
         }
+    }
+
+    if errors.is_empty() {
+        errors.extend(crate::loan_analysis::validate_loans(typed));
     }
 
     if errors.is_empty() {
@@ -263,6 +289,13 @@ fn type_channel_access(
                 Some(CheckedType::Channel { .. })
             );
             if source_is_full_channel && expected_is_channel_receiver(typed, expected_type) {
+                bindings::track_value_transfer(
+                    typed,
+                    resolved,
+                    context,
+                    Some(channel),
+                    channel_type,
+                )?;
                 Ok(TypedExpr::value(
                     typed
                         .type_table_mut()
@@ -510,41 +543,17 @@ pub(crate) fn apply_spawn_argument_boundary(
                     .and_then(|syntax_id| typed.typed_node(syntax_id))
                     .and_then(|node| node.inferred_type)
             });
-        if resolved_type.is_some_and(|type_id| helpers::type_contains_borrowed(typed, type_id)) {
-            return Err(node_origin(resolved, arg).map_or_else(
-                || {
-                    TypecheckError::new(
-                        TypecheckErrorKind::Ownership,
-                        "borrowed values cannot cross a spawn or async thread boundary; pass a clonable stack value or move an owned value",
-                    )
-                },
-                |origin| {
-                    TypecheckError::with_origin(
-                        TypecheckErrorKind::Ownership,
-                        "borrowed values cannot cross a spawn or async thread boundary; pass a clonable stack value or move an owned value",
-                        origin,
-                    )
-                },
-            ));
-        }
-        let Some(resolved_type) = resolved_type else {
+        let Some(resolved_type) =
+            payloads::viewed_payload_type(typed, resolved, arg).or(resolved_type)
+        else {
             continue;
         };
-        if helpers::type_contains_shared_pointer(typed, resolved_type) {
-            return Err(node_origin(resolved, arg).map_or_else(
-                || {
-                    TypecheckError::new(
-                        TypecheckErrorKind::Ownership,
-                        "values containing shared Rc pointers cannot cross a spawn or async thread boundary; use mux[T] data that contains only thread-safe values",
-                    )
-                },
-                |origin| {
-                    TypecheckError::with_origin(
-                        TypecheckErrorKind::Ownership,
-                        "values containing shared Rc pointers cannot cross a spawn or async thread boundary; use mux[T] data that contains only thread-safe values",
-                        origin,
-                    )
-                },
+        if let Some(blocker) = helpers::crossing_blocker(typed, resolved_type) {
+            return Err(with_node_origin(
+                resolved,
+                arg,
+                TypecheckErrorKind::Ownership,
+                blocker.refusal(),
             ));
         }
         if matches!(
@@ -570,43 +579,51 @@ fn validate_processor_boundary_type(
     detached: bool,
 ) -> Result<(), TypecheckError> {
     let message = if detached && helpers::type_is_eventual(typed, type_id) {
-        Some(
-            "an eventual handle cannot enter a detached task ('[spn, det]') because it is bound to its parent scope; await it first, or spawn a scoped '[spn]' task instead",
-        )
-    } else if helpers::type_contains_fin(typed, type_id) {
-        Some(
-            "a 'fin' value cannot cross a spawn or async task boundary because it is not 'send'; the foreign resource it finalizes is not proven thread-safe",
-        )
-    } else if decls::checked_type_contains_unsendable_generic_param(typed, type_id) {
-        Some(
-            "a generic value crosses a spawn or async thread boundary only with a thread-safety promise; declare the parameter as '(T: send)' so every call site is checked, or use a concrete thread-safe value",
-        )
-    } else if helpers::type_contains_borrowed(typed, type_id) {
-        Some(
-            "borrowed values cannot cross a spawn or async thread boundary; pass a clonable stack value or move an owned value",
-        )
-    } else if helpers::type_contains_shared_pointer(typed, type_id) {
-        Some(
-            "values containing shared Rc pointers cannot cross a spawn or async thread boundary; use mux[T] data that contains only thread-safe values",
-        )
-    } else if matches!(
-        typed.type_table().get(type_id),
-        Some(CheckedType::Routine(_))
-    ) {
-        // Routine values are single-thread `Rc<dyn Fn>` closures.
-        Some(
-            "a routine value cannot cross a spawn or async thread boundary; spawn a named routine directly",
-        )
+        Some(DETACHED_EVENTUAL)
     } else {
-        None
+        helpers::crossing_blocker(typed, type_id).map(helpers::CrossingBlocker::refusal)
     };
     let Some(message) = message else {
         return Ok(());
     };
-    Err(node_origin(resolved, value).map_or_else(
-        || TypecheckError::new(TypecheckErrorKind::Ownership, message),
-        |origin| TypecheckError::with_origin(TypecheckErrorKind::Ownership, message, origin),
+    Err(with_node_origin(
+        resolved,
+        value,
+        TypecheckErrorKind::Ownership,
+        message,
     ))
+}
+
+const DETACHED_EVENTUAL: &str = "an eventual handle cannot enter a detached task ('[spn, det]') because it is bound to its parent scope; await it first, or spawn a scoped '[spn]' task instead";
+
+/// Refuse a value capture that would hand an eventual to a detached task.
+fn reject_detached_eventual_captures(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    context: TypeContext,
+    task: &AstNode,
+) -> Result<(), TypecheckError> {
+    let (AstNode::AnonymousFun { captures, .. } | AstNode::AnonymousPro { captures, .. }) =
+        helpers::strip_comments(task)
+    else {
+        return Ok(());
+    };
+    for capture in captures {
+        let holds_eventual = outer_capture_symbol(resolved, context, &capture.name)
+            .and_then(|symbol| typed.typed_symbol(symbol))
+            .and_then(|symbol| symbol.declared_type)
+            .is_some_and(|type_id| helpers::type_is_eventual(typed, type_id));
+        if holds_eventual {
+            return Err(capture_error(
+                resolved,
+                task,
+                capture,
+                TypecheckErrorKind::Ownership,
+                DETACHED_EVENTUAL,
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn reject_unsupported_spawn_task_surface(
@@ -646,7 +663,7 @@ pub(crate) fn type_node_with_expectation(
 ) -> Result<TypedExpr, TypecheckError> {
     // Expression typing recurses with the AST; debug frames here are large
     // enough that ~18 nesting levels exhaust a 2 MB worker-thread stack.
-    // Grow the stack in segments (rustc's ensure_sufficient_stack pattern).
+    // Grow the stack in segments.
     // Every error leaving this node without a syntax origin is located at the
     // node itself, so diagnostics about origin-less operands (bare literals,
     // ranges, container literals) still carry a file, line and column.
@@ -681,6 +698,21 @@ fn type_node_with_expectation_inner(
     node: &AstNode,
     expected_type: Option<CheckedTypeId>,
 ) -> Result<TypedExpr, TypecheckError> {
+    let context = TypeContext {
+        discards_value: context.discards_value
+            && matches!(node, AstNode::Commented { .. } | AstNode::When { .. }),
+        lends_place: context.lends_place
+            && matches!(
+                node,
+                AstNode::Commented { .. }
+                    | AstNode::Identifier { .. }
+                    | AstNode::QualifiedIdentifier { .. }
+                    | AstNode::FieldAccess { .. }
+                    | AstNode::IndexAccess { .. }
+                    | AstNode::PatternAccess { .. }
+            ),
+        ..context
+    };
     match node {
         AstNode::Comment { .. } => Ok(TypedExpr::none()),
         AstNode::Commented { node, .. } => {
@@ -761,22 +793,33 @@ fn type_node_with_expectation_inner(
             context,
             container_type.clone(),
             elements,
-            expected_type,
+            literals::expected_shell_payload(typed, expected_type),
         ),
         AstNode::RecordInit {
             syntax_id: _,
             fields,
-        } => bindings::type_record_init(typed, resolved, context, fields, expected_type),
+        } => {
+            let expected_type = literals::expected_shell_payload(typed, expected_type);
+            bindings::type_record_init(typed, resolved, context, fields, expected_type)
+        }
         AstNode::Identifier { name, syntax_id } => {
+            if !context.field_projection_root {
+                references::reject_name_of_a_type(resolved, name, *syntax_id)?;
+            }
             references::type_identifier_reference(typed, resolved, context, name, *syntax_id)
         }
-        AstNode::QualifiedIdentifier { path } => references::type_qualified_identifier_reference(
-            typed,
-            resolved,
-            context,
-            path,
-            expected_type,
-        ),
+        AstNode::QualifiedIdentifier { path } => {
+            if !context.field_projection_root {
+                references::reject_name_of_a_type(resolved, &path.joined(), path.syntax_id())?;
+            }
+            references::type_qualified_identifier_reference(
+                typed,
+                resolved,
+                context,
+                path,
+                expected_type,
+            )
+        }
         AstNode::AsyncStage => Err(TypecheckError::new(
             TypecheckErrorKind::Unsupported,
             if typed.capability_model().supports_processor() {
@@ -847,6 +890,9 @@ fn type_node_with_expectation_inner(
                 ));
             }
             apply_spawn_argument_boundary(typed, resolved, task, *detached)?;
+            if *detached {
+                reject_detached_eventual_captures(typed, resolved, context, task)?;
+            }
             reject_unsupported_spawn_task_surface(resolved, task)?;
             Ok(TypedExpr::none())
         }
@@ -891,6 +937,12 @@ fn type_node_with_expectation_inner(
                 .as_ref()
                 .map(|ty| decls::lower_type(typed, resolved, routine_scope, ty))
                 .transpose()?;
+            if let Some(syntax_id) = syntax_id {
+                typed.record_routine_exit_types(
+                    *syntax_id,
+                    (expected_return_type, expected_error_type),
+                );
+            }
             let routine_context = TypeContext {
                 source_unit_id: context.source_unit_id,
                 scope_id: routine_scope,
@@ -903,8 +955,11 @@ fn type_node_with_expectation_inner(
                 inside_deferred_block: false,
                 inside_error_deferred_block: false,
                 field_projection_root: false,
+            lends_place: false,
+            reads_unlent_field: false,
                 direct_spawn_anonymous: false,
                 direct_binding_anonymous: false,
+                discards_value: false,
             };
             type_routine_param_defaults(typed, resolved, routine_context, params)?;
             let body_type = type_body(typed, resolved, routine_context, body)?;
@@ -929,7 +984,7 @@ fn type_node_with_expectation_inner(
             }
             // Functions with T/E must use both 'return' and 'report'
             if expected_error_type.is_some() {
-                if !body_contains_return(body) {
+                if !body_contains_return(body) && !body_runs_forever(body) {
                     let err = TypecheckError::new(
                         TypecheckErrorKind::InvalidInput,
                         format!("routine '{name}' declares an error type — both 'return' and 'report' are required"),
@@ -1030,8 +1085,11 @@ fn type_node_with_expectation_inner(
                     inside_deferred_block: false,
                     inside_error_deferred_block: false,
                     field_projection_root: false,
+            lends_place: false,
+            reads_unlent_field: false,
                     direct_spawn_anonymous: false,
                     direct_binding_anonymous: false,
+                    discards_value: false,
                 };
                 let body_type = type_body(typed, resolved, routine_context, fb_body)?;
                 if expected_return_type.is_some() && !body_type.is_never(typed) {
@@ -1111,7 +1169,7 @@ fn type_node_with_expectation_inner(
                 }
             }
             for typ in return_type.as_ref().into_iter().chain(error_type.as_ref()) {
-                if !anonymous_routine_type_is_lowerable(typ) {
+                if !matches!(typ, FolType::None) && !anonymous_routine_type_is_lowerable(typ) {
                     return Err(unsupported_node_surface(
                         resolved,
                         node,
@@ -1177,27 +1235,28 @@ fn type_node_with_expectation_inner(
                         ),
                     ));
                 }
-                let outer_symbol = [
-                    fol_resolver::SymbolKind::ValueBinding,
-                    fol_resolver::SymbolKind::Parameter,
-                    fol_resolver::SymbolKind::Capture,
-                ]
-                .into_iter()
-                .find_map(|kind| {
-                    helpers::find_symbol_in_scope_chain(
-                        resolved,
-                        context.source_unit_id,
-                        context.scope_id,
-                        &capture.name,
-                        kind,
-                    )
-                })
-                .ok_or_else(|| {
+                let outer_symbol = resolved.captured_symbol(capture).ok_or_else(|| {
                     internal_error(
                         format!("capture '{}' lost its outer binding", capture.name),
                         node_origin(resolved, node),
                     )
                 })?;
+                reject_moved_capture(typed, resolved, node, capture, outer_symbol)?;
+                if typed
+                    .typed_symbol(outer_symbol)
+                    .is_some_and(|symbol| symbol.is_mutex)
+                {
+                    return Err(capture_error(
+                        resolved,
+                        node,
+                        capture,
+                        TypecheckErrorKind::Ownership,
+                        format!(
+                            "mutex '{}' cannot be captured, because the body would reach its value without the lock; write a named routine with a 'mux[T]' parameter and pass it the mutex, e.g. '[>]work({})'",
+                            capture.name, capture.name
+                        ),
+                    ));
+                }
                 let capture_type = typed
                     .typed_symbol(outer_symbol)
                     .and_then(|symbol| symbol.declared_type)
@@ -1207,6 +1266,9 @@ fn type_node_with_expectation_inner(
                             format!("capture '{}' does not retain a type", capture.name),
                         )
                     })?;
+                let capture_type = payloads::symbol_payload_type(typed, outer_symbol)
+                    .filter(|_| capture.operation != Some(OwnershipOption::Borrow))
+                    .unwrap_or(capture_type);
                 let capture_symbol = decls::find_symbol_id_in_scope(
                     resolved,
                     context.source_unit_id,
@@ -1236,13 +1298,14 @@ fn type_node_with_expectation_inner(
                                 ));
                             }
                         };
-                        if helpers::type_contains_shared_pointer(typed, element_type) {
-                            return Err(capture_spawn_send_error(
-                                resolved,
-                                node,
-                                &format!("captured endpoint '{}[tx]'", capture.name),
-                            ));
-                        }
+                        check_task_capture(
+                            typed,
+                            resolved,
+                            node,
+                            capture,
+                            element_type,
+                            &format!("captured endpoint '{}[tx]'", capture.name),
+                        )?;
                         let sender_type = typed
                             .type_table_mut()
                             .intern(CheckedType::ChannelSender { element_type });
@@ -1255,33 +1318,15 @@ fn type_node_with_expectation_inner(
                         // Owned move capture: the whole value crosses the spawn
                         // boundary, so it must be thread-safe (V3_PROC "owned
                         // captures require send").
-                        if !value_position
-                            && helpers::type_contains_shared_pointer(typed, capture_type)
-                        {
-                            return Err(capture_spawn_send_error(
-                                resolved,
-                                node,
-                                &format!("moved capture '{}[mov]'", capture.name),
-                            ));
-                        }
-                        // Same obligation for a generic owner: without the
-                        // promise the emitted task fails rustc with "cannot be
-                        // sent between threads safely".
-                        if !value_position
-                            && decls::checked_type_contains_unsendable_generic_param(
+                        if !value_position {
+                            check_task_capture(
                                 typed,
-                                capture_type,
-                            )
-                        {
-                            return Err(with_node_origin(
                                 resolved,
                                 node,
-                                TypecheckErrorKind::Ownership,
-                                format!(
-                                    "moved capture '{}[mov]' sends its owner into the task, so a generic owner needs a thread-safety promise; declare the parameter as '(T: send)' so every call site is checked",
-                                    capture.name
-                                ),
-                            ));
+                                capture,
+                                capture_type,
+                                &format!("moved capture '{}[mov]'", capture.name),
+                            )?;
                         }
                         // A closure environment re-materializes its values on
                         // every call, so a move-only value cannot be moved into
@@ -1289,9 +1334,10 @@ fn type_node_with_expectation_inner(
                         if value_position
                             && bindings::ownership_moves_on_transfer(typed, capture_type)
                         {
-                            return Err(with_node_origin(
+                            return Err(capture_error(
                                 resolved,
                                 node,
+                                capture,
                                 TypecheckErrorKind::Ownership,
                                 format!(
                                     "moved capture '{}[mov]' cannot place a move-only value in a routine value that may run more than once; spawn the routine directly or capture with '{}[cln]' after claiming 'clone'",
@@ -1301,6 +1347,13 @@ fn type_node_with_expectation_inner(
                         }
                         // §2.2 capture transfer boundary: `[mov]` consumes the
                         // outer binding, so later use is a use-after-move.
+                        payloads::take_payload(
+                            typed,
+                            resolved,
+                            node,
+                            capture.syntax_id,
+                            outer_symbol,
+                        )?;
                         if let Some(origin) = node_origin(resolved, node) {
                             typed.mark_binding_moved(outer_symbol, origin);
                         }
@@ -1311,9 +1364,10 @@ fn type_node_with_expectation_inner(
                         // boundary and the outer binding stays usable. The value
                         // must be a `copy` type (§4.1) and thread-safe (V3_PROC).
                         if decls::type_lacks_copy(typed, capture_type)? {
-                            return Err(with_node_origin(
+                            return Err(capture_error(
                                 resolved,
                                 node,
+                                capture,
                                 TypecheckErrorKind::Ownership,
                                 format!(
                                     "copied capture '{}[cpy]' requires a copy type; use '{}[mov]' or '{}[cln]' instead",
@@ -1321,14 +1375,15 @@ fn type_node_with_expectation_inner(
                                 ),
                             ));
                         }
-                        if !value_position
-                            && helpers::type_contains_shared_pointer(typed, capture_type)
-                        {
-                            return Err(capture_spawn_send_error(
+                        if !value_position {
+                            check_task_capture(
+                                typed,
                                 resolved,
                                 node,
+                                capture,
+                                capture_type,
                                 &format!("copied capture '{}[cpy]'", capture.name),
-                            ));
+                            )?;
                         }
                         // A copy leaves the source live: no `mark_binding_moved`.
                         capture_type
@@ -1342,9 +1397,10 @@ fn type_node_with_expectation_inner(
                         // so a move-only value (which LoadLocal would consume via
                         // `std::mem::take`) is rejected here: it needs `[mov]`.
                         if bindings::ownership_moves_on_transfer(typed, capture_type) {
-                            return Err(with_node_origin(
+                            return Err(capture_error(
                                 resolved,
                                 node,
+                                capture,
                                 TypecheckErrorKind::Ownership,
                                 format!(
                                     "cloned capture '{}[cln]' cannot clone a move-only value; use '{}[mov]' to transfer it",
@@ -1353,9 +1409,10 @@ fn type_node_with_expectation_inner(
                             ));
                         }
                         if decls::type_lacks_clone(typed, capture_type)? {
-                            return Err(with_node_origin(
+                            return Err(capture_error(
                                 resolved,
                                 node,
+                                capture,
                                 TypecheckErrorKind::Ownership,
                                 format!(
                                     "cloned capture '{}[cln]' requires a clonable value",
@@ -1363,14 +1420,15 @@ fn type_node_with_expectation_inner(
                                 ),
                             ));
                         }
-                        if !value_position
-                            && helpers::type_contains_shared_pointer(typed, capture_type)
-                        {
-                            return Err(capture_spawn_send_error(
+                        if !value_position {
+                            check_task_capture(
+                                typed,
                                 resolved,
                                 node,
+                                capture,
+                                capture_type,
                                 &format!("cloned capture '{}[cln]'", capture.name),
-                            ));
+                            )?;
                         }
                         // A clone leaves the source live: no `mark_binding_moved`.
                         capture_type
@@ -1395,43 +1453,35 @@ fn type_node_with_expectation_inner(
                         // The loan requires share-safety: the observed data
                         // must be thread-safe.
                         if bindings::ownership_moves_on_transfer(typed, capture_type) {
-                            return Err(with_node_origin(
+                            return Err(capture_error(
                                 resolved,
                                 node,
+                                capture,
                                 TypecheckErrorKind::Ownership,
-                                format!(
-                                    "borrowed capture '{}[bor]' requires a clone-safe owner; use '{}[mov]' to transfer a move-only value into the task",
-                                    capture.name, capture.name
-                                ),
+                                if value_position {
+                                    format!(
+                                        "borrowed capture '{}[bor]' requires a clone-safe owner; pass '{}' to the routine value as a '[bor]' parameter instead",
+                                        capture.name, capture.name
+                                    )
+                                } else {
+                                    format!(
+                                        "borrowed capture '{}[bor]' requires a clone-safe owner; use '{}[mov]' to transfer a move-only value into the task",
+                                        capture.name, capture.name
+                                    )
+                                },
                             ));
                         }
-                        if helpers::type_contains_shared_pointer(typed, capture_type) {
-                            return Err(capture_spawn_send_error(
-                                resolved,
-                                node,
-                                &format!("borrowed capture '{}[bor]'", capture.name),
-                            ));
-                        }
-                        // The loan is carried into the task as a clone, so the
-                        // owner crosses the boundary by value and a generic one
-                        // has to promise it may. Without this the routine
-                        // typechecks and rustc rejects the emitted task with
-                        // "cannot be sent between threads safely".
                         if !value_position
-                            && decls::checked_type_contains_unsendable_generic_param(
-                                typed,
-                                capture_type,
-                            )
+                            || helpers::type_contains_shared_pointer(typed, capture_type)
                         {
-                            return Err(with_node_origin(
+                            check_task_capture(
+                                typed,
                                 resolved,
                                 node,
-                                TypecheckErrorKind::Ownership,
-                                format!(
-                                    "borrowed capture '{}[bor]' clones its owner into the task, so a generic owner needs a thread-safety promise; declare the parameter as '(T: send)' so every call site is checked",
-                                    capture.name
-                                ),
-                            ));
+                                capture,
+                                capture_type,
+                                &format!("borrowed capture '{}[bor]'", capture.name),
+                            )?;
                         }
                         if let Some(origin) = node_origin(resolved, node) {
                             typed.register_task_borrow(
@@ -1544,6 +1594,12 @@ fn type_node_with_expectation_inner(
                 .as_ref()
                 .map(|ty| decls::lower_type(typed, resolved, routine_scope, ty))
                 .transpose()?;
+            if let Some(syntax_id) = syntax_id {
+                typed.record_routine_exit_types(
+                    *syntax_id,
+                    (expected_return_type, expected_error_type),
+                );
+            }
             let routine_context = TypeContext {
                 source_unit_id: context.source_unit_id,
                 scope_id: routine_scope,
@@ -1556,8 +1612,11 @@ fn type_node_with_expectation_inner(
                 inside_deferred_block: false,
                 inside_error_deferred_block: false,
                 field_projection_root: false,
+            lends_place: false,
+            reads_unlent_field: false,
                 direct_spawn_anonymous: false,
                 direct_binding_anonymous: false,
+                discards_value: false,
             };
             type_routine_param_defaults(typed, resolved, routine_context, params)?;
             reject_immutable_capture_mutations(resolved, &borrowed_captures, body, false)?;
@@ -1583,7 +1642,7 @@ fn type_node_with_expectation_inner(
             }
             // Anonymous routines with T/E must use both 'return' and 'report'
             if expected_error_type.is_some() {
-                if !body_contains_return(body) {
+                if !body_contains_return(body) && !body_runs_forever(body) {
                     let err = TypecheckError::new(
                         TypecheckErrorKind::InvalidInput,
                         "anonymous routine declares an error type — both 'return' and 'report' are required",
@@ -1634,7 +1693,7 @@ fn type_node_with_expectation_inner(
             if let Some(scope_id) = syntax_id.and_then(|id| resolved.scope_for_syntax(id)) {
                 type_body(typed, resolved, TypeContext { scope_id, ..context }, statements)
             } else {
-                type_inline_body(typed, resolved, context, statements, false)
+                type_inline_body(typed, resolved, context, statements, false, None)
             }
         }
         AstNode::Program { declarations } => type_body(typed, resolved, context, declarations),
@@ -1648,7 +1707,15 @@ fn type_node_with_expectation_inner(
             expr,
             cases,
             default,
-        } => controlflow::type_when(typed, resolved, context, expr, cases, default.as_deref()),
+        } => controlflow::type_when(
+            typed,
+            resolved,
+            context,
+            expr,
+            cases,
+            default.as_deref(),
+            expected_type,
+        ),
         AstNode::Loop {
             syntax_id,
             condition,
@@ -1696,21 +1763,8 @@ fn type_node_with_expectation_inner(
             // §5.3: module-level values are immutable static values; shared
             // mutable state goes through `mux[T]`.
             if let Some(symbol) = assignment_root_symbol(resolved, target) {
-                let module_level = resolved.symbol(symbol).is_some_and(|resolved_symbol| {
-                    matches!(
-                        resolved_symbol.kind,
-                        fol_resolver::SymbolKind::ValueBinding
-                            | fol_resolver::SymbolKind::LabelBinding
-                    ) && nearest_routine_scope(resolved, resolved_symbol.scope).is_none()
-                });
-                if module_level {
-                    let name = resolved
-                        .symbol(symbol)
-                        .map(|resolved_symbol| resolved_symbol.name.as_str())
-                        .unwrap_or("<unknown>");
-                    let message = format!(
-                        "module-level binding '{name}' is immutable; use mux[T] for shared mutable state"
-                    );
+                if places::is_module_level(resolved, symbol) {
+                    let message = places::immutable_module_binding(resolved, symbol);
                     return Err(node_origin(resolved, target).map_or_else(
                         || TypecheckError::new(TypecheckErrorKind::Ownership, message.clone()),
                         |origin| {
@@ -1808,8 +1862,7 @@ fn type_node_with_expectation_inner(
                         )
                     })?
             } else {
-                type_node(typed, resolved, context, target)?
-                    .required_value("assignment target does not have a type")?
+                type_assignment_place(typed, resolved, context, target)?
             };
             let actual =
                 type_node_with_expectation(typed, resolved, context, value, Some(expected))?
@@ -1830,6 +1883,9 @@ fn type_node_with_expectation_inner(
                 )?;
             }
             bindings::track_value_transfer(typed, resolved, context, Some(value), actual)?;
+            if let Some((symbol, field)) = direct_field_target(resolved, target) {
+                typed.mark_field_reinitialized(symbol, field, node_origin(resolved, target));
+            }
             if let Some(symbol) = whole_target {
                 typed.mark_binding_reinitialized(symbol, node_origin(resolved, target));
                 bindings::register_recoverable_eventual_binding(
@@ -1924,7 +1980,13 @@ fn type_node_with_expectation_inner(
                 logic::type_query(typed, resolved, context, target, args, call_id)
             }
             None => calls::type_qualified_function_call(
-                typed, resolved, context, path, type_args, args,
+                typed,
+                resolved,
+                context,
+                path,
+                type_args,
+                args,
+                expected_type,
             ),
         },
         AstNode::MethodCall {
@@ -1999,6 +2061,7 @@ fn type_node_with_expectation_inner(
                     node_origin(resolved, node),
                     "leaving the loop with break",
                 )?;
+                typed.record_loop_break();
             }
             Ok(TypedExpr::value(typed.builtin_types().never))
         }
@@ -2037,6 +2100,11 @@ fn type_node_with_expectation_inner(
                 .ok_or_else(|| {
                     internal_error("dfr/edf block lost its resolved lexical scope", None)
                 })?;
+            for capture in captures {
+                if let Some(owner) = resolved.captured_symbol(capture) {
+                    reject_moved_capture(typed, resolved, node, capture, owner)?;
+                }
+            }
             let _ = type_body(
                 typed,
                 resolved,
@@ -2049,7 +2117,7 @@ fn type_node_with_expectation_inner(
                 },
                 body,
             )?;
-            let captured_modes = apply_deferred_captures(typed, resolved, context, node, captures)?;
+            let captured_modes = apply_deferred_captures(typed, resolved, node, captures)?;
             let captured_symbols = captured_modes
                 .keys()
                 .copied()
@@ -2084,7 +2152,7 @@ fn type_node_with_expectation_inner(
                     return Err(TypecheckError::new(
                         TypecheckErrorKind::InvalidInput,
                         format!(
-                            "invoke callee is not a callable routine type (found {})",
+                            "a value of the type '{}' cannot be called",
                             describe_type(typed, callee_type_id)
                         ),
                     ));
@@ -2101,7 +2169,7 @@ fn type_node_with_expectation_inner(
                 context,
                 &signature,
                 args,
-                "<invoke>",
+                &invoked_name(callee),
                 node_origin(resolved, node),
                 false,
                 false,
@@ -2125,7 +2193,19 @@ fn type_node_with_expectation_inner(
             node,
             "template instantiation is not yet supported",
         )),
-        AstNode::StdDecl { .. } => Ok(TypedExpr::none()),
+        // A default body is typed like the body of any other routine.
+        AstNode::StdDecl { body, .. } => {
+            for member in body {
+                if let AstNode::FunDecl { body, .. } | AstNode::ProDecl { body, .. } =
+                    helpers::strip_comments(member)
+                {
+                    if !body.is_empty() {
+                        type_node(typed, resolved, context, member)?;
+                    }
+                }
+            }
+            Ok(TypedExpr::none())
+        }
         // Declaration-level constructs: type their children but produce no value.
         AstNode::DestructureDecl {
             pattern,
@@ -2408,6 +2488,48 @@ fn whole_binding_assignment_symbol(
         .and_then(|reference| reference.resolved)
 }
 
+/// The binding and field of a target written `binding.field`.
+fn direct_field_target<'a>(
+    resolved: &ResolvedProgram,
+    target: &'a AstNode,
+) -> Option<(SymbolId, &'a str)> {
+    match helpers::strip_comments(target) {
+        AstNode::FieldAccess { object, field } => {
+            whole_binding_assignment_symbol(resolved, object).map(|symbol| (symbol, field.as_str()))
+        }
+        _ => None,
+    }
+}
+
+/// Type the place an assignment writes, which may be a moved field and which
+/// takes nothing out of a pointer.
+fn type_assignment_place(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    context: TypeContext,
+    target: &AstNode,
+) -> Result<CheckedTypeId, TypecheckError> {
+    let through_pointer = matches!(
+        helpers::strip_comments(target),
+        AstNode::UnaryOp {
+            op: fol_parser::ast::UnaryOperator::Deref,
+            ..
+        }
+    );
+    let entry_flow = typed.ownership_flow_state();
+    if let Some((symbol, field)) =
+        direct_field_target(resolved, target).filter(|_| !context.inside_deferred_block)
+    {
+        typed.take_moved_field(symbol, field);
+    } else if !through_pointer {
+        return type_node(typed, resolved, context, target)?
+            .required_value("assignment target does not have a type");
+    }
+    let place = type_node(typed, resolved, context, target);
+    typed.restore_ownership_flow(&entry_flow);
+    place?.required_value("assignment target does not have a type")
+}
+
 /// The root binding of an assignment target: peels field/index projections to
 /// the underlying identifier, so `x`, `x.field`, and `x[i]` all resolve `x`.
 fn assignment_root_symbol(resolved: &ResolvedProgram, target: &AstNode) -> Option<SymbolId> {
@@ -2504,6 +2626,18 @@ fn node_contains_return(node: &AstNode) -> bool {
     }
 }
 
+/// Whether a statement of the body is a loop that never ends.
+fn body_runs_forever(nodes: &[AstNode]) -> bool {
+    nodes.iter().any(|node| match node {
+        AstNode::Commented { node, .. } => body_runs_forever(std::slice::from_ref(node)),
+        AstNode::Block { statements, .. } => body_runs_forever(statements),
+        AstNode::Loop {
+            condition, body, ..
+        } => condition.never_ends(body),
+        _ => false,
+    })
+}
+
 /// Check whether an AST body contains at least one `report(...)` call (non-recursive into nested routines).
 fn body_contains_report(nodes: &[AstNode]) -> bool {
     nodes.iter().any(node_contains_report)
@@ -2570,23 +2704,15 @@ pub(crate) fn type_body(
     type_body_inner(typed, resolved, context, nodes, false, true, None)
 }
 
-pub(crate) fn type_body_transferring_value(
-    typed: &mut TypedProgram,
-    resolved: &ResolvedProgram,
-    context: TypeContext,
-    nodes: &[AstNode],
-) -> Result<TypedExpr, TypecheckError> {
-    type_body_inner(typed, resolved, context, nodes, true, true, None)
-}
-
 pub(crate) fn type_inline_body(
     typed: &mut TypedProgram,
     resolved: &ResolvedProgram,
     context: TypeContext,
     nodes: &[AstNode],
     transfer_final_value: bool,
+    expected_final_type: Option<CheckedTypeId>,
 ) -> Result<TypedExpr, TypecheckError> {
-    let scope = inline_body_block_scope(resolved, context.source_unit_id, context.scope_id, nodes);
+    let scope = resolved.body_scope(context.scope_id, nodes);
     let body_context = scope
         .map(|scope_id| TypeContext {
             scope_id,
@@ -2600,7 +2726,7 @@ pub(crate) fn type_inline_body(
         nodes,
         transfer_final_value,
         scope.is_some(),
-        None,
+        expected_final_type,
     )
 }
 
@@ -2641,51 +2767,46 @@ fn type_body_inner(
     // top-level statement, which keeps the release conservative (a statement is
     // never split), so this is sound without a full CFG.
     let mut last_use: Option<BTreeMap<SymbolId, usize>> = None;
+    let mut followed = BTreeSet::new();
+    let mut paused = Vec::new();
+    let mut failed = false;
     let result = (|| {
         let mut final_expr = TypedExpr::none();
         let mut pending_value = None;
+        let last = nodes
+            .iter()
+            .rposition(|node| !matches!(node, AstNode::Comment { .. }));
         for (stmt_index, node) in nodes.iter().enumerate() {
-            let expected = if stmt_index + 1 == nodes.len() {
-                expected_final_type
-            } else {
-                None
+            let is_last = last == Some(stmt_index);
+            paused.extend(typed.pause_ended_loans(loan_ends::statement_key(node)));
+            let statement_context = TypeContext {
+                discards_value: context.discards_value || !(is_last && transfer_final_value),
+                ..context
             };
-            let node_result = type_node_with_expectation(typed, resolved, context, node, expected);
-            if let Some(error) = take_deferred_transfer_error(typed, resolved) {
-                return Err(error);
-            }
-            let node_expr = node_result?;
-            // A trailing read is the block's value -- that is how a `when` arm
-            // yields one -- and a read of a move-only value is a deliberate
-            // discarded move. Everything else that only reads is dead code.
-            if stmt_index + 1 < nodes.len() {
-                let moves = node_expr
-                    .value_type
-                    .is_some_and(|type_id| bindings::ownership_moves_on_transfer(typed, type_id));
-                if !moves {
-                    reject_effectless_statement(resolved, node)?;
+            let expected = expected_final_type.filter(|_| is_last);
+            match type_statement(
+                typed,
+                resolved,
+                statement_context,
+                node,
+                expected,
+                is_last,
+                &mut pending_value,
+            ) {
+                Ok(node_expr) => {
+                    if node_expr.value_type.is_some() {
+                        final_expr = node_expr;
+                    }
+                    if node_expr.is_never(typed) {
+                        break;
+                    }
                 }
-            }
-            if let Some(actual) = node_expr.value_type {
-                if let Some((previous_node, previous_expr)) = pending_value.take() {
-                    reject_discarded_body_expr(typed, resolved, previous_node, previous_expr)?;
+                Err(error) => {
+                    let error = locate_error_at_node(resolved, node, error);
+                    recovery::report_statement_error(typed, resolved, context, node, error);
+                    pending_value = None;
+                    failed = true;
                 }
-                final_expr = node_expr;
-                if node_expr.is_never(typed) {
-                    return Ok(final_expr);
-                }
-                let transfer_result =
-                    bindings::track_value_transfer(typed, resolved, context, Some(node), actual);
-                if let Some(error) = take_deferred_transfer_error(typed, resolved) {
-                    return Err(error);
-                }
-                transfer_result?;
-                pending_value = Some((node, node_expr));
-            } else if node_expr.recoverable_effect.is_some() {
-                helpers::reject_recoverable_plain_use(
-                    node_origin(resolved, node),
-                    "statement-position expression",
-                )?;
             }
             if owns_scope && typed.has_borrows_in_scope(context.scope_id) {
                 let table = last_use.get_or_insert_with(|| {
@@ -2696,9 +2817,23 @@ fn type_body_inner(
                     }
                 });
                 typed.release_scope_borrows_dead_after(context.scope_id, stmt_index, table);
+                for binding in typed.borrow_bindings_in_scope(context.scope_id) {
+                    if followed.insert(binding) {
+                        let rest = &nodes[stmt_index + 1..];
+                        let ended =
+                            loan_ends::statements_after_loan(typed, resolved, rest, binding);
+                        typed.note_ended_loans(binding, ended);
+                    }
+                }
             }
         }
-        if !transfer_final_value {
+        if failed {
+            return Err(TypecheckError::reported());
+        }
+        if final_expr.is_never(typed) {
+            return Ok(final_expr);
+        }
+        if !transfer_final_value || context.discards_value {
             if let Some((node, expr)) = pending_value {
                 reject_discarded_body_expr(typed, resolved, node, expr)?;
             }
@@ -2712,6 +2847,8 @@ fn type_body_inner(
         }
         other => other,
     };
+    typed.resume_loans(paused);
+    typed.forget_ended_loans(&followed);
     if owns_scope {
         typed.release_borrows_in_scope(context.scope_id);
         typed.release_mutex_guards_in_scope(context.scope_id);
@@ -2720,6 +2857,69 @@ fn type_body_inner(
         typed.release_recoverable_eventual_obligations_in_scope(context.scope_id);
     }
     result
+}
+
+/// The name shown for a routine value that is called.
+fn invoked_name(callee: &AstNode) -> String {
+    match callee {
+        AstNode::Commented { node, .. } => invoked_name(node),
+        AstNode::Identifier { name, .. } => name.clone(),
+        AstNode::FieldAccess { field, .. } => field.clone(),
+        AstNode::IndexAccess { container, .. } => {
+            format!("{}[...]", invoked_name(container.as_ref()))
+        }
+        _ => "a routine value".to_string(),
+    }
+}
+
+/// Types one statement of a body. `pending_value` is the last statement that
+/// yielded a value nothing has taken yet.
+fn type_statement<'a>(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    context: TypeContext,
+    node: &'a AstNode,
+    expected: Option<CheckedTypeId>,
+    is_last: bool,
+    pending_value: &mut Option<(&'a AstNode, TypedExpr)>,
+) -> Result<TypedExpr, TypecheckError> {
+    let node_result = type_node_with_expectation(typed, resolved, context, node, expected);
+    if let Some(error) = take_deferred_transfer_error(typed, resolved) {
+        return Err(error);
+    }
+    let node_expr = node_result?;
+    // A trailing read is the block's value -- that is how a `when` arm
+    // yields one -- and a read of a move-only value is a deliberate
+    // discarded move. Everything else that only reads is dead code.
+    if !is_last {
+        let moves = node_expr
+            .value_type
+            .is_some_and(|type_id| bindings::ownership_moves_on_transfer(typed, type_id));
+        if !moves {
+            reject_effectless_statement(resolved, node)?;
+        }
+    }
+    if let Some(actual) = node_expr.value_type {
+        if let Some((previous_node, previous_expr)) = pending_value.take() {
+            reject_discarded_body_expr(typed, resolved, previous_node, previous_expr)?;
+        }
+        if node_expr.is_never(typed) {
+            return Ok(node_expr);
+        }
+        let transfer_result =
+            bindings::track_value_transfer(typed, resolved, context, Some(node), actual);
+        if let Some(error) = take_deferred_transfer_error(typed, resolved) {
+            return Err(error);
+        }
+        transfer_result?;
+        *pending_value = Some((node, node_expr));
+    } else if node_expr.recoverable_effect.is_some() {
+        helpers::reject_recoverable_plain_use(
+            node_origin(resolved, node),
+            "statement-position expression",
+        )?;
+    }
+    Ok(node_expr)
 }
 
 /// Reject a statement that cannot do anything.
@@ -2776,6 +2976,19 @@ fn is_pure_operator(op: &fol_parser::ast::BinaryOperator) -> bool {
     )
 }
 
+/// The spelling of a literal in source.
+fn literal_text(literal: &fol_parser::ast::Literal) -> String {
+    use fol_parser::ast::Literal;
+    match literal {
+        Literal::Integer(value) => value.to_string(),
+        Literal::Float(value) => format!("{value:?}"),
+        Literal::String(value) => format!("{value:?}"),
+        Literal::Character(value) => format!("\"{}\"", value.escape_debug()),
+        Literal::Boolean(value) => value.to_string(),
+        Literal::Nil => "nil".to_string(),
+    }
+}
+
 fn reject_effectless_statement(
     resolved: &ResolvedProgram,
     node: &AstNode,
@@ -2785,7 +2998,8 @@ fn reject_effectless_statement(
     // just `a`), and claiming the whole statement is a name misreads the source
     // back to the author.
     let description = match node {
-        AstNode::Literal(_) => "reads a literal".to_string(),
+        AstNode::Commented { node, .. } => return reject_effectless_statement(resolved, node),
+        AstNode::Literal(literal) => format!("reads the literal {}", literal_text(literal)),
         AstNode::Identifier { name, .. } => format!("reads '{name}'"),
         AstNode::QualifiedIdentifier { path } => format!("reads '{}'", path.joined()),
         AstNode::FieldAccess { field, .. } => format!("reads the field '{field}'"),
@@ -2882,26 +3096,75 @@ fn reject_discarded_body_expr(
     Ok(())
 }
 
-/// A `value | channel[tx]` channel-send expression (ignoring comment wrappers).
-/// A capture crossing a spawn boundary must be thread-safe; a value that
-/// contains shared `Rc` pointers cannot. `subject` names the offending capture
-/// (e.g. `moved capture 'data[mov]'`).
-fn capture_spawn_send_error(
+/// The binding of the enclosing routine that a capture refers to.
+fn outer_capture_symbol(
     resolved: &ResolvedProgram,
-    node: &AstNode,
-    subject: &str,
-) -> TypecheckError {
-    let message = format!(
-        "{subject} carries values containing shared Rc pointers and cannot cross a spawn boundary"
-    );
-    node_origin(resolved, node).map_or_else(
-        || TypecheckError::new(TypecheckErrorKind::Ownership, message.clone()),
-        |origin| {
-            TypecheckError::with_origin(TypecheckErrorKind::Ownership, message.clone(), origin)
-        },
-    )
+    context: TypeContext,
+    name: &str,
+) -> Option<fol_resolver::SymbolId> {
+    [
+        fol_resolver::SymbolKind::ValueBinding,
+        fol_resolver::SymbolKind::DestructureBinding,
+        fol_resolver::SymbolKind::LoopBinder,
+        fol_resolver::SymbolKind::Parameter,
+        fol_resolver::SymbolKind::Capture,
+    ]
+    .into_iter()
+    .find_map(|kind| {
+        helpers::find_symbol_in_scope_chain(
+            resolved,
+            context.source_unit_id,
+            context.scope_id,
+            name,
+            kind,
+        )
+    })
 }
 
+/// An error located at one entry of a capture list.
+fn capture_error(
+    resolved: &ResolvedProgram,
+    routine: &AstNode,
+    capture: &fol_parser::ast::RoutineCapture,
+    kind: TypecheckErrorKind,
+    message: impl Into<String>,
+) -> TypecheckError {
+    let origin = capture
+        .syntax_id
+        .and_then(|id| helpers::origin_for(resolved, id));
+    match origin {
+        Some(origin) => TypecheckError::with_origin(kind, message, origin),
+        None => with_node_origin(resolved, routine, kind, message),
+    }
+}
+
+/// Refuse a capture whose value may not enter a task. `subject` names the
+/// capture as it is written, e.g. `moved capture 'data[mov]'`.
+fn check_task_capture(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    routine: &AstNode,
+    capture: &fol_parser::ast::RoutineCapture,
+    type_id: CheckedTypeId,
+    subject: &str,
+) -> Result<(), TypecheckError> {
+    let message = match helpers::crossing_blocker(typed, type_id) {
+        None => return Ok(()),
+        Some(helpers::CrossingBlocker::Generic) => format!(
+            "{subject} hands its value to the task, so a generic owner needs a thread-safety promise; declare the parameter as '(T: send)' so every call site is checked"
+        ),
+        Some(blocker) => format!("{subject} cannot enter the task: {}", blocker.refusal()),
+    };
+    Err(capture_error(
+        resolved,
+        routine,
+        capture,
+        TypecheckErrorKind::Ownership,
+        message,
+    ))
+}
+
+/// A `value | channel[tx]` channel-send expression (ignoring comment wrappers).
 fn is_channel_send_node(node: &AstNode) -> bool {
     matches!(
         helpers::strip_comments(node),
@@ -2940,6 +3203,39 @@ fn take_deferred_transfer_error(
     )
 }
 
+/// Refuses a capture of a binding that lost its value or one of its fields.
+fn reject_moved_capture(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    node: &AstNode,
+    capture: &fol_parser::ast::RoutineCapture,
+    owner: fol_resolver::SymbolId,
+) -> Result<(), TypecheckError> {
+    let name = &capture.name;
+    let (field, origin) = if let Some(origin) = typed.moved_binding_origin(owner) {
+        (None, origin)
+    } else if let Some((field, origin)) = typed.first_moved_field(owner) {
+        (Some(field.as_str()), origin)
+    } else {
+        return Ok(());
+    };
+    let used = node_origin(resolved, node);
+    if let Some(error) = typed.repeated_move_error(owner, field, origin, used) {
+        return Err(error);
+    }
+    let lost = field.map_or("its value".to_string(), |field| {
+        format!("its field '.{field}'")
+    });
+    Err(capture_error(
+        resolved,
+        node,
+        capture,
+        TypecheckErrorKind::Ownership,
+        format!("'{name}' cannot be captured, because {lost} was already moved"),
+    )
+    .with_related_origin(origin.clone(), "ownership moved here"))
+}
+
 /// Validate and apply a `dfr[...]`/`edf[...]` capture list (V3_MEM §2.3).
 /// A delayed block runs in-frame at scope exit, so captures do not cross a
 /// thread boundary: `bor` observes the outer binding (the deferred-use
@@ -2949,7 +3245,6 @@ fn take_deferred_transfer_error(
 fn apply_deferred_captures(
     typed: &mut TypedProgram,
     resolved: &ResolvedProgram,
-    context: TypeContext,
     node: &AstNode,
     captures: &[fol_parser::ast::RoutineCapture],
 ) -> Result<std::collections::BTreeMap<fol_resolver::SymbolId, bool>, TypecheckError> {
@@ -2987,22 +3282,7 @@ fn apply_deferred_captures(
                 ),
             ));
         };
-        let outer_symbol = [
-            fol_resolver::SymbolKind::ValueBinding,
-            fol_resolver::SymbolKind::Parameter,
-            fol_resolver::SymbolKind::Capture,
-        ]
-        .into_iter()
-        .find_map(|kind| {
-            helpers::find_symbol_in_scope_chain(
-                resolved,
-                context.source_unit_id,
-                context.scope_id,
-                &capture.name,
-                kind,
-            )
-        })
-        .ok_or_else(|| {
+        let outer_symbol = resolved.captured_symbol(capture).ok_or_else(|| {
             with_node_origin(
                 resolved,
                 node,
@@ -3026,16 +3306,19 @@ fn apply_deferred_captures(
                     format!("dfr/edf capture '{}' does not retain a type", capture.name),
                 )
             })?;
+        let reference = capture
+            .syntax_id
+            .and_then(|syntax_id| resolved.reference_at(syntax_id, ReferenceKind::Identifier))
+            .and_then(|reference| typed.typed_reference_mut(reference.id));
+        if let Some(reference) = reference {
+            reference.resolved_type = Some(capture_type);
+        }
+        let capture_type =
+            payloads::symbol_payload_type(typed, outer_symbol).unwrap_or(capture_type);
         match operation {
             OwnershipOption::Borrow => {}
             OwnershipOption::Move => {
-                // A delayed block does not carry the value out of the frame, so
-                // a `fin` capture is still finalized at scope exit — unless the
-                // block body itself moved it onward, which typed first and is
-                // visible here as an already-moved binding.
-                if typed.moved_binding_origin(outer_symbol).is_none() {
-                    typed.mark_binding_deferred_owned(outer_symbol);
-                }
+                payloads::take_payload(typed, resolved, node, capture.syntax_id, outer_symbol)?;
                 if let Some(origin) = node_origin(resolved, node) {
                     typed.mark_binding_moved(outer_symbol, origin);
                 }
@@ -3242,7 +3525,7 @@ fn register_deferred_outer_binding_uses_in_node(
     Ok(())
 }
 
-fn scope_is_same_or_ancestor(
+pub(crate) fn scope_is_same_or_ancestor(
     resolved: &ResolvedProgram,
     possible_ancestor: ScopeId,
     scope: ScopeId,

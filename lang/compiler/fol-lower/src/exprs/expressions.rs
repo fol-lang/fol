@@ -1,4 +1,3 @@
-use super::body::lower_body_sequence;
 use super::calls::{
     lower_dot_intrinsic_call, lower_function_call, lower_keyword_intrinsic_expression,
     lower_pipe_or_expression, reference_type_id, resolve_method_target, resolve_reference_symbol,
@@ -7,7 +6,7 @@ use super::containers::{
     apply_expected_shell_wrap, field_access_type, index_access_type, lower_container_literal,
     lower_nil_literal, lower_record_initializer, slice_access_type,
 };
-use super::cursor::{DeferScopeKind, LoweredValue, RoutineCursor, WorkspaceDeclIndex};
+use super::cursor::{LoweredValue, RoutineCursor, WorkspaceDeclIndex};
 use super::flow::lower_when_expression;
 use super::helpers::{
     describe_binary_operator, describe_unary_operator, literal_type_id, lower_assignment_target,
@@ -399,6 +398,28 @@ pub(crate) fn lower_expression_expected(
     {
         return Ok(sender);
     }
+    if let Some(inner) = borrowed_shell_content(
+        typed_package,
+        type_table,
+        decl_index,
+        cursor,
+        expected_type,
+        node,
+    ) {
+        let lent = lower_expression_expected(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            Some(inner),
+            node,
+        )?;
+        return apply_expected_shell_wrap(type_table, decl_index, cursor, expected_type, lent);
+    }
     let lowered = lower_expression_observed(
         typed_package,
         type_table,
@@ -420,7 +441,41 @@ pub(crate) fn lower_expression_expected(
             ),
         ));
     }
-    apply_expected_shell_wrap(type_table, cursor, expected_type, lowered)
+    apply_expected_shell_wrap(type_table, decl_index, cursor, expected_type, lowered)
+}
+
+/// The borrowed type inside an optional or error shell that `node` fills with
+/// a loan: `[bor]place`, or a place of the pointed-to type.
+fn borrowed_shell_content(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &RoutineCursor<'_>,
+    expected_type: Option<LoweredTypeId>,
+    node: &AstNode,
+) -> Option<LoweredTypeId> {
+    let content = match type_table.get(expected_type?)? {
+        LoweredType::Optional { inner } | LoweredType::Error { inner: Some(inner) } => *inner,
+        _ => return None,
+    };
+    let Some(LoweredType::Borrowed { inner, .. }) = type_table.get(content) else {
+        return None;
+    };
+    let mut place = node;
+    while let AstNode::Commented { node, .. } = place {
+        place = node;
+    }
+    let explicit = matches!(place, AstNode::OwnershipOp { options, .. }
+        if options.contains(&fol_parser::ast::OwnershipOption::Borrow));
+    let implicit = || {
+        validate_lent_place_path(typed_package, type_table, decl_index, cursor, place).is_some_and(
+            |(_, _, place_type)| {
+                decl_index.resolve_named(type_table, place_type)
+                    == decl_index.resolve_named(type_table, *inner)
+            },
+        )
+    };
+    (explicit || implicit()).then_some(content)
 }
 
 fn lower_direct_channel_sender(
@@ -520,7 +575,7 @@ fn lower_direct_borrow_reference(
         },
         _ => return Ok(None),
     };
-    let Some((owner, path, place_type)) = lower_local_place_path(
+    let Some((owner, path, place_type)) = lower_lent_place_path(
         typed_package,
         type_table,
         checked_type_map,
@@ -548,6 +603,18 @@ fn lower_direct_borrow_reference(
         } else {
             return Ok(None);
         }
+    } else if type_table.contains_generic_parameter(borrow_type) {
+        // A parameter of a generic routine takes the type of what is lent.
+        let lent = match type_table.get(place_type) {
+            Some(crate::LoweredType::Borrowed { inner, .. }) => *inner,
+            _ => place_type,
+        };
+        type_table
+            .find(&crate::LoweredType::Borrowed {
+                inner: lent,
+                mutable,
+            })
+            .unwrap_or(borrow_type)
     } else {
         borrow_type
     };
@@ -581,9 +648,13 @@ pub(crate) fn lower_expression_observed(
     expected_type: Option<LoweredTypeId>,
     node: &AstNode,
 ) -> Result<LoweredValue, LoweringError> {
+    if let Some(value) = cursor.shared_index(node) {
+        return Ok(value);
+    }
     // Expression lowering recurses with the AST; grow the stack in segments
     // so deep (but legal) nesting cannot overflow worker-thread stacks.
-    fol_stack::maybe_grow(256 * 1024, 4 * 1024 * 1024, || {
+    let outer = cursor.enter_node(typed_package, node);
+    let lowered = fol_stack::maybe_grow(256 * 1024, 4 * 1024 * 1024, || {
         lower_expression_observed_inner(
             typed_package,
             type_table,
@@ -596,7 +667,12 @@ pub(crate) fn lower_expression_observed(
             expected_type,
             node,
         )
-    })
+    });
+    cursor.place = outer;
+    if let Ok(value) = &lowered {
+        cursor.keep_shared_index(node, *value);
+    }
+    lowered
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -619,8 +695,10 @@ fn lower_expression_observed_inner(
             // rule typecheck applied. `AstNode::Literal` carries no syntax id,
             // so the expected type is the only channel that reaches here — and
             // it is the one typecheck used too.
+            let stored_type =
+                expected_type.map(|expected| stored_value_type(type_table, expected));
             let narrowed = match literal {
-                Literal::Integer(_) | Literal::Float(_) => expected_type.filter(|expected| {
+                Literal::Integer(_) | Literal::Float(_) => stored_type.filter(|expected| {
                     matches!(
                         type_table.get(*expected),
                         Some(crate::LoweredType::Builtin(
@@ -642,7 +720,7 @@ fn lower_expression_observed_inner(
                 // A width-classified character literal may have been typed as
                 // a single-element string by the expected-type rule; lower it
                 // as the string it denotes.
-                let expected_is_str = expected_type.is_some_and(|expected| {
+                let expected_is_str = stored_type.is_some_and(|expected| {
                     type_table.get(expected).is_some_and(|ty| {
                         matches!(
                             ty,
@@ -653,7 +731,7 @@ fn lower_expression_observed_inner(
                 match literal {
                     Literal::Character(value) if expected_is_str => cursor.lower_literal(
                         &Literal::String(value.to_string()),
-                        expected_type.expect("expected str type is present"),
+                        stored_type.expect("expected str type is present"),
                     ),
                     _ => cursor.lower_literal(literal, type_id),
                 }
@@ -1023,6 +1101,7 @@ fn lower_expression_observed_inner(
                 lowered_op,
                 left,
                 right,
+                expected_type,
             )
         }
         AstNode::RecordInit { fields, .. } => lower_record_initializer(
@@ -1034,10 +1113,7 @@ fn lower_expression_observed_inner(
             cursor,
             source_unit_id,
             scope_id,
-            expected_type.map(|type_id| match type_table.get(type_id) {
-                Some(crate::LoweredType::Owned { inner }) => *inner,
-                _ => type_id,
-            }),
+            expected_type.map(|expected| stored_value_type(type_table, expected)),
             fields,
         ),
         AstNode::ContainerLiteral {
@@ -1053,10 +1129,7 @@ fn lower_expression_observed_inner(
             source_unit_id,
             scope_id,
             container_type.clone(),
-            expected_type.map(|type_id| match type_table.get(type_id) {
-                Some(crate::LoweredType::Owned { inner }) => *inner,
-                _ => type_id,
-            }),
+            expected_type.map(|expected| stored_value_type(type_table, expected)),
             elements,
         ),
         AstNode::Assignment { target, value } => {
@@ -1064,7 +1137,9 @@ fn lower_expression_observed_inner(
             // against the ELEMENT type, neither of which the identifier/field
             // path below can express, so it branches out here.
             if let AstNode::IndexAccess { container, index } = target.as_ref() {
-                return super::helpers::lower_index_assignment_target(
+                let shared = super::compound::shared_indexes(target, value);
+                let outer = std::mem::replace(&mut cursor.shared_indexes, shared);
+                let stored = super::helpers::lower_index_assignment_target(
                     typed_package,
                     type_table,
                     checked_type_map,
@@ -1077,9 +1152,13 @@ fn lower_expression_observed_inner(
                     index,
                     value,
                 );
+                cursor.shared_indexes = outer;
+                return stored;
             }
             if let AstNode::FieldAccess { object, field } = target.as_ref() {
-                return super::helpers::lower_field_place_assignment(
+                let shared = super::compound::shared_indexes(target, value);
+                let outer = std::mem::replace(&mut cursor.shared_indexes, shared);
+                let stored = super::helpers::lower_field_place_assignment(
                     typed_package,
                     type_table,
                     checked_type_map,
@@ -1092,6 +1171,8 @@ fn lower_expression_observed_inner(
                     field,
                     value,
                 );
+                cursor.shared_indexes = outer;
+                return stored;
             }
             let target_symbol = match target.as_ref() {
                 AstNode::Identifier { syntax_id, name } => Some(resolve_reference_symbol(
@@ -1154,20 +1235,14 @@ fn lower_expression_observed_inner(
                 target_type,
                 value,
             )?;
-            let assigned = lower_assignment_target(
+            lower_assignment_target(
                 typed_package,
                 current_identity,
                 decl_index,
                 cursor,
                 target,
                 lowered_value,
-            )?;
-            if let Some(symbol) = target_symbol {
-                if matches!(target.as_ref(), AstNode::Identifier { .. }) {
-                    cursor.mark_symbol_reassigned(symbol.id)?;
-                }
-            }
-            Ok(assigned)
+            )
         }
         AstNode::FunctionCall {
             surface: CallSurface::DotIntrinsic,
@@ -1285,6 +1360,27 @@ fn lower_expression_observed_inner(
                 }
                 super::helpers::ContainerCallOutcome::NotContainer => {}
             }
+            // The callee of a call through a constraint is known once the type
+            // parameters are.
+            if syntax_id
+                .is_some_and(|syntax_id| typed_package.program.is_constraint_call_site(syntax_id))
+            {
+                return super::constraints::lower_constraint_call(
+                    typed_package,
+                    type_table,
+                    checked_type_map,
+                    current_identity,
+                    decl_index,
+                    cursor,
+                    source_unit_id,
+                    scope_id,
+                    *syntax_id,
+                    object,
+                    method,
+                    args,
+                )?
+                .ok_or_else(|| super::constraints::no_value_error(method));
+            }
             // The callee is only known after the object is lowered, so the
             // object's value is computed before anyone can say whether it is
             // needed. Remember where it starts in case it is not.
@@ -1300,68 +1396,6 @@ fn lower_expression_observed_inner(
                 scope_id,
                 object,
             )?;
-            // Constraint calls on generic parameters defer callee resolution
-            // to monomorphization.
-            if syntax_id
-                .is_some_and(|syntax_id| typed_package.program.is_constraint_call_site(syntax_id))
-            {
-                let typed_node =
-                    syntax_id.and_then(|syntax_id| typed_package.program.typed_node(syntax_id));
-                let result_type = typed_node
-                    .and_then(|node| node.inferred_type)
-                    .and_then(|checked_type| checked_type_map.get(&checked_type).copied());
-                let error_type = typed_node
-                    .and_then(|node| node.recoverable_effect)
-                    .and_then(|effect| checked_type_map.get(&effect.error_type).copied());
-                let mut lowered_args = vec![receiver.local_id];
-                for arg in args {
-                    let value = lower_expression(
-                        typed_package,
-                        type_table,
-                        checked_type_map,
-                        current_identity,
-                        decl_index,
-                        cursor,
-                        source_unit_id,
-                        scope_id,
-                        arg,
-                    )?;
-                    lowered_args.push(value.local_id);
-                }
-                let result_type = result_type.ok_or_else(|| {
-                    LoweringError::with_kind(
-                        LoweringErrorKind::Unsupported,
-                        format!(
-                            "constraint call '{method}' cannot be used as an expression without a result type"
-                        ),
-                    )
-                })?;
-                let default_callee = super::calls::resolve_constraint_default_callee(
-                    typed_package,
-                    type_table,
-                    current_identity,
-                    decl_index,
-                    cursor,
-                    method,
-                    receiver.type_id,
-                    *syntax_id,
-                );
-                let result_local = cursor.allocate_local(result_type, None);
-                cursor.push_instr(
-                    Some(result_local),
-                    crate::control::LoweredInstrKind::ConstraintCall {
-                        method: method.clone(),
-                        args: lowered_args,
-                        error_type,
-                        default_callee,
-                    },
-                )?;
-                return Ok(LoweredValue {
-                    local_id: result_local,
-                    type_id: result_type,
-                    recoverable_error_type: error_type,
-                });
-            }
             let (callee_identity, callee) = resolve_method_target(
                 typed_package,
                 checked_type_map,
@@ -1373,10 +1407,18 @@ fn lower_expression_observed_inner(
             )?;
             let typed_node =
                 syntax_id.and_then(|syntax_id| typed_package.program.typed_node(syntax_id));
-            let result_type = typed_node
-                .and_then(|node| node.inferred_type)
-                .and_then(|checked_type| checked_type_map.get(&checked_type).copied())
-                .ok_or_else(|| {
+            let error_type = typed_node
+                .and_then(|node| node.recoverable_effect)
+                .and_then(|effect| checked_type_map.get(&effect.error_type).copied());
+            let result_type = super::helpers::call_result_type(
+                typed_package,
+                checked_type_map,
+                typed_node
+                    .and_then(|node| node.inferred_type)
+                    .and_then(|checked_type| checked_type_map.get(&checked_type).copied()),
+                error_type,
+            )
+            .ok_or_else(|| {
                 LoweringError::with_kind(
                     LoweringErrorKind::Unsupported,
                     format!(
@@ -1384,9 +1426,6 @@ fn lower_expression_observed_inner(
                     ),
                 )
             })?;
-            let error_type = typed_node
-                .and_then(|node| node.recoverable_effect)
-                .and_then(|effect| checked_type_map.get(&effect.error_type).copied());
             let callee_has_receiver =
                 decl_index.routine_has_receiver(&callee_identity, callee);
             let receiver_skip: usize = if callee_has_receiver { 1 } else { 0 };
@@ -1416,6 +1455,14 @@ fn lower_expression_observed_inner(
                 )?;
                 (vec![receiver_arg], deferred)
             } else {
+                leave_place(
+                    typed_package,
+                    type_table,
+                    decl_index,
+                    cursor,
+                    receiver_mark,
+                    object,
+                );
                 (Vec::new(), None)
             };
             let param_names = decl_index
@@ -1449,7 +1496,14 @@ fn lower_expression_observed_inner(
                     .iter()
                     .enumerate()
                     .map(|(index, arg)| {
-                        let expected = param_types.get(index + receiver_skip).copied();
+                        let expected = super::calls::call_parameter_type(
+                            typed_package,
+                            type_table,
+                            checked_type_map,
+                            *syntax_id,
+                            index,
+                            param_types.get(index + receiver_skip).copied(),
+                        );
                         match arg {
                             super::calls::BoundLoweredCallArg::Explicit(arg) => {
                                 lower_expression_expected(
@@ -1546,7 +1600,20 @@ fn lower_expression_observed_inner(
                 field,
                 expected_type,
             )? {
-                return apply_expected_shell_wrap(type_table, cursor, expected_type, entry_value);
+                return apply_expected_shell_wrap(type_table, decl_index, cursor, expected_type, entry_value);
+            }
+            if let Some(part) = lower_payload_part(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                node,
+            )? {
+                return apply_expected_shell_wrap(type_table, decl_index, cursor, expected_type, part);
             }
             if let Some((base, path, leaf_type)) = lower_multi_hop_read_place(
                 typed_package,
@@ -1566,6 +1633,7 @@ fn lower_expression_observed_inner(
                 )?;
                 return apply_expected_shell_wrap(
                     type_table,
+                    decl_index,
                     cursor,
                     expected_type,
                     LoweredValue {
@@ -1575,7 +1643,21 @@ fn lower_expression_observed_inner(
                     },
                 );
             }
-            let base = direct_local_identifier_value(typed_package, cursor, object).map_or_else(
+            let direct = match direct_local_identifier_value(typed_package, cursor, object) {
+                Some(local) => Some(local),
+                None => lower_observed_payload(
+                    typed_package,
+                    type_table,
+                    checked_type_map,
+                    current_identity,
+                    decl_index,
+                    cursor,
+                    source_unit_id,
+                    scope_id,
+                    object,
+                )?,
+            };
+            let base = direct.map_or_else(
                 || {
                     lower_expression(
                         typed_package,
@@ -1631,6 +1713,7 @@ fn lower_expression_observed_inner(
                 )?;
                 return apply_expected_shell_wrap(
                     type_table,
+                    decl_index,
                     cursor,
                     expected_type,
                     LoweredValue {
@@ -1723,6 +1806,7 @@ fn lower_expression_observed_inner(
             expr,
             cases,
             default.as_deref(),
+            expected_type,
         ),
         AstNode::Identifier { syntax_id, name } => {
             let syntax_id = syntax_id.ok_or_else(|| {
@@ -1748,6 +1832,23 @@ fn lower_expression_observed_inner(
                     format!("identifier '{name}' does not resolve to a lowered symbol"),
                 ));
             };
+            if let Some(local) = cursor.routine.local_symbols.get(&symbol_id).copied() {
+                let taken = super::payloads::taken_payload(
+                    typed_package,
+                    cursor,
+                    Some(syntax_id),
+                    local,
+                )?;
+                if let Some(taken) = taken {
+                    return apply_expected_shell_wrap(
+                        type_table,
+                        decl_index,
+                        cursor,
+                        expected_type,
+                        taken,
+                    );
+                }
+            }
             let resolved_symbol = typed_package
                 .program
                 .resolved()
@@ -1775,28 +1876,6 @@ fn lower_expression_observed_inner(
                     crate::control::LoweredOperand::Int(constant.value),
                     result_type,
                 );
-            }
-            if cursor.routine.local_symbols.contains_key(&symbol_id) {
-                if let Some(origin) = typed_package
-                    .program
-                    .resolved()
-                    .syntax_index()
-                    .origin(syntax_id)
-                {
-                    if let Some(file) = origin.file.as_deref() {
-                        if typed_package
-                            .program
-                            .moved_binding_origin_at(symbol_id, file, origin.line, origin.column)
-                            .is_some_and(|moved| {
-                                moved.file.as_deref() == Some(file)
-                                    && moved.line == origin.line
-                                    && moved.column == origin.column
-                            })
-                        {
-                            cursor.mark_symbol_moved(symbol_id)?;
-                        }
-                    }
-                }
             }
             cursor.lower_identifier_reference(
                 current_identity,
@@ -1895,28 +1974,6 @@ fn lower_expression_observed_inner(
                     crate::control::LoweredOperand::Int(constant.value),
                     result_type,
                 );
-            }
-            if cursor.routine.local_symbols.contains_key(&symbol_id) {
-                if let Some(origin) = typed_package
-                    .program
-                    .resolved()
-                    .syntax_index()
-                    .origin(syntax_id)
-                {
-                    if let Some(file) = origin.file.as_deref() {
-                        if typed_package
-                            .program
-                            .moved_binding_origin_at(symbol_id, file, origin.line, origin.column)
-                            .is_some_and(|moved| {
-                                moved.file.as_deref() == Some(file)
-                                    && moved.line == origin.line
-                                    && moved.column == origin.column
-                            })
-                        {
-                            cursor.mark_symbol_moved(symbol_id)?;
-                        }
-                    }
-                }
             }
             cursor.lower_identifier_reference(
                 current_identity,
@@ -2147,7 +2204,12 @@ fn lower_expression_observed_inner(
                 .and_then(|checked| typed_package.program.type_table().get(checked))
                 .is_some_and(|checked| {
                     matches!(checked, fol_typecheck::CheckedType::Pointer { .. })
-                });
+                })
+                || validate_lent_place_path(typed_package, type_table, decl_index, cursor, container)
+                    .is_some_and(|(_, _, type_id)| {
+                        let type_id = lent_type(type_table, type_id);
+                        matches!(type_table.get(type_id), Some(LoweredType::Pointer { .. }))
+                    });
             if container_is_pointer {
                 lower_pointer_deref(
                     typed_package,
@@ -2204,17 +2266,29 @@ fn lower_expression_observed_inner(
             LoweringErrorKind::InvalidInput,
             "inquiry clause should not appear in expression lowering",
         )),
+        AstNode::FunDecl { name, .. } | AstNode::ProDecl { name, .. } => {
+            Err(LoweringError::with_kind(
+                LoweringErrorKind::Unsupported,
+                format!(
+                    "the routine '{name}' is declared inside a routine body; declare it at the top level, or bind a routine without a name as in 'var {name} = fun[](...): ... = {{ ... }}'"
+                ),
+            ))
+        }
+        AstNode::TypeDecl { name, .. } | AstNode::AliasDecl { name, .. } => {
+            Err(LoweringError::with_kind(
+                LoweringErrorKind::Unsupported,
+                format!(
+                    "the type '{name}' is declared inside a routine body; declare it at the top level"
+                ),
+            ))
+        }
         // Declaration nodes should never appear in expression position
         AstNode::VarDecl { .. }
         | AstNode::DestructureDecl { .. }
-        | AstNode::FunDecl { .. }
-        | AstNode::ProDecl { .. }
         | AstNode::AsmDecl { .. }
         | AstNode::LogDecl { .. }
         | AstNode::ThmDecl { .. }
-        | AstNode::TypeDecl { .. }
         | AstNode::UseDecl { .. }
-        | AstNode::AliasDecl { .. }
         | AstNode::DefDecl { .. }
         | AstNode::SegDecl { .. }
         | AstNode::StdDecl { .. }
@@ -2226,7 +2300,7 @@ fn lower_expression_observed_inner(
             "declaration node should not appear in expression lowering",
         )),
     }?;
-    apply_expected_shell_wrap(type_table, cursor, expected_type, lowered)
+    apply_expected_shell_wrap(type_table, decl_index, cursor, expected_type, lowered)
 }
 
 fn borrow_operand(node: &AstNode) -> &AstNode {
@@ -2239,18 +2313,203 @@ fn borrow_operand(node: &AstNode) -> &AstNode {
     }
 }
 
+/// The type behind a borrow, or the type itself.
+pub(crate) fn lent_type(
+    type_table: &crate::LoweredTypeTable,
+    type_id: LoweredTypeId,
+) -> LoweredTypeId {
+    match type_table.get(type_id) {
+        Some(LoweredType::Borrowed { inner, .. }) => *inner,
+        _ => type_id,
+    }
+}
+
+/// Lower `place[]` for a field read through it, which leaves the payload with
+/// the shell or pointer that holds it.
+#[allow(clippy::too_many_arguments)]
+fn lower_observed_payload(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    node: &AstNode,
+) -> Result<Option<LoweredValue>, LoweringError> {
+    let AstNode::PatternAccess { container, .. } = borrow_operand(node) else {
+        return Ok(None);
+    };
+    let borrow_of = |inner| {
+        type_table.find(&LoweredType::Borrowed {
+            inner,
+            mutable: false,
+        })
+    };
+    let Some((_, _, shell_type)) =
+        validate_lent_place_path(typed_package, type_table, decl_index, cursor, container)
+    else {
+        return Ok(None);
+    };
+    let shell_type = lent_type(type_table, shell_type);
+    let payload_type = match type_table.get(shell_type) {
+        Some(
+            LoweredType::Optional { inner }
+            | LoweredType::Error { inner: Some(inner) }
+            | LoweredType::Pointer { target: inner, .. },
+        ) => *inner,
+        _ => return Ok(None),
+    };
+    let through_pointer = matches!(
+        type_table.get(shell_type),
+        Some(LoweredType::Pointer { .. })
+    );
+    let observed_type = if through_pointer {
+        Some(payload_type)
+    } else {
+        borrow_of(payload_type)
+    };
+    let (Some(shell_view), Some(type_id)) = (borrow_of(shell_type), observed_type) else {
+        return Ok(None);
+    };
+    let Some((owner, path, _)) = lower_lent_place_path(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        container,
+    )?
+    else {
+        return Ok(None);
+    };
+    let shell = cursor.allocate_local(shell_view, None);
+    cursor.push_instr(
+        Some(shell),
+        LoweredInstrKind::ConstructBorrow {
+            type_id: shell_view,
+            owner,
+            path,
+            mutable: false,
+        },
+    )?;
+    let kind = if through_pointer {
+        LoweredInstrKind::DerefPointer {
+            pointer: shell,
+            consuming: false,
+        }
+    } else {
+        LoweredInstrKind::UnwrapShell { operand: shell }
+    };
+    let payload = cursor.allocate_local(type_id, None);
+    cursor.push_instr(Some(payload), kind)?;
+    Ok(Some(LoweredValue {
+        local_id: payload,
+        type_id,
+        recoverable_error_type: None,
+    }))
+}
+
 enum RawPlaceStep<'a> {
     Field(String),
     Index(&'a AstNode),
+    Key(&'a AstNode, LoweredTypeId),
+    Payload,
 }
+
+/// Which steps a place path may take.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlaceReach {
+    /// Fields and the elements of arrays and vectors.
+    Inline,
+    /// Everything that a loan can point into.
+    Lent,
+}
+
+type RawPlace<'a> = (LoweredValue, Vec<RawPlaceStep<'a>>, LoweredTypeId);
+
+type LoweredPlace = (LoweredLocalId, Vec<crate::LoweredPlaceProj>, LoweredTypeId);
 
 fn validate_local_place_path<'a>(
     typed_package: &fol_typecheck::TypedPackage,
     type_table: &crate::LoweredTypeTable,
     decl_index: &WorkspaceDeclIndex,
     cursor: &RoutineCursor<'_>,
+    node: &'a AstNode,
+) -> Option<RawPlace<'a>> {
+    let reach = PlaceReach::Inline;
+    validate_place_path(typed_package, type_table, decl_index, cursor, reach, node)
+}
+
+fn validate_lent_place_path<'a>(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &RoutineCursor<'_>,
+    node: &'a AstNode,
+) -> Option<RawPlace<'a>> {
+    let reach = PlaceReach::Lent;
+    validate_place_path(typed_package, type_table, decl_index, cursor, reach, node)
+}
+
+/// Whether nothing on the way to a place forbids changes: a shared pointer, an
+/// immutable loan or a sequence.
+pub(crate) fn place_can_change(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &RoutineCursor<'_>,
+    mut place: &AstNode,
+) -> bool {
+    while let AstNode::Commented { node: holder, .. }
+    | AstNode::FieldAccess { object: holder, .. }
+    | AstNode::IndexAccess {
+        container: holder, ..
+    }
+    | AstNode::PatternAccess {
+        container: holder, ..
+    } = place
+    {
+        let mut shape =
+            validate_lent_place_path(typed_package, type_table, decl_index, cursor, holder)
+                .and_then(|(_, _, type_id)| type_table.get(type_id));
+        while let Some(
+            LoweredType::Owned { inner }
+            | LoweredType::Borrowed {
+                inner,
+                mutable: true,
+            },
+        ) = shape
+        {
+            shape = type_table.get(*inner);
+        }
+        if matches!(
+            shape,
+            Some(
+                LoweredType::Borrowed { .. }
+                    | LoweredType::Pointer { shared: true, .. }
+                    | LoweredType::Sequence { .. }
+            )
+        ) {
+            return false;
+        }
+        place = holder;
+    }
+    true
+}
+
+fn validate_place_path<'a>(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &RoutineCursor<'_>,
+    reach: PlaceReach,
     mut node: &'a AstNode,
-) -> Option<(LoweredValue, Vec<RawPlaceStep<'a>>, LoweredTypeId)> {
+) -> Option<RawPlace<'a>> {
     let mut raw_steps = Vec::new();
     loop {
         match node {
@@ -2263,13 +2522,17 @@ fn validate_local_place_path<'a>(
                 raw_steps.push(RawPlaceStep::Index(index.as_ref()));
                 node = container;
             }
+            AstNode::PatternAccess { container, .. } if reach == PlaceReach::Lent => {
+                raw_steps.push(RawPlaceStep::Payload);
+                node = container;
+            }
             _ => break,
         }
     }
     let owner = direct_local_identifier_value(typed_package, cursor, node)?;
     raw_steps.reverse();
     let mut shape = owner.type_id;
-    for step in &raw_steps {
+    for step in &mut raw_steps {
         while let Some(LoweredType::Owned { inner } | LoweredType::Borrowed { inner, .. }) =
             type_table.get(shape)
         {
@@ -2285,12 +2548,29 @@ fn validate_local_place_path<'a>(
                 }
                 _ => return None,
             },
-            RawPlaceStep::Index(_) => match type_table.get(shape)? {
+            RawPlaceStep::Index(index) => match type_table.get(shape)? {
                 LoweredType::Vector { element_type } | LoweredType::Array { element_type, .. } => {
                     *element_type
                 }
+                LoweredType::Sequence { element_type } if reach == PlaceReach::Lent => {
+                    *element_type
+                }
+                LoweredType::Map {
+                    key_type,
+                    value_type,
+                } if reach == PlaceReach::Lent => {
+                    *step = RawPlaceStep::Key(index, *key_type);
+                    *value_type
+                }
                 _ => return None,
             },
+            RawPlaceStep::Payload => match type_table.get(shape)? {
+                LoweredType::Pointer { target: inner, .. }
+                | LoweredType::Optional { inner }
+                | LoweredType::Error { inner: Some(inner) } => *inner,
+                _ => return None,
+            },
+            RawPlaceStep::Key(..) => return None,
         };
     }
     Some((owner, raw_steps, shape))
@@ -2307,9 +2587,63 @@ pub(crate) fn lower_local_place_path(
     source_unit_id: SourceUnitId,
     scope_id: ScopeId,
     node: &AstNode,
-) -> Result<Option<(LoweredLocalId, Vec<crate::LoweredPlaceProj>, LoweredTypeId)>, LoweringError> {
+) -> Result<Option<LoweredPlace>, LoweringError> {
+    lower_place_path(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        PlaceReach::Inline,
+        node,
+    )
+}
+
+/// Lower a place for a loan or another look at it, which leaves it untouched.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lower_lent_place_path(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    node: &AstNode,
+) -> Result<Option<LoweredPlace>, LoweringError> {
+    lower_place_path(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        PlaceReach::Lent,
+        node,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lower_place_path(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    reach: PlaceReach,
+    node: &AstNode,
+) -> Result<Option<LoweredPlace>, LoweringError> {
     let Some((owner, raw_steps, leaf_type)) =
-        validate_local_place_path(typed_package, type_table, decl_index, cursor, node)
+        validate_place_path(typed_package, type_table, decl_index, cursor, reach, node)
     else {
         return Ok(None);
     };
@@ -2320,6 +2654,7 @@ pub(crate) fn lower_local_place_path(
     for step in raw_steps {
         match step {
             RawPlaceStep::Field(field) => path.push(crate::LoweredPlaceProj::Field(field)),
+            RawPlaceStep::Payload => path.push(crate::LoweredPlaceProj::Payload),
             RawPlaceStep::Index(index_node) => {
                 let lowered_idx = lower_expression_expected(
                     typed_package,
@@ -2334,6 +2669,24 @@ pub(crate) fn lower_local_place_path(
                     index_node,
                 )?;
                 path.push(crate::LoweredPlaceProj::Index(lowered_idx.local_id));
+            }
+            RawPlaceStep::Key(key_node, key_type) => {
+                let key = match direct_local_identifier_value(typed_package, cursor, key_node) {
+                    Some(key) => key,
+                    None => lower_expression_expected(
+                        typed_package,
+                        type_table,
+                        checked_type_map,
+                        current_identity,
+                        decl_index,
+                        cursor,
+                        source_unit_id,
+                        scope_id,
+                        Some(key_type),
+                        key_node,
+                    )?,
+                };
+                path.push(crate::LoweredPlaceProj::Key(key.local_id));
             }
         }
     }
@@ -2351,7 +2704,7 @@ fn lower_multi_hop_read_place(
     source_unit_id: SourceUnitId,
     scope_id: ScopeId,
     node: &AstNode,
-) -> Result<Option<(LoweredLocalId, Vec<crate::LoweredPlaceProj>, LoweredTypeId)>, LoweringError> {
+) -> Result<Option<LoweredPlace>, LoweringError> {
     let Some((_, raw_steps, _)) =
         validate_local_place_path(typed_package, type_table, decl_index, cursor, node)
     else {
@@ -2371,6 +2724,150 @@ fn lower_multi_hop_read_place(
         scope_id,
         node,
     )
+}
+
+/// Moves the field that `node` names out of the payload which an arm of a
+/// `when` looks at.
+#[allow(clippy::too_many_arguments)]
+fn lower_payload_part(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    node: &AstNode,
+) -> Result<Option<LoweredValue>, LoweringError> {
+    let mut root = node;
+    while let AstNode::FieldAccess { object: inner, .. } | AstNode::Commented { node: inner, .. } =
+        root
+    {
+        root = inner;
+    }
+    let symbol = root
+        .syntax_id()
+        .and_then(|id| {
+            let resolved = typed_package.program.resolved();
+            resolved.reference_at(id, ReferenceKind::Identifier)
+        })
+        .and_then(|reference| reference.resolved);
+    let Some((symbol, view)) = symbol.and_then(|symbol| {
+        let local = cursor.routine.local_symbols.get(&symbol)?;
+        Some((symbol, *local))
+    }) else {
+        return Ok(None);
+    };
+    let Some(rest) = super::payloads::split_payload(typed_package, cursor, root.syntax_id(), view)?
+    else {
+        return Ok(None);
+    };
+    cursor.routine.local_symbols.insert(symbol, rest);
+    let place = lower_local_place_path(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        node,
+    );
+    cursor.routine.local_symbols.insert(symbol, view);
+    let Some((base, path, type_id)) = place? else {
+        return Ok(None);
+    };
+    let local_id = cursor.allocate_local(type_id, None);
+    cursor.push_instr(Some(local_id), LoweredInstrKind::ReadPlace { base, path })?;
+    Ok(Some(LoweredValue {
+        local_id,
+        type_id,
+        recoverable_error_type: None,
+    }))
+}
+
+/// Reads the move-only entry that the binding or field `node` holds without
+/// taking it, and names the type of the entry.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lower_entry_view(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    node: &AstNode,
+) -> Result<Option<(LoweredValue, LoweredTypeId)>, LoweringError> {
+    let Some((owner, steps, entry)) =
+        validate_local_place_path(typed_package, type_table, decl_index, cursor, node)
+    else {
+        return Ok(None);
+    };
+    if !matches!(type_table.get(entry), Some(LoweredType::Entry { .. }))
+        || !type_table.moves_on_transfer(entry)
+        || cursor.routine.mutex_params.contains(&owner.local_id)
+    {
+        return Ok(None);
+    }
+    if steps.is_empty() {
+        return Ok(Some((owner, entry)));
+    }
+    let Some(view_type) = type_table.find(&LoweredType::Borrowed {
+        inner: entry,
+        mutable: false,
+    }) else {
+        return Ok(None);
+    };
+    let Some((owner, path, _)) = lower_local_place_path(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        node,
+    )?
+    else {
+        return Ok(None);
+    };
+    let view = cursor.allocate_local(view_type, None);
+    cursor.push_instr(
+        Some(view),
+        LoweredInstrKind::ConstructBorrow {
+            type_id: view_type,
+            owner,
+            path,
+            mutable: false,
+        },
+    )?;
+    let value = LoweredValue {
+        local_id: view,
+        type_id: view_type,
+        recoverable_error_type: None,
+    };
+    Ok(Some((value, entry)))
+}
+
+/// Leaves the value of the place `object` where it is, for a callee without a
+/// receiver, by dropping the read that began at `mark`.
+pub(crate) fn leave_place(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    mark: (LoweredBlockId, usize),
+    object: &AstNode,
+) {
+    let place = borrow_operand(object);
+    if validate_lent_place_path(typed_package, type_table, decl_index, cursor, place).is_some() {
+        cursor.discard_instructions_after(mark);
+    }
 }
 
 type ReceiverArgument = (LoweredLocalId, Option<(LoweredLocalId, LoweredInstrKind)>);
@@ -2397,12 +2894,13 @@ pub(crate) fn lower_method_receiver(
     let Some(LoweredType::Borrowed { mutable, .. }) = type_table.get(type_id) else {
         return Ok((value, None));
     };
+    let type_id = lent_receiver_type(type_table, cursor, value, type_id, *mutable);
     let target = borrow_operand(object);
     let is_place =
-        validate_local_place_path(typed_package, type_table, decl_index, cursor, target).is_some();
+        validate_lent_place_path(typed_package, type_table, decl_index, cursor, target).is_some();
     let (owner, path) = if is_place {
         cursor.discard_instructions_after(mark);
-        let Some((owner, path, _)) = lower_local_place_path(
+        let Some((owner, path, _)) = lower_lent_place_path(
             typed_package,
             type_table,
             checked_type_map,
@@ -2433,6 +2931,35 @@ pub(crate) fn lower_method_receiver(
         cursor.push_instr(Some(local), instruction)?;
         Ok((local, None))
     }
+}
+
+/// The type of the loan of a receiver. A parameter that mentions a type
+/// parameter of the callee is lent at the type of the receiver itself.
+fn lent_receiver_type(
+    type_table: &crate::LoweredTypeTable,
+    cursor: &RoutineCursor<'_>,
+    value: LoweredLocalId,
+    parameter: LoweredTypeId,
+    mutable: bool,
+) -> LoweredTypeId {
+    if !type_table.contains_generic_parameter(parameter) {
+        return parameter;
+    }
+    let Some(object) = cursor
+        .routine
+        .locals
+        .get(value)
+        .and_then(|local| local.type_id)
+    else {
+        return parameter;
+    };
+    let inner = match type_table.get(object) {
+        Some(LoweredType::Borrowed { inner, .. }) => *inner,
+        _ => object,
+    };
+    type_table
+        .find(&LoweredType::Borrowed { inner, mutable })
+        .unwrap_or(parameter)
 }
 
 pub(crate) fn direct_local_identifier_value(
@@ -2611,10 +3138,7 @@ fn resolve_fol_type_to_lowered(
 ) -> Result<LoweredTypeId, LoweringError> {
     let builtins = typed_package.program.builtin_types();
     let table = typed_package.program.type_table();
-    // The declared width, not the default one. Reading `int[32]` as `int` was a
-    // real defect: an anonymous routine's signature came out at the default
-    // width while its body used the declared one, so the emitted Rust did not
-    // compile. `find` rather than `intern`, because a width nothing was checked
+    // The declared width, not the default one. `find` rather than `intern`, because a width nothing was checked
     // against is not a type this program has.
     let checked_id = match fol_type {
         FolType::Int { size, signed } => {
@@ -3005,7 +3529,8 @@ pub(crate) fn lower_anonymous_routine(
     })?;
     let mut anon_cursor = RoutineCursor::new(&mut anon_routine, entry_block);
     anon_cursor.next_routine_index = cursor.next_routine_index;
-    anon_cursor.routine.body_result = lower_body_sequence(
+    anon_cursor.place = cursor.place.clone();
+    anon_cursor.routine.body_result = super::body::lower_value_sequence(
         typed_package,
         type_table,
         checked_type_map,
@@ -3015,7 +3540,6 @@ pub(crate) fn lower_anonymous_routine(
         source_unit_id,
         scope_id,
         body,
-        DeferScopeKind::Ordinary,
     )?
     .map(|value| value.local_id);
     if !anon_cursor.current_block_terminated()? && lowered_return_type.is_none() {
@@ -3037,7 +3561,7 @@ pub(crate) fn lower_anonymous_routine(
         for (capture, (_, capture_type, capture_name)) in
             captures.iter().zip(capture_lowered_types.iter())
         {
-            let (outer_symbol, outer_local) = super::calls::resolve_capture_outer_local(
+            let outer_local = super::calls::resolve_capture_outer_local(
                 typed_package,
                 cursor,
                 enclosing_scope_id,
@@ -3049,9 +3573,6 @@ pub(crate) fn lower_anonymous_routine(
                     format!("closure capture '{capture_name}' does not retain an outer local"),
                 )
             })?;
-            if capture.operation == Some(fol_parser::ast::OwnershipOption::Move) {
-                cursor.mark_symbol_moved(outer_symbol)?;
-            }
             let env_local = cursor.allocate_local(*capture_type, None);
             cursor.push_instr(
                 Some(env_local),
@@ -3197,7 +3718,13 @@ pub(crate) fn lower_invoke(
     }
 
     // Emit CallIndirect instruction
-    match signature.return_type {
+    let result_type = super::helpers::call_result_type(
+        typed_package,
+        checked_type_map,
+        signature.return_type,
+        signature.error_type,
+    );
+    match result_type {
         Some(result_type) => {
             let result_local = cursor.allocate_local(result_type, None);
             cursor.push_instr(
@@ -3228,6 +3755,17 @@ pub(crate) fn lower_invoke(
     }
 }
 
+/// The type of the value that an operator reads, also through borrows.
+pub(crate) fn read_type(
+    type_table: &crate::LoweredTypeTable,
+    mut type_id: LoweredTypeId,
+) -> LoweredTypeId {
+    while let Some(crate::LoweredType::Borrowed { inner, .. }) = type_table.get(type_id) {
+        type_id = *inner;
+    }
+    type_id
+}
+
 fn binary_op_result_type(
     typed_package: &fol_typecheck::TypedPackage,
     type_table: &crate::LoweredTypeTable,
@@ -3236,17 +3774,8 @@ fn binary_op_result_type(
     left_type: LoweredTypeId,
     right_type: LoweredTypeId,
 ) -> Option<LoweredTypeId> {
-    // An operator reads a borrowed operand by value, so the result carries the
-    // pointee's type. Keeping the borrow made the result slot a `&T` that no
-    // arithmetic could ever produce.
-    let value_type = |mut type_id: LoweredTypeId| {
-        while let Some(crate::LoweredType::Borrowed { inner, .. }) = type_table.get(type_id) {
-            type_id = *inner;
-        }
-        type_id
-    };
-    let left_type = value_type(left_type);
-    let right_type = value_type(right_type);
+    let left_type = read_type(type_table, left_type);
+    let right_type = read_type(type_table, right_type);
     let is_str = |type_id: LoweredTypeId| {
         matches!(
             type_table.get(type_id),
@@ -3310,7 +3839,18 @@ fn lower_short_circuit_expression(
         left,
     )?;
 
-    let result_local = cursor.allocate_local(left_value.type_id, None);
+    let bool_type = checked_type_map
+        .get(&typed_package.program.builtin_types().bool_)
+        .copied()
+        .ok_or_else(|| {
+            LoweringError::with_kind(
+                LoweringErrorKind::InvalidInput,
+                "bol builtin type does not retain a lowering-owned type",
+            )
+        })?;
+    let left_value =
+        apply_expected_shell_wrap(type_table, decl_index, cursor, Some(bool_type), left_value)?;
+    let result_local = cursor.allocate_local(bool_type, None);
     cursor.push_instr(
         None,
         LoweredInstrKind::StoreLocal {
@@ -3335,7 +3875,6 @@ fn lower_short_circuit_expression(
         else_block,
     })?;
 
-    let fin_before_right = cursor.snapshot_fin_state();
     cursor.switch_block(right_block)?;
     let right_value = lower_expression_observed(
         typed_package,
@@ -3349,12 +3888,9 @@ fn lower_short_circuit_expression(
         None,
         right,
     )?;
-    let mut fin_at_join = Some(fin_before_right.clone());
+    let right_value =
+        apply_expected_shell_wrap(type_table, decl_index, cursor, Some(bool_type), right_value)?;
     if !cursor.current_block_terminated()? {
-        super::cursor::PathFinState::merge_fallthrough(
-            &mut fin_at_join,
-            &cursor.snapshot_fin_state(),
-        );
         cursor.push_instr(
             None,
             LoweredInstrKind::StoreLocal {
@@ -3364,12 +3900,11 @@ fn lower_short_circuit_expression(
         )?;
         cursor.terminate_current_block(crate::LoweredTerminator::Jump { target: join_block })?;
     }
-    cursor.restore_fin_state(fin_at_join.unwrap_or(fin_before_right));
 
     cursor.switch_block(join_block)?;
     Ok(LoweredValue {
         local_id: result_local,
-        type_id: left_value.type_id,
+        type_id: bool_type,
         recoverable_error_type: None,
     })
 }
@@ -3399,13 +3934,28 @@ pub(crate) fn is_entry_variant_access(
     .is_some()
 }
 
+/// The type of the value that a destination holds: what is inside an `opt`, an
+/// `err` or an owned box, or else the destination itself.
+pub(super) fn stored_value_type(
+    type_table: &crate::LoweredTypeTable,
+    expected: LoweredTypeId,
+) -> LoweredTypeId {
+    let inside_shell = match type_table.get(expected) {
+        Some(
+            crate::LoweredType::Optional { inner }
+            | crate::LoweredType::Error { inner: Some(inner) },
+        ) => *inner,
+        _ => expected,
+    };
+    match type_table.get(inside_shell) {
+        Some(crate::LoweredType::Owned { inner }) => *inner,
+        _ => inside_shell,
+    }
+}
+
 /// A literal operand, looking through comment wrappers.
 fn is_literal_operand(node: &AstNode) -> bool {
-    let mut current = node;
-    while let AstNode::Commented { node, .. } = current {
-        current = node.as_ref();
-    }
-    matches!(current, AstNode::Literal(_))
+    fol_typecheck::is_constant_operand(node)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3421,6 +3971,7 @@ fn lower_binary_op(
     op: LoweredBinaryOp,
     left: &AstNode,
     right: &AstNode,
+    expected_type: Option<LoweredTypeId>,
 ) -> Result<LoweredValue, LoweringError> {
     // A bare entry-variant read builds the entry, and only narrows to the value
     // it carries when something expects that value. Comparing against a plain
@@ -3443,8 +3994,7 @@ fn lower_binary_op(
         right,
     );
     // Typecheck shaped a literal operand from the other side, so lowering emits
-    // it in that shape too; otherwise the literal reached rustc as a `char`
-    // against a `FolStr`.
+    // it in that shape too.
     let literal_left = is_literal_operand(left);
     let is_comparison = matches!(
         op,
@@ -3454,6 +4004,26 @@ fn lower_binary_op(
             | LoweredBinaryOp::Le
             | LoweredBinaryOp::Gt
             | LoweredBinaryOp::Ge
+    );
+    let mut view_entry = |node: &AstNode, is_variant: bool| {
+        if !is_comparison || is_variant {
+            return Ok(None);
+        }
+        lower_entry_view(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            node,
+        )
+    };
+    let views = (
+        view_entry(left, left_variant)?,
+        view_entry(right, right_variant)?,
     );
     let direct_non_mutex = |node: &AstNode| -> Option<LoweredValue> {
         direct_local_identifier_value(typed_package, cursor, node)
@@ -3469,7 +4039,66 @@ fn lower_binary_op(
             _ => false,
         }
     };
-    let (left_val, right_val) = if is_comparison
+    let stored_type = expected_type.map(|expected| stored_value_type(type_table, expected));
+    let destination = stored_type.filter(|expected| {
+        use crate::LoweredBuiltinType as Builtin;
+        matches!(
+            op,
+            LoweredBinaryOp::Add
+                | LoweredBinaryOp::Sub
+                | LoweredBinaryOp::Mul
+                | LoweredBinaryOp::Div
+                | LoweredBinaryOp::Mod
+                | LoweredBinaryOp::Pow
+        ) && matches!(
+            type_table.get(*expected),
+            Some(crate::LoweredType::Builtin(
+                Builtin::Int(_) | Builtin::Float(_) | Builtin::Str
+            ))
+        )
+    });
+    // A lent number is read before the other operand can change it.
+    let settle = |cursor: &mut RoutineCursor<'_>, value: LoweredValue| {
+        if fol_typecheck::only_reads(right) {
+            return Ok(value);
+        }
+        super::flow::read_lent_number(type_table, decl_index, cursor, value)
+    };
+    let (left_val, right_val) = if views.0.is_some() || views.1.is_some() {
+        let expected = views.0.or(views.1).map(|(_, entry)| entry);
+        let mut viewed = |view: Option<(LoweredValue, LoweredTypeId)>, node: &AstNode| match view {
+            Some((value, _)) => Ok(value),
+            None => lower_expression_expected(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                expected,
+                node,
+            ),
+        };
+        (viewed(views.0, left)?, viewed(views.1, right)?)
+    } else if literal_left && is_literal_operand(right) {
+        let mut lower_constant = |node: &AstNode| {
+            lower_expression_expected(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                destination,
+                node,
+            )
+        };
+        (lower_constant(left)?, lower_constant(right)?)
+    } else if is_comparison
         && !left_variant
         && !right_variant
         && !literal_left
@@ -3502,6 +4131,7 @@ fn lower_binary_op(
                 scope_id,
                 left,
             )?;
+            let left_val = settle(cursor, left_val)?;
             let right_val = lower_expression_expected(
                 typed_package,
                 type_table,
@@ -3575,7 +4205,7 @@ fn lower_binary_op(
             cursor,
             source_unit_id,
             scope_id,
-            Some(right_val.type_id),
+            Some(read_type(type_table, right_val.type_id)),
             left,
         )?;
         (left_val, right_val)
@@ -3609,8 +4239,9 @@ fn lower_binary_op(
                 left,
             )?
         };
+        let left_val = settle(cursor, left_val)?;
         let expected = ((right_variant && !left_variant) || is_literal_operand(right))
-            .then_some(left_val.type_id);
+            .then_some(read_type(type_table, left_val.type_id));
         let right_val = lower_expression_expected(
             typed_package,
             type_table,
@@ -3683,7 +4314,9 @@ fn lower_unary_op(
         source_unit_id,
         scope_id,
         match op {
-            LoweredUnaryOp::Neg => expected_type,
+            LoweredUnaryOp::Neg => {
+                expected_type.map(|expected| stored_value_type(type_table, expected))
+            }
             LoweredUnaryOp::Not => None,
         },
         operand,
@@ -3704,15 +4337,7 @@ fn lower_unary_op(
         return Ok(operand_val);
     }
     let result_type = match op {
-        // Negation reads a borrowed operand by value, so the result is the
-        // pointee's type rather than the borrow's.
-        LoweredUnaryOp::Neg => {
-            let mut type_id = operand_val.type_id;
-            while let Some(crate::LoweredType::Borrowed { inner, .. }) = type_table.get(type_id) {
-                type_id = *inner;
-            }
-            type_id
-        }
+        LoweredUnaryOp::Neg => read_type(type_table, operand_val.type_id),
         LoweredUnaryOp::Not => checked_type_map
             .get(&typed_package.program.builtin_types().bool_)
             .copied()
@@ -3805,7 +4430,11 @@ fn lower_clone_op(
     // Resolve the operand's binding PLACE and its lowered type without emitting
     // instructions. A custom clone override only applies to a named place; for
     // temporaries (no place) the structural clone is used.
-    let place = direct_local_identifier_value(typed_package, cursor, operand);
+    let place =
+        direct_local_identifier_value(typed_package, cursor, operand).map(|value| LoweredValue {
+            type_id: lent_type(type_table, value.type_id),
+            ..value
+        });
     let custom_clone = place.as_ref().and_then(|value| {
         super::calls::try_resolve_receiver_method(
             typed_package,
@@ -3819,6 +4448,19 @@ fn lower_clone_op(
     });
 
     let Some((callee_identity, callee)) = custom_clone else {
+        if let Some(value) = place.filter(|value| type_table.moves_on_transfer(value.type_id)) {
+            let result_local = cursor.allocate_local(value.type_id, None);
+            cursor.push_instr(
+                Some(result_local),
+                LoweredInstrKind::CloneLocal {
+                    local: value.local_id,
+                },
+            )?;
+            return Ok(LoweredValue {
+                local_id: result_local,
+                ..value
+            });
+        }
         // No custom clone override — emit the structural clone the expected-type
         // coercion produces, identical to the generic ownership-op path. The
         // operand has not been lowered yet, so this lowers it exactly once.
@@ -3905,36 +4547,13 @@ fn lower_finalize_op(
         scope_id,
         operand,
     )?;
-    let (_callee_identity, callee) = super::calls::resolve_method_target(
-        typed_package,
-        checked_type_map,
-        current_identity,
-        decl_index,
-        "finalize",
-        value.type_id,
-        None,
-    )?;
+    cursor.routine.released.insert(value.local_id);
     cursor.push_instr(
         None,
-        LoweredInstrKind::Call {
-            callee,
-            args: vec![value.local_id],
-            error_type: None,
+        LoweredInstrKind::DropLocal {
+            local: value.local_id,
         },
     )?;
-    // The value is spent. Remember the BINDING it came from -- the operand
-    // lowers through a temp, so the temp's id says nothing about what the scope
-    // exit will try to finalize. A sibling arm that never ran `[fin]` still
-    // finalizes at its own exit, which is why this is restored when an arm ends.
-    if let AstNode::Identifier { syntax_id, name } = operand {
-        let symbol = resolve_reference_symbol(
-            typed_package,
-            *syntax_id,
-            ReferenceKind::Identifier,
-            name.as_str(),
-        )?;
-        cursor.mark_symbol_early_finalized(symbol.id)?;
-    }
     // `[fin]value` yields nothing usable; the value is returned only so the
     // statement position has a well-formed (and immediately discarded) result.
     Ok(value)
@@ -3965,6 +4584,12 @@ fn lower_pointer_address(
         operand,
     )?;
     let pointer_type = expected_type
+        .map(|type_id| match type_table.get(type_id) {
+            Some(LoweredType::Optional { inner } | LoweredType::Error { inner: Some(inner) }) => {
+                *inner
+            }
+            _ => type_id,
+        })
         .filter(|type_id| matches!(type_table.get(*type_id), Some(LoweredType::Pointer { .. })))
         .or_else(|| {
             type_table.find(&LoweredType::Pointer {
@@ -4014,7 +4639,31 @@ fn lower_pointer_deref(
     scope_id: ScopeId,
     operand: &AstNode,
 ) -> Result<LoweredValue, LoweringError> {
-    let pointer = direct_local_identifier_value(typed_package, cursor, operand).map_or_else(
+    let place = direct_local_identifier_value(typed_package, cursor, operand);
+    let taken = match place {
+        Some(place) => super::payloads::taken_payload(
+            typed_package,
+            cursor,
+            operand.syntax_id(),
+            place.local_id,
+        )?,
+        None => None,
+    };
+    let viewed = match place {
+        Some(_) => None,
+        None => lower_pointer_view(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            operand,
+        )?,
+    };
+    let pointer = taken.or(place).or(viewed).map_or_else(
         || {
             lower_expression(
                 typed_package,
@@ -4045,11 +4694,46 @@ fn lower_pointer_deref(
             ))
         }
     };
+    let lent = matches!(
+        type_table.get(pointer.type_id),
+        Some(LoweredType::Borrowed { .. })
+    );
+    let consuming = !lent
+        && pointee_moves(
+            typed_package,
+            type_table,
+            checked_type_map,
+            pointer_type,
+            target,
+        );
+    let result_local = cursor.allocate_local(target, None);
+    cursor.push_instr(
+        Some(result_local),
+        LoweredInstrKind::DerefPointer {
+            pointer: pointer.local_id,
+            consuming,
+        },
+    )?;
+    Ok(LoweredValue {
+        local_id: result_local,
+        type_id: target,
+        recoverable_error_type: None,
+    })
+}
+
+/// Whether reading the `target` of a pointer takes it out of there.
+fn pointee_moves(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    pointer_type: LoweredTypeId,
+    target: LoweredTypeId,
+) -> bool {
     // Nominal lowered types intentionally preserve their declaration identity
     // rather than expanding their fields, so LoweredTypeTable alone cannot
     // always tell whether a pointee contains unique ownership. Recover the
     // compiler-owned checked classification for this exact pointer type.
-    let consuming = checked_type_map
+    checked_type_map
         .iter()
         .filter(|(_, lowered)| **lowered == pointer_type)
         .filter_map(
@@ -4067,20 +4751,76 @@ fn lower_pointer_deref(
             },
         )
         .any(|moves| moves)
-        || type_table.moves_on_transfer(target);
-    let result_local = cursor.allocate_local(target, None);
+        || type_table.moves_on_transfer(target)
+}
+
+/// Lower a pointer inside another place as a loan, when what it points to is
+/// copied out and the pointer stays.
+#[allow(clippy::too_many_arguments)]
+fn lower_pointer_view(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    operand: &AstNode,
+) -> Result<Option<LoweredValue>, LoweringError> {
+    let Some((_, _, pointer_type)) =
+        validate_lent_place_path(typed_package, type_table, decl_index, cursor, operand)
+    else {
+        return Ok(None);
+    };
+    let Some(LoweredType::Pointer { target, .. }) = type_table.get(pointer_type) else {
+        return Ok(None);
+    };
+    let view_type = type_table.find(&LoweredType::Borrowed {
+        inner: pointer_type,
+        mutable: false,
+    });
+    let (Some(type_id), false) = (
+        view_type,
+        pointee_moves(
+            typed_package,
+            type_table,
+            checked_type_map,
+            pointer_type,
+            *target,
+        ),
+    ) else {
+        return Ok(None);
+    };
+    let Some((owner, path, _)) = lower_lent_place_path(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        operand,
+    )?
+    else {
+        return Ok(None);
+    };
+    let local_id = cursor.allocate_local(type_id, None);
     cursor.push_instr(
-        Some(result_local),
-        LoweredInstrKind::DerefPointer {
-            pointer: pointer.local_id,
-            consuming,
+        Some(local_id),
+        LoweredInstrKind::ConstructBorrow {
+            type_id,
+            owner,
+            path,
+            mutable: false,
         },
     )?;
-    Ok(LoweredValue {
-        local_id: result_local,
-        type_id: target,
+    Ok(Some(LoweredValue {
+        local_id,
+        type_id,
         recoverable_error_type: None,
-    })
+    }))
 }
 
 fn resolve_entry_variant_for_symbol<'a>(
@@ -4092,6 +4832,8 @@ fn resolve_entry_variant_for_symbol<'a>(
     resolved_symbol: &fol_resolver::ResolvedSymbol,
     variant_name: &str,
 ) -> Option<&'a super::cursor::EntryVariantLowering> {
+    let resolved_symbol = super::helpers::aliased_type_symbol(typed_package, resolved_symbol.id)
+        .unwrap_or(resolved_symbol);
     let (mut owning_identity, mut owning_symbol_id) = super::cursor::canonical_symbol_key(
         current_identity,
         resolved_symbol.mounted_from.as_ref(),
@@ -4275,6 +5017,32 @@ pub(crate) fn try_lower_qualified_entry_constructor(
     }))
 }
 
+/// The instance of a generic entry type that a variant without payload builds.
+fn instantiated_unit_variant(
+    typed_package: &fol_typecheck::TypedPackage,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    path: &fol_parser::ast::QualifiedPath,
+) -> Option<LoweredTypeId> {
+    let program = &typed_package.program;
+    let checked = program.typed_node(path.syntax_id()?)?.inferred_type?;
+    let Some(fol_typecheck::CheckedType::Declared { args, .. }) = program.type_table().get(checked)
+    else {
+        return None;
+    };
+    if args.is_empty() {
+        return None;
+    }
+    let apparent = program.apparent_type_override(checked)?;
+    let Some(fol_typecheck::CheckedType::Entry { variants }) = program.type_table().get(apparent)
+    else {
+        return None;
+    };
+    match variants.get(path.segments.last()?) {
+        Some(None) => checked_type_map.get(&checked).copied(),
+        _ => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn lower_qualified_entry_unit_or_default(
     typed_package: &fol_typecheck::TypedPackage,
@@ -4290,6 +5058,22 @@ fn lower_qualified_entry_unit_or_default(
     expected_type: Option<LoweredTypeId>,
 ) -> Result<LoweredValue, LoweringError> {
     let variant_name = path.segments.last().map(String::as_str).unwrap_or("");
+    if let Some(type_id) = instantiated_unit_variant(typed_package, checked_type_map, path) {
+        let local_id = cursor.allocate_local(type_id, None);
+        cursor.push_instr(
+            Some(local_id),
+            LoweredInstrKind::ConstructEntry {
+                type_id,
+                variant: variant_name.to_string(),
+                payload: None,
+            },
+        )?;
+        return Ok(LoweredValue {
+            local_id,
+            type_id,
+            recoverable_error_type: None,
+        });
+    }
     let entry_variant = resolve_entry_variant_for_symbol(
         typed_package,
         type_table,
@@ -4311,14 +5095,14 @@ fn lower_qualified_entry_unit_or_default(
     let construct_entry = if entry_variant.payload_type.is_none() {
         true
     } else {
-        let unwrapped_expected = expected_type.map(|mut ty| {
-            while let Some(LoweredType::Owned { inner }) = type_table.get(ty) {
-                ty = *inner;
+        let stored = expected_type.map(|expected| stored_value_type(type_table, expected));
+        match stored {
+            Some(expected)
+                if decl_index.resolve_named(type_table, expected)
+                    == decl_index.resolve_named(type_table, entry_variant.type_id) =>
+            {
+                true
             }
-            ty
-        });
-        match unwrapped_expected {
-            Some(expected) if expected == entry_variant.type_id => true,
             None => true,
             Some(expected) => type_table.contains_generic_parameter(expected),
         }

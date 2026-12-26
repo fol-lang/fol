@@ -1,0 +1,104 @@
+use std: pkg = {"std"};
+
+// Small choices, some of which read lent records, in place of branches.
+
+typ Pen: rec = { down: bol, color: int, mask: int, width: int, cells: vec[int] };
+
+fun[] shade(pen[bor]: Pen): int = {
+    var[mut] color: int = 0;
+    if (pen.down) { color = pen.color; };
+    var[mut] mask: int = 0 - 1;
+    if (pen.mask >= 0) { mask = .bit_and(pen.mask, 255); };
+    return color * 1000 + mask;
+};
+
+fun[] clamp(place: int, size: int): int = {
+    if (place < 0) { return 0; };
+    if (place >= size) { return size - 1; };
+    return place;
+};
+
+fun[] flags(a: int, b: int, c: bol): int = {
+    var[mut] sum: int = 0;
+    if (a > 3 and b < 5 or c) { sum = sum + 1; };
+    if (not c and (a == b or a > 7)) { sum = sum + 2; };
+    var odd: bol = a % 2 == 1;
+    var both: bol = odd and c;
+    if (both or b == 6) { sum = sum + 4; };
+    return sum;
+};
+
+pro[] moved(pen[mut, bor]: Pen, by: int): int = {
+    var[mut] taken: int = 1;
+    if (by > 2) { taken = pen.width; };
+    pen.width = pen.width + by;
+    if (by > 4) { taken = taken + pen.width; };
+    return taken;
+};
+
+// The place for the result may be the record that is read.
+fun[] turned(pen[bor]: Pen): Pen = {
+    return {
+        down = not pen.down, color = pen.mask, mask = pen.color,
+        width = pen.width + pen.color, cells = [cln]pen.cells,
+    };
+};
+
+fun[] first(cells[bor]: vec[int], many: bol): int = {
+    var[mut] found: int = 0 - 1;
+    if (many) { found = cells[0]; };
+    return found;
+};
+
+// More values than registers around loops that read some of them.
+fun[] busy(bytes[bor]: vec[int], a: int, b: int, c: int, d: int): int = {
+    var[mut] place: int = 0;
+    var[mut] one: int = a;
+    var[mut] two: int = b;
+    var[mut] three: int = c;
+    var[mut] four: int = d;
+    var[mut] five: int = a + b;
+    var[mut] six: int = c + d;
+    var[mut] seven: int = a * 3;
+    var[mut] total: int = 0;
+    loop (place < .len(bytes)) {
+        var[mut] number: int = 0;
+        loop (place < .len(bytes) and bytes[place] >= 48 and bytes[place] <= 57) {
+            if (number < 65535) { number = number * 10 + bytes[place] - 48; };
+            place = place + 1;
+        };
+        one = (one + number) % 1009;
+        two = (two + one * 3) % 1013;
+        three = .bit_xor(three, two);
+        four = clamp(four + number - 500, 900);
+        five = (five + three) % 1019;
+        six = six + clamp(five, 100) - 50;
+        seven = (seven * 5 + six) % 1021;
+        total = total + one + two + three + four + five + six + seven;
+        place = place + 1;
+    };
+    return total * 7 + one + two * a + three * b + four * c + five * d + six + seven;
+};
+
+pro[] main(): int = {
+    var[mut] i: int = 0;
+    var[mut] sum: int = 0;
+    loop (i < 40) {
+        var[mut] pen: Pen = {
+            down = i % 3 == 0, color = i * 7, mask = i * 31 - 300, width = i, cells = { i, 2 },
+        };
+        sum = sum + shade([bor]pen) + clamp(i - 9, 20) * 3 + flags(i % 11, i % 7, i % 5 == 0);
+        .echo(sum);
+        .echo(moved([mut, bor]pen, i % 7));
+        pen = turned([bor]pen);
+        pen = turned([bor]pen);
+        .echo(shade([bor]pen) + pen.width);
+        var none: vec[int] = {};
+        .echo(first([bor]none, false) + first([bor]pen.cells, true));
+        i = i + 1;
+    };
+    var bytes: vec[int] = { 49, 50, 59, 51, 59, 59, 57, 57, 57, 57, 57, 57, 57, 32, 48, 49, 57, 56 };
+    .echo(busy([bor]bytes, 3, 5, 7, 11));
+    .echo(busy([bor]bytes, 1000, 0 - 5, 1, 0));
+    return 0;
+};

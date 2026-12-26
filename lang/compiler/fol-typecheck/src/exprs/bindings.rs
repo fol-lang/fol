@@ -1,7 +1,7 @@
 use crate::model::ActiveBorrow;
 use crate::{CheckedType, TypecheckError, TypecheckErrorKind, TypedProgram};
 use fol_parser::ast::AstNode;
-use fol_resolver::{ReferenceKind, ResolvedProgram, SymbolId};
+use fol_resolver::{ReferenceKind, ResolvedProgram, SymbolId, SymbolKind};
 use std::collections::BTreeSet;
 
 use super::helpers::{
@@ -66,6 +66,17 @@ pub(crate) fn type_binding_initializer(
         .typed_symbol(symbol_id)
         .and_then(|symbol| symbol.declared_type);
     if let Some(declared_type) = declared_type {
+        if typed
+            .typed_symbol(symbol_id)
+            .is_some_and(|symbol| symbol.is_mutex)
+        {
+            super::helpers::reject_fin_in_mutex(
+                typed,
+                declared_type,
+                binding_origin.clone(),
+                name,
+            )?;
+        }
         reject_unsupported_top_level_binding_type(
             typed,
             resolved,
@@ -92,6 +103,7 @@ pub(crate) fn type_binding_initializer(
         });
     let initializer_context = TypeContext {
         direct_binding_anonymous: initializer_is_anonymous,
+        lends_place: borrowing,
         ..context
     };
     let initializer_expr = value
@@ -224,6 +236,10 @@ pub(crate) fn type_binding_initializer(
             }
             let inferred = inferred_expr
                 .required_value(format!("initializer for '{name}' does not have a type"))?;
+            let inferred = value
+                .filter(|_| !borrowing)
+                .and_then(|node| super::payloads::viewed_payload_type(typed, resolved, node))
+                .unwrap_or(inferred);
             if (heap_owned || borrowing) && type_contains_eventual(typed, inferred) {
                 return Err(value
                     .and_then(|node| node_origin(resolved, node))
@@ -331,8 +347,7 @@ pub(crate) fn type_binding_initializer(
 /// initializer are rejected: a borrow has no owner to loan from, and a heap
 /// allocation has no value to move or clone in. Only a plain `var[mut] slot: T;`
 /// may be declared uninitialized, and definite-initialization then guards its
-/// first use. This closes the Slice A soundness gap where an uninitialized
-/// borrow binding silently became a default value in emitted Rust.
+/// first use.
 fn reject_uninitialized_ownership_binding(
     name: &str,
     borrowing: bool,
@@ -475,7 +490,9 @@ fn is_borrow_from_expression(node: &AstNode) -> bool {
     false
 }
 
-fn borrow_source_identifier(node: &AstNode) -> Option<(&AstNode, fol_parser::ast::SyntaxNodeId)> {
+pub(crate) fn borrow_source_identifier(
+    node: &AstNode,
+) -> Option<(&AstNode, fol_parser::ast::SyntaxNodeId)> {
     let node = match node {
         // The borrow operation `[bor]owner` / `[mut, bor]owner` peels to its
         // owner operand.
@@ -501,6 +518,39 @@ fn borrow_source_identifier(node: &AstNode) -> Option<(&AstNode, fol_parser::ast
         }
     }
     root_identifier(node)
+}
+
+/// The name of a binding, for messages about it.
+pub(crate) fn owner_name(resolved: &ResolvedProgram, owner: SymbolId) -> &str {
+    resolved
+        .symbol(owner)
+        .map_or("the owner", |symbol| symbol.name.as_str())
+}
+
+/// The field of the owner that a borrow of `owner.field`, or of a place inside
+/// it, covers.
+pub(crate) fn borrow_source_field(node: &AstNode) -> Option<&str> {
+    let mut place = super::helpers::strip_comments(node);
+    let mut lent = None;
+    loop {
+        match place {
+            AstNode::OwnershipOp {
+                options, operand, ..
+            } if options.contains(&fol_parser::ast::OwnershipOption::Borrow) => {
+                place = super::helpers::strip_comments(operand);
+            }
+            AstNode::FieldAccess { object, field } => {
+                lent = Some(field.as_str());
+                place = super::helpers::strip_comments(object);
+            }
+            AstNode::IndexAccess { container, .. } | AstNode::PatternAccess { container, .. } => {
+                lent = None;
+                place = super::helpers::strip_comments(container);
+            }
+            AstNode::Identifier { .. } => return lent,
+            _ => return None,
+        }
+    }
 }
 
 pub(crate) fn borrow_source_symbol(resolved: &ResolvedProgram, node: &AstNode) -> Option<SymbolId> {
@@ -664,6 +714,9 @@ fn type_borrow_source(
         return None;
     }
     let symbol = borrow_source_symbol(resolved, value)?;
+    if super::places::is_module_level(resolved, symbol) {
+        return None;
+    }
     let type_id = typed.typed_symbol(symbol)?.declared_type?;
     Some(Ok(TypedExpr::value(owned_or_borrowed_inner(
         typed, type_id,
@@ -889,7 +942,9 @@ fn register_borrow_binding(
 
     // The initializer is either a direct owner (`#owner` / an identifier) or a
     // borrow-returning call whose lent-in owners must all be locked.
-    let owners = match borrow_source_symbol(resolved, value) {
+    let direct_owner = borrow_source_symbol(resolved, value);
+    let lent_field = direct_owner.and_then(|_| borrow_source_field(value));
+    let owners = match direct_owner {
         Some(owner) => vec![owner],
         None => {
             let mut owners = Vec::new();
@@ -905,11 +960,23 @@ fn register_borrow_binding(
         }
     };
 
+    if mutable && direct_owner.is_some() {
+        super::places::reject_change_through(typed, resolved, value, Some(origin.clone()))?;
+    }
+
     for owner in &owners {
         if let Some(move_origin) = typed.moved_binding_origin(*owner).cloned() {
+            if let Some(error) =
+                typed.repeated_move_error(*owner, None, &move_origin, Some(origin.clone()))
+            {
+                return Err(error);
+            }
             return Err(TypecheckError::with_origin(
                 TypecheckErrorKind::Ownership,
-                "cannot borrow from an owner whose value was already moved",
+                format!(
+                    "cannot borrow from '{0}', whose value was already moved; borrow it before the move, or give '{0}' a new value first",
+                    owner_name(resolved, *owner)
+                ),
                 origin,
             )
             .with_related_origin(move_origin, "ownership moved here"));
@@ -949,12 +1016,23 @@ fn register_borrow_binding(
             binding,
             scope: context.scope_id,
             mutable,
+            field: lent_field
+                .filter(|_| {
+                    !typed
+                        .typed_symbol(*owner)
+                        .is_some_and(|symbol| symbol.is_mutex)
+                })
+                .map(str::to_string),
             origin: origin.clone(),
         };
         if let Some(conflict) = typed.register_borrow(borrow) {
             return Err(TypecheckError::with_origin(
                 TypecheckErrorKind::BorrowConflict,
-                "borrow conflicts with an active mutable borrow of the same owner",
+                format!(
+                    "borrow conflicts with an active {}borrow of the same owner '{}'",
+                    if conflict.mutable { "mutable " } else { "" },
+                    owner_name(resolved, *owner)
+                ),
                 origin,
             )
             .with_related_origin(conflict.origin, "conflicting borrow created here"));
@@ -987,48 +1065,109 @@ pub(crate) fn track_value_transfer(
         AstNode::Identifier {
             syntax_id: Some(syntax_id),
             name,
-        } => track_identifier_transfer(
-            typed,
-            resolved,
-            context,
-            value,
-            *syntax_id,
-            name,
-            actual_type,
-        ),
+        } => track_identifier_transfer(typed, resolved, value, *syntax_id, name, actual_type),
         AstNode::FieldAccess { object, field }
             if ownership_moves_on_transfer(typed, actual_type) =>
         {
-            track_move_only_field_transfer(
-                typed,
-                resolved,
-                context,
-                value,
-                object,
-                field,
-                actual_type,
-            )
+            track_move_only_field_transfer(typed, resolved, value, object, field, actual_type)
         }
         AstNode::IndexAccess { .. } if ownership_moves_on_transfer(typed, actual_type) => {
             reject_move_only_projection_transfer(resolved, value, "indexed projection")
+        }
+        AstNode::PatternAccess {
+            container,
+            patterns,
+        } if patterns.is_empty() && ownership_moves_on_transfer(typed, actual_type) => {
+            track_payload_transfer(typed, resolved, context, value, container, actual_type)
         }
         _ => Ok(()),
     }
 }
 
-fn track_identifier_transfer(
+/// Record the read-only views of a shell and of its payload, and return the
+/// view of the payload.
+pub(crate) fn intern_views(
+    typed: &mut TypedProgram,
+    shell: crate::CheckedTypeId,
+    payload: crate::CheckedTypeId,
+) -> crate::CheckedTypeId {
+    let shell = match typed.type_table().get(shell) {
+        Some(CheckedType::Borrowed { inner, .. }) => *inner,
+        _ => shell,
+    };
+    let mut view = |inner| {
+        typed.type_table_mut().intern(CheckedType::Borrowed {
+            inner,
+            mutable: false,
+            lifetime: None,
+        })
+    };
+    view(shell);
+    view(payload)
+}
+
+/// Moving the payload out of `container[]` consumes the shell or unique pointer
+/// that held it.
+fn track_payload_transfer(
     typed: &mut TypedProgram,
     resolved: &ResolvedProgram,
     context: TypeContext,
+    value: &AstNode,
+    container: &AstNode,
+    payload_type: crate::CheckedTypeId,
+) -> Result<(), TypecheckError> {
+    let holder = match super::helpers::strip_comments(container) {
+        AstNode::Identifier {
+            syntax_id: Some(syntax_id),
+            name,
+        } => resolved
+            .reference_at(*syntax_id, fol_resolver::ReferenceKind::Identifier)
+            .and_then(|reference| reference.resolved)
+            .and_then(|symbol| typed.typed_symbol(symbol))
+            .and_then(|symbol| symbol.declared_type)
+            .map(|declared| (name, declared)),
+        _ => None,
+    };
+    let Some((name, declared)) = holder else {
+        return track_value_transfer(typed, resolved, context, Some(container), payload_type);
+    };
+    let apparent = super::helpers::apparent_type_id(typed, declared)?;
+    if matches!(
+        typed.type_table().get(apparent),
+        Some(CheckedType::Pointer { shared: true, .. })
+    ) {
+        return Err(super::helpers::with_node_origin(
+            resolved,
+            value,
+            TypecheckErrorKind::Ownership,
+            format!(
+                "cannot move the value out of the shared pointer '{name}', which other owners can still read; read a field through '{name}[]', or copy the value with '[cln]'"
+            ),
+        ));
+    }
+    track_value_transfer(typed, resolved, context, Some(container), declared)
+}
+
+fn track_identifier_transfer(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
     value: &AstNode,
     syntax_id: fol_parser::ast::SyntaxNodeId,
     name: &str,
     actual_type: crate::CheckedTypeId,
 ) -> Result<(), TypecheckError> {
+    let named = resolved
+        .reference_at(syntax_id, fol_resolver::ReferenceKind::Identifier)
+        .and_then(|reference| reference.resolved);
+    if let Some(symbol) = named {
+        if super::payloads::take_payload(typed, resolved, value, Some(syntax_id), symbol)? {
+            return Ok(());
+        }
+    }
     if let Some(CheckedType::Borrowed { inner, .. }) = typed.type_table().get(actual_type) {
         if ownership_moves_on_transfer(typed, *inner) {
             let message =
-                format!("move-only value cannot be transferred out of borrow binding '{name}'");
+                format!("move-only value cannot be transferred out of borrow binding '{name}'; use it through the borrow, or move it from its owner");
             return Err(node_origin(resolved, value).map_or_else(
                 || TypecheckError::new(TypecheckErrorKind::Ownership, message.clone()),
                 |origin| {
@@ -1049,14 +1188,9 @@ fn track_identifier_transfer(
     if !eventual && !ownership_move {
         return Ok(());
     }
-    let Some(reference) = resolved.reference_at(syntax_id, fol_resolver::ReferenceKind::Identifier)
-    else {
+    let Some(symbol) = named else {
         return Ok(());
     };
-    let Some(symbol) = reference.resolved else {
-        return Ok(());
-    };
-    reject_repeated_outer_move(resolved, context, value, symbol, name)?;
     if let Some(origin) = node_origin(resolved, value) {
         if eventual {
             typed.mark_eventual_transferred(symbol, origin);
@@ -1070,7 +1204,6 @@ fn track_identifier_transfer(
 fn track_move_only_field_transfer(
     typed: &mut TypedProgram,
     resolved: &ResolvedProgram,
-    context: TypeContext,
     value: &AstNode,
     object: &AstNode,
     field: &str,
@@ -1084,16 +1217,20 @@ fn track_move_only_field_transfer(
     let symbol = resolved
         .reference_at(syntax_id, fol_resolver::ReferenceKind::Identifier)
         .and_then(|reference| reference.resolved);
+    if symbol.is_some_and(|symbol| names_type(resolved, symbol)) {
+        return Ok(());
+    }
     let root_symbol = symbol.and_then(|symbol| typed.typed_symbol(symbol));
+    let mutex_root = root_symbol.is_some_and(|symbol| symbol.is_mutex);
+    let payload = symbol.and_then(|symbol| super::payloads::symbol_payload_type(typed, symbol));
     let borrowed_root = root_symbol
-        .and_then(|symbol| symbol.declared_type)
+        .and_then(|symbol| payload.or(symbol.declared_type))
         .is_some_and(|type_id| {
             matches!(
                 typed.type_table().get(type_id),
                 Some(CheckedType::Borrowed { .. })
             )
         });
-    let mutex_root = root_symbol.is_some_and(|symbol| symbol.is_mutex);
     if borrowed_root || mutex_root {
         let surface = if borrowed_root {
             "borrowed"
@@ -1120,7 +1257,6 @@ fn track_move_only_field_transfer(
     );
     if object_is_direct_identifier {
         if let (Some(symbol), Some(origin)) = (symbol, node_origin(resolved, value)) {
-            reject_repeated_outer_move(resolved, context, value, symbol, name)?;
             // A `fin` value must be moved whole-value; a partial field move is
             // rejected because its finalizer requires the complete value (plan
             // §3). The whole-value move path (below) remains allowed.
@@ -1134,21 +1270,36 @@ fn track_move_only_field_transfer(
                     origin,
                 ));
             }
+            super::payloads::take_payload_part(typed, resolved, value, syntax_id, symbol)?;
             typed.mark_field_moved(symbol, field, origin);
+            return Ok(());
+        }
+    }
+    if let (Some(symbol), Some(origin)) = (symbol, node_origin(resolved, value)) {
+        if super::payloads::take_payload_part(typed, resolved, value, syntax_id, symbol)? {
+            typed.mark_binding_moved(symbol, origin);
             return Ok(());
         }
     }
     // A deeper projection (`base.inner.field`) has no single-level place we can
     // track precisely; conservatively consume the entire root binding.
-    track_identifier_transfer(typed, resolved, context, root, syntax_id, name, actual_type)
+    track_identifier_transfer(typed, resolved, root, syntax_id, name, actual_type)
+}
+
+/// Whether `symbol` is a type, whose variants are values made anew.
+pub(crate) fn names_type(resolved: &ResolvedProgram, symbol: SymbolId) -> bool {
+    resolved
+        .symbol(symbol)
+        .is_some_and(|symbol| matches!(symbol.kind, SymbolKind::Type | SymbolKind::Alias))
 }
 
 /// Whether the binding's declared type is (or peels/resolves to) a type that
 /// claims custom finalization, so a partial move out of it must be rejected.
 fn root_binding_type_claims_fin(typed: &TypedProgram, symbol: SymbolId) -> bool {
+    let payload = super::payloads::symbol_payload_type(typed, symbol);
     typed
         .typed_symbol(symbol)
-        .and_then(|symbol| symbol.declared_type)
+        .and_then(|symbol| payload.or(symbol.declared_type))
         .is_some_and(|type_id| typed.type_resolves_to_fin(type_id))
 }
 
@@ -1178,44 +1329,6 @@ fn reject_move_only_projection_transfer(
             TypecheckError::with_origin(TypecheckErrorKind::Ownership, message.clone(), origin)
         },
     ))
-}
-
-pub(crate) fn reject_repeated_outer_move(
-    resolved: &ResolvedProgram,
-    context: TypeContext,
-    value: &AstNode,
-    symbol: SymbolId,
-    name: &str,
-) -> Result<(), TypecheckError> {
-    let Some(loop_scope) = context.repeating_loop_scope else {
-        return Ok(());
-    };
-    let declaration = resolved.symbol(symbol).ok_or_else(|| {
-        internal_error(
-            "resolved move-only binding disappeared before move checking",
-            None,
-        )
-    })?;
-    let declared_inside_loop = std::iter::successors(Some(declaration.scope), |scope_id| {
-        resolved.scope(*scope_id).and_then(|scope| scope.parent)
-    })
-    .any(|scope_id| scope_id == loop_scope);
-    if declared_inside_loop {
-        return Ok(());
-    }
-
-    let message = format!(
-        "move-only binding '{name}' declared outside a repeating loop cannot be transferred from the loop body"
-    );
-    let error = node_origin(resolved, value).map_or_else(
-        || TypecheckError::new(TypecheckErrorKind::Ownership, message.clone()),
-        |origin| {
-            TypecheckError::with_origin(TypecheckErrorKind::Ownership, message.clone(), origin)
-        },
-    );
-    Err(declaration.origin.clone().map_or(error.clone(), |origin| {
-        error.with_related_origin(origin, "move-only binding declared here")
-    }))
 }
 
 /// Rejects a bare borrowed-environment closure identifier escaping its scope.
@@ -1269,6 +1382,7 @@ pub(crate) fn reject_untagged_owned_transfer(
     describe: &str,
 ) -> Result<(), TypecheckError> {
     reject_escaping_bor_env_closure(typed, resolved, value)?;
+    let actual = super::payloads::viewed_payload_type(typed, resolved, value).unwrap_or(actual);
     if matches!(
         super::helpers::strip_comments(value),
         AstNode::Identifier { .. }
@@ -1316,7 +1430,7 @@ fn ownership_moves_on_transfer_inner(
         return false;
     }
     let mut child_cycle = false;
-    let moves = if typed.type_claims_fin(type_id) {
+    let moves = if typed.type_claims_fin(type_id) || typed.type_claims_lin(type_id) {
         true
     } else if let Some(apparent) = typed.apparent_type_override(type_id) {
         ownership_moves_on_transfer_inner(typed, apparent, visited, &mut child_cycle)
@@ -1483,46 +1597,35 @@ pub(crate) fn type_record_init(
     let mut field_effects = Vec::new();
 
     for field in fields {
-        let field_origin = node_origin(resolved, &field.value);
+        let name_origin = field
+            .syntax_id
+            .and_then(|id| super::helpers::origin_for(resolved, id))
+            .or_else(|| node_origin(resolved, &field.value));
+        let field_origin = node_origin(resolved, &field.value).or_else(|| name_origin.clone());
         let Some(field_type) = expected_fields.get(&field.name).copied() else {
-            return Err(field_origin.clone().map_or_else(
-                || {
-                    TypecheckError::new(
-                        TypecheckErrorKind::InvalidInput,
-                        format!(
-                            "record initializer does not define a field named '{}'",
-                            field.name
-                        ),
-                    )
-                },
-                |origin| {
-                    TypecheckError::with_origin(
-                        TypecheckErrorKind::InvalidInput,
-                        format!(
-                            "record initializer does not define a field named '{}'",
-                            field.name
-                        ),
-                        origin,
-                    )
-                },
-            ));
+            let message = format!(
+                "the record type '{}' does not define a field named '{}'{}",
+                describe_type(typed, expected_type),
+                field.name,
+                super::helpers::known_names_hint(
+                    &field.name,
+                    "fields",
+                    expected_fields.keys().cloned().collect()
+                )
+            );
+            let kind = TypecheckErrorKind::InvalidInput;
+            return Err(match name_origin {
+                Some(origin) => TypecheckError::with_origin(kind, message, origin),
+                None => TypecheckError::new(kind, message),
+            });
         };
         if !seen.insert(field.name.clone()) {
-            return Err(field_origin.clone().map_or_else(
-                || {
-                    TypecheckError::new(
-                        TypecheckErrorKind::InvalidInput,
-                        format!("record initializer repeats the field '{}'", field.name),
-                    )
-                },
-                |origin| {
-                    TypecheckError::with_origin(
-                        TypecheckErrorKind::InvalidInput,
-                        format!("record initializer repeats the field '{}'", field.name),
-                        origin,
-                    )
-                },
-            ));
+            let message = format!("record initializer repeats the field '{}'", field.name);
+            let kind = TypecheckErrorKind::InvalidInput;
+            return Err(match name_origin {
+                Some(origin) => TypecheckError::with_origin(kind, message, origin),
+                None => TypecheckError::new(kind, message),
+            });
         }
         let actual_expr =
             type_node_with_expectation(typed, resolved, context, &field.value, Some(field_type))
@@ -1596,7 +1699,7 @@ pub(crate) fn type_record_init(
     // Fields carrying a declared default may be omitted; the default fills
     // them during lowering. Only fields without a default stay required.
     let defaulted: BTreeSet<String> = typed
-        .record_layout(apparent)
+        .record_layout(expected_type)
         .map(|layout| {
             layout
                 .iter()

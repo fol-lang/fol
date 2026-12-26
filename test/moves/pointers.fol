@@ -1,0 +1,107 @@
+use std: pkg = {"std"};
+
+typ File()(fin): rec = { id: int };
+pro (File)finalize(): non = { .echo(1000 + self.id); return; };
+pro[] file(id: int): ptr[File] = {
+    var made: File = { id = id };
+    return [ref]made;
+};
+
+typ Pair: rec = { left: ptr[File], right: ptr[File] };
+typ Slot: ent = {
+    con FREE;
+    con ONE: ptr[File];
+    con MAYBE: opt[ptr[File]];
+    con MANY: vec[ptr[File]];
+    con TWO: Pair;
+    con SIZE: int;
+};
+typ Nest: ent = { con LEAF; con INNER: Slot; };
+typ Chain: ent = { con END; con LINK: Part; };
+typ Part: rec = { file: ptr[File], next: ptr[Chain] };
+typ Cell(T): ent = { con NONE; con SOME: T; };
+typ Desk: rec = { slot: Slot, file: ptr[File] };
+typ Open()(fin): ent = { con CLOSED; con OPEN: ptr[File]; };
+pro (Open)finalize(): non = { .echo("open"); return; };
+
+pro[] slot(id: int): Slot = { return Slot::ONE(file(id)); };
+pro[] tried(id: int, fails: bol): int / Slot = {
+    if (fails) { report slot(id); } else {};
+    return id;
+};
+pro[] eat(taken: Slot): non = { .echo("eat"); return; };
+pro[] look(seen[bor]: Slot): non = {
+    when(seen) { is(Slot::ONE(inner)) { .echo(inner[].id); } * { .echo("other"); } };
+    return;
+};
+pro kept(T)(value: T): non = {
+    var cell: Cell[T] = Cell::SOME([mov]value);
+    .echo("cell");
+    return;
+};
+pro[] chain(from: int): Chain = {
+    if (from > 32) { return Chain::END; } else {};
+    return Chain::LINK({ file = file(from), next = [ref]chain(from + 1) });
+};
+
+pro[] held(): non = {
+    var one: Slot = slot(1);
+    var maybe: Slot = Slot::MAYBE(file(2));
+    var many: Slot = Slot::MANY({ file(3), file(4) });
+    var two: Slot = Slot::TWO({ left = file(5), right = file(6) });
+    var free: Slot = Slot::FREE;
+    var size: Slot = Slot::SIZE(7);
+    var nest: Nest = Nest::INNER(slot(8));
+    var shell: opt[Slot] = slot(9);
+    var list: vec[Slot] = { slot(10), Slot::FREE, slot(11) };
+    var desk: Desk = { slot = slot(12), file = file(13) };
+    @var boxed: Slot = slot(14);
+    var pointed: ptr[Slot] = [ref]slot(15);
+    var open: Open = Open::OPEN(file(16));
+    var queue: chn[Slot];
+    var sent: err[Slot] = slot(17) | queue[tx];
+    .echo("held");
+    return;
+};
+
+pro[] moved(take: bol): non = {
+    var[mut] one: Slot = slot(21);
+    one = slot(22);
+    look([bor]one);
+    look([bor]one);
+    eat([mov]one);
+    var left: Slot = slot(23);
+    when(left) {
+        is(Slot::ONE(inner)) { if (take) { var out: ptr[File] = [mov]inner; } else {}; .echo("arm"); }
+        * {}
+    };
+    var split: Slot = Slot::TWO({ left = file(24), right = file(25) });
+    when(split) {
+        is(Slot::TWO(pair)) { var out: ptr[File] = [mov]pair.left; .echo("split"); }
+        * {}
+    };
+    var nest: Nest = Nest::INNER(slot(26));
+    when(nest) {
+        is(Nest::INNER(inner)) {
+            when(inner) { is(Slot::ONE(last)) { var out: ptr[File] = [mov]last; } * {} };
+            .echo("inner");
+        }
+        * {}
+    };
+    when(slot(27)) { is(Slot::ONE(inner)) { .echo(inner[].id); } * {} };
+    slot(28);
+    .echo(tried(29, take) || 0);
+    return;
+};
+
+pro[] main(): int = {
+    held();
+    .echo("moved");
+    moved(true);
+    .echo("kept");
+    moved(false);
+    kept(file(30));
+    kept(4);
+    { var links: Chain = chain(31); .echo("chain"); };
+    return 0;
+};

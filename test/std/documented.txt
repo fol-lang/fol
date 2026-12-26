@@ -1,0 +1,27 @@
+eq=false
+same=true
+stamp=[000042 ff]
+padn=[-000042]
+top=[5,6,7,8,9,]
+shared=[4,5,]
+bump=3
+spread=2
+joined=[123]
+centre=9
+roll=5
+name=[Ann]
+wrote=0
+whole=[a = 1
+]
+no such file: nope.txt
+status=0
+lock=true
+fields=9
+tally=5
+larger=[0,1,2,3,4,9,]
+loud=[A]
+made=[hi]
+sorted=[1,2,3,]
+pad=[..日本]
+tpi=[2000,2,29,0,0,0,0,2,60,]
+tz=0

@@ -1,0 +1,287 @@
+//! The table of the source lines that the calls of a program come from. The
+//! runtime module `place` reads it.
+
+use asma::diag::Span;
+use asma::ir::{
+    AssembledModule, AssembledSection, DefinedSymbol, FunctionItem, Instruction, Module, Operand,
+    RelocKind, SectionKind,
+};
+use fol_lower::{LoweredWorkspace, SourcePlace};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+/// The table and the start of the code that its offsets count from.
+pub const TABLE: &str = "__fol_places";
+pub const CODE: &str = "__fol_code";
+/// The first header of the program, which the linker names.
+pub const IMAGE: &str = "__ehdr_start";
+/// Starts the label that puts a place before a translated call.
+const MARK: &str = ".Lplace_";
+/// Marks an entry that stands for its own call alone.
+const ALONE: u32 = 1 << 31;
+const LINE_BITS: u32 = 20;
+const FILE_BITS: u32 = 11;
+
+/// The files that calls come from, numbered as they are met.
+#[derive(Default)]
+pub struct Files {
+    names: Vec<Arc<str>>,
+    numbers: HashMap<Arc<str>, usize>,
+}
+
+impl Files {
+    /// The place as an instruction carries it.
+    pub fn span(&mut self, place: &SourcePlace) -> Span {
+        let file = match self.numbers.get(&place.file) {
+            Some(&file) => file,
+            None => {
+                let file = self.names.len();
+                self.names.push(place.file.clone());
+                self.numbers.insert(place.file.clone(), file);
+                file
+            }
+        };
+        Span::new(place.line, 0, file, 0)
+    }
+
+    /// The names that messages show: paths from the root of the package, after
+    /// the name of a package that is not the program's own.
+    pub fn shown(&self, workspace: &LoweredWorkspace) -> Vec<String> {
+        let own = &workspace.entry_package().identity;
+        let show = |name: &Arc<str>| {
+            let path = Path::new(name.as_ref());
+            let inside = workspace.packages().filter_map(|package| {
+                let root = &package.identity.canonical_root;
+                let rest = path.strip_prefix(root).ok()?;
+                Some((root.len(), &package.identity, rest.display().to_string()))
+            });
+            match inside.max_by_key(|(length, _, _)| *length) {
+                Some((_, package, rest)) if package == own => rest,
+                Some((_, package, rest)) => format!("{}/{rest}", package.display_name),
+                None => path.file_name().map_or_else(
+                    || name.to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                ),
+            }
+        };
+        self.names.iter().map(show).collect()
+    }
+}
+
+/// The place that a call carries. The column of one that the assembler read is
+/// never zero.
+pub fn place_of(call: &Instruction) -> Option<Span> {
+    call.span.filter(|span| span.column == 0)
+}
+
+/// The label for a translated call, the `number`th in its function.
+pub fn mark(number: usize, place: Span) -> String {
+    format!("{MARK}{number}_{}_{}", place.line, place.offset)
+}
+
+fn marked(label: &str) -> Option<u32> {
+    let mut parts = label.strip_prefix(MARK)?.split('_').skip(1);
+    let line = parts.next()?.parse().ok()?;
+    Some(packed(line, parts.next()?.parse().ok()?))
+}
+
+/// A place in one word, zero if it does not fit.
+fn packed(line: u32, file: usize) -> u32 {
+    match u32::try_from(file) {
+        Ok(file) if file < 1 << FILE_BITS && line < 1 << LINE_BITS => file << LINE_BITS | line,
+        _ => 0,
+    }
+}
+
+/// A call to a symbol, or to an address, with its place.
+struct Call {
+    direct: bool,
+    place: u32,
+}
+
+fn calls(items: &[FunctionItem]) -> Vec<Call> {
+    let mut found = Vec::new();
+    let mut before = 0;
+    for item in items {
+        let inst = match item {
+            FunctionItem::Label { name, .. } => {
+                before = marked(name).unwrap_or(before);
+                continue;
+            }
+            FunctionItem::Inst(inst) => inst,
+            _ => continue,
+        };
+        let is_named = matches!(
+            inst.operands.first(),
+            Some(Operand::Symbol(_) | Operand::Label(_))
+        );
+        match inst.mnemonic.as_str() {
+            "call" => found.push(Call {
+                direct: is_named,
+                place: place_of(inst).map_or(0, |span| packed(span.line, span.offset)),
+            }),
+            name @ ("bl" | "blr") => found.push(Call {
+                direct: name == "bl",
+                place: std::mem::take(&mut before),
+            }),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The entries of a table, by ascending address.
+#[derive(Default)]
+struct Entries {
+    list: Vec<(u32, u32)>,
+    /// The places of the calls since the last entry whose addresses are unknown.
+    skipped: Vec<u32>,
+}
+
+impl Entries {
+    fn add(&mut self, address: u32, place: u32) {
+        let alone = self.skipped.drain(..).any(|skipped| skipped != place);
+        match self.list.last_mut() {
+            Some(last) if last.1 == place && !alone => last.0 = address,
+            _ => {
+                let mark = if alone { ALONE } else { 0 };
+                self.list.push((address, place | mark));
+            }
+        }
+    }
+
+    /// The entries as numbers that count from the entry before, padded to words.
+    fn packed(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let (mut address, mut line, mut file) = (0, 0, 0);
+        for &(to, place) in &self.list {
+            write_number(&mut bytes, to - address);
+            address = to;
+            let alone = u32::from(place & ALONE != 0);
+            let place = place & !ALONE;
+            if place == 0 {
+                write_number(&mut bytes, alone);
+                continue;
+            }
+            let (next_file, next_line) = (place >> LINE_BITS, place & ((1 << LINE_BITS) - 1));
+            let by = next_line as i32 - line;
+            let step = ((by << 1) ^ (by >> 31)) as u32 + 1;
+            let moves = u32::from(next_file != file);
+            write_number(&mut bytes, step << 2 | moves << 1 | alone);
+            if next_file != file {
+                write_number(&mut bytes, next_file);
+            }
+            (line, file) = (next_line as i32, next_file);
+        }
+        bytes.resize(bytes.len().next_multiple_of(4), 0);
+        bytes
+    }
+}
+
+/// Appends a number in groups of seven bits, the lowest first.
+fn write_number(bytes: &mut Vec<u8>, mut number: u32) {
+    while number > 0x7f {
+        bytes.push(number as u8 | 0x80);
+        number >>= 7;
+    }
+    bytes.push(number as u8);
+}
+
+/// The offsets after the calls to symbols in the code.
+fn returns(text: &AssembledSection) -> Vec<u64> {
+    const CALL: u8 = 0xe8;
+    let is_call = |kind, offset: u64| match kind {
+        RelocKind::X86Plt32 => offset > 0 && text.bytes[offset as usize - 1] == CALL,
+        kind => kind == RelocKind::Aarch64Call26,
+    };
+    let relocations = text.relocations.iter();
+    relocations
+        .filter(|found| is_call(found.kind, found.offset))
+        .map(|found| found.offset + 4)
+        .collect()
+}
+
+/// Adds the table for the code of the module, with the names of its files.
+pub fn add_table(module: &Module, assembled: &mut AssembledModule, files: &[String]) {
+    let Some(functions) = module.sections.first().map(|text| &text.functions) else {
+        return;
+    };
+    let Some(text) = assembled.sections.first_mut() else {
+        return;
+    };
+    let returns = returns(text);
+    let mut rest = returns.as_slice();
+    let mut entries = Entries::default();
+    let first = text.symbols.len() - functions.len();
+    for (function, symbol) in functions.iter().zip(&text.symbols[first..]) {
+        let end = symbol.offset + symbol.size;
+        let inside = rest.partition_point(|&address| address <= end);
+        let (own, later) = rest.split_at(inside);
+        rest = later;
+        let calls = calls(&function.items);
+        if calls.iter().filter(|call| call.direct).count() != own.len() {
+            entries.skipped.push(ALONE);
+            continue;
+        }
+        let mut own = own.iter();
+        for call in calls {
+            match if call.direct { own.next() } else { None } {
+                Some(&address) => entries.add(address as u32, call.place),
+                None => entries.skipped.push(call.place),
+            }
+        }
+    }
+    text.symbols.push(data_symbol(CODE, 0));
+
+    let packed = entries.packed();
+    let names_at = 8 + packed.len();
+    let mut table = Vec::new();
+    table.extend_from_slice(&(entries.list.len() as u32).to_le_bytes());
+    table.extend_from_slice(&(names_at as u32).to_le_bytes());
+    table.extend_from_slice(&packed);
+    let mut word = |value: u32| table.extend_from_slice(&value.to_le_bytes());
+    let mut name_at = names_at + 4 * files.len();
+    for name in files {
+        word(name_at as u32);
+        name_at += name.len() + 1;
+    }
+    for name in files {
+        table.extend_from_slice(name.as_bytes());
+        table.push(0);
+    }
+    let sections = &mut assembled.sections;
+    let known = sections
+        .iter()
+        .position(|section| section.kind == SectionKind::Rodata);
+    let constants = match known {
+        Some(at) => &mut sections[at],
+        None => {
+            sections.push(AssembledSection {
+                name: ".rodata".to_string(),
+                kind: SectionKind::Rodata,
+                align: 8,
+                bytes: Vec::new(),
+                symbols: Vec::new(),
+                relocations: Vec::new(),
+                unwinds: Vec::new(),
+            });
+            let last = sections.len() - 1;
+            &mut sections[last]
+        }
+    };
+    let start = constants.bytes.len().next_multiple_of(4);
+    constants.bytes.resize(start, 0);
+    constants.bytes.append(&mut table);
+    constants.symbols.push(data_symbol(TABLE, start as u64));
+}
+
+fn data_symbol(name: &str, offset: u64) -> DefinedSymbol {
+    DefinedSymbol {
+        name: name.to_string(),
+        offset,
+        size: 0,
+        export: false,
+        is_function: false,
+    }
+}

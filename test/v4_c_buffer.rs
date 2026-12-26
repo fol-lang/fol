@@ -485,10 +485,7 @@ fn incoherent_buffer_domains_are_refused() {
 
 /// A link failure reports the missing symbol, not the linker's transcript.
 ///
-/// This is the one M14 exists for. Before the summary, an undefined symbol
-/// produced 57,462 lines -- 8,398 of them rustc naming warnings about the
-/// generated crate's own mangled identifiers -- with the one useful line
-/// somewhere in the middle. The fact a reader needs is which symbol is
+/// The fact a reader needs is which symbol is
 /// referenced and defined nowhere.
 #[test]
 fn a_link_failure_names_the_symbol_rather_than_dumping_the_linker() {
@@ -546,14 +543,9 @@ fn a_link_failure_names_the_symbol_rather_than_dumping_the_linker() {
     );
 }
 
-/// The generated crate's own lints never reach the user.
-///
-/// Its identifiers are mangled and some of its routines are unreachable, both
-/// by construction. Warning about either tells whoever wrote the FOL nothing
-/// they can act on, and burying a real failure under thousands of them is how
-/// this was found.
+/// A successful build prints no warnings.
 #[test]
-fn the_generated_crate_does_not_warn_at_the_user() {
+fn a_successful_build_does_not_warn_at_the_user() {
     let Some((compiler, temp)) = require_or_skip() else {
         fol_testkit::skip("no C toolchain for the buffer slice");
         return;
@@ -567,12 +559,7 @@ fn the_generated_crate_does_not_warn_at_the_user() {
 
     let (ok, output) = run_folc(&root, &compiler, &temp, &["code", "build"]);
     assert!(ok, "the example should build:\n{output}");
-    for noise in ["should have an upper camel case name", "is never used"] {
-        assert!(
-            !output.contains(noise),
-            "the generated crate should not warn about {noise:?}:\n{output}"
-        );
-    }
+    assert!(!output.contains("warning"), "{output}");
 }
 
 /// A rejection about a declaration names where it was written.
@@ -722,7 +709,7 @@ fn each_provider_failure_says_which_one_it_is() {
 /// take a string. `sqlite3_open(const char *filename, ...)` could not cross.
 ///
 /// The printed 7 carries two facts. C walks to the NUL to count the bytes, so
-/// 5 requires the terminator the adapter added; and 104 is `h`, which pins the
+/// 5 requires the terminator the generated call added; and 104 is `h`, which pins the
 /// start. Together they say the whole string arrived.
 #[test]
 fn fol_text_crosses_as_a_nul_terminated_string() {

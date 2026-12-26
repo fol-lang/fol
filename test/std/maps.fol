@@ -1,0 +1,86 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] mp(name: str, m: map[str, int]): non = {
+    var p: vec[std::maps::Pair[str, int]] = std::maps::pairs(m);
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(p)) {
+        o = o + p[i].key + ":" + .int_to_str(p[i].value) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] main(): int = {
+    var kb: str = "b";
+    var kn: str = "n";
+    var ku: str = "?";
+    var hi: int = 9223372036854775807;
+    var e: map[str, int] = {};
+    mp("e", e);
+    var a: map[str, int] = { {"b", 2}, {"a", 1}, {"", 0}, {"\u{e9}", 9} };
+    mp("a", a);
+    n("g", std::maps::get_or(a, kb, -1));
+    n("g-", std::maps::get_or(a, "zz", -1));
+    b("h", std::maps::has_key(a, ""));
+    b("he", std::maps::has_key(e, ""));
+    var c: map[str, int] = { {"b", 20}, {"c", 3} };
+    mp("m", std::maps::merge(a, c));
+    mp("me", std::maps::merge(e, c));
+    mp("mE", std::maps::merge(c, e));
+    var iv: map[int, str] = std::maps::invert(a);
+    s("iv", std::maps::get_or(iv, 2, ku));
+    var dup: map[str, int] = { {"x", 1}, {"y", 1} };
+    s("dup", std::maps::get_or(std::maps::invert(dup), 1, ku));
+    vs("kw", std::maps::keys_where(a, 2));
+    vs("kwe", std::maps::keys_where(e, 2));
+    vi("vo", std::maps::values_of(a));
+    mp("bp", std::maps::bump(a, kb, 5));
+    mp("bpn", std::maps::bump(a, kn, hi));
+    var w: vec[str] = {"x", "y", "x", ""};
+    mp("t", std::maps::tally(w));
+    var we: vec[str] = {};
+    mp("te", std::maps::tally(we));
+    n("sv", std::maps::sum_values(a));
+    n("sve", std::maps::sum_values(e));
+    mp("a", a);
+    return 0;
+};

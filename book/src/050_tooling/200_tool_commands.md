@@ -72,7 +72,6 @@ Build-oriented commands:
 - `fol code build`
 - `fol code run`
 - `fol code test`
-- `fol code emit rust`
 - `fol code emit lowered`
 - `fol code explain <CODE>`
 
@@ -82,23 +81,26 @@ Examples:
 fol code check
 fol code build --release
 fol code run -- --flag value
-fol code emit rust
 fol code emit lowered
 fol code explain T1003
 ```
 
 Release builds (`--release` or `--optimize release-*`) automatically enable
 proof-driven check elision (overflow, division/modulo, bounds, and `_fol_verified`
-fast paths for `fun[req = ...]` call sites) and `-C panic=abort` for executables,
-while debug builds keep all runtime checks and unwinding enabled. Call sites to
+fast paths for `fun[req = ...]` call sites), while debug builds keep all runtime
+checks. `release-fast` also drops the remaining overflow checks on `+`, `-`, and
+`*`; see [Optimize](../055_build/400_options.md#optimize). Call sites to
 `fun[req = ...]` routines are statically verified by default.
+
+In every profile, a panic or runtime fault prints `fol runtime fault: ...` and
+its source line to standard error and ends the program with exit status 101.
 
 Use `code` for:
 
 - driving the compile pipeline
-- building binaries through the current Rust backend
+- building native binaries
 - running produced binaries
-- emitting backend/debug artifacts
+- emitting the lowered IR for inspection
 - explaining a diagnostic code emitted by `fol code check`
 
 ### Capability vs execution
@@ -306,7 +308,6 @@ Only the shipped `fol tool` subcommands above are public.
 
 Frontend commands report explicit artifact roots when applicable, including:
 
-- emitted Rust crate roots
 - lowered snapshot roots
 - final binary paths
 - fetch/store/cache roots where relevant

@@ -1,0 +1,41 @@
+// Fills a vector that is too long for the shared blocks of the heap.
+fun[] sum_of(count: int, seed: int): int = {
+    var[mut] values: vec[int] = {};
+    var[mut] i: int = 0;
+    loop (i < count) { values.push(i * seed); i = i + 1; };
+    var copied: vec[int] = values;
+    var[mut] sum: int = 0;
+    i = 0;
+    loop (i < count) { sum = (sum + copied[i] * 3 + i) % 1000000007; i = i + 1; };
+    return sum + .len(copied);
+};
+
+fun[] rounds(seed: int): int = {
+    var[mut] sum: int = 0;
+    var[mut] i: int = 0;
+    loop (i < 60) {
+        sum = (sum * 7 + sum_of(9000 + (i * 7919) % 60000, seed + i)) % 1000000007;
+        i = i + 1;
+    };
+    return sum;
+};
+
+fun[] text_of(count: int): int = {
+    var[mut] text: str = "";
+    var[mut] i: int = 0;
+    loop (i < count) { text = text + "0123456789abcdef"; i = i + 1; };
+    return .len(text);
+};
+
+pro[] main(): int = {
+    .echo(rounds(1));
+    var one = rounds(2) | async;
+    var two = rounds(3) | async;
+    var three = rounds(4) | async;
+    .echo(one | await);
+    .echo(two | await);
+    .echo(three | await);
+    .echo(text_of(20000));
+    .echo(rounds(1));
+    return 0;
+};

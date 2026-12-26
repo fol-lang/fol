@@ -627,8 +627,8 @@ fn test_nested_block_missing_close_reports_parse_error() {
     );
     assert_eq!(
         parse_error.primary_location().unwrap().line,
-        3,
-        "Malformed nested block parse error should point to the nested block line"
+        2,
+        "Malformed nested block parse error should point to its opening brace"
     );
 }
 

@@ -94,6 +94,9 @@ impl TypecheckSession {
         let mut errors = Vec::new();
 
         for identity in identities {
+            if !packages.contains_key(&identity) {
+                continue;
+            }
             if let Err(mut package_errors) = self.check_workspace_package(
                 &mut packages,
                 &identity,
@@ -165,7 +168,17 @@ impl TypecheckSession {
             if let Err(mut dependency_errors) =
                 self.check_workspace_package(packages, &dependency, typed_packages, in_progress)
             {
-                errors.append(&mut dependency_errors);
+                let undeclared = (self.config.capability_model
+                    == crate::TypecheckCapabilityModel::Memo)
+                    .then(|| packages.get(identity))
+                    .flatten()
+                    .and_then(|importer| {
+                        undeclared_std_import(&importer.program, &dependency, &dependency_errors)
+                    });
+                match undeclared {
+                    Some(error) => errors.push(error),
+                    None => errors.append(&mut dependency_errors),
+                }
             }
         }
 
@@ -522,6 +535,11 @@ impl TypecheckSession {
                 typed.record_capability_claim(local_symbol_id, capability);
             }
         }
+        typed.copy_layout(
+            &foreign_package.program,
+            provenance.foreign_symbol,
+            local_symbol_id,
+        );
         let typed_symbol = typed.typed_symbol_mut(local_symbol_id).ok_or_else(|| {
             TypecheckError::new(
                 TypecheckErrorKind::SymbolTableCorrupted,
@@ -663,25 +681,17 @@ impl TypecheckSession {
             }
             // A foreign handle's identity is its alias and domain, both of
             // which travel with the type, so importing one is re-interning it.
-            // The `lin` claim travels too: the obligation belongs to the type,
-            // not to the package that happened to declare it.
             CheckedType::ForeignHandle {
                 alias,
                 domain,
                 released,
-            } => {
-                let interned = target_program
-                    .type_table_mut()
-                    .intern(CheckedType::ForeignHandle {
-                        alias,
-                        domain,
-                        released,
-                    });
-                if released {
-                    target_program.record_lin_type(interned);
-                }
-                interned
-            }
+            } => target_program
+                .type_table_mut()
+                .intern(CheckedType::ForeignHandle {
+                    alias,
+                    domain,
+                    released,
+                }),
             CheckedType::Declared {
                 symbol,
                 name,
@@ -745,6 +755,7 @@ impl TypecheckSession {
                             target_program.record_capability_claim(local_symbol, capability);
                         }
                     }
+                    target_program.copy_layout(source_program, symbol, local_symbol);
                     let shell_type =
                         target_program
                             .type_table_mut()
@@ -1059,32 +1070,9 @@ impl TypecheckSession {
                         )?,
                     );
                 }
-                let interned = target_program.type_table_mut().intern(CheckedType::Record {
-                    fields: translated_fields.clone(),
-                });
-                if let Some(source_layout) = source_program.record_layout(source_type_id) {
-                    let mut translated_layout = Vec::with_capacity(source_layout.len());
-                    for field in source_layout {
-                        let type_id = match translated_fields.get(&field.name).copied() {
-                            Some(id) => id,
-                            None => self.import_type_id(
-                                target_program,
-                                source_identity,
-                                source_program,
-                                field.type_id,
-                                mounted_symbol_map,
-                                imported_cache,
-                            )?,
-                        };
-                        translated_layout.push(crate::RecordFieldLayout {
-                            name: field.name.clone(),
-                            type_id,
-                            default: field.default.clone(),
-                        });
-                    }
-                    target_program.set_record_layout(interned, translated_layout);
-                }
-                interned
+                target_program.type_table_mut().intern(CheckedType::Record {
+                    fields: translated_fields,
+                })
             }
             CheckedType::Entry { variants } => {
                 let mut translated_variants = BTreeMap::new();
@@ -1105,23 +1093,9 @@ impl TypecheckSession {
                             .transpose()?,
                     );
                 }
-                let interned = target_program.type_table_mut().intern(CheckedType::Entry {
-                    variants: translated_variants.clone(),
-                });
-                if let Some(source_layout) = source_program.entry_layout(source_type_id) {
-                    let translated_layout = source_layout
-                        .iter()
-                        .map(|variant| crate::EntryVariantLayout {
-                            name: variant.name.clone(),
-                            payload: translated_variants.get(&variant.name).copied().flatten(),
-                            discriminant: variant.discriminant,
-                            explicit: variant.explicit,
-                            has_default: variant.has_default,
-                        })
-                        .collect();
-                    target_program.set_entry_layout(interned, translated_layout);
-                }
-                interned
+                target_program.type_table_mut().intern(CheckedType::Entry {
+                    variants: translated_variants,
+                })
             }
             CheckedType::Routine(signature) => {
                 let params = signature
@@ -1218,12 +1192,6 @@ impl TypecheckSession {
             }
         };
 
-        if source_program.type_claims_lin(source_type_id) {
-            target_program.record_lin_type(translated);
-        }
-        if source_program.type_claims_fin(source_type_id) {
-            target_program.record_fin_type(translated);
-        }
         imported_cache.insert((source_identity.clone(), source_type_id), translated);
         Ok(translated)
     }
@@ -1365,6 +1333,36 @@ fn validate_implicit_closure_captures(
     } else {
         Err(errors)
     }
+}
+
+/// The import of the standard library behind errors inside that library, which
+/// come from a build file that does not declare it.
+fn undeclared_std_import(
+    importer: &fol_resolver::ResolvedProgram,
+    dependency: &PackageIdentity,
+    dependency_errors: &[TypecheckError],
+) -> Option<TypecheckError> {
+    if dependency.display_name != "std"
+        || !dependency_errors
+            .iter()
+            .any(|error| error.message().contains("requires hosted std support"))
+    {
+        return None;
+    }
+    let origin = importer
+        .imports
+        .iter()
+        .find(|import| import.import_target.split('/').next() == Some("std"))
+        .and_then(|import| importer.symbol(import.alias_symbol))
+        .and_then(|symbol| symbol.origin.clone())?;
+    Some(TypecheckError::with_origin(
+        TypecheckErrorKind::Unsupported,
+        format!(
+            "'std' requires hosted std support, which the build file does not declare; {}",
+            crate::exprs::calls::DECLARE_DEP
+        ),
+        origin,
+    ))
 }
 
 fn validate_import_capability_model(

@@ -155,9 +155,13 @@ fun[exp] pad_int(value: int, width: int): str = {
     } else {
     };
     var digit_len: int = .len(raw) - start;
-    var missing: int = width - digit_len;
+    var[mut] missing: int = 0;
+    if (width > digit_len) {
+        missing = width - digit_len;
+    } else {
+    };
     var[mut] out: vec[u8] = {};
-    out.reserve(width + 1);
+    out.reserve(missing);
     if (negative) {
         out.push(45);
     } else {

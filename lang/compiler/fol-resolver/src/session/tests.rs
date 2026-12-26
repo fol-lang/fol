@@ -342,9 +342,7 @@ fn session_rejects_pkg_roots_without_required_build_files() {
         .expect_err("Session should reject installed package roots without build files");
 
     assert_eq!(error.kind(), ResolverErrorKind::InvalidInput);
-    assert!(error
-        .to_string()
-        .contains("missing required package build file"));
+    assert!(error.to_string().contains("is missing its build file"));
 
     fs::remove_dir_all(&temp_root)
         .expect("Temporary package-store fixture should be removable after the test");

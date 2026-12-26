@@ -107,6 +107,7 @@ fn collect_logs<'a>(typed: &TypedProgram, resolved: &'a ResolvedProgram) -> Vec<
             }
             let AstNode::LogDecl {
                 name,
+                syntax_id,
                 params,
                 clauses,
                 ..
@@ -115,9 +116,14 @@ fn collect_logs<'a>(typed: &TypedProgram, resolved: &'a ResolvedProgram) -> Vec<
                 continue;
             };
             let source_unit = SourceUnitId(index);
-            let Ok(symbol) =
-                crate::decls::find_routine_symbol_id(resolved, source_unit, name, None, params)
-            else {
+            let Ok(symbol) = crate::decls::find_routine_symbol_id(
+                resolved,
+                source_unit,
+                name,
+                *syntax_id,
+                None,
+                params,
+            ) else {
                 continue;
             };
             let Some(signature) = typed.log_signature(symbol).cloned() else {
@@ -1006,8 +1012,9 @@ impl<'a> Lowering<'a> {
                     BinaryOperator::Div => ArithOp::Div,
                     BinaryOperator::Mod => ArithOp::Rem,
                     _ => {
+                        let op = crate::exprs::helpers::binary_operator_text(op);
                         return Err(outside(format!(
-                            "'{op:?}' has no rule reading; clause arithmetic is '+', '-', '*', '/', and '%' on integers"
+                            "'{op}' has no rule reading; clause arithmetic is '+', '-', '*', '/', and '%' on integers"
                         )))
                     }
                 };

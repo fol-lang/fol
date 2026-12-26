@@ -1,0 +1,35 @@
+ada lacks 520
+still not
+last: ada lacks 500
+300
+put 1
+put 2
+put 3
+over 5
+43
+text
+inside hall
+close hall
+close vault
+close gate
+tour ends: locked vault
+inside hall
+close hall
+inside attic
+close attic
+close vault
+inside hall
+close hall
+2
+inside attic
+close attic
+close vault
+caught locked vault
+close vault
+1
+inside cellar
+close cellar
+close vault
+later locked vault
+note done
+exit 0

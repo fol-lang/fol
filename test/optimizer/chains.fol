@@ -1,0 +1,29 @@
+use std: pkg = {"std"};
+
+// Pointers put into optional places.
+
+typ Node: rec = { value: int, next: opt[ptr[Node]] };
+typ Leaf: rec = { value: int };
+typ Stem: rec = { leaf: opt[ptr[Leaf]] };
+
+pro[] show(stem: Stem): int = {
+    when(stem.leaf) { on(n) { return ([drf]n).value; } * { return -1; } };
+};
+
+pro[] main(): int = {
+    var last: Node = { value = 1, next = nil };
+    var middle: Node = { value = 2, next = [ref]last };
+    var[mut] head: Node = { value = 3, next = nil };
+    head.next = [ref]middle;
+    .echo(head.value);
+    when(head.next) { on(n) { .echo("linked"); } * { .echo("alone"); } };
+    var leaf: Leaf = { value = 7 };
+    var place: opt[ptr[Leaf]] = [ref]leaf;
+    when(place) { on(n) { .echo(([drf]n).value); } * { .echo("none"); } };
+    var other: Leaf = { value = 8 };
+    var full: Stem = { leaf = [ref]other };
+    var empty: Stem = { leaf = nil };
+    .echo(show([mov]full));
+    .echo(show([mov]empty));
+    return 0;
+};

@@ -171,12 +171,22 @@ pub struct StdRootLayers<'a> {
     pub declared: Option<&'a Path>,
 }
 
+/// The standard library package a chosen directory stands for: the directory
+/// itself, or its `std` when it is a library tree that holds one.
+pub fn std_package_root(chosen: &Path) -> PathBuf {
+    let inner = chosen.join("std");
+    if !chosen.join("build.fol").is_file() && inner.join("build.fol").is_file() {
+        return inner;
+    }
+    chosen.to_path_buf()
+}
+
 /// explicit → declared → the toolchain's own std.
 pub fn effective_std_root_path(layers: StdRootLayers<'_>) -> Option<PathBuf> {
     layers
         .explicit
-        .map(Path::to_path_buf)
-        .or_else(|| layers.declared.map(Path::to_path_buf))
+        .or(layers.declared)
+        .map(std_package_root)
         .or_else(available_bundled_std_root)
 }
 
@@ -189,7 +199,11 @@ pub fn available_bundled_store_root() -> Option<PathBuf> {
 
 pub fn effective_std_root(explicit: Option<&str>) -> Option<String> {
     explicit
-        .map(str::to_string)
+        .map(|root| {
+            std_package_root(Path::new(root))
+                .to_string_lossy()
+                .to_string()
+        })
         .or_else(|| available_bundled_std_root().map(|path| path.to_string_lossy().to_string()))
 }
 

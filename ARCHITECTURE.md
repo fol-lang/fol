@@ -81,8 +81,8 @@ lang/
     fol-logic         checked rule IR for logicals: safety, stratification,
                       semi-naive and reference evaluators, derivations; the
                       typechecker lowers every exec `log` into it, lowering
-                      carries its clause plans, and the backend emits typed
-                      Rust per plan
+                      carries its clause plans, and the backend emits
+                      machine code per plan
     fol-kernel        the trusted proof kernel (Lean 4's type theory); no
                       dependencies and no `unsafe`
     fol-proof         the untrusted prover over fol-kernel: elaborator,
@@ -93,8 +93,9 @@ lang/
 
   execution/      back-end: IR --> binary + runtime
     fol-build         build graph IR, build.fol API, executor
-    fol-runtime       runtime support library linked into output binaries
-    fol-backend       Rust code generation and direct rustc invocation
+    fol-runtime       runtime support library in assembly, embedded in folc
+                      and linked into output binaries (not a Cargo crate)
+    fol-backend       machine-code generation and linking
 
   tooling/        user-facing tools
     fol-self          the `fol` binary: toolchain manager and dispatcher
@@ -110,8 +111,9 @@ default, list, remove, which, update) and execs the right versioned `folc` for e
 other command, selected via `+<toolchain>`, `FOL_TOOLCHAIN`, the `//fol X.Y.Z`
 pin on the first comment line of `build.fol`, or the configured default.
 `folc` (the root package's binary, built from `fol-frontend/src/main.rs`) is
-the self-contained engine; installed toolchains ship it alongside `std/` and
-`runtime/`, which it resolves relative to its own binary. See the book's
+the self-contained engine; installed toolchains ship it alongside `std/`,
+which it resolves relative to its own binary. The runtime library is embedded
+in `folc` itself. See the book's
 Toolchain Management chapter for the full contract.
 
 ## Dependency graph
@@ -131,15 +133,15 @@ LAYER 0 — foundations (no workspace dependencies)
   ┌───────────┐  ┌───────────┐  ┌──────────┐  ┌───────────┐  ┌────────────┐
   │ fol-types │  │ fol-stack │  │ fol-json │  │ fol-logic │  │ fol-kernel │
   └───────────┘  └───────────┘  └──────────┘  └───────────┘  └────────────┘
-  ┌────────────┐  ┌─────────────────┐  ┌────────────────┐  ┌─────────────┐
-  │ fol-stream │  │ fol-diagnostics │  │ fol-intrinsics │  │ fol-runtime │
-  │            │  │                 │  │                │  │             │
-  │ files to   │  │ error display   │  │ builtin ops    │  │ containers, │
-  │ character  │  │ and diagnostic  │  │ registry       │  │ strings,    │
-  │ streams    │  │ formatting      │  │ (.eq, .len,    │  │ ABI types   │
-  │            │  │                 │  │  .echo, etc)   │  │ for output  │
-  └────────────┘  └─────────────────┘  └────────────────┘  │ binaries    │
-        │                  │                    │          └─────────────┘
+  ┌────────────┐  ┌─────────────────┐  ┌────────────────┐  ┌─────────────────┐
+  │ fol-stream │  │ fol-diagnostics │  │ fol-intrinsics │  │   fol-runtime   │
+  │            │  │                 │  │                │  │                 │
+  │ files to   │  │ error display   │  │ builtin ops    │  │ containers,     │
+  │ character  │  │ and diagnostic  │  │ registry       │  │ strings, tasks, │
+  │ streams    │  │ formatting      │  │ (.eq, .len,    │  │ faults, in      │
+  │            │  │                 │  │  .echo, etc)   │  │ assembly        │
+  └────────────┘  └─────────────────┘  └────────────────┘  └─────────────────┘
+        │                  │                    │
        │              │                  │                    │                   │
 -------│--------------│------------------│--------------------│-------------------------
        │              │                  │                    │                   │
@@ -263,19 +265,21 @@ LAYER 7 — code generation
   ┌──────────────────────────────────────────────────────────────────────────────────┐
   │                              fol-backend                                         │
   │                                                                                  │
-  │  lowered IR + build graph --> Rust source --> rustc --> binary                   │
+  │  lowered IR + build graph --> machine code --> object --> linked binary          │
   │                                                                                  │
   │  1. receives lowered IR from fol-lower                                           │
   │  2. receives build graph from fol-build (via fol-frontend)                       │
-  │  3. emits a temporary Rust crate from the lowered IR                             │
-  │  4. compiles fol-runtime into .rlib with direct rustc                            │
-  │  5. compiles the generated crate with direct rustc                               │
-  │  6. copies binary to output directory                                            │
+  │  3. checks that it can compile every reachable routine, and optimizes the IR     │
+  │  4. generates machine code and encodes it into an object with asma               │
+  │  5. assembles the embedded runtime into libfol_runtime.a, or reuses a cached one │
+  │  6. links with the target's C compiler driver; board images, the Cortex-M        │
+  │     archive, and the browser module need no outside linker                       │
   │                                                                                  │
-  │  includes: name mangling, layout planning, type rendering,                       │
-  │            terminator rendering, control flow generation                         │
+  │  includes: name mangling, layout planning, register allocation,                  │
+  │            unwind tables, C ABI exports and imports                              │
   │                                                                                  │
-  │  deps: intrinsics, logic, lower, parser, resolver, runtime                       │
+  │  deps: abi, build, intrinsics, logic, lower, parser, resolver, types;            │
+  │        embeds fol-runtime                                                        │
   └──────────────────────────────────────────────────────────────────────────────────┘
        │
        ▼
@@ -398,13 +402,11 @@ How a FOL source file becomes a binary:
               ┌──────────────────────────────────────────────┐
               │              fol-backend                     │
               │                                              │
-              │  lowered IR ──> emit Rust source             │
+              │  lowered IR ──> machine code ──> object      │
               │  build graph ──> select artifact + target    │
               │                                              │
-              │  rustc fol-runtime --> .rlib                 │
-              │  rustc generated crate + .rlib --> binary    │
-              │                                              │
-              │  (no Cargo — direct rustc invocation)        │
+              │  embedded assembly --> libfol_runtime.a      │
+              │  object + archive --> C driver --> binary    │
               └────────────────────┬─────────────────────────┘
                                    │
                                    ▼
@@ -414,7 +416,7 @@ How a FOL source file becomes a binary:
                     │  .fol/build/<profile>/bin/        │
                     │         <target>/<name>           │
                     │                                   │
-                    │  links against fol-runtime .rlib  │
+                    │  links libfol_runtime.a statically│
                     └───────────────────────────────────┘
 ```
 
@@ -454,46 +456,68 @@ name resolution must understand:
 Without the build graph, the resolver cannot know which modules exist
 or how packages expose their namespaces.
 
-### fol-runtime is standalone
+### fol-runtime is assembly embedded in folc
 
-`fol-runtime` has zero workspace dependencies. It is one pure Rust library
-with internal `core`, `memo`, and `std` modules. The backend compiles it
-separately with `rustc` and links the required surface into the output binary
-as an `.rlib`.
+`lang/execution/fol-runtime/src/*.asm` is the runtime library: allocation,
+strings, containers, reference counts, formatting, relations, faults and
+unwinding, tasks, channels, mutexes, eventuals, and the hosted system hooks. It
+is written once, in x86-64 assembly. `fol-backend` embeds the sources, so a
+`folc` binary carries its own runtime and an installed toolchain has no
+separate runtime files.
 
-- `core` provides no-heap scalar, array, shell, and intrinsic support
-- `memo` adds strings, dynamic containers, and alloc-like heap support without
-  source-visible hosted APIs
-- `std` adds source-visible hosted hooks plus V3 tasks, channels, selection,
-  mutexes, and eventuals
+For x86_64 Linux the backend assembles these modules with `asma` as they are.
+For aarch64 Linux it translates the same modules and adds two native files,
+`src/aarch64/native.asm` and `src/aarch64/unwind.asm`. The result is
+`libfol_runtime.a`, cached by content per target under `$FOL_CACHE_DIR/runtime`,
+`$XDG_CACHE_HOME/fol/runtime`, or `~/.cache/fol/runtime`.
 
-Executable entry and recoverable process-outcome adaptation live in the shared,
-backend-only `fol_runtime::process` adapter. Generated wrappers call that
-adapter directly; it is not re-exported by `core`, `memo`, or `std` and does not
-widen source-language capability.
+One library serves every capability tier. The tiers are enforced on FOL source,
+before code generation:
+
+- `core` source reaches no-heap scalar, array, shell, and intrinsic support
+- `memo` source adds strings, dynamic containers, and alloc-like heap support
+  without hosted APIs
+- a `memo` artifact with bundled `std` adds hosted hooks plus V3 tasks,
+  channels, selection, mutexes, and eventuals
+
+Executable entry and recoverable process-outcome adaptation are entry code the
+backend emits. They are not source-visible and do not widen source-language
+capability.
+
+Board images, the Cortex-M archive, and the browser module do not link this
+library; the backend supplies the small amount of support code they need.
+`boards/qemu_virt_rv64.asm` holds the RISC-V board's.
 
 The public build modes remain only `core` and `memo`. An explicit bundled
 internal `standard` dependency upgrades a `memo` artifact to the hosted API
 tier; `std` is not a third `fol_model`.
 
-These module boundaries constrain generated FOL-program access. They do not
-claim that the current compiler, Rust backend, or process adapter is
-freestanding or forbidden from using build-host allocation internally.
+These tiers constrain what FOL source may use. They do not claim that a hosted
+`core` program is freestanding: its entry code and the C library it links still
+use the operating system.
 
-Generated Rust code calls into `fol-runtime` types and functions.
+### fol-backend generates machine code
 
-### fol-backend drives rustc directly
+Building a FOL program needs no Rust toolchain. The build flow is:
 
-The backend does not use Cargo for artifact builds. The build flow is:
+1. check that every reachable routine can be compiled for the target; one that
+   cannot is an error naming the routine and the reason
+2. optimize the lowered IR: inlining, copy propagation, tail calls, and moving
+   loop-invariant work out of loops
+3. generate machine code and encode it with `asma` into a relocatable object
+   with unwind tables
+4. link the object, the runtime archive, and any C providers with the target's
+   C compiler driver
+5. place the resulting binary in the output directory
 
-1. emit a temporary Rust crate from lowered IR
-2. compile `fol-runtime` into an `.rlib` with `rustc --crate-type=lib`
-3. compile the generated entry crate with `rustc`, linking against the
-   runtime `.rlib`
-4. copy the resulting binary to the output directory
+x86_64 and aarch64 Linux share one code generator: the backend emits x86-64
+code and translates it for aarch64. Cortex-M, RISC-V, and wasm32 have their own
+emitters.
 
-All `rustc` calls use the target triple from the build graph when
-cross-compiling.
+The C compiler driver is `CC_<triple>` when set, `CC` or `cc` for the host, or
+a cross compiler such as `aarch64-linux-gnu-gcc` found on `PATH`. The board
+images, the Cortex-M static archive, and the browser module are written by the
+backend itself, without an outside linker.
 
 ### fol-editor runs a partial pipeline
 

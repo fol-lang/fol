@@ -179,15 +179,11 @@ pub(crate) fn foreign_handle_type(
                 .map(|binding| binding.released)
         })
         .unwrap_or(true);
-    let type_id = typed.type_table_mut().intern(CheckedType::ForeignHandle {
+    typed.type_table_mut().intern(CheckedType::ForeignHandle {
         alias: alias.to_string(),
         domain: domain.to_string(),
         released,
-    });
-    if released {
-        typed.record_lin_type(type_id);
-    }
-    type_id
+    })
 }
 
 fn routine_type_for(

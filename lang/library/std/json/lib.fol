@@ -60,8 +60,38 @@ fun[exp] escape(text: str): str = {
     return .str_from_bytes(out);
 };
 
-// `\uXXXX` is decoded for the Basic Multilingual Plane. Surrogate pairs are
-// left as-is rather than silently producing a wrong character.
+// The UTF-16 unit of the four-digit escape that starts at `at`, or -1.
+fun unit_at(source[bor]: vec[u8], at_byte: int): int = {
+    if (at_byte + 6 > .len(source) or source[at_byte] != 92 or source[at_byte + 1] != 117) {
+        return 0 - 1;
+    } else {
+    };
+    var[mut] unit: int = 0;
+    var[mut] i: int = at_byte + 2;
+    loop (i < at_byte + 6) {
+        var digit: int = chars::digit_value(.int_to_chr(.widen(source[i])));
+        if (digit < 0) {
+            return 0 - 1;
+        } else {
+        };
+        unit = unit * 16 + digit;
+        i = i + 1;
+    };
+    return unit;
+};
+
+// The byte a one-letter escape stands for; any other byte stands for itself.
+fun escaped_byte(letter: u8): u8 = {
+    if (letter == 110) { return 10; };
+    if (letter == 114) { return 13; };
+    if (letter == 116) { return 9; };
+    if (letter == 98) { return 8; };
+    if (letter == 102) { return 12; };
+    return letter;
+};
+
+// A four-digit escape gives its character, and a surrogate pair gives the one
+// character both halves encode. Half a pair is kept as its escape text.
 fun[exp] unescape(text: str): str = {
     var[mut] out: vec[u8] = {};
     var source: vec[u8] = .str_bytes(text);
@@ -69,68 +99,40 @@ fun[exp] unescape(text: str): str = {
     var total: int = .len(source);
     loop (i < total) {
         var byte: u8 = source[i];
-        var b: int = .widen(byte);
-        if (b == 92 and i + 1 < total) {
-            var next_byte: u8 = source[i + 1];
-            var nb: int = .widen(next_byte);
-            if (nb == 110) {
-                out.push(10);
-            } else {
-                if (nb == 114) {
-                    out.push(13);
-                } else {
-                    if (nb == 116) {
-                        out.push(9);
-                    } else {
-                        if (nb == 98) {
-                            out.push(8);
-                        } else {
-                            if (nb == 102) {
-                                out.push(12);
-                            } else {
-                                if (nb == 117 and i + 5 < total) {
-                                    var hex: str = .str_sub(text, i + 2, 4);
-                                    var point: int = hex_value(hex);
-                                    if ((point >= 0 and point < 55296) or (point > 57343 and point <= 65535)) {
-                                        var encoded: vec[u8] = .str_bytes(.chr_to_str(.int_to_chr(point)));
-                                        each (eb in encoded) {
-                                            out.push(eb);
-                                        };
-                                        i = i + 4;
-                                    } else {
-                                        out.push(next_byte);
-                                    };
-                                } else {
-                                    out.push(next_byte);
-                                };
-                            };
-                        };
-                    };
-                };
-            };
-            i = i + 2;
-        } else {
+        if (byte != 92 or i + 1 >= total) {
             out.push(byte);
             i = i + 1;
+        } else {
+            var unit: int = unit_at([bor]source, i);
+            if (unit < 0) {
+                out.push(escaped_byte(source[i + 1]));
+                i = i + 2;
+            } else {
+                var[mut] point: int = unit;
+                var[mut] width: int = 6;
+                if (unit >= 55296 and unit <= 56319) {
+                    var low: int = unit_at([bor]source, i + 6);
+                    if (low >= 56320 and low <= 57343) {
+                        point = 65536 + (unit - 55296) * 1024 + low - 56320;
+                        width = 12;
+                    } else {
+                    };
+                } else {
+                };
+                if (point >= 55296 and point <= 57343) {
+                    out.push(92);
+                    i = i + 1;
+                } else {
+                    var encoded: vec[u8] = .str_bytes(.chr_to_str(.int_to_chr(point)));
+                    each (part in encoded) {
+                        out.push(part);
+                    };
+                    i = i + width;
+                };
+            };
         };
     };
     return .str_from_bytes(out);
-};
-
-fun hex_value(text: str): int = {
-    var[mut] total: int = 0;
-    var[mut] i: int = 0;
-    var width: int = .len(text);
-    loop (i < width) {
-        var digit: int = chars::digit_value(.int_to_chr(.str_byte(text, i)));
-        if (digit < 0) {
-            return 0 - 1;
-        } else {
-        };
-        total = total * 16 + digit;
-        i = i + 1;
-    };
-    return total;
 };
 
 fun[exp] encode_string(text: str): str = {
@@ -138,10 +140,11 @@ fun[exp] encode_string(text: str): str = {
 };
 
 // Balanced-delimiter check that respects strings and their escapes, so a brace
-// inside `"{"` does not count. This is a well-formedness screen, not a full
-// grammar check: it does not verify that values follow colons.
+// inside `"{"` does not count. A brace closes only a brace and a bracket only a
+// bracket. This is a well-formedness screen, not a full grammar check: it does
+// not verify that values follow colons.
 fun[exp] is_balanced(text: str): bol = {
-    var[mut] depth: int = 0;
+    var[mut] open: vec[u8] = {};
     var[mut] in_string: bol = false;
     var[mut] escaped: bol = false;
     var[mut] i: int = 0;
@@ -155,33 +158,30 @@ fun[exp] is_balanced(text: str): bol = {
                 if (b == 92) {
                     escaped = true;
                 } else {
-                    if (b == 34) {
-                        in_string = false;
-                    } else {
-                    };
+                    in_string = b != 34;
                 };
             } else {
-                if (b == 34) {
-                    in_string = true;
-                } else {
-                    if (b == 123 or b == 91) {
-                        depth = depth + 1;
+                if (b == 34) { in_string = true; };
+                if (b == 123) { open.push(125); };
+                if (b == 91) { open.push(93); };
+                if (b == 125 or b == 93) {
+                    var depth: int = .len(open);
+                    if (depth == 0) {
+                        return false;
                     } else {
-                        if (b == 125 or b == 93) {
-                            depth = depth - 1;
-                            if (depth < 0) {
-                                return false;
-                            } else {
-                            };
-                        } else {
-                        };
                     };
+                    var wanted: int = .widen(open[depth - 1]);
+                    if (wanted != b) {
+                        return false;
+                    } else {
+                    };
+                    open.truncate(depth - 1);
                 };
             };
         };
         i = i + 1;
     };
-    return depth == 0 and in_string == false;
+    return .len(open) == 0 and in_string == false;
 };
 
 // The deepest nesting the text reaches, walked iteratively. `jsondoc::parse`
@@ -300,9 +300,32 @@ fun strip_outer(text: str, open: str, close: str): str = {
     return body;
 };
 
+// Whether the text is one quoted string, closed by its last byte.
+fun is_quoted(text: str): bol = {
+    var last: int = .len(text) - 1;
+    if (last < 1 or .str_byte(text, 0) != 34) {
+        return false;
+    } else {
+    };
+    var[mut] i: int = 1;
+    loop (i < last) {
+        var b: int = .str_byte(text, i);
+        if (b == 34) {
+            return false;
+        } else {
+        };
+        if (b == 92) {
+            i = i + 1;
+        } else {
+        };
+        i = i + 1;
+    };
+    return i == last and .str_byte(text, last) == 34;
+};
+
 fun unquote(text: str): str = {
     var body: str = strn::trim(text);
-    if (strn::starts_with(body, QUOTE) and strn::ends_with(body, QUOTE)) {
+    if (is_quoted(body)) {
         return unescape(.str_sub(body, 1, .len(body) - 2));
     } else {
     };
@@ -311,9 +334,14 @@ fun unquote(text: str): str = {
 
 // One level of an object into `map[str, str]`. Scalars keep their source text;
 // a nested object or array is kept as its raw text so the caller can recurse
-// with `decode_flat` again rather than losing it.
+// with `decode_flat` again rather than losing it. Unbalanced text, such as a
+// document that was cut off, gives an empty map.
 fun[exp] decode_flat(text: str): map[str, str] = {
     var[mut] out: map[str, str] = {};
+    if (is_balanced(text) == false) {
+        return out;
+    } else {
+    };
     var body: str = strip_outer(text, OPEN_OBJ, CLOSE_OBJ);
     var entries: vec[str] = split_top_level(body);
     var[mut] i: int = 0;
@@ -361,10 +389,15 @@ fun[exp] key_split_point(entry: str): int = {
     return 0 - 1;
 };
 
+// The items of an array, by the rules of `decode_flat`.
 fun[exp] decode_array(text: str): vec[str] = {
+    var[mut] out: vec[str] = {};
+    if (is_balanced(text) == false) {
+        return out;
+    } else {
+    };
     var body: str = strip_outer(text, OPEN_ARR, CLOSE_ARR);
     var items: vec[str] = split_top_level(body);
-    var[mut] out: vec[str] = {};
     var[mut] i: int = 0;
     var total: int = .len(items);
     loop (i < total) {

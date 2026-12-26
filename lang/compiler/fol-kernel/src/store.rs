@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use crate::expr::{BinderInfo, ExprKind, ExprNode, LocalDecl};
+use crate::expr::{BinderInfo, ExprKind, ExprNode, LocalDecl, RewriteScratch};
 use crate::hash::FxMap;
 use crate::level::{LevelKind, LevelNode};
 use crate::name::NameKind;
@@ -123,6 +123,7 @@ pub struct Store {
     pub(crate) expr_map: FxMap<ExprKind, ExprId>,
     pub(crate) app_map: FxMap<(ExprId, ExprId), ExprId>,
     pub(crate) locals: Vec<LocalDecl>,
+    pub(crate) scratch: RewriteScratch,
     pub wk: WellKnown,
 }
 
@@ -198,6 +199,7 @@ impl Store {
             expr_map: FxMap::default(),
             app_map: FxMap::default(),
             locals: Vec::new(),
+            scratch: RewriteScratch::default(),
             wk: WellKnown::default(),
         };
         let anonymous = store.intern_name(NameKind::Anonymous);

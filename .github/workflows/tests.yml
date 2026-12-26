@@ -23,7 +23,8 @@ env:
 
 jobs:
   # `make verify`, split into lanes that run side by side. Together the lanes
-  # run every target `verify` runs, each test binary once.
+  # run every target `verify` runs, each test binary once. The lean-kernel lane
+  # adds the pinned Lean corpus, which it downloads.
   verify:
     name: verify (${{ matrix.lane }})
     runs-on: ubuntu-24.04
@@ -32,7 +33,7 @@ jobs:
       matrix:
         include:
           - lane: checks
-            targets: fmt-check lint interop-check tree-check book-check test-freestanding-runtime
+            targets: fmt-check lint interop-check tree-check book-check
           - lane: crates
             targets: test-crates
           - lane: editor
@@ -43,6 +44,8 @@ jobs:
             targets: test-fol test-v4-sanitize test-interop
           - lane: logic
             targets: test-logic
+          - lane: lean-kernel
+            targets: test-kernel-corpus
 
     steps:
       - name: Checkout FOL

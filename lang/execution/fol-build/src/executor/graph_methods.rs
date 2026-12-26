@@ -70,12 +70,7 @@ impl BuildBodyExecutor {
         method: &str,
         args: &[AstNode],
     ) -> Result<Option<ExecValue>, BuildEvaluationError> {
-        let origin = Some(fol_parser::ast::SyntaxOrigin {
-            file: Some(self.build_path_str.as_str().into()),
-            line: 1,
-            column: 1,
-            length: method.len(),
-        });
+        let origin = self.current_origin.clone();
 
         match method {
             "standard_target" => {

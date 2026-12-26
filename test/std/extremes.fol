@@ -1,0 +1,61 @@
+use std: pkg = {"std"};
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] vi(name: str, v: vec[int]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + .int_to_str(v[i]) + ",";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] vs(name: str, v: vec[str]): non = {
+    var[mut] o: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(v)) {
+        o = o + "<" + v[i] + ">";
+        i = i + 1;
+    };
+    s(name, o);
+    return;
+};
+
+pro[] main(): int = {
+    var lo: int = 0 - 9223372036854775807 - 1;
+    var hi: int = 9223372036854775807;
+    if (lo > hi) {
+        n("x", hi);
+    };
+    s("p", std::fmt::pad_int(5, lo));
+    s("p", std::fmt::pad_int(-5, 4));
+    s("p", std::fmt::pad_int(lo, 20));
+    s("l", std::strn::pad_left("abc", lo, "x"));
+    s("l", std::strn::pad_right("abc", hi, ""));
+    n("r", .len(std::strn::repeat("", hi)));
+    n("g", std::nums::gcd(lo, 6));
+    n("g", std::nums::gcd(6, lo));
+    n("g", std::nums::gcd(lo, -1));
+    n("g", std::nums::gcd(lo, hi));
+    n("g", std::nums::gcd(-12, 18));
+    n("g", std::nums::gcd(-4611686018427387904, lo));
+    n("l", std::nums::lcm(lo, 2));
+    n("g!", std::nums::gcd(lo, 0));
+    return 0;
+};
