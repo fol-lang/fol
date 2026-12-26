@@ -48,6 +48,16 @@ pub struct LocalDecl {
 
 type Cache = FxMap<(ExprId, u32), ExprId>;
 
+/// The work tables of a rewrite, kept between rewrites.
+#[derive(Clone, Default)]
+pub(crate) struct RewriteScratch {
+    cache: Cache,
+    stack: Vec<(ExprId, u32, bool)>,
+}
+
+/// The table capacity above which a finished rewrite frees its tables.
+const SCRATCH_CAPACITY: usize = 1024;
+
 /// The de Bruijn rewrites, applied by `Store::rewrite`.
 enum Rewrite<'a> {
     Inst {
@@ -272,13 +282,24 @@ impl Store {
         self.const_name(e) == Some(name)
     }
 
+    /// True when `op` leaves `e` as it is under `off` binders.
+    fn rewrite_skips(&self, op: &Rewrite, e: ExprId, off: u32) -> bool {
+        let node = &self.exprs[e.index()];
+        match *op {
+            Rewrite::Inst { .. } => node.loose <= off,
+            Rewrite::Shift { start, .. } => node.loose <= start.saturating_add(off),
+            Rewrite::Abstract { .. } => !node.has_fvar,
+            Rewrite::Levels { .. } => !node.has_lparam,
+        }
+    }
+
     /// The result of `op` at `e` under `off` binders when no descent is needed.
     fn rewrite_leaf(&mut self, op: &Rewrite, e: ExprId, off: u32) -> Option<ExprId> {
+        if self.rewrite_skips(op, e, off) {
+            return Some(e);
+        }
         match *op {
             Rewrite::Inst { subst, rev } => {
-                if self.loose_bvar_range(e) <= off {
-                    return Some(e);
-                }
                 let ExprKind::BVar(i) = self.kind(e) else {
                     return None;
                 };
@@ -295,10 +316,7 @@ impl Store {
                     self.mk_bvar(i - n)
                 })
             }
-            Rewrite::Shift { start, d, up } => {
-                if self.loose_bvar_range(e) <= start.saturating_add(off) {
-                    return Some(e);
-                }
+            Rewrite::Shift { d, up, .. } => {
                 let ExprKind::BVar(i) = self.kind(e) else {
                     return None;
                 };
@@ -309,9 +327,6 @@ impl Store {
                 }))
             }
             Rewrite::Abstract { index, n } => {
-                if !self.has_fvar(e) {
-                    return Some(e);
-                }
                 let ExprKind::FVar(id) = self.kind(e) else {
                     return None;
                 };
@@ -320,32 +335,32 @@ impl Store {
                     None => e,
                 })
             }
-            Rewrite::Levels { params, levels } => {
-                if !self.has_level_param(e) {
-                    return Some(e);
+            Rewrite::Levels { params, levels } => match self.kind(e) {
+                ExprKind::Sort(l) => {
+                    let l2 = self.level_instantiate(l, params, levels);
+                    Some(self.mk_sort(l2))
                 }
-                match self.kind(e) {
-                    ExprKind::Sort(l) => {
-                        let l2 = self.level_instantiate(l, params, levels);
-                        Some(self.mk_sort(l2))
-                    }
-                    ExprKind::Const(n, ls) => {
-                        let old: Vec<LevelId> = self.levels(ls).to_vec();
-                        let new: Vec<LevelId> = old
-                            .into_iter()
-                            .map(|l| self.level_instantiate(l, params, levels))
-                            .collect();
-                        Some(self.mk_const(n, &new))
-                    }
-                    _ => None,
+                ExprKind::Const(n, ls) => {
+                    let old: Vec<LevelId> = self.levels(ls).to_vec();
+                    let new: Vec<LevelId> = old
+                        .into_iter()
+                        .map(|l| self.level_instantiate(l, params, levels))
+                        .collect();
+                    Some(self.mk_const(n, &new))
                 }
-            }
+                _ => None,
+            },
         }
     }
 
     fn rewrite(&mut self, root: ExprId, op: &Rewrite) -> ExprId {
         let bump = u32::from(!matches!(op, Rewrite::Levels { .. }));
-        self.rewrite_by(root, bump, &mut |s, e, off| s.rewrite_leaf(op, e, off))
+        self.rewrite_by(
+            root,
+            bump,
+            |s, e, off| s.rewrite_skips(op, e, off),
+            |s, e, off| s.rewrite_leaf(op, e, off),
+        )
     }
 
     /// Top-down replacement: `f(store, e, binders)` returns the replacement of
@@ -355,19 +370,24 @@ impl Store {
         root: ExprId,
         f: &mut dyn FnMut(&mut Store, ExprId, u32) -> Option<ExprId>,
     ) -> ExprId {
-        self.rewrite_by(root, 1, f)
+        self.rewrite_by(root, 1, |_, _, _| false, f)
     }
 
     /// Rewrites `root` with an explicit work stack, so the native stack does
-    /// not grow with expression depth. Shared subterms are rebuilt once.
+    /// not grow with expression depth. Shared subterms are rebuilt once, and
+    /// children that `skip` accepts stay as they are.
     fn rewrite_by(
         &mut self,
         root: ExprId,
         bump: u32,
-        leaf: &mut dyn FnMut(&mut Store, ExprId, u32) -> Option<ExprId>,
+        skip: impl Fn(&Store, ExprId, u32) -> bool,
+        mut leaf: impl FnMut(&mut Store, ExprId, u32) -> Option<ExprId>,
     ) -> ExprId {
-        let mut cache = Cache::default();
-        let mut stack = vec![(root, 0u32, false)];
+        let RewriteScratch {
+            mut cache,
+            mut stack,
+        } = std::mem::take(&mut self.scratch);
+        stack.push((root, 0u32, false));
         while let Some((e, off, built)) = stack.pop() {
             if !built {
                 if cache.contains_key(&(e, off)) {
@@ -378,15 +398,26 @@ impl Store {
                     continue;
                 }
                 stack.push((e, off, true));
+                let mut visit = |x: ExprId, off: u32| {
+                    if !skip(self, x, off) {
+                        stack.push((x, off, false));
+                    }
+                };
                 match self.kind(e) {
-                    ExprKind::App(f, a) => stack.extend([(a, off, false), (f, off, false)]),
+                    ExprKind::App(f, a) => {
+                        visit(a, off);
+                        visit(f, off);
+                    }
                     ExprKind::Lam(_, _, d, b) | ExprKind::Pi(_, _, d, b) => {
-                        stack.extend([(b, off + bump, false), (d, off, false)])
+                        visit(b, off + bump);
+                        visit(d, off);
                     }
                     ExprKind::Let(_, t, v, b) => {
-                        stack.extend([(b, off + bump, false), (v, off, false), (t, off, false)])
+                        visit(b, off + bump);
+                        visit(v, off);
+                        visit(t, off);
                     }
-                    ExprKind::Proj(_, _, x) => stack.push((x, off, false)),
+                    ExprKind::Proj(_, _, x) => visit(x, off),
                     _ => {}
                 }
                 continue;
@@ -441,7 +472,12 @@ impl Store {
             };
             cache.insert((e, off), r);
         }
-        cache.get(&(root, 0)).copied().unwrap_or(root)
+        let r = cache.get(&(root, 0)).copied().unwrap_or(root);
+        if cache.capacity() <= SCRATCH_CAPACITY {
+            cache.clear();
+            self.scratch = RewriteScratch { cache, stack };
+        }
+        r
     }
 
     /// Replaces loose `BVar(i)` with `subst[i]` (or `subst[n-1-i]` when `rev`).

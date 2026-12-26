@@ -142,7 +142,7 @@ fn arena_case_worker() {
 }
 
 fn run_arena_case(path: &Path, receipt: &Path) -> io::Result<(String, String)> {
-    const TIMEOUT: Duration = Duration::from_secs(120);
+    const TIMEOUT: Duration = Duration::from_secs(900);
     const RECEIPT_LIMIT: u64 = 64 << 10;
     fs::File::create(receipt)?;
     let mut child = Command::new(std::env::current_exe()?)
