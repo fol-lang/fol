@@ -26,6 +26,10 @@
     ret
 }
 
+.export fn __fol_rt_heap_leave() -> void {
+    ret
+}
+
 // Takes a lock of the text heap.
 .export fn __fol_rt_heap_lock(word: ptr) -> void {
     jmp @__fol_rt_guard_lock

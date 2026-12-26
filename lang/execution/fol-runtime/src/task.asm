@@ -228,6 +228,7 @@ fn task_main(task: ptr) -> ptr {
     mov rsi, [rbx + 32]
     mov rdx, [rbx + 40]
     call @run_task
+    call @__fol_rt_heap_leave
     mov eax, 1
     xchg [rbx + 16], eax
     xor eax, eax
@@ -248,6 +249,7 @@ fn detached_main(task: ptr) -> ptr {
     mov rsi, r12
     mov rdx, r13
     call @run_task
+    call @__fol_rt_heap_leave
     xor eax, eax
     pop r13
     pop r12

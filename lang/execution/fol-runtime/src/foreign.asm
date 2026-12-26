@@ -237,7 +237,7 @@ fn __fol_foreign_has_nul(text: ptr, len: u64) -> u64 {
     mov r15, rax
     mov rdi, rax
     mov rsi, r13
-    call @fol_rt_alloc
+    call @__fol_rt_raw_alloc
     mov [r14], rax
     mov [r14 + 8], r12
     mov [r14 + 16], r12

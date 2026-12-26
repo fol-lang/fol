@@ -30,8 +30,7 @@ entropy_bytes:
 fn clock_read(clock: u32) -> i64 {
     sub rsp, 24
     mov rsi, rsp
-    mov eax, 228
-    syscall
+    call @clock_gettime
     mov rax, [rsp]
     mov rdx, [rsp + 8]
     add rsp, 24

@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.8.1] - 2026-12-26
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.8.1
+
+### <!-- 4 -->⚡ Performance
+
+- Read clocks through the C library
+- Skip clearing filled buffers
+- Give each thread its own heap part
+- Move values that nothing uses again
+
+### <!-- 6 -->🧪 Testing
+
+- Pass blocks between threads
+- Move-only values are never copied
+
 ## [0.8.0] - 2026-12-26
 
 ### <!-- 0 -->⛰️  Features

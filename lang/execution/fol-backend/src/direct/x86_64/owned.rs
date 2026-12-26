@@ -69,10 +69,14 @@ pub(super) struct OwnedPlan {
     pub ends_at: HashMap<LoweredBlockId, Vec<LoweredLocalId>>,
     /// The locals whose value a return hands over.
     ends_in_return: HashMap<LoweredBlockId, LoweredLocalId>,
+    /// The entries that a switch is the last to look at.
+    ends_in_switch: HashMap<LoweredBlockId, LoweredLocalId>,
     /// The locals whose slots must be empty until they get a value.
     pub zeroed: HashSet<LoweredLocalId>,
     /// The reads of a field that nothing reads again before it is replaced.
     last_field_reads: HashSet<LoweredInstrId>,
+    /// The reads that take the value behind a pointer nothing uses again.
+    pub emptied_pointers: HashSet<LoweredInstrId>,
 }
 
 /// The local that a block gets from the one switch case that leads to it.
@@ -173,8 +177,13 @@ impl OwnedPlan {
             .collect()
     }
 
-    pub fn returned(&self, block: LoweredBlockId) -> Option<LoweredLocalId> {
-        self.ends_in_return.get(&block).copied()
+    /// The local whose value the end of the block may take.
+    pub fn takeable_at_end(&self, block: LoweredBlockId) -> Vec<LoweredLocalId> {
+        let taken = [&self.ends_in_return, &self.ends_in_switch];
+        taken
+            .iter()
+            .filter_map(|ends| ends.get(&block).copied())
+            .collect()
     }
 
     /// Follows an instruction up to the release of what it used last.
@@ -250,6 +259,13 @@ impl OwnedPlan {
         let mut last: HashMap<LoweredInstrId, Vec<usize>> = HashMap::new();
         for block in routine.blocks.iter() {
             let mut live = live_out(block.id.0);
+            if let Some(LoweredTerminator::Switch { scrutinee, .. }) = &block.terminator {
+                if let Some(at) = plan.index_of(*scrutinee) {
+                    if !live.has(at) && !holders.lost.has(at) {
+                        plan.ends_in_switch.insert(block.id, *scrutinee);
+                    }
+                }
+            }
             if let Some(terminator) = &block.terminator {
                 for at in holders.terminator_uses(terminator) {
                     live.put(at);
@@ -267,6 +283,17 @@ impl OwnedPlan {
                     .copied()
                     .filter(|&at| ends.has(at) && !live.has(at))
                     .collect();
+                let moved = holders.moved.get(&id).into_iter().flatten();
+                done.extend(moved.copied().filter(|&at| !live.has(at)));
+                if let LoweredInstrKind::DerefPointer {
+                    pointer,
+                    consuming: true,
+                } = instr.kind
+                {
+                    if plan.index_of(pointer).is_some_and(|at| !live.has(at)) {
+                        plan.emptied_pointers.insert(id);
+                    }
+                }
                 done.sort_unstable();
                 done.dedup();
                 if !done.is_empty() {
@@ -417,7 +444,8 @@ impl OwnedPlan {
             let (Some(at), Some(result)) = (self.index_of(*base), instr.result) else {
                 continue;
             };
-            if !ends.has(at) || !local_owns(ctx, routine, result)? {
+            let gives = ends.has(at) || holders.parted.contains(&instr.id);
+            if !gives || !local_owns(ctx, routine, result)? {
                 continue;
             }
             let known = fields
@@ -603,10 +631,101 @@ fn field_touched(kind: &LoweredInstrKind, local: LoweredLocalId) -> Option<(&str
     }
 }
 
+/// The locals that an instruction empties by moving their whole value.
+fn moved_whole(
+    ctx: &ModuleContext<'_>,
+    types: &mut TypeFacts,
+    routine: &LoweredRoutine,
+    instr: &LoweredInstr,
+) -> BackendResult<Vec<LoweredLocalId>> {
+    let value_type = |local: LoweredLocalId| {
+        let known = routine.locals.get(local).and_then(|local| local.type_id);
+        known.filter(|_| routine.recoverable_error_type(local).is_none())
+    };
+    let (sources, target) = match &instr.kind {
+        LoweredInstrKind::UnwrapRecoverable { operand }
+        | LoweredInstrKind::ExtractRecoverableError { operand } => {
+            let payload = match instr.kind {
+                LoweredInstrKind::UnwrapRecoverable { .. } => {
+                    routine.locals.get(*operand).and_then(|local| local.type_id)
+                }
+                _ => routine.recoverable_error_type(*operand),
+            };
+            return Ok(match payload {
+                Some(ty) if types.of(ctx, ty)?.moves => vec![*operand],
+                _ => Vec::new(),
+            });
+        }
+        LoweredInstrKind::LoadLocal { local } => (vec![*local], instr.result),
+        LoweredInstrKind::StoreLocal { local, value } => (vec![*value], Some(*local)),
+        LoweredInstrKind::UnwrapShell { operand } => (vec![*operand], instr.result),
+        LoweredInstrKind::ContainerMutate { args, .. } => (args.clone(), None),
+        LoweredInstrKind::ConstructOptional { value, .. }
+        | LoweredInstrKind::ConstructError { value, .. } => (value.iter().copied().collect(), None),
+        LoweredInstrKind::ConstructRecord { fields, .. } => {
+            (fields.iter().map(|(_, value)| *value).collect(), None)
+        }
+        _ => return Ok(Vec::new()),
+    };
+    let target = match target.map(value_type) {
+        Some(Some(ty)) => Some(ctx.layout.resolve_type_id(ty)?),
+        Some(None) => return Ok(Vec::new()),
+        None => None,
+    };
+    let mut reads = Vec::new();
+    collect_instr_reads(&instr.kind, &mut reads);
+    let mut moved = Vec::new();
+    for source in sources {
+        let Some(ty) = value_type(source) else {
+            continue;
+        };
+        let mut given = ctx.layout.resolve_type_id(ty)?;
+        if matches!(instr.kind, LoweredInstrKind::UnwrapShell { .. }) {
+            given = match ctx.workspace.type_table().get(given) {
+                Some(
+                    LoweredType::Optional { inner } | LoweredType::Error { inner: Some(inner) },
+                ) => ctx.layout.resolve_type_id(*inner)?,
+                _ => continue,
+            };
+        }
+        let once = reads.iter().filter(|read| **read == source).count() == 1;
+        if once && target.is_none_or(|target| target == given) && types.of(ctx, ty)?.moves {
+            moved.push(source);
+        }
+    }
+    Ok(moved)
+}
+
+/// The local out of which an instruction moves a part.
+fn moved_part(
+    ctx: &ModuleContext<'_>,
+    types: &mut TypeFacts,
+    routine: &LoweredRoutine,
+    instr: &LoweredInstr,
+) -> BackendResult<Option<LoweredLocalId>> {
+    let source = match instr.kind {
+        LoweredInstrKind::FieldAccess { base, .. } => base,
+        LoweredInstrKind::DerefPointer {
+            pointer,
+            consuming: true,
+        } => pointer,
+        _ => return Ok(None),
+    };
+    let result = instr.result.and_then(|local| routine.locals.get(local));
+    Ok(match result.and_then(|local| local.type_id) {
+        Some(ty) if types.of(ctx, ty)?.moves => Some(source),
+        _ => None,
+    })
+}
+
 /// The locals that may hold an address into the memory of others.
 struct Holders {
     /// The owners behind each local, itself included.
     roots: HashMap<LoweredLocalId, Vec<usize>>,
+    /// The owners that each instruction empties by moving their whole value.
+    moved: HashMap<LoweredInstrId, Vec<usize>>,
+    /// The instructions that move a part out of a local.
+    parted: HashSet<LoweredInstrId>,
     tracked: HashSet<LoweredLocalId>,
     /// Owners whose addresses may outlast every local that holds one.
     lost: Bits,
@@ -633,12 +752,28 @@ impl Holders {
             }
         }
 
-        let mut flows: Vec<(LoweredLocalId, LoweredLocalId)> = Vec::new();
+        // Each flow leads from a local to one that gets what it holds, and its
+        // address too unless the value moves.
+        let mut flows: Vec<(LoweredLocalId, LoweredLocalId, bool)> = Vec::new();
+        let mut moved: HashMap<LoweredInstrId, Vec<usize>> = HashMap::new();
+        let mut parted = HashSet::new();
         let mut escaping: HashSet<LoweredLocalId> = HashSet::new();
         let mut reads = Vec::new();
         for instr in routine.instructions.iter() {
             reads.clear();
             collect_instr_reads(&instr.kind, &mut reads);
+            let mut gone = moved_whole(ctx, types, routine, instr)?;
+            let emptied: Vec<usize> = gone
+                .iter()
+                .filter_map(|local| index.get(local).copied())
+                .collect();
+            if !emptied.is_empty() {
+                moved.insert(instr.id, emptied);
+            }
+            if let Some(source) = moved_part(ctx, types, routine, instr)? {
+                parted.insert(instr.id);
+                gone.push(source);
+            }
             let target = match instr.kind {
                 LoweredInstrKind::StoreLocal { local, .. } => Some(local),
                 LoweredInstrKind::StoreField { base, .. }
@@ -648,14 +783,18 @@ impl Holders {
                         reads
                             .iter()
                             .filter(|read| holding.contains(read))
-                            .map(|&read| (read, base)),
+                            .map(|&read| (read, base, !gone.contains(&read))),
                     );
                     instr.result
                 }
                 _ => instr.result,
             };
             if let Some(target) = target.filter(|target| holding.contains(target)) {
-                flows.extend(reads.iter().map(|&read| (read, target)));
+                flows.extend(
+                    reads
+                        .iter()
+                        .map(|&read| (read, target, !gone.contains(&read))),
+                );
             }
             let outlives = match &instr.kind {
                 LoweredInstrKind::ForeignCall(_)
@@ -693,7 +832,7 @@ impl Holders {
                 } = case
                 {
                     if holding.contains(local) {
-                        flows.push((*scrutinee, *local));
+                        flows.push((*scrutinee, *local, false));
                     }
                 }
             }
@@ -706,13 +845,16 @@ impl Holders {
         let mut changed = true;
         while changed {
             changed = false;
-            for (from, to) in &flows {
+            for (from, to, lends) in &flows {
                 if from == to {
                     continue;
                 }
-                let Some(more) = roots.get(from).cloned() else {
+                let Some(mut more) = roots.get(from).cloned() else {
                     continue;
                 };
+                if let (false, Some(at)) = (lends, index.get(from)) {
+                    more.remove(at);
+                }
                 let known = roots.entry(*to).or_default();
                 let before = known.len();
                 known.extend(more);
@@ -735,6 +877,8 @@ impl Holders {
             .collect();
         Ok(Self {
             roots,
+            moved,
+            parted,
             tracked: index.keys().copied().collect(),
             lost,
         })
@@ -840,6 +984,8 @@ struct TypeFact {
     holds_address: bool,
     /// The address of a local can be stored through a value.
     takes_address: bool,
+    /// Giving the value away empties its source.
+    moves: bool,
 }
 
 #[derive(Default)]
@@ -852,6 +998,7 @@ impl TypeFacts {
         }
         let mut fact = TypeFact {
             plain: true,
+            moves: ctx.workspace.type_table().moves_on_transfer(ty),
             ..TypeFact::default()
         };
         let mut seen = HashSet::new();
