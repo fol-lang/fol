@@ -645,6 +645,15 @@ impl Case {
         }
     }
 
+    /// Logs the size of a file. That of a directory belongs to its file system.
+    fn size(&self, path: &[u8]) {
+        let size = on(self.api.fol_rt_file_size, path);
+        match std::fs::metadata(OsStr::from_bytes(path)) {
+            Ok(meta) if meta.is_dir() => self.same("size", size, meta.size() as i64),
+            _ => self.seen("size", size),
+        }
+    }
+
     /// Whether the last call failed as the C library's own call did.
     fn failed_like(&self, error: &std::io::Error) -> bool {
         let text = take_str(|out| (self.api.fol_rt_os_error)(out)).1;
@@ -891,10 +900,10 @@ fn file_queries(c: &Case) {
         if path == b"/" {
             let meta = std::fs::metadata("/").expect("root directory");
             let time = meta.mtime() * 1000 + meta.mtime_nsec() / 1_000_000;
-            c.same("size", on(a.fol_rt_file_size, path), meta.size() as i64);
+            c.size(path);
             c.same("mtime", on(a.fol_rt_file_mtime, path), time);
         } else if !path.ends_with(b"dir") && !path.ends_with(b"dir/") {
-            c.seen("size", on(a.fol_rt_file_size, path));
+            c.size(path);
             c.seen(
                 "mtime",
                 on(a.fol_rt_file_mtime, path).min(1_300_000_000_000),
@@ -1701,7 +1710,7 @@ fn extended_children(c: &Case) {
     // Session and group leadership from the shell's own status line.
     let ids: &[&[u8]] = &[
         b"-c",
-        b"set -- $(cat /proc/$$/stat); [ $5 = $1 ] && echo group; [ $6 = $1 ] && echo session; echo end",
+        b"read -r stat < /proc/$$/stat; set -- $stat; [ $5 = $1 ] && echo group; [ $6 = $1 ] && echo session; echo end",
     ];
     let dir = c.path("dir");
     let base = Launch {
@@ -1774,7 +1783,7 @@ fn extended_children(c: &Case) {
             ..base
         },
         Launch {
-            args: &[b"-c", b"pwd; echo $PATH"],
+            args: &[b"-c", b"pwd; echo ${FOL_KEEP-none}"],
             flags: 4,
             ..base
         },

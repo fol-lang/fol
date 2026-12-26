@@ -37,7 +37,7 @@ fn path_modes(c: &Case) {
         }
         for size in [5, 0, 70_000, -1, i64::MIN] {
             c.seen("truncate", with(a.fol_rt_file_truncate, &path, size));
-            c.seen("size", on(a.fol_rt_file_size, &path));
+            c.size(&path);
         }
         if let Ok(raw) = std::ffi::CString::new(&path[..]) {
             // The largest size a file may have belongs to its file system.

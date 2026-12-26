@@ -164,8 +164,8 @@ exit 0
 exit 0
 [extended_children]
 121 lines
-1 7c1aea8cf88b4cab spawn: (('sh', 0, 1), 0, Some(''))
-51 26e891294343ecda wait: ([1, 5], 0, Some(''))
+1 5fc4818a7ad2660e spawn: (('sh', 0, 1), 0, Some(''))
+51 f490ec4910f5df70 wait: ([1, 5], 0, Some(''))
 101 a0d48e83ae3c0b97 printed: 'end\n'
 [extended_children output]
 exit 0
@@ -234,8 +234,8 @@ exit 0
 [file_queries]
 260 lines
 1 d91d1db498ea8cf2 path: (6, '/plain')
-51 025de0dcf94624f6 read_file: ((0, Some('')), 99, Some('Is a directory (os error 21)'))
-101 c2d384ae26dcb9c2 size: (16, 0, Some(''))
+51 7491c69296c23a72 read_file: ((0, Some('')), 99, Some('Is a directory (os error 21)'))
+101 cbcbd67da4907e36 size: ("as expected", 0, Some(''))
 151 6ed5ad8b5e8cc90b exists: (0, 1, Some('No such file or directory (os error 2)'))
 201 32aabd51989da488 mtime: (-1, 0, Some(''))
 251 cc59169e83b01862 is_dir: (0, 0, Some(''))

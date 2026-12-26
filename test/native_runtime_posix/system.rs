@@ -558,6 +558,8 @@ fn zones(c: &Case) {
     times.extend((-60..200).map(|step| step * 40 * 86_400 * 9 + step * 4321));
     // Hours around the changes of three years
     times.extend((0..1100).map(|step| 2_050_000_000 + step * 86_400 + (step % 24) * 3600));
+    let directory = std::env::var("TZDIR").unwrap_or("/usr/share/zoneinfo".into());
+    put_env("TZDIR", Some(directory.as_bytes()));
     let offsets = |label: &str, times: &[i64]| {
         for time in times {
             let (offset, known) = ((a.fol_rt_tz_offset_sec)(*time), known_offset(*time));
@@ -575,7 +577,6 @@ fn zones(c: &Case) {
         plain("CET-1CEST,M3.5.0,M10.5.0/3", time);
         plain("EST+5EDT+4:30:15,M3.2.0/2:30:10,M11.1.0", time);
     }
-    let directory = std::env::var("TZDIR").unwrap_or("/usr/share/zoneinfo".into());
     let mut files = Vec::new();
     zone_files(Path::new(&directory), &mut files);
     files.sort();
