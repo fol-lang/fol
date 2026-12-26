@@ -1,5 +1,6 @@
 /// The C library routines the archive may import.
-pub const IMPORTS: [&str; 21] = [
+pub const IMPORTS: [&str; 22] = [
+    "clock_gettime",
     "dladdr",
     "dlerror",
     "dlopen",
