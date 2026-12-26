@@ -47,6 +47,8 @@ fn path_modes(c: &Case) {
             let agrees = known == 0 || c.failed_like(&error);
             c.note("huge", (result == i64::from(known), agrees));
             unsafe { crate::truncate(raw.as_ptr(), 3) };
+            // A raw name stands for another file.
+            with(a.fol_rt_file_truncate, &path, 3);
         }
         for mode in [0o600, 0o7777, -1, 1 << 32] {
             c.seen("mkfifo", with(a.fol_rt_file_mkfifo, &path, mode));

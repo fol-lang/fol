@@ -112,7 +112,7 @@ exit 0
 901 6ceac98b408eea3a permissions: (33152, 0, Some(''))
 951 d076c666f00d7f39 size: (-1, 1, Some('No such file or directory (os error 2)'))
 1001 251a4616e796d2ea size: (-1, 13, Some('negative truncate size'))
-1051 40443d8d38a0c3b5 umask: (18, 0, Some(''))
+1051 f57ededa486fab1d umask: (18, 0, Some(''))
 1101 e83b7cb9714c3f10 end: "masked 23 100640 4 4a60a38146055e7d"
 [path_modes output]
 exit 0

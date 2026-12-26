@@ -4,6 +4,8 @@
 use crate::{header, ints, noise, on, put_env, take_str, texts, Api, Case, Rng, Text};
 use std::io::Write;
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -526,6 +528,20 @@ fn zone_files(directory: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
+/// The machine's zones without `posixrules`, whose rules the C library gives to
+/// zones that name none.
+fn zone_directory(c: &Case) -> PathBuf {
+    let machine = std::env::var("TZDIR").unwrap_or("/usr/share/zoneinfo".into());
+    let directory = c.root.join("zoneinfo");
+    std::fs::create_dir(&directory).expect("zone directory");
+    for entry in std::fs::read_dir(machine).into_iter().flatten().flatten() {
+        if entry.file_name() != "posixrules" {
+            symlink(entry.path(), directory.join(entry.file_name())).expect("zone link");
+        }
+    }
+    directory
+}
+
 /// The C library's offset from universal time in the current zone.
 fn known_offset(time: i64) -> i64 {
     let mut parts = [0i64; 8];
@@ -558,8 +574,8 @@ fn zones(c: &Case) {
     times.extend((-60..200).map(|step| step * 40 * 86_400 * 9 + step * 4321));
     // Hours around the changes of three years
     times.extend((0..1100).map(|step| 2_050_000_000 + step * 86_400 + (step % 24) * 3600));
-    let directory = std::env::var("TZDIR").unwrap_or("/usr/share/zoneinfo".into());
-    put_env("TZDIR", Some(directory.as_bytes()));
+    let directory = zone_directory(c);
+    put_env("TZDIR", Some(directory.as_os_str().as_bytes()));
     let offsets = |label: &str, times: &[i64]| {
         for time in times {
             let (offset, known) = ((a.fol_rt_tz_offset_sec)(*time), known_offset(*time));
@@ -578,7 +594,7 @@ fn zones(c: &Case) {
         plain("EST+5EDT+4:30:15,M3.2.0/2:30:10,M11.1.0", time);
     }
     let mut files = Vec::new();
-    zone_files(Path::new(&directory), &mut files);
+    zone_files(&directory, &mut files);
     files.sort();
     for file in files.iter() {
         let name = file
