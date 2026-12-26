@@ -84,7 +84,7 @@ pro[] main(): int = {
 fn a_stack_overflow_inside_the_runtime_is_reported() {
     let source = r#"
 fun[] deep(n: int, text: str): int = {
-    return 1 + deep(n + 1, @text + "x") % 7;
+    return 1 + deep(n + 1, @"x" + .int_to_str(n)) % 7;
 };
 pro[] main(): int = {
     .write("part");
