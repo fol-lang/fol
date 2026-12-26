@@ -1,5 +1,460 @@
 # Changelog
 
+## [0.8.0] - 2026-12-26
+
+### <!-- 0 -->⛰️  Features
+
+- Find the place of a map value
+- Handle errors of non routines
+- Let endless loops end a routine
+- Allow recursion through containers
+- Let lowered types hold themselves
+- Show the source line of a fault
+- Add values to fault messages
+- Report stack overflow as a fault
+- Allocate registers and encode
+- Add branch and selection passes
+- Add machine code passes
+- Read emitted code into ssa form
+- Close gaps against rustc output
+- Link board images directly
+- Translate programs to aarch64
+- Run programs on the asm runtime
+- Port the OS hooks to asm
+- Port concurrency runtime to asm
+- Port the C import hooks to asm
+- Port relations and indexes to asm
+- Keep attempt state per thread
+- Add pure-asm elementary functions
+- Add pure-asm Unicode routines
+- Free heap values, run sanitizers
+- Port hash and codec routines
+- Port text runtime to pure asm
+- Add pure-FOL math and entry args
+- Add pure-FOL counts and handles
+- Add pure-FOL sets and maps
+- Add pure-FOL heap and vectors
+- Emit C imports without rustc
+- Add pure-FOL core runtime archive
+- Default release builds to direct
+- Bundle runtime for zero-rustc mode
+- Add direct handle/callback exports
+- Bundle static runtime in direct .a
+- Support borrowed asm param ABI
+- Add direct ForeignCall C-FFI
+- Add direct wasm32 binary emitter
+- Add direct C ABI exports
+- Wire all 163 hosted unix hooks
+- Add riscv64 direct native codegen
+- Export all 163 hosted unix hooks
+- Add aarch64 direct native codegen
+- Add direct log/Datalog codegen
+- Add logic index/rec/once C-ABI
+- Wire OS/FS/crypto direct hooks
+- Add magic div, vec hoist, TCO, 4-reg
+- Add OS/FS/crypto/logic C-ABI
+- Add direct opt and x86_64 regalloc
+- Add direct libs, link plan, cpuid
+- Add direct proc concurrency
+- Add generics, Box, Set/Map, i128
+- Add Set/Map/i128/proc C-ABI
+- Add full generic monomorphizer
+- Add direct native x86_64 dev
+- Add C-ABI shim for direct dev
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Bound counterexamples by steps
+- Explain linear values lost in checks
+- Call held routines without a result
+- Keep loans given back on some ways
+- Report read-only loans once
+- Refuse losing linear values in holders
+- Move and lend linear values
+- End loans on ways without uses
+- Allow loans of any owned place
+- Lend places instead of copies
+- Refuse instances that lose lin values
+- Follow where a changed path leads
+- Tell apart same names in standards
+- Finalize pointers held in entries
+- Lend receivers of constraint calls
+- End loans where a loop is left
+- Look at pointees through arms
+- Let arms only look at payloads
+- Advise on changing loop copies
+- Name the form of payload variants
+- Refuse to reflect recursive types
+- Accept ord bounds on type names
+- Follow addresses in either register
+- Keep colors out of files and pipes
+- Parse generic receivers with options
+- Say how many digits are missing
+- Point from || to an optional's when
+- Widen into an optional
+- Drop blocks a fixed branch skips
+- Order generic types before users
+- Call container methods in loops
+- Call routines held by several names
+- Place errors at destructured names
+- Name the digits a number lacks
+- Lend receivers to generic methods
+- Type literals sent to a channel
+- Fill type arguments of bounds
+- Say when names differ in case
+- Call routines held by loop names
+- Report a keyword name once
+- Say how to keep a moved value
+- Grow the stack for else if chains
+- Finalize entries that claim fin
+- Read entries without taking them
+- Allow refilling moved values in loops
+- Let every way of a select leave
+- Read plain values beside loans
+- Build a variant more than once
+- Check default bodies
+- Lend receivers of promised calls
+- Let a fallback end the routine
+- Place field and literal errors
+- Say where a set cannot run
+- Shape literals by other arguments
+- Instantiate generic finalizers
+- Fill globals from nested constants
+- Keep the member order of generics
+- Let both bol arms settle a when
+- Tell types of one shape apart
+- Report every mistake of a build file
+- Name the line of a damaged lockfile
+- Say plainly why an import fails
+- Say when a name is hidden
+- Read values alike in every position
+- End a fallback report at a comma
+- Compute a compound place once
+- Tell what helpers store of records
+- Follow loans through later branches
+- End a loan when its borrow is reset
+- Check self replacing assignments
+- Keep borrows out of spawned tasks
+- Bind captures and tie self borrows
+- Lower when arms that all break
+- Keep owners that routine values use
+- Follow borrows lent through holders
+- Finalize every value exactly once
+- Name owners in ownership errors
+- Lend different fields apart
+- Tie claims to declarations
+- Resolve only unfinished members
+- Show refused types as written
+- Resolve files with broken parts
+- Report every unknown name
+- Show a value hiding a routine
+- Keep every syntax error
+- Report all independent errors
+- Align carets under any text
+- Name unseen and foreign letters
+- Place bytes that are no text
+- Widen narrow products on aarch64
+- End inlining of call cycles
+- Keep a block of an empty loop
+- Keep displacements in 32 bits
+- Lend values to generic routines
+- Give and/or a bol of their own
+- Name the compiler variables
+- Add examples to explanations
+- Show build file errors
+- Name artifacts in build errors
+- Never replace files of the user
+- Suggest commands and options
+- Check the chosen std directory
+- Explain failed links and exports
+- Rebuild damaged runtime caches
+- Report undeclared std once
+- Refuse bodies that cannot work
+- Report self links and held locks
+- Locate every build file error
+- Keep codes of syntax errors
+- End with a fault when memory runs out
+- Store values at the type asked for
+- Refuse endless generic instances
+- Report every error in a body
+- Show arrays as arr[T, N]
+- End mutex handles with their scope
+- Refuse fin values in a mutex
+- Close lines of moved receivers
+- End held senders after last use
+- Finalize messages nobody receives
+- Refuse unsafe values in tasks
+- End borrows before mutex guards
+- Mark mutexes of generic routines
+- Follow loans behind held borrows
+- Take gcd of the smallest int again
+- Report no swap for a missing counter
+- Give reasons for refused file calls
+- Refuse broken json and parse fast
+- Read surrogate pairs and cut json
+- Keep paths without a file name
+- Take gcd of the smallest int
+- End repeats of an empty string
+- Pad numbers to extreme widths
+- Find scopes of nested bindings
+- Rename helper copies in loops
+- Keep phis ahead of new constants
+- Follow what routines keep of loans
+- Accept values unset on some paths
+- Pass foreign faults all arguments
+- See byte swaps of narrow numbers
+- Track loans per field
+- Survive writes to a closed pipe
+- Say plainly why a key is refused
+- Refuse loans escaping in aggregates
+- Refuse routines as set or map keys
+- Wrap borrows stored in opt and err
+- Release what contained faults own
+- Say plainly what cannot be built
+- Keep libraries C providers need
+- Drop arguments lent to C callbacks
+- Give unset pointers default values
+- Lend an owned type as a whole
+- Build linked artifacts first
+- Copy moved types that are cloned
+- Isolate parallel lowered dumps
+- Let attempts catch failed blocks
+- Survive forks and ending threads
+- Never catch a failed allocation
+- Let one thread report a fatal fault
+- Support str+chr and synthetic entry
+- Check dominance in const folding
+
+### <!-- 2 -->🚜 Refactor
+
+- Keep constraint calls compact
+- Box constant literals
+- Drop an unused parameter
+- Share the near name search
+- Rename fol-runtime-fol
+- [**breaking**] Drop the rust runtime crate
+- Name no target in shared errors
+- [**breaking**] Remove the rustc backend
+- Verify asm on the direct backend
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.8.0
+- Update fol before new toolchains
+- Release statements in sqlite
+- Say what generics owe for lin types
+- Say what constraint calls take
+- Say when an arm takes a payload
+- Describe recursive types
+- Unwrap a shell with [uwp]
+- Show an entry with a finalizer
+- Say when loops may move values
+- Say that and/or stop early
+- Say what tasks cannot capture
+- Compare records as declared
+- State the end of queued messages
+- Describe borrows held in values
+- State that gcd faults on min int
+- Time parts take milliseconds
+- Match the library with its code
+- State where nan sorts
+- Describe the native backend
+
+### <!-- 4 -->⚡ Performance
+
+- Share rewrite tables and level bodies
+- Put routines behind their callers
+- Start hot loops at whole windows
+- Join tests with one way out
+- Turn loops by their likely ways
+- Copy tests that others settle
+- Know lengths and truths in memory
+- Load slots once before loops
+- Join sums into addresses
+- Choose between small ways
+- Follow the lesser of two numbers
+- Know that lent memory is steady
+- Keep ways that meet in order
+- Fill borders with long no-ops
+- Return early from roomy vectors
+- Lock heaps only beside threads
+- Move values into map literals
+- Find facts and registers directly
+- Keep inlining and copies linear
+- Look up the scopes of bodies
+- Move fields at their last read
+- Settle ranges of long loop rows
+- Find unset locals with bit sets
+- Pack the table of source lines
+- Halve even numbers with a shift
+- Multiply by 3, 5 and 9 with sums
+- Keep range tests within loops
+- Inline routines called once
+- Reuse long blocks uncleared
+- Copy longer blocks in plain loops
+- Read copies where they come from
+- Place blocks to spare jumps
+- Keep narrow fields in registers
+- Receive queued messages at once
+- Wait on locks by reading only
+- Hash with the SHA extensions
+- Skip sorting work already done
+- Write two rounds of short loops
+- Take two roots or quotients at once
+- Drop sign tests that cannot fail
+- Spread large blocks over the cache
+- Pad jumps with prefixes
+- Write recursion out once
+- Use what equal tests tell
+- Find closer ranges in loops
+- Sink results into their branch
+- Drop tests of known routines
+- Copy fewer rounds out of loops
+- Test bits instead of dividing
+- Line up the stack only for faults
+- Start vectors at 16 bytes
+- Read bytes of texts inline
+- Do 32 bit arithmetic in 32 bits
+- Load floats directly
+- Test once what loops keep
+- End square root faults
+- Leave routines before their frame
+- Append to texts in place
+- Check each text only once
+- Inline fallible and text routines
+- Search keys without branches
+- Optimize routine value thunks
+- Call routine values in place
+- Take square roots inline
+- Search whole number keys directly
+- Move and clear in wider steps
+- Read plain texts in wide steps
+- Drop needless text references
+- Count texts without locks if alone
+- Optimize drop and clone helpers
+- Clear and copy in wider steps
+- Move long divisions out of the way
+- Test sets of ranges with one mask
+- Try exp and ln in doubles first
+- Reuse registers that mirror slots
+- Test grouped cases with one mask
+- Reuse checked results
+- Compare bytes in memory
+- Optimize routines in parallel
+- Hash small keys quickly
+- Know what vector accesses touch
+- Space jumps in inner loops only
+- Write out constant globals
+- Turn known masks into moves
+- Search among ranges of a value
+- Keep stacked values in registers
+- Round elementary functions quickly
+- Thread branches to the end
+- Compute rare values where needed
+- Inline more in release builds
+- Optimize release machine code
+- Share clone and drop routines
+- Skip heap locks without threads
+- Release values at their last use
+- Add FxHash i64-pair logic storage
+- Add interference/XMM regalloc, lea
+- Add StrBump and SIMD c_abi paths
+- Inline small AlignedBytes SBO
+
+### <!-- 5 -->🎨 Styling
+
+- Format files that tests include
+- Format the loan checker
+
+### <!-- 6 -->🧪 Testing
+
+- Allow any disk and inherited files
+- Keep zone rules and big files apart
+- Record no facts of the machine
+- Bound the memory of a deep recursion
+- Linear values in holders
+- Loans that end on some ways
+- Loans of parts of values
+- Instances and changes that leave
+- Join tests with one way out
+- Call through a borrowed parameter
+- Call constraints, hold pointers
+- Change an owner and leave a loop
+- Look at a pointer in an arm
+- Look at payloads and take them
+- Count the type of nothing
+- Run endless loops and handled procedures
+- Compare random recursive programs
+- Hold types in their own containers
+- Bound a standard by its argument
+- Expect a standard's arguments
+- Check where a message points
+- Run and compare whole programs
+- Expect ways to keep a value
+- Finalize entries in every place
+- Move and refill values in loops
+- Split entries from pointers
+- Run what was refused before
+- Expect field errors at the name
+- Cover literals, sets and fins
+- Compute expressions in every position
+- Cover records given to helpers
+- Attack the loan checker
+- Check moves, loans and finalizers
+- Show colors in every shell
+- Correct the size of a fallback
+- Expect the sign of a fallback
+- Fuzz broken sources
+- Change maps in random programs
+- Compare more kinds of programs
+- Check registers after allocation
+- Cover commands and build errors
+- Expect the signal stack of a task
+- Cover types and their programs
+- Check values held by a mutex
+- Check task rules and stress
+- Cover borrows held in values
+- Run the library with extreme input
+- Compare builds of random programs
+- Check values after passes
+- Cover loans kept by routines
+- Check narrow fields and long blocks
+- Compare texts, keys and closures
+- Compare optimized programs to debug
+- Check overflow calls in debug builds
+- Drop a recorded device number
+- Drop settings of the rust backend
+- Run asm routines on both boards
+- A task passes its fault to who waits
+- Check the runtime without its rust twin
+- Cover cleanup after contained faults
+- Compare built products by content
+- Check interop on the program object
+- Stop reading generated rust
+- Cover loans of ended threads
+- Cover memory, forks and threads
+- Compare concurrency with Rust
+- Allow a larger pure runtime archive
+- Cover releases across table chunks
+- Compare relations and C hooks
+- Stage the whole runtime package
+- Compare text runtime with Rust
+- Compare pure-FOL containers
+
+### <!-- 7 -->⚙️ Miscellaneous Tasks
+
+- Check the Lean corpus before a release
+- Point runtime recipes at native tests
+- Move unicode data to asm tools
+
+### <!-- 9 -->◀️ Revert
+
+- Keep gcd faulting on smallest int
+
+### Build
+
+- Ship toolchains without the runtime crate
+
 ## [0.7.17] - 2026-12-20
 
 ### <!-- 0 -->⛰️  Features
