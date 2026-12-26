@@ -1,0 +1,61 @@
+use std: pkg = {"std"};
+
+typ Font: rec = { id: int, owned: ptr[int], shared: ptr[shared, int], names: vec[str], parts: vec[int] };
+
+typ Shelf: rec = { box: vec[Font], taken: int };
+typ Cover: rec = { font: Font, n: int };
+typ Letter: ent = { con LOST; con SENT: vec[int]; };
+
+pro[] make(id: int): Font = {
+    return { id = id, owned = [ref]id, shared = [ref]id, names = { "a name that is long enough", "another name of a font" }, parts = { id, 2, 3 } };
+};
+
+pro[] look_up(shelf[mut, bor]: Shelf, place: int): int = {
+    var[mut] found: int = 0;
+    var spare: opt[Font] = shelf.box.pop();
+    when(spare) {
+        on(font) {
+            var[mut] held: Font = [mov]font;
+            if (place < .len(held.parts)) { found = held.parts[place] + .len(held.names); } else {};
+            shelf.box.push([mov]held);
+        }
+        * { found = 0 - 1; }
+    };
+    shelf.taken = shelf.taken + 1;
+    return found;
+};
+
+pro[] sent(id: int): Letter = { return Letter::SENT({ id, 2, 3 }); };
+
+pro[] opened(id: int): int = {
+    var letter: Letter = sent(id);
+    when(letter) {
+        is(Letter::SENT(pages)) { return pages[0] + .len(pages); }
+        * { return 0; }
+    };
+};
+
+pro[] uncovered(id: int): Font = {
+    var cover: Cover = { font = make(id), n = 1 };
+    return [mov]cover.font;
+};
+
+pro[] main(): int = {
+    var[mut] shelf: Shelf = { box = {}, taken = 0 };
+    .echo(look_up([mut, bor]shelf, 0));
+    shelf.box.push(make(1));
+    var[mut] turn: int = 0;
+    var[mut] sum: int = 0;
+    loop(turn < 1000) {
+        sum = sum + look_up([mut, bor]shelf, turn % 4);
+        turn = turn + 1;
+    };
+    .echo(sum);
+    var second: Font = uncovered(2);
+    .echo(second.id + .len(second.parts));
+    var p: ptr[Font] = [ref]second;
+    var third: Font = p[];
+    .echo(.len(third.names));
+    .echo(opened(4));
+    return 0;
+};

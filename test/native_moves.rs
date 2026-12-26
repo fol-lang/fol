@@ -17,8 +17,8 @@ const BUILD: &str = r#"pro[] build(): non = {
 };
 "#;
 
-/// What the program prints, one number or text per line.
-fn run(name: &str, arguments: &[&str]) -> Vec<String> {
+/// Builds the program and returns where it is.
+fn build(name: &str, arguments: &[&str]) -> (TempFixture, PathBuf) {
     let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let fixture = TempFixture::new("native_moves");
     let package = fixture.path().join("moves");
@@ -44,9 +44,14 @@ fn run(name: &str, arguments: &[&str]) -> Vec<String> {
         "{name} {arguments:?}: {}",
         String::from_utf8_lossy(&build.stderr)
     );
-    let output = Command::new(package.join(".fol/install/bin/moves"))
-        .output()
-        .expect("run the program");
+    let program = package.join(".fol/install/bin/moves");
+    (fixture, program)
+}
+
+/// What the program prints, one number or text per line.
+fn run(name: &str, arguments: &[&str]) -> Vec<String> {
+    let (_fixture, program) = build(name, arguments);
+    let output = Command::new(program).output().expect("run the program");
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -121,6 +126,16 @@ fn loops_move_and_fill_outer_bindings() {
         .map(String::as_str)
         .collect();
     assert_eq!(rest.join(" "), "6 24 4 96 44 51 52 53 75 243");
+}
+
+#[test]
+fn values_that_only_move_are_never_copied() {
+    assert_eq!(run_every_way("shelved.fol").join(" "), "-1 3000 5 2 7");
+    let (_fixture, program) = build("shelved.fol", &["--release"]);
+    let bytes = std::fs::read(program).expect("read the program");
+    let has = |name: &[u8]| bytes.windows(name.len()).any(|part| part == name);
+    assert!(has(b"__fol_drop_ty_"), "the program names its helpers");
+    assert!(!has(b"__fol_clone_ty_"), "a value is copied");
 }
 
 #[test]
