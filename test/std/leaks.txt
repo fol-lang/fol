@@ -1,2 +1,2 @@
 steady=true
-fds=4
+fds=0

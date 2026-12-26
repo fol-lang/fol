@@ -69,7 +69,13 @@ pro[] once(i: int): int = {
     return .len(e) + .len(h) + .len(b6) + .len(np) + .len(up) + .len(g);
 };
 
+pro[] open_files(): int = {
+    var fds: vec[str] = std::strn::lines(std::fs::dir_list("/proc/self/fd"));
+    return .len(fds);
+};
+
 pro[] main(): int = {
+    var before: int = open_files();
     var[mut] i: int = 0;
     var[mut] acc: int = 0;
     loop (i < 2000) {
@@ -87,7 +93,6 @@ pro[] main(): int = {
         n("pages", z - a);
     } else {
     };
-    var fds: vec[str] = std::strn::lines(std::fs::dir_list("/proc/self/fd"));
-    n("fds", .len(fds));
+    n("fds", open_files() - before);
     return 0;
 };

@@ -94,7 +94,7 @@ pro[] main(): int = {
     e("sk-");
     n("sk9", std::fs::seek(h, 0, 9));
     e("sk9");
-    n("skh", std::fs::seek(h, hi, 0));
+    n("skh", std::fs::seek(h, 1099511627776, 0));
     e("skh");
     n("rw", std::fs::rewind(h));
     n("rr", .len(std::fs::read_chunk(h, 5)));
