@@ -1184,7 +1184,7 @@ pub fn emit_routine_with_name(
         if let Some(fused) = fused_cmp {
             emit_fused_cmp_branch(ctx, &mut em, fused, next_block)?;
         } else if let Some(term) = &block.terminator {
-            em.ending = em.owned.returned(block.id).into_iter().collect();
+            em.ending = em.owned.takeable_at_end(block.id);
             emit_terminator(ctx, &mut em, term, next_block)?;
             em.taken.clear();
         }
@@ -2606,8 +2606,7 @@ fn emit_instruction(
                                 );
                             }
                             em.b.lea_rbp(R10, res_off);
-                            if em.ending.contains(operand)
-                                && resolved_shell == ctx.layout.resolve_type_id(op_ty)?
+                            if resolved_shell == ctx.layout.resolve_type_id(op_ty)?
                                 && payload_is_owned == res_is_owned
                             {
                                 emit_unwrap_payload(ctx, em, *operand, res_ty, pl.size)?;
@@ -3616,6 +3615,11 @@ fn emit_instruction(
             let res_ty = em.local_type(res_id)?;
             emit_load_scalar_peeled(ctx, em, *pointer, R11)?;
             em.b.lea_rbp(R10, res_off);
+            if em.owned.emptied_pointers.contains(&instr.id) && type_needs_drop(ctx, res_ty)? {
+                let size = ctx.layout.layout_of(res_ty)?.size;
+                emit_take_value_at(&mut em.b, R10, R11, size);
+                return Ok(());
+            }
             emit_deep_clone_value_at(ctx, &mut em.b, res_ty, R10, R11)
         }
         LoweredInstrKind::StoreDeref { pointer, value } => {
@@ -4108,6 +4112,9 @@ fn emit_switch_terminator(
     } else {
         let scrut_ty = emit_load_value_addr(ctx, em, scrutinee, RBX)?;
         let entry = ctx.layout.entry_layout(scrut_ty)?;
+        let takes = em.ending.contains(&scrutinee)
+            && ctx.layout.resolve_type_id(scrut_ty)?
+                == ctx.layout.resolve_type_id(em.local_type(scrutinee)?)?;
         em.b.emit2(
             "mov",
             Operand::Reg(reg64(RAX)),
@@ -4156,7 +4163,11 @@ fn emit_switch_terminator(
                     let bind_off = em.local_off(*bind_local)?;
                     em.b.lea_base(R11, RBX, v.payload_offset as i64);
                     em.b.lea_rbp(R10, bind_off);
-                    emit_deep_clone_value_at(ctx, &mut em.b, pay_ty, R10, R11)?;
+                    if takes && type_needs_drop(ctx, pay_ty)? {
+                        emit_take_value_at(&mut em.b, R10, R11, pl.size);
+                    } else {
+                        emit_deep_clone_value_at(ctx, &mut em.b, pay_ty, R10, R11)?;
+                    }
                 }
                 em.b.jmp_label(target_lbl);
                 em.b.label(next_lbl);
