@@ -1846,7 +1846,7 @@ fn repair(view: ptr) -> void {
     mov r12, rsi
     lea rdi, [rsi + 1]
     mov esi, 1
-    call @fol_rt_alloc
+    call @__fol_rt_raw_alloc
     mov r13, rax
     mov rdi, rax
     mov rsi, rbx

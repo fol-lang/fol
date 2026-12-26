@@ -841,7 +841,7 @@ fn text_order(a: ptr, b: ptr) -> i64 {
     mov qword ptr [r15 + 8], 0
     mov rdi, rdx
     mov esi, 1
-    call @fol_rt_alloc
+    call @__fol_rt_raw_alloc
     mov [r15], rax
 .again:
     mov edi, [rbx + 8]
