@@ -6,8 +6,10 @@
 mod common;
 
 use common::layout::FolCStr;
+use std::collections::HashSet;
 use std::ptr::null;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::sync_channel;
 
 api! {
     [unmodelled]
@@ -17,6 +19,7 @@ api! {
     arc_new = fol_rt_arc_new(u64, u64) -> *mut u8;
     concat = fol_rt_str_concat(*const u8, u64, *const u8, u64, *mut FolCStr);
     free = fol_rt_free(*mut u8, u64, u64);
+    leave = __fol_rt_heap_leave();
     lock = __fol_rt_heap_lock(*const AtomicU32);
     unlock = __fol_rt_heap_unlock(*const AtomicU32);
     watch = __fol_rt_heap_watch();
@@ -148,6 +151,100 @@ fn children_that_start_threads_share_the_heap() {
         stop.store(true, Ordering::Relaxed);
         assert!(statuses.iter().all(|&status| status == 0), "{statuses:?}");
     });
+}
+
+#[test]
+fn blocks_freed_by_other_threads_are_used_again() {
+    const ROUNDS: usize = 400;
+    let api = &sides()[1];
+    (api.watch)();
+    let sizes = [24_u64, 700, 3000, 40_000];
+    let (give, take) = sync_channel::<Vec<(usize, u64, u8)>>(0);
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            for blocks in take {
+                for (address, size, mark) in blocks {
+                    let bytes =
+                        unsafe { std::slice::from_raw_parts(address as *const u8, size as usize) };
+                    assert!(bytes.iter().all(|&byte| byte == mark));
+                    (api.free)(address as *mut u8, size, 8);
+                }
+            }
+        });
+        let mut seen = HashSet::new();
+        for round in 0..ROUNDS {
+            let blocks: Vec<_> = (0..40)
+                .map(|at| {
+                    let (size, mark) = (sizes[at % sizes.len()], (round + at) as u8);
+                    let block = (api.alloc)(size, 8);
+                    unsafe { block.write_bytes(mark, size as usize) };
+                    seen.insert(block as usize);
+                    (block as usize, size, mark)
+                })
+                .collect();
+            give.send(blocks).expect("the other thread");
+        }
+        drop(give);
+        assert!(seen.len() <= 40 * 4, "{} places", seen.len());
+    });
+}
+
+#[test]
+fn threads_pass_blocks_around_without_mixing_them() {
+    const THREADS: usize = 6;
+    let api = &sides()[1];
+    (api.watch)();
+    let (gives, takes): (Vec<_>, Vec<_>) = (0..THREADS)
+        .map(|_| sync_channel::<(usize, u64, u8)>(64))
+        .unzip();
+    std::thread::scope(|scope| {
+        for (number, take) in takes.into_iter().enumerate() {
+            let give = gives[(number + 1) % THREADS].clone();
+            scope.spawn(move || {
+                for turn in 0..20_000_usize {
+                    let size = 16 + ((turn * 37 + number * 101) % 5000) as u64;
+                    let mark = (turn + number) as u8;
+                    let block = (api.alloc)(size, 16);
+                    unsafe { block.write_bytes(mark, size as usize) };
+                    if let Err(full) = give.try_send((block as usize, size, mark)) {
+                        let (std::sync::mpsc::TrySendError::Full((address, size, _))
+                        | std::sync::mpsc::TrySendError::Disconnected((address, size, _))) = full;
+                        (api.free)(address as *mut u8, size, 16);
+                    }
+                    for (address, size, mark) in take.try_iter().take(2) {
+                        let bytes = unsafe {
+                            std::slice::from_raw_parts(address as *const u8, size as usize)
+                        };
+                        assert!(bytes.iter().all(|&byte| byte == mark));
+                        (api.free)(address as *mut u8, size, 16);
+                    }
+                }
+                (api.leave)();
+            });
+        }
+        drop(gives);
+    });
+}
+
+#[test]
+fn a_thread_takes_over_what_an_ended_one_left() {
+    let api = &sides()[1];
+    (api.watch)();
+    let mut seen = HashSet::new();
+    for round in 0..300_usize {
+        let places = std::thread::spawn(move || {
+            let blocks: Vec<usize> = (0..8).map(|_| (api.alloc)(2000, 8) as usize).collect();
+            for &block in &blocks {
+                (api.free)(block as *mut u8, 2000, 8);
+            }
+            (api.leave)();
+            blocks
+        })
+        .join()
+        .unwrap_or_else(|_| panic!("round {round}"));
+        seen.extend(places);
+    }
+    assert!(seen.len() <= 8 * 64, "{} places", seen.len());
 }
 
 #[test]
