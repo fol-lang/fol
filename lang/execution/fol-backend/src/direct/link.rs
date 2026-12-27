@@ -585,16 +585,8 @@ fn link_program(
     let runtime = runtime.map(read).transpose()?;
     let program =
         super::hosted::link(&objects.collect::<Result<Vec<_>, _>>()?, runtime.as_deref())?;
-    write_program(output, &program)
+    super::hosted::write_program(output, &program)
         .map_err(|error| format!("'{}' cannot be written: {error}", output.display()))
-}
-
-pub(super) fn write_program(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o777);
-    options.open(path)?.write_all(bytes)
 }
 
 /// Links with a C compiler, for a reason that a message about a missing one

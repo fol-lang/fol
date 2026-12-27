@@ -7,11 +7,13 @@
 mod image;
 mod library;
 mod object;
+mod publish;
 
 use super::ar;
 use image::Image;
 use library::Host;
 use object::{Object, Refusal};
+pub use publish::write_program;
 use std::collections::{BTreeSet, HashMap};
 
 const START: &str = include_str!("start.asm");
@@ -186,14 +188,8 @@ text:
         let fixture = fol_testkit::TempFixture::new("hosted_program");
         std::fs::create_dir_all(fixture.path()).unwrap();
         let path = fixture.path().join("program");
-        // A child that starts at this moment may keep the file open for a while.
-        crate::direct::link::write_program(&path, &program).unwrap();
-        let status = loop {
-            match Command::new(&path).status() {
-                Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {}
-                status => break status.unwrap(),
-            }
-        };
+        super::write_program(&path, &program).unwrap();
+        let status = Command::new(&path).status().unwrap();
         assert_eq!(status.code(), Some(42));
     }
 
