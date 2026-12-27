@@ -1,0 +1,10 @@
+5 9007199254740993n "TypeError: 1.5 is not a whole number" "RangeError: 9223372036854775808 does not fit in 64 bits"
+"TypeError: add takes 2 values, not 1" "TypeError: 5 is not a text"
+"Hello, wörld 🎈!" "Hello, !" 6.5 0 ["a","bc","","d"]
+42 "FolFault: fol runtime fault: index out of bounds: the len is 3 but the index is 5\n  at src/main.fol:27" 45
+4 "FolError: odd: 7" {"name":"p'","x":1.5,"y":2}
+2 null
+"wrote" "shown: x\n"
+"wrote" "Hello, main!\n"
+7 2
+true

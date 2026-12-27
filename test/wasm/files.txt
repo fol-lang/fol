@@ -1,0 +1,48 @@
+argument=[one]
+folder=0
+write=0
+append=5
+close=0
+read=[héllo
+world
+more
+]
+parts=[héllo
+world
+more
+]
+new=-1
+why=[File exists (os error 17)]
+missing=[]
+why=[No such file or directory (os error 2)]
+directory=[]
+why=[Is a directory (os error 21)]
+seek=7
+over=5
+shorter=0
+back=0
+bytes=12
+close=0
+read=[héllo
+WORLD]
+size=12
+times=0
+link=0
+symlink=0
+through=[héllo
+WORLD]
+is=[link]
+names=[a.txt
+same.txt
+to.txt]
+atomic=0
+read=[all]
+tree=0
+gone=-1
+why=[No such file or directory (os error 2)]
+set=0
+get=[yes]
+zone=[UTC]
+sleep=20
+slept=[enough]
+now=[later]

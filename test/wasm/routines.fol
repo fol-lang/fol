@@ -1,0 +1,58 @@
+use std: pkg = {"std"};
+
+typ Point: rec = { x: flt, y: flt, name: str };
+
+var start: int = 40;
+var title: str = "Hello";
+
+fun[exp] add(a, b: int): int = {
+    return a + b;
+};
+
+fun[exp] greet(name: str): str = {
+    return title + ", " + name + "!";
+};
+
+fun[exp] total(values: vec[flt]): flt = {
+    var[mut] sum: flt = 0.0;
+    for (one in values) { sum = sum + one; };
+    return sum;
+};
+
+fun[exp] words(text: str): vec[str] = {
+    return std::strn::split(text, " ");
+};
+
+fun[exp] pick(values: vec[int], place: int): int = {
+    return values[place] + start;
+};
+
+fun[exp] halve(value: int): int / str = {
+    when (value % 2) {
+        is(0) { return value / 2; }
+        * { report "odd: " + .int_to_str(value); }
+    };
+};
+
+fun[exp] move(point: Point, by: flt): Point = {
+    return { x = point.x + by, y = point.y, name = point.name + "'" };
+};
+
+fun[exp] find(text: vec[chr], sign: chr): opt[int] = {
+    var[mut] place: int = 0;
+    for (one in text) {
+        if (one == sign) { return place; };
+        place = place + 1;
+    };
+    return nil;
+};
+
+pro[exp] show(text: str): non = {
+    std::io::write("shown: " + text + "\n");
+    return;
+};
+
+pro[] main(): int = {
+    std::io::write(greet("main") + "\n");
+    return 7;
+};

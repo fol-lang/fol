@@ -254,7 +254,7 @@
 
         devShells.default = pkgs.mkShell {
           strictDeps = true;
-          packages = commonPackages ++ pkgs.lib.optionals crossTools [ pkgs.qemu pkgs.bun ];
+          packages = commonPackages ++ pkgs.lib.optionals crossTools [ pkgs.qemu pkgs.bun pkgs.nodejs_24 ];
           buildInputs = [ pkgs.zeromq ];
 
           RUST_SRC_PATH = "${rustToolchain}/lib/rustlib/src/rust/library";

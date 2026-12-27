@@ -135,6 +135,11 @@ path = "test/native_threads.rs"
 name = "native_linux_targets"
 path = "test/native_linux_targets.rs"
 
+# Programs for WebAssembly, in the engines that are at hand.
+[[test]]
+name = "native_wasm"
+path = "test/native_wasm.rs"
+
 # Programs for Windows, which run where Wine is installed.
 [[test]]
 name = "native_windows"
