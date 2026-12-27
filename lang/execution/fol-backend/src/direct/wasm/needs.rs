@@ -4,7 +4,7 @@
 //! that it changes and some caller needs. Both follow from each other, so the needs
 //! of all functions grow together until nothing changes.
 
-use super::graph::{Action, Block, Callee, End, Id, Need, Node, Var, LOW, REGISTERS, SELECTOR};
+use super::graph::{Action, Block, Callee, End, Id, Need, Node, Var, LOW, REGISTERS};
 use super::lift::Lift;
 use super::{Fixed, Width};
 use std::collections::BTreeSet;
@@ -288,8 +288,8 @@ impl Needs {
                     };
                     let found = within(lift, number, &out, &gives, width, &mut calls);
                     let block = &lift.blocks[number];
-                    if matches!(block.end, End::Switch(_)) {
-                        out[usize::from(SELECTOR)] |= LOW;
+                    if let End::Switch(selector, _) = block.end {
+                        out[usize::from(selector)] |= LOW;
                     }
                     if matches!(block.end, End::Return) {
                         for var in 0..REGISTERS {

@@ -2,8 +2,8 @@
 
 use super::encode::{Access, Body, Code, Op, Signature, Type};
 use super::graph::{
-    is_small, is_vector, Action, Block, Callee, End, Id, Need, Node, Var, ABOVE, REGISTERS, RSP,
-    SELECTOR,
+    is_small, is_vector, Action, Block, Callee, End, Id, Need, Node, Var, ABOVE, LOW, REGISTERS,
+    RSP,
 };
 use super::lift::Lift;
 use super::needs::{after, within, BlockNeeds, Calls, Needs, Registers, Surface};
@@ -294,12 +294,14 @@ impl Writer<'_> {
                     }
                 }
             }
-            End::Switch(targets) => {
+            End::Switch(selector, targets) => {
                 self.leave(block);
-                let selector = self.local(SELECTOR, Type::I32);
+                let ty = self.var_type(*selector, LOW);
+                let selector = self.local(*selector, ty);
                 let (last, rest) = targets.split_last()?;
                 for (entry, &to) in rest.iter().enumerate() {
                     self.code.get(selector);
+                    convert(&mut self.code, ty, Type::I32);
                     self.code.int(Type::I32, entry as i64);
                     self.code.op(Op::EQ32);
                     if let Some(depth) = self.way(to) {

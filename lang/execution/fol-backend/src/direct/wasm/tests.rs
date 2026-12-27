@@ -4,6 +4,7 @@ use crate::direct::translate::tests::{
     cases_module, compare, object, run, write_case, write_state, Random, STATE, X86_64_MAIN,
 };
 use asma::target::TargetSpec;
+use std::fmt::Write as _;
 use std::process::Command;
 
 /// Runs a script with an engine that is at hand.
@@ -30,7 +31,7 @@ fn script(text: &str, dir: &std::path::Path) -> Option<Vec<u8>> {
     None
 }
 
-fn match_the_processor(width: Width) {
+fn match_the_processor(width: Width, write: &dyn Fn(usize, &mut Random) -> String) {
     let rounds: u64 = std::env::var("FOL_TRANSLATE_ROUNDS")
         .ok()
         .and_then(|value| value.parse().ok())
@@ -44,9 +45,7 @@ fn match_the_processor(width: Width) {
     std::fs::create_dir_all(fixture.path()).unwrap();
     for round in 0..rounds {
         let mut random = Random(0x9e37_79b9_7f4a_7c15 ^ (round << 32 | round));
-        let cases: Vec<String> = (0..1500)
-            .map(|index| write_case(index, &mut random, 16))
-            .collect();
+        let cases: Vec<String> = (0..1500).map(|index| write(index, &mut random)).collect();
         let states: Vec<Vec<u8>> = cases.iter().map(|_| write_state(&mut random)).collect();
         let module = cases_module(&cases, &states);
         let length = cases.len() * STATE;
@@ -92,12 +91,14 @@ for (let at = 0; at < all.length;) at += writeSync(1, all.subarray(at));
 
 #[test]
 fn wasm32_instructions_match_the_processor() {
-    match_the_processor(Width { is_wide: false });
+    let width = Width { is_wide: false };
+    match_the_processor(width, &|index, random| write_case(index, random, 16));
 }
 
 #[test]
 fn wasm64_instructions_match_the_processor() {
-    match_the_processor(Width { is_wide: true });
+    let width = Width { is_wide: true };
+    match_the_processor(width, &|index, random| write_case(index, random, 16));
 }
 
 /// Every function of the runtime has a form for WebAssembly.
@@ -161,4 +162,50 @@ fn the_whole_runtime_keeps_the_convention() {
 await WebAssembly.compile(readFileSync(new URL('all.wasm', import.meta.url)));
 ";
     script(text, fixture.path());
+}
+
+/// A case whose jumps go anywhere, into the middle of loops too. It ends when it
+/// has run through a number of blocks.
+fn write_jumps(index: usize, random: &mut Random) -> String {
+    const REGISTERS: [&str; 6] = ["rax", "rcx", "rdx", "rsi", "r8", "r9"];
+    let mut text = format!(
+        "fn case_{index}() {{\n    mov r11d, {}\n",
+        40 + random.below(200)
+    );
+    for (at, register) in REGISTERS.iter().enumerate() {
+        let _ = writeln!(text, "    mov {register}, [rdi + {}]", at * 8);
+    }
+    let count = 2 + random.below(14);
+    for block in 0..count {
+        let (a, b) = (random.pick(&REGISTERS), random.pick(&REGISTERS));
+        let (by, one, two) = (random.below(1000), random.below(count), random.below(count));
+        let word = random.pick(&["add", "sub", "xor", "imul"]);
+        let jump = random.pick(&["jb", "ja", "jl", "jg", "je", "jne", "js"]);
+        let _ = write!(
+            text,
+            ".b{block}:
+    {word} {a}, {b}
+    add {b}, {by}
+    dec r11d
+    jz .end
+    test {a}, {}
+    {jump} .b{one}
+",
+            1 << random.below(9)
+        );
+        if random.below(2) == 0 {
+            let _ = writeln!(text, "    jmp .b{two}");
+        }
+    }
+    text.push_str("    jmp .b0\n.end:\n");
+    for (at, register) in REGISTERS.iter().enumerate() {
+        let _ = writeln!(text, "    mov [rdi + {}], {register}", at * 8);
+    }
+    text.push_str("    ret\n}\n");
+    text
+}
+
+#[test]
+fn jumps_into_loops_match_the_processor() {
+    match_the_processor(Width { is_wide: false }, &write_jumps);
 }

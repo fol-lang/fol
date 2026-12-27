@@ -23,10 +23,8 @@ pub const VECTORS: Var = 16;
 /// The registers, which functions pass to each other, come before all else.
 pub const REGISTERS: usize = 32;
 pub const FLAGS: Var = 32;
-/// Selects among the entries of a loop that has several.
-pub const SELECTOR: Var = 37;
 /// The first place of the frame.
-pub const PLACES: Var = 38;
+pub const PLACES: Var = 37;
 
 /// Which bits of a value are needed. For whole numbers these are the lowest byte,
 /// the next one, the rest of 32 bits, and all above; for vectors 32, 32 and 64
@@ -116,7 +114,7 @@ pub enum End {
     Jump(usize),
     Branch(Id, usize, usize),
     /// Goes to the block that a variable numbers.
-    Switch(Vec<usize>),
+    Switch(Var, Vec<usize>),
     Return,
     Stop,
 }
@@ -134,7 +132,7 @@ impl Block {
         match &self.end {
             End::Jump(to) => vec![*to],
             End::Branch(_, yes, no) => vec![*yes, *no],
-            End::Switch(targets) => targets.clone(),
+            End::Switch(_, targets) => targets.clone(),
             End::Return | End::Stop => Vec::new(),
         }
     }

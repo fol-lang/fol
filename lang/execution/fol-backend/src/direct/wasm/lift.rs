@@ -3,7 +3,7 @@
 use super::encode::{Access, Op, Type};
 use super::graph::{
     Action, Block, Callee, End, Graph, Id, Node, Var, FLAGS, PLACES, RAX, RBP, RBX, RCX, RDI, RDX,
-    REGISTERS, RSI, RSP, SELECTOR, VECTORS,
+    REGISTERS, RSI, RSP, VECTORS,
 };
 use crate::direct::translate::depth::{frames, Depths};
 use crate::direct::translate::flags::{condition, Flags, CF, OF, PF, SF, ZF};
@@ -72,8 +72,8 @@ struct Raw {
 enum RawEnd {
     Jump(usize),
     Branch(usize, usize),
-    /// Notes the number of an entry and goes to the block that selects it.
-    Enter(usize, usize),
+    /// Notes the number of an entry for a numbered switch and goes to it.
+    Enter(usize, usize, usize),
     Switch,
     Return,
     Stop,
@@ -330,7 +330,7 @@ impl Cfg {
 
     fn successors(&self, block: usize, entries: &[Vec<usize>]) -> Vec<usize> {
         match self.blocks[block].end {
-            RawEnd::Jump(to) | RawEnd::Enter(_, to) => vec![to],
+            RawEnd::Jump(to) | RawEnd::Enter(_, _, to) => vec![to],
             RawEnd::Branch(yes, no) => vec![yes, no],
             RawEnd::Switch => {
                 let all = entries.iter().find(|one| one[0] == block);
@@ -379,7 +379,7 @@ impl Cfg {
             match end {
                 RawEnd::Jump(one) => RawEnd::Jump(to(one)),
                 RawEnd::Branch(yes, no) => RawEnd::Branch(to(yes), to(no)),
-                RawEnd::Enter(number, one) => RawEnd::Enter(number, to(one)),
+                RawEnd::Enter(number, one, next) => RawEnd::Enter(number, one, to(next)),
                 other => other,
             }
         };
@@ -430,7 +430,7 @@ impl Cfg {
                         }
                     };
                     match &mut self.blocks[block].end {
-                        RawEnd::Jump(to) => turn(to),
+                        RawEnd::Jump(to) | RawEnd::Enter(_, _, to) => turn(to),
                         RawEnd::Branch(yes, no) => {
                             turn(yes);
                             turn(no);
@@ -444,7 +444,7 @@ impl Cfg {
                         self.blocks.push(Raw {
                             items: 0..0,
                             tail: None,
-                            end: RawEnd::Enter(number, switch),
+                            end: RawEnd::Enter(number, switches.len(), switch),
                         });
                     }
                 }
@@ -637,6 +637,8 @@ struct Lifting<'a> {
     frame: Option<i64>,
     places: Places,
     /// The source place that the block at hand has noted.
+    /// The variable of the first switch.
+    selectors: usize,
     noted: Option<u32>,
     /// The module of the function.
     owner: usize,
@@ -663,8 +665,10 @@ impl Lifter<'_> {
             .any(|item| matches!(item, FunctionItem::Inst(inst) if inst.mnemonic == "push"));
         let frame = is_known.then(|| deepest.unwrap_or(0) + if has_push { 8 } else { 0 });
         let places = Places::of(items, &at, self, frame.is_some());
-        let vars = usize::from(PLACES) + places.vars.len();
+
         let switches = cfg.join_entries();
+        let selectors = usize::from(PLACES) + places.vars.len();
+        let vars = selectors + switches.len();
 
         let mut lifting = Lifting {
             lifter: self,
@@ -674,6 +678,7 @@ impl Lifter<'_> {
             flags: [Flag::Before; 5],
             frame,
             places,
+            selectors,
             noted: None,
             owner,
         };
@@ -761,9 +766,9 @@ impl Lifting<'_> {
         }
         let end = match raw.end {
             RawEnd::Jump(to) => End::Jump(to),
-            RawEnd::Enter(entry, to) => {
-                let value = self.graph.int32(entry as i32);
-                self.state[usize::from(SELECTOR)] = Some(value);
+            RawEnd::Enter(entry, switch, to) => {
+                let value = self.graph.int64(entry as i64);
+                self.state[self.selectors + switch] = Some(value);
                 End::Jump(to)
             }
             RawEnd::Branch(yes, no) => {
@@ -777,7 +782,11 @@ impl Lifting<'_> {
                     None => End::Branch(test, yes, no),
                 }
             }
-            RawEnd::Switch => End::Switch(cfg.successors(number, switches)),
+            RawEnd::Switch => {
+                let one = switches.iter().position(|one| one[0] == number);
+                let selector = self.selectors + one.unwrap_or(0);
+                End::Switch(selector as Var, cfg.successors(number, switches))
+            }
             RawEnd::Return => {
                 if let Some(inst) = jump {
                     self.call(&inst.operands[0], true)?;
