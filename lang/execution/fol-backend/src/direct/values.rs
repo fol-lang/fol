@@ -12,12 +12,36 @@ use fol_lower::{
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+/// A local with what it holds: zero for one that never changes, and otherwise a
+/// number for the time from one store to the next in a block.
+type Held = (LoweredLocalId, usize);
+
 /// An operation on operands that stand for all equal ones.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Value {
     Constant(String),
-    Unary(u8, LoweredLocalId),
-    Binary(u8, LoweredLocalId, LoweredLocalId),
+    Unary(u8, Held),
+    Binary(u8, Held, Held),
+}
+
+/// The times of the locals that change, which end with a block.
+#[derive(Default)]
+struct Times {
+    last: usize,
+    of: HashMap<LoweredLocalId, usize>,
+}
+
+impl Times {
+    fn of(&mut self, local: LoweredLocalId) -> usize {
+        *self.of.entry(local).or_insert_with(|| {
+            self.last += 1;
+            self.last
+        })
+    }
+
+    fn store(&mut self, local: LoweredLocalId) {
+        self.of.remove(&local);
+    }
 }
 
 /// The locals of a routine that hold one number from their only store on.
@@ -25,6 +49,8 @@ struct Fixed<'a> {
     routine: &'a LoweredRoutine,
     types: &'a TypeInfo,
     is_fixed: Vec<bool>,
+    /// The locals that only stores of the routine itself change.
+    is_own: Vec<bool>,
 }
 
 impl<'a> Fixed<'a> {
@@ -41,21 +67,27 @@ impl<'a> Fixed<'a> {
                 defs[at] == expected
             })
             .collect();
+        let mut is_own = vec![true; is_fixed.len()];
         for local in compute_recoverable_locals(routine) {
-            is_fixed[local.0] = false;
+            is_own[local.0] = false;
         }
         for local in &routine.mutex_params {
-            is_fixed[local.0] = false;
+            is_own[local.0] = false;
         }
         for instr in routine.instructions.iter() {
             if let LoweredInstrKind::ConstructBorrow { owner, .. } = &instr.kind {
-                is_fixed[owner.0] = false;
+                is_own[owner.0] = false;
             }
         }
+        is_fixed
+            .iter_mut()
+            .zip(&is_own)
+            .for_each(|(fixed, own)| *fixed &= own);
         Self {
             routine,
             types,
             is_fixed,
+            is_own,
         }
     }
 
@@ -66,6 +98,13 @@ impl<'a> Fixed<'a> {
     fn has(&self, local: LoweredLocalId) -> bool {
         let ty = self.type_of(local);
         self.is_fixed[local.0] && ty.is_some_and(|ty| self.types.is_number(ty))
+    }
+
+    /// A local as an operand, if only the routine itself changes it.
+    fn held(&self, local: LoweredLocalId, times: &mut Times) -> Option<Held> {
+        let ty = self.type_of(local);
+        let is_known = self.is_own[local.0] && ty.is_some_and(|ty| self.types.is_number(ty));
+        is_known.then(|| (local, if self.has(local) { 0 } else { times.of(local) }))
     }
 }
 
@@ -84,32 +123,40 @@ fn share(routine: &mut LoweredRoutine, types: &TypeInfo) -> bool {
     let cfg = CfgInfo::build(routine);
     let fixed = Fixed::of(routine, types);
     let reads = collect_all_read_sites(routine);
-    let mut stands_for: HashMap<LoweredLocalId, LoweredLocalId> = HashMap::new();
+    let mut stands_for: HashMap<LoweredLocalId, Held> = HashMap::new();
+    let mut times = Times::default();
     let mut known: HashMap<(Value, LoweredTypeId), Vec<(LoweredBlockId, LoweredLocalId)>> =
         HashMap::new();
     let mut replaced: HashMap<LoweredLocalId, LoweredLocalId> = HashMap::new();
+    let mut needless: HashSet<LoweredInstrId> = HashSet::new();
     for &at in &cfg.order {
         let block = LoweredBlockId(at);
         let Some(instructions) = routine.blocks.get(block).map(|one| &one.instructions) else {
             continue;
         };
+        times.of.clear();
         for (position, &id) in instructions.iter().enumerate() {
             let Some(instr) = routine.instructions.get(id) else {
                 continue;
             };
-            let same = |local: &LoweredLocalId| {
-                let same = stands_for.get(local).copied().unwrap_or(*local);
-                fixed.has(*local).then_some(same)
+            let mut same = |local: &LoweredLocalId| {
+                let held = fixed.held(*local, &mut times)?;
+                Some(stands_for.get(local).copied().unwrap_or(held))
             };
             if let LoweredInstrKind::StoreLocal { local, value } = &instr.kind {
+                let source = same(value);
                 if fixed.has(*local) && fixed.type_of(*local) == fixed.type_of(*value) {
-                    if let Some(source) = same(value) {
+                    if let Some(source) = source {
                         stands_for.insert(*local, source);
                     }
                 }
+                times.store(*local);
                 continue;
             }
             let Some(result) = instr.result.filter(|&result| fixed.has(result)) else {
+                if let Some(changed) = instr.result {
+                    times.store(changed);
+                }
                 continue;
             };
             let value = match &instr.kind {
@@ -142,29 +189,35 @@ fn share(routine: &mut LoweredRoutine, types: &TypeInfo) -> bool {
             let earlier = before.find(|(place, _)| *place == block || cfg.dominates(*place, block));
             match earlier {
                 Some(&(_, earlier)) => {
-                    stands_for.insert(result, earlier);
+                    stands_for.insert(result, (earlier, 0));
                     // A number is as cheap as a register.
                     let sites = &reads[result.0];
                     if !is_constant && cfg.def_strictly_dominates_all(block, position, sites) {
                         replaced.insert(result, earlier);
+                        needless.insert(id);
                     }
                 }
                 None => places.push((block, result)),
             }
         }
     }
-    if replaced.is_empty() {
+    if routine
+        .body_result
+        .is_some_and(|result| replaced.contains_key(&result))
+    {
         return false;
     }
     for instr in routine.instructions.iter_mut() {
         rewrite_instr_reads(&mut instr.kind, &replaced);
     }
+    // The same operation before these did not fault, so they would not either.
     for block in routine.blocks.iter_mut() {
+        block.instructions.retain(|id| !needless.contains(id));
         if let Some(terminator) = &mut block.terminator {
             rewrite_term_reads(terminator, &replaced);
         }
     }
-    true
+    !needless.is_empty()
 }
 
 /// A loop with the block that alone leads to it.
@@ -361,6 +414,20 @@ mod tests {
     use crate::testing::lowered_workspace_from_entry_path;
     use fol_lower::{LoweredBinaryOp, LoweredInstrKind, LoweredRoutine};
 
+    /// The multiplications of a routine whose result something reads.
+    fn read_products(routine: &LoweredRoutine) -> usize {
+        let (_, reads) = super::count_defs_and_reads(routine);
+        let blocks = routine.blocks.iter().flat_map(|one| &one.instructions);
+        let all = blocks.filter_map(|id| routine.instructions.get(*id));
+        let is_read = |one: &&fol_lower::LoweredInstr| {
+            let op = LoweredBinaryOp::Mul;
+            let is_product =
+                matches!(&one.kind, LoweredInstrKind::BinaryOp { op: found, .. } if *found == op);
+            is_product && one.result.is_some_and(|result| reads[result.0] > 0)
+        };
+        all.filter(is_read).count()
+    }
+
     /// The multiplications of a routine: those inside its loops and the others.
     fn products(routine: &LoweredRoutine) -> (usize, usize) {
         let loops = loops(routine, &CfgInfo::build(routine));
@@ -384,7 +451,8 @@ mod tests {
         found
     }
 
-    fn changes(source: &str) -> [(usize, usize); 2] {
+    /// What `count` finds in a routine before and after the pass.
+    fn counts<T>(source: &str, count: fn(&LoweredRoutine) -> T) -> [T; 2] {
         let fixture = fol_testkit::TempFixture::new("values");
         std::fs::create_dir_all(fixture.path()).unwrap();
         let entry = fixture.path().join("main.fol");
@@ -395,9 +463,28 @@ mod tests {
         let routines = &mut packages.next().unwrap().routine_decls;
         let named = routines.values_mut().find(|one| one.name == "work");
         let routine = named.unwrap();
-        let before = products(routine);
+        let before = count(routine);
         while compute_once(routine, &types) {}
-        [before, products(routine)]
+        [before, count(routine)]
+    }
+
+    fn changes(source: &str) -> [(usize, usize); 2] {
+        counts(source, products)
+    }
+
+    #[test]
+    fn a_product_is_shared_until_its_operands_change() {
+        let shared = "
+fun[] work(w, h: int): int = {
+    var[mut] x: int = 1;
+    loop (x < h) { x = x * w + x * w; };
+    return x;
+};
+fun[] main(): int = { return 0; };
+";
+        assert_eq!(counts(shared, read_products), [2, 1]);
+        let changed = shared.replace("x = x * w + x * w;", "x = x * w; x = x * w;");
+        assert_eq!(counts(&changed, read_products), [2, 2]);
     }
 
     #[test]
