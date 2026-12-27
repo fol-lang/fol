@@ -14,6 +14,7 @@ pub mod editor;
 mod effect_analysis;
 pub mod errors;
 pub mod exprs;
+mod layered;
 mod leaving;
 mod linear_analysis;
 mod loan_analysis;
@@ -23,6 +24,7 @@ pub mod model;
 #[cfg(test)]
 mod mutex_scope_tests;
 pub mod session;
+mod shares;
 mod type_shapes;
 pub mod types;
 

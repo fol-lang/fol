@@ -1,3 +1,4 @@
+use crate::layered::Layered;
 use crate::types::GenericConstraint;
 use crate::{BuiltinTypeIds, CheckedTypeId, RoutineType, TypeTable, TypecheckCapabilityModel};
 use fol_intrinsics::IntrinsicId;
@@ -7,6 +8,8 @@ use fol_resolver::{
     SymbolKind,
 };
 use std::collections::{BTreeMap, BTreeSet};
+
+mod absorb;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecoverableCallEffect {
@@ -413,9 +416,9 @@ pub struct TypedProgram {
     type_table: TypeTable,
     builtins: BuiltinTypeIds,
     source_units: Vec<TypedSourceUnit>,
-    symbols: BTreeMap<SymbolId, TypedSymbol>,
-    nodes: BTreeMap<SyntaxNodeId, TypedNode>,
-    references: BTreeMap<fol_resolver::ReferenceId, TypedReference>,
+    symbols: Layered<SymbolId, TypedSymbol>,
+    nodes: Layered<SyntaxNodeId, TypedNode>,
+    references: Layered<fol_resolver::ReferenceId, TypedReference>,
     standards: BTreeMap<SymbolId, TypedStandard>,
     conformances: BTreeMap<SymbolId, TypedConformance>,
     apparent_type_overrides: BTreeMap<CheckedTypeId, CheckedTypeId>,
@@ -1527,7 +1530,7 @@ impl TypedProgram {
                     },
                 )
             })
-            .collect::<BTreeMap<_, _>>();
+            .collect();
         let nodes = source_units
             .iter()
             .flat_map(|unit| {
@@ -1545,7 +1548,7 @@ impl TypedProgram {
                     )
                 })
             })
-            .collect::<BTreeMap<_, _>>();
+            .collect();
         let references = resolved
             .references_with_ids()
             .map(|(reference_id, reference)| {
@@ -1560,7 +1563,7 @@ impl TypedProgram {
                     },
                 )
             })
-            .collect::<BTreeMap<_, _>>();
+            .collect();
 
         let mut routines_by_name: std::collections::HashMap<String, Vec<SymbolId>> =
             std::collections::HashMap::new();
@@ -1719,17 +1722,6 @@ impl TypedProgram {
             && !self.reported_errors.contains(&error)
         {
             self.reported_errors.push(error);
-        }
-    }
-
-    /// Gives the errors reported since `first` a place where they have none.
-    pub(crate) fn locate_reported_errors(
-        &mut self,
-        first: usize,
-        locate: impl Fn(crate::TypecheckError) -> crate::TypecheckError,
-    ) {
-        for error in self.reported_errors.split_off(first) {
-            self.reported_errors.push(locate(error));
         }
     }
 
@@ -2106,18 +2098,23 @@ impl TypedProgram {
         source_unit_id: SourceUnitId,
         type_id: CheckedTypeId,
     ) -> Result<(), crate::TypecheckError> {
-        self.nodes
-            .entry(syntax_id)
-            .or_insert(TypedNode {
-                syntax_id,
-                source_unit_id,
-                inferred_type: None,
-                recoverable_effect: None,
-                intrinsic_id: None,
-                intrinsic_param_types: Vec::new(),
-            })
-            .inferred_type = Some(type_id);
+        self.node_entry(syntax_id, source_unit_id).inferred_type = Some(type_id);
         Ok(())
+    }
+
+    fn node_entry(
+        &mut self,
+        syntax_id: SyntaxNodeId,
+        source_unit_id: SourceUnitId,
+    ) -> &mut TypedNode {
+        self.nodes.get_or_insert_with(syntax_id, || TypedNode {
+            syntax_id,
+            source_unit_id,
+            inferred_type: None,
+            recoverable_effect: None,
+            intrinsic_id: None,
+            intrinsic_param_types: Vec::new(),
+        })
     }
 
     pub(crate) fn record_node_recoverable_effect(
@@ -2126,16 +2123,7 @@ impl TypedProgram {
         source_unit_id: SourceUnitId,
         effect: RecoverableCallEffect,
     ) -> Result<(), crate::TypecheckError> {
-        self.nodes
-            .entry(syntax_id)
-            .or_insert(TypedNode {
-                syntax_id,
-                source_unit_id,
-                inferred_type: None,
-                recoverable_effect: None,
-                intrinsic_id: None,
-                intrinsic_param_types: Vec::new(),
-            })
+        self.node_entry(syntax_id, source_unit_id)
             .recoverable_effect = Some(effect);
         Ok(())
     }
@@ -2148,16 +2136,7 @@ impl TypedProgram {
         source_unit_id: SourceUnitId,
         params: Vec<CheckedTypeId>,
     ) {
-        self.nodes
-            .entry(syntax_id)
-            .or_insert(TypedNode {
-                syntax_id,
-                source_unit_id,
-                inferred_type: None,
-                recoverable_effect: None,
-                intrinsic_id: None,
-                intrinsic_param_types: Vec::new(),
-            })
+        self.node_entry(syntax_id, source_unit_id)
             .intrinsic_param_types = params;
     }
 
@@ -2167,17 +2146,7 @@ impl TypedProgram {
         source_unit_id: SourceUnitId,
         intrinsic_id: IntrinsicId,
     ) -> Result<(), crate::TypecheckError> {
-        self.nodes
-            .entry(syntax_id)
-            .or_insert(TypedNode {
-                syntax_id,
-                source_unit_id,
-                inferred_type: None,
-                recoverable_effect: None,
-                intrinsic_id: None,
-                intrinsic_param_types: Vec::new(),
-            })
-            .intrinsic_id = Some(intrinsic_id);
+        self.node_entry(syntax_id, source_unit_id).intrinsic_id = Some(intrinsic_id);
         Ok(())
     }
 
