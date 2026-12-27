@@ -358,7 +358,7 @@ pub fn encode(
     let mut ranges = Vec::new();
     for (at, &block) in order.iter().enumerate() {
         let next = order.get(at + 1).copied();
-        if hot[block as usize] == place::Hot::Start {
+        if hot[block as usize] == place::Hot::Start && !code.is_translated {
             encoder.out.push(place::border());
         }
         let first = encoder.out.len();
@@ -390,6 +390,9 @@ pub fn encode(
     let Encoder {
         out, mut tables, ..
     } = encoder;
+    if code.is_translated {
+        return Ok(out);
+    }
     let (out, moved) = place::spread_jumps(out, &ranges)?;
     for (_, place, _) in &mut tables {
         *place += moved.partition_point(|at| at <= place);
@@ -911,8 +914,8 @@ impl<'a> Encoder<'a> {
 
     fn two(&mut self, name: &str, one: Operand, two: Operand) {
         self.out.push(match name {
-            "divpd" => packed(0x5e, one, two),
-            "sqrtpd" => packed(0x51, one, two),
+            "divpd" if !self.code.is_translated => packed(0x5e, one, two),
+            "sqrtpd" if !self.code.is_translated => packed(0x51, one, two),
             _ => inst2(name, one, two),
         });
     }

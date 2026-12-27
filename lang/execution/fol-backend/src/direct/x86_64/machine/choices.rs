@@ -72,6 +72,7 @@ fn routine(steady: bool, mut blocks: Vec<Block>) -> Code {
         symbols: Vec::new(),
         inlines: HashMap::new(),
         classes: vec![Class::Gpr; VALUES],
+        is_translated: false,
     }
 }
 

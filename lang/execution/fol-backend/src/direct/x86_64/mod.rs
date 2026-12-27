@@ -63,7 +63,7 @@ pub fn emit_native_object(
     let overflow_checks = config.build_profile != crate::BackendBuildProfile::ReleaseFast;
     let has_abi_exports = config.abi_exports.is_some();
     let mut ctx = ModuleContext::new(&workspace, &opt_plan, overflow_checks);
-    ctx.optimizes = config.build_profile.is_release() && opt_plan.arch == TargetArch::X86_64;
+    ctx.optimizes = config.build_profile.is_release();
     if opt_plan.arch == TargetArch::Aarch64 {
         ctx.arch = Arch::Aarch64;
     }
@@ -79,7 +79,7 @@ pub fn emit_native_object(
         && !has_abi_exports
         && opt_plan.abi_exported_routines.is_empty();
     let reachable: Vec<LoweredRoutineId> = opt_plan.reachable_routines.iter().copied().collect();
-    if ctx.optimizes {
+    if ctx.optimizes && ctx.arch == Arch::X86_64 {
         ctx.inlines = Arc::new(inline_asm(&ctx, &reachable)?);
     }
     shares::emit_routines(&mut ctx, reachable, |rid| {
@@ -126,7 +126,7 @@ pub fn emit_native_object(
     let files = ctx.files.shown(&workspace);
     let mut module = Module::new(Arch::X86_64, CallingConv::SysV64);
     // Every routine ends where the next may start, for loops that are aligned.
-    if ctx.optimizes {
+    if ctx.optimizes && ctx.arch == Arch::X86_64 {
         const LEAST: u64 = 32;
         finish::follow_calls(&mut ctx.text.functions);
         let starts = ctx.text.functions.iter().skip(1).map(|function| {

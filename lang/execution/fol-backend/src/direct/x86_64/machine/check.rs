@@ -136,6 +136,7 @@ mod tests {
             symbols: Vec::new(),
             inlines: HashMap::new(),
             classes: vec![Class::Gpr; 3],
+            is_translated: false,
         };
         let homes = |last: [u8; 3]| -> Vec<u8> { (0..FIRST_VALUE as u8).chain(last).collect() };
         assert!(keeps_values(&code, &homes([1, 2, 1])));

@@ -1,9 +1,10 @@
 //! Optimizes routines after all of them were emitted, some at the same time.
 
+use super::super::translate::{boundary::CBoundary, fits_aarch64};
 use super::emit::RSP;
 use super::instr::wrap_body;
 use super::machine::{known_shape, optimize, CallNote, CallShape, Frame, InlineBody, Kind, Reach};
-use super::ModuleContext;
+use super::{make_asma_function, ModuleContext};
 use asma::ir::{Function, FunctionItem, Operand};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -27,7 +28,13 @@ pub struct Unfinished {
 }
 
 impl Unfinished {
-    fn finish(self, inlines: &HashMap<String, InlineBody>) -> Vec<FunctionItem> {
+    /// Optimizes the body. A routine whose code is translated over `boundary`
+    /// stays as it is if the better code cannot be.
+    fn finish(
+        self,
+        inlines: &HashMap<String, InlineBody>,
+        boundary: Option<&CBoundary>,
+    ) -> Vec<FunctionItem> {
         let frame = Frame {
             locals: self.locals,
             calls: &known_shape,
@@ -41,9 +48,18 @@ impl Unfinished {
             reaches: self.reaches,
             returns_into: self.returns_into,
             epilogue: &self.epilogue,
+            is_translated: boundary.is_some(),
         };
-        optimize(&self.name, &self.items, &frame)
-            .unwrap_or_else(|_| wrap_body(&self.name, self.items, self.frame_size))
+        if let Ok(items) = optimize(&self.name, &self.items, &frame) {
+            let Some(boundary) = boundary else {
+                return items;
+            };
+            let mut function = make_asma_function(self.name.clone(), false, items);
+            if fits_aarch64(&function, boundary) {
+                return std::mem::take(&mut function.items);
+            }
+        }
+        wrap_body(&self.name, self.items, self.frame_size)
     }
 }
 
@@ -145,12 +161,13 @@ pub fn finish_routines(ctx: &mut ModuleContext<'_>) {
     let work: Vec<_> = left.into_iter().map(|one| Mutex::new(Some(one))).collect();
     let next = AtomicUsize::new(0);
     let inlines = &ctx.inlines;
+    let boundary = (ctx.arch != asma::target::Arch::X86_64).then_some(&ctx.c_boundary);
     let run = || {
         let mut done = Vec::new();
         while let Some(slot) = work.get(next.fetch_add(1, Ordering::Relaxed)) {
             let routine = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
             if let Some(routine) = routine {
-                done.push((routine.name.clone(), routine.finish(inlines)));
+                done.push((routine.name.clone(), routine.finish(inlines, boundary)));
             }
         }
         done

@@ -291,7 +291,9 @@ pub fn optimize(
     passes::sweep(&mut code);
     select::join_sets(&mut code);
     select::share_constants(&mut code);
-    shape::search(&mut code);
+    if !code.is_translated {
+        shape::search(&mut code);
+    }
     pack::pack(&mut code);
     if twins::join(&mut code) {
         passes::hoist(&mut code);

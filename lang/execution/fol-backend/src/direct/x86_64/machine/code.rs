@@ -450,6 +450,9 @@ pub struct Code {
     /// The bodies of the routines that calls write out, by symbol.
     pub inlines: HashMap<u32, InlineBody>,
     pub classes: Vec<Class>,
+    /// Whether the code is translated for another processor, for which places
+    /// and distances in x86-64 code mean nothing.
+    pub is_translated: bool,
 }
 
 impl Code {
@@ -558,6 +561,7 @@ pub struct Frame<'a> {
     /// Whether `rdi` holds the address for the result at the start.
     pub returns_into: bool,
     pub epilogue: &'a str,
+    pub is_translated: bool,
 }
 
 /// An allocation on the stack that is in force.
@@ -597,6 +601,7 @@ pub fn decode(items: &[FunctionItem], frame: &Frame<'_>) -> Result<Code, String>
             symbols: Vec::new(),
             inlines: HashMap::new(),
             classes: Vec::new(),
+            is_translated: frame.is_translated,
         },
         symbols: HashMap::new(),
         scopes: vec![Scope {

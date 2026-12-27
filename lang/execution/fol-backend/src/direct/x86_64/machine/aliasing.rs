@@ -66,6 +66,7 @@ fn routine(lent: u32, body: Vec<Ins>) -> Code {
         symbols: Vec::new(),
         inlines: HashMap::new(),
         classes: vec![Class::Gpr; VALUES],
+        is_translated: false,
     }
 }
 

@@ -8,7 +8,7 @@ pub mod flags;
 #[cfg(test)]
 mod tests;
 
-use asma::ir::{Module, SectionKind};
+use asma::ir::{Function, Module, SectionKind};
 use asma::target::{Arch, CallingConv};
 use boundary::CBoundary;
 use std::collections::BTreeSet;
@@ -26,6 +26,17 @@ pub enum Ordering {
     Symbols,
     /// All but those of the stack.
     Shared,
+}
+
+/// Whether a function of a module can be rewritten for AArch64.
+pub fn fits_aarch64(function: &Function, boundary: &CBoundary) -> bool {
+    let options = aarch64::Options {
+        ordering: Ordering::Symbols,
+        translated: &|_| true,
+        boundary,
+    };
+    let mut translator = aarch64::Translator::new(&options);
+    translator.function(function).is_ok()
 }
 
 /// Rewrites a module for AArch64.

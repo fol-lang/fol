@@ -82,6 +82,7 @@ fn routine(tests: [Vec<Ins>; 2], cond: Cond, read: [Val; 2]) -> Code {
         symbols: Vec::new(),
         inlines: HashMap::new(),
         classes: vec![Class::Gpr; 6],
+        is_translated: false,
     }
 }
 

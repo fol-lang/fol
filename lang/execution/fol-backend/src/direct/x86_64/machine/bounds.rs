@@ -1217,6 +1217,7 @@ mod tests {
                     symbols: Vec::new(),
                     inlines: std::collections::HashMap::new(),
                     classes: vec![Class::Gpr; 3],
+                    is_translated: false,
                 };
                 let pairs = (-3..=3).flat_map(|x| (-3..=3).map(move |y| (x, y)));
                 let always = pairs.into_iter().all(|(x, y): (i64, i64)| {

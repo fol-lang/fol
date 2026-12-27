@@ -109,8 +109,11 @@ fn run_workspace_and_expected(
     };
 
     let direct_out = run_binary(Path::new(&direct_bin), args);
-    if let Some(aarch64_out) = run_on_aarch64(name, &session, args) {
-        assert_eq!(direct_out, aarch64_out, "'{name}' differs on AArch64");
+    for profile in [BackendBuildProfile::Debug, BackendBuildProfile::Release] {
+        if let Some(aarch64_out) = run_on_aarch64(name, &session, args, profile) {
+            let on = format!("'{name}' differs on AArch64 in {profile:?}");
+            assert_eq!(direct_out, aarch64_out, "{on}");
+        }
     }
     let expected = expected_output(name, &direct_out);
     (direct_out, expected)
@@ -118,14 +121,19 @@ fn run_workspace_and_expected(
 
 /// Runs a program built for AArch64, unless it has assembly for x86-64 alone or
 /// no C compiler for AArch64 is installed.
-fn run_on_aarch64(name: &str, session: &BackendSession, args: &[&str]) -> Option<RunOutput> {
+fn run_on_aarch64(
+    name: &str,
+    session: &BackendSession,
+    args: &[&str],
+    build_profile: BackendBuildProfile,
+) -> Option<RunOutput> {
     if fol_testkit::aarch64_c_compiler().is_none() {
         fol_testkit::skip("no C compiler for AArch64");
         return None;
     }
     let fixture = fol_testkit::TempFixture::new(&format!("{name}_aarch64"));
     let cfg = BackendConfig {
-        build_profile: BackendBuildProfile::Debug,
+        build_profile,
         machine_target: crate::ResolvedTarget::resolve("aarch64-unknown-linux-gnu").unwrap(),
         ..BackendConfig::default()
     };
@@ -199,7 +207,12 @@ pro[] main(): int = {
             host[2].clone()
         ]
     );
-    if let Some(output) = run_on_aarch64("backtrace_frames", &session, &[]) {
+    if let Some(output) = run_on_aarch64(
+        "backtrace_frames",
+        &session,
+        &[],
+        BackendBuildProfile::Debug,
+    ) {
         assert_eq!(frames(output)[..8], host);
     }
 }
@@ -242,7 +255,8 @@ pro[] main(): int = {
     assert!(native.1.starts_with("Whole {"), "{}", native.1);
     let message = format!("fol runtime fault: {}  at main.fol:19\n", native.1);
     assert_eq!(native.2, message);
-    if let Some(aarch64) = run_on_aarch64("panic_values", &session, &[]) {
+    if let Some(aarch64) = run_on_aarch64("panic_values", &session, &[], BackendBuildProfile::Debug)
+    {
         assert_eq!(native, aarch64);
     }
 }
@@ -11356,6 +11370,17 @@ mod aarch64_qemu_tests {
     }
 
     fn compile_and_run_aarch64(name: &str, source: &str) -> ExitStatus {
+        let [debug, release] = [BackendBuildProfile::Debug, BackendBuildProfile::Release]
+            .map(|profile| compile_and_run_aarch64_as(name, source, profile));
+        assert_eq!(debug, release, "'{name}' differs when it is optimized");
+        debug
+    }
+
+    fn compile_and_run_aarch64_as(
+        name: &str,
+        source: &str,
+        build_profile: BackendBuildProfile,
+    ) -> ExitStatus {
         let src_fixture = fol_testkit::TempFixture::new(&format!("{name}_arm_src"));
         fs::create_dir_all(src_fixture.path()).expect("src dir");
         let entry = src_fixture.path().join("main.fol");
@@ -11363,7 +11388,7 @@ mod aarch64_qemu_tests {
         let workspace = lowered_workspace_from_entry_path(&entry);
         let session = BackendSession::new(workspace);
         let cfg = BackendConfig {
-            build_profile: BackendBuildProfile::Debug,
+            build_profile,
             machine_target: ResolvedTarget::resolve("aarch64-unknown-linux-gnu").unwrap(),
             ..BackendConfig::default()
         };
