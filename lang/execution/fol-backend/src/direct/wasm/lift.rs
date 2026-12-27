@@ -101,7 +101,7 @@ enum Flag {
 /// Whether a function answers a call to the system, which leaves all registers but
 /// rax alone.
 pub fn is_system_call(name: &str) -> bool {
-    name.starts_with(super::product::SYSTEM_CALL) || name == super::product::NO_CALL
+    name.starts_with(super::library::SYSTEM_CALL) || name == super::library::NO_CALL
 }
 
 fn is_vector(operand: &Operand) -> bool {

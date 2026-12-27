@@ -3,6 +3,7 @@
 use super::emit::{self, bridge, function, registers, signature, wide_registers, Program};
 use super::encode::{Body, Code, Export, Import, Module as Output, Op, Signature, Type};
 use super::graph::{Need, Var, RAX, RDI, RSI, RSP};
+use super::library::Library;
 use super::lift::{effects_of, is_system_call, Effects, Lifter, Names};
 use super::needs::{Needs, Surface};
 use super::{Fixed, Width, Work};
@@ -14,7 +15,6 @@ const PAGE: u64 = 65536;
 const LOWEST: u64 = 1024;
 
 /// Work that x86-64 instructions do and WebAssembly has no instruction for.
-const HELPERS: &str = include_str!("../../../../fol-runtime/src/wasm/helpers.asm");
 const HELPER_NAMES: [&str; 4] = [
     "__fol_wasm_high",
     "__fol_wasm_high_signed",
@@ -51,7 +51,7 @@ struct Text<'a> {
 }
 
 /// Gives names that only their own module knows the name of that module.
-fn qualify(name: &str, module: &mut Module) {
+pub fn qualify(name: &str, module: &mut Module) {
     let mut own: HashSet<String> = HashSet::new();
     for section in &module.sections {
         for function in section.functions.iter().filter(|one| !one.export) {
@@ -169,13 +169,13 @@ fn write_item(item: &DataItem, at: u64, out: &mut Vec<u8>) {
 type Placed = (Vec<(u64, Vec<u8>)>, HashMap<String, u64>, u64);
 
 /// Places the data of modules and returns its bytes, its symbols and its end.
-fn place_data(modules: &[(&str, Module)], used: &HashSet<(usize, usize)>, start: u64) -> Placed {
+fn place_data(modules: &[&Module], used: &HashSet<(usize, usize)>, start: u64) -> Placed {
     let mut at = start;
     let mut parts: Vec<(u64, Vec<u8>)> = Vec::new();
     let mut places = HashMap::new();
     let order = [SectionKind::Rodata, SectionKind::Data, SectionKind::Bss];
     for kind in order {
-        for (number, (_, module)) in modules.iter().enumerate() {
+        for (number, module) in modules.iter().enumerate() {
             for (part, section) in module.sections.iter().enumerate() {
                 if section.kind != kind || !used.contains(&(number, part)) {
                     continue;
@@ -211,29 +211,56 @@ fn place_data(modules: &[(&str, Module)], used: &HashSet<(usize, usize)>, start:
     (parts, places, at)
 }
 
-/// Makes the module of a program.
-pub fn link(mut input: Input<'_>) -> Result<Vec<u8>, String> {
-    let width = input.width;
-    let helpers = asma::syntax::parse_module(HELPERS).map_err(|error| error.to_string())?;
-    input.modules.push(("helpers", helpers));
-    for (name, module) in &mut input.modules {
-        qualify(name, module);
-    }
-    let modules = &input.modules;
+/// The modules of a program and what they define.
+#[derive(Default)]
+struct Known<'a> {
+    modules: Vec<&'a Module>,
+    texts: HashMap<&'a str, &'a Function>,
+    /// The module and the section of each piece of data.
+    sections: HashMap<&'a str, (usize, usize)>,
+    loaded: HashSet<usize>,
+}
 
-    let mut texts: HashMap<&str, &Function> = HashMap::new();
-    let mut sections: HashMap<&str, (usize, usize)> = HashMap::new();
-    for (number, (_, module)) in modules.iter().enumerate() {
+impl<'a> Known<'a> {
+    fn add(&mut self, module: &'a Module) {
+        let number = self.modules.len();
         for (part, section) in module.sections.iter().enumerate() {
             for function in &section.functions {
-                texts.entry(&function.name).or_insert(function);
+                self.texts.entry(&function.name).or_insert(function);
             }
             for item in &section.data {
                 if let DataItem::Label { name, .. } = item {
-                    sections.entry(name).or_insert((number, part));
+                    self.sections.entry(name).or_insert((number, part));
                 }
             }
         }
+        self.modules.push(module);
+    }
+
+    /// Takes in the module of the runtime that defines a name, if none has yet.
+    fn require(&mut self, library: &'a Library, name: &str) -> Result<(), String> {
+        if self.texts.contains_key(name) || self.sections.contains_key(name) {
+            return Ok(());
+        }
+        if let Some(part) = library.part_with(name) {
+            if self.loaded.insert(part) {
+                self.add(library.load(part)?);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Makes the module of a program.
+pub fn link(mut input: Input<'_>) -> Result<Vec<u8>, String> {
+    let width = input.width;
+    for (name, module) in &mut input.modules {
+        qualify(name, module);
+    }
+    let library = Library::get();
+    let mut known = Known::default();
+    for (_, module) in &input.modules {
+        known.add(module);
     }
     let fixed_names: HashMap<&str, usize> = input
         .fixed
@@ -253,14 +280,15 @@ pub fn link(mut input: Input<'_>) -> Result<Vec<u8>, String> {
         pending.push(&public.symbol);
     }
     for place in &input.places {
-        used_sections.extend(sections.get(place));
+        used_sections.extend(known.sections.get(place));
     }
     while let Some(name) = pending.pop() {
         if let Some(&index) = fixed_names.get(name) {
             used_fixed.insert(index);
             continue;
         }
-        let Some((&name, &function)) = texts.get_key_value(name) else {
+        known.require(library, name)?;
+        let Some((&name, &function)) = known.texts.get_key_value(name) else {
             missing.insert(name.to_string());
             continue;
         };
@@ -270,12 +298,13 @@ pub fn link(mut input: Input<'_>) -> Result<Vec<u8>, String> {
         let (called, named) = symbols_of(function);
         pending.extend(called);
         for name in named {
-            match sections.get(name) {
+            known.require(library, name)?;
+            match known.sections.get(name) {
                 Some(&section) => {
                     used_sections.insert(section);
                 }
                 None => {
-                    if let Some((&name, _)) = texts.get_key_value(name) {
+                    if let Some((&name, _)) = known.texts.get_key_value(name) {
                         with_address.insert(name);
                     }
                     pending.push(name);
@@ -289,12 +318,13 @@ pub fn link(mut input: Input<'_>) -> Result<Vec<u8>, String> {
     }
 
     let start = LOWEST + input.stack;
-    let (data, places, end) = place_data(modules, &used_sections, start.next_multiple_of(16));
+    let (data, places, end) =
+        place_data(&known.modules, &used_sections, start.next_multiple_of(16));
     let texts: Vec<Text<'_>> = found
         .iter()
         .map(|&name| Text {
             name,
-            function: texts[name],
+            function: known.texts[name],
         })
         .collect();
     let fixed: Vec<Fixed> = {
@@ -323,8 +353,7 @@ pub fn link(mut input: Input<'_>) -> Result<Vec<u8>, String> {
     }
     names.thread = names.data.get("__fol_wasm_thread").copied().unwrap_or(0);
     names.place = names.data.get("__fol_wasm_place").copied();
-    let own: HashSet<&str> = modules[0]
-        .1
+    let own: HashSet<&str> = known.modules[0]
         .functions()
         .map(|one| one.name.as_str())
         .collect();

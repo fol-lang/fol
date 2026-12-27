@@ -8,6 +8,7 @@ pub mod emit;
 pub mod encode;
 pub mod exports;
 pub mod graph;
+pub mod library;
 pub mod lift;
 pub mod link;
 pub mod needs;

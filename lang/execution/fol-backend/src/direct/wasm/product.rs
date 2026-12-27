@@ -3,35 +3,21 @@
 use super::graph::{Var, RAX, RCX, RDI, RDX, RSI, RSP};
 use super::link::{link, Input, Public};
 use super::{Fixed, Kind, Width, Work};
-use crate::direct::runtime_archive::wasm_modules;
 use crate::direct::x86_64::{emission_failure, emit_wasm_module};
 use crate::direct::DirectEligibilityPlan;
 use crate::{
     BackendArtifact, BackendConfig, BackendError, BackendErrorKind, BackendResult, BackendSession,
 };
-use asma::ir::{FunctionItem, Module, Operand, SymbolRef};
-use std::collections::{BTreeSet, HashSet};
+use asma::ir::Module;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The start of the names of the functions that answer the calls of the runtime to
-/// the system.
-pub const SYSTEM_CALL: &str = "__fol_wasm_call_";
-pub const NO_CALL: &str = "__fol_wasm_no_call";
 /// The memory of the stack.
 const STACK: u64 = 1 << 20;
 /// The most memory that 32 bits address, and as much as engines allow otherwise.
 const PAGES: u64 = 65536;
 const WIDE_PAGES: u64 = 262_144;
-
-/// Functions of the runtime for Linux that those of WebAssembly stand in for.
-const REPLACED: [&str; 4] = [
-    "__fol_rt_attempt_resume",
-    "__fol_rt_abort",
-    "entropy_read",
-    RETRY,
-];
 
 /// Runs programs where JavaScript runs.
 const HOST_SCRIPT: &str = include_str!("../../../../fol-runtime/src/wasm/host.js");
@@ -133,133 +119,6 @@ fn fixed() -> Vec<Fixed> {
     all
 }
 
-/// The number that a register holds at an instruction, by the last one that sets it.
-fn number_before(items: &[FunctionItem], id: u8) -> Option<i64> {
-    let is_it = |operand: &Operand| match operand {
-        Operand::Reg(reg) => reg.id == id && reg.class == asma::ir::RegClass::Gpr,
-        _ => false,
-    };
-    items.iter().rev().find_map(|item| match item {
-        FunctionItem::Inst(inst) if inst.operands.first().is_some_and(is_it) => {
-            match (inst.mnemonic.as_str(), inst.operands.get(1)) {
-                ("cmp" | "test" | "push", _) => None,
-                ("mov", Some(Operand::Imm(number))) => Some(Some(*number)),
-                ("xor", Some(other)) if is_it(other) => Some(Some(0)),
-                _ => Some(None),
-            }
-        }
-        _ => None,
-    })?
-}
-
-/// Makes a call of the runtime to the system, which may be interrupted elsewhere,
-/// from arguments one register further on.
-const RETRY: &str = "__fol_rt_retry";
-const RETRIED: &str = "__fol_wasm_retry_";
-
-fn retried(number: &str) -> String {
-    format!(
-        ".export fn {RETRIED}{number}() -> i64 {{
-    sub rsp, 8
-    mov rax, rdi
-    mov rdi, rsi
-    mov rsi, rdx
-    mov rdx, rcx
-    xor r10d, r10d
-    call @{SYSTEM_CALL}{number}
-    add rsp, 8
-    ret
-}}
-"
-    )
-}
-
-/// A function that makes the call whose number it finds in rax.
-fn any_call(numbers: &BTreeSet<i64>) -> String {
-    let mut text = format!(".export fn[naked] {SYSTEM_CALL}any() -> i64 {{\n");
-    for number in numbers {
-        let _ = writeln!(text, "    cmp eax, {number}\n    je @{SYSTEM_CALL}{number}");
-    }
-    let _ = write!(text, "    jmp @{NO_CALL}\n}}\n");
-    text
-}
-
-/// Turns the system calls of a module of the runtime into calls of the functions
-/// that answer them, and adds the numbers of those that it retries.
-pub fn answer_calls(module: &mut Module, known: &HashSet<String>, retries: &mut BTreeSet<i64>) {
-    for function in module
-        .sections
-        .iter_mut()
-        .flat_map(|one| &mut one.functions)
-    {
-        for index in 0..function.items.len() {
-            let (before, rest) = function.items.split_at_mut(index);
-            let FunctionItem::Inst(inst) = &mut rest[0] else {
-                continue;
-            };
-            let is_retry = matches!(inst.operands.first(), Some(Operand::Symbol(symbol)) if symbol.name == RETRY);
-            if inst.mnemonic != "syscall" && !is_retry {
-                continue;
-            }
-            let number = number_before(before, if is_retry { 7 } else { 0 });
-            let name = match number {
-                Some(number) if known.contains(&format!("{SYSTEM_CALL}{number}")) => {
-                    if is_retry {
-                        retries.insert(number);
-                        format!("{RETRIED}{number}")
-                    } else {
-                        format!("{SYSTEM_CALL}{number}")
-                    }
-                }
-                Some(_) => NO_CALL.to_string(),
-                None if is_retry => format!("{RETRIED}any"),
-
-                None => format!("{SYSTEM_CALL}any"),
-            };
-            if !is_retry {
-                inst.mnemonic = "call".to_string();
-            }
-            inst.operands = vec![Operand::Symbol(SymbolRef::plain(name))];
-        }
-    }
-}
-
-/// The modules of the runtime, ready to be linked.
-pub fn runtime() -> Result<Vec<(&'static str, Module)>, String> {
-    let mut modules = Vec::new();
-    for (name, source) in wasm_modules() {
-        let mut module = asma::syntax::parse_module(source).map_err(|error| error.to_string())?;
-        if !name.starts_with("wasm/") {
-            for section in &mut module.sections {
-                section
-                    .functions
-                    .retain(|function| !REPLACED.contains(&function.name.as_str()));
-            }
-        }
-        modules.push((name, module));
-    }
-    let known: HashSet<String> = modules
-        .iter()
-        .flat_map(|(_, module)| module.functions())
-        .filter(|function| function.name.starts_with(SYSTEM_CALL))
-        .map(|function| function.name.clone())
-        .collect();
-    let mut retries = BTreeSet::new();
-    for (_, module) in &mut modules {
-        answer_calls(module, &known, &mut retries);
-    }
-    let mut text = String::from(".arch x86_64\n.abi sysv64\n.section .text, align=16\n");
-    let numbers = known
-        .iter()
-        .filter_map(|name| name.strip_prefix(SYSTEM_CALL)?.parse().ok());
-    text.push_str(&any_call(&numbers.collect()));
-    text.push_str(&retried("any"));
-    text.extend(retries.iter().map(|number| retried(&number.to_string())));
-    let retries = asma::syntax::parse_module(&text).map_err(|error| error.to_string())?;
-    modules.push(("wasm/retries", retries));
-    Ok(modules)
-}
-
 /// Data that follows from the target and the program: the width of addresses, and
 /// the names of the source files behind their offsets.
 fn facts(width: Width, files: &[String]) -> Result<Module, String> {
@@ -296,11 +155,10 @@ pub fn emit(
     };
     let failed = |error: String| emission_failure("WebAssembly", &error);
     let (program, files, routines) = emit_wasm_module(session, config, plan)?;
-    let mut modules = vec![
+    let modules = vec![
         ("program", program),
         ("facts", facts(width, &files).map_err(failed)?),
     ];
-    modules.extend(runtime().map_err(failed)?);
     let mut exports = vec![Public {
         symbol: "__fol_wasm_start".to_string(),
         name: "_start".to_string(),
