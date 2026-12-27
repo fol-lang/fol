@@ -1193,6 +1193,16 @@ fn build_selected_artifacts_inner(
                 selection.label.clone(),
                 Some(std::path::PathBuf::from(binary_path.clone())),
             ));
+            // The script that runs a WebAssembly program lies beside it.
+            let is_wasm = selection.target.arch() == fol_types::TargetArch::Wasm;
+            let script = is_wasm.then(|| std::path::Path::new(&binary_path).with_extension("js"));
+            if let Some(script) = &script {
+                result.artifacts.push(FrontendArtifactSummary::new(
+                    FrontendArtifactKind::WasmScript,
+                    selection.label.clone(),
+                    Some(script.clone()),
+                ));
+            }
             // The C surface's own roles: header, manifest, and symbol allowlist,
             // all rendered from one resolved surface so they cannot disagree.
             if let Some(request) = &selected_backend_config.abi_exports {
@@ -1315,7 +1325,15 @@ fn build_selected_artifacts_inner(
                                     )
                                 })?;
                             }
-                            std::fs::copy(&binary_path, &destination).map_err(|error| {
+                            let script = script
+                                .as_ref()
+                                .map(|from| (from.clone(), destination.with_extension("js")));
+                            let copied = std::fs::copy(&binary_path, &destination);
+                            let copied = copied.and_then(|_| match &script {
+                                Some((from, to)) => std::fs::copy(from, to),
+                                None => Ok(0),
+                            });
+                            copied.map_err(|error| {
                                 FrontendError::new(
                                     FrontendErrorKind::CommandFailed,
                                     format!(

@@ -26,7 +26,15 @@ const PAGES: u64 = 65536;
 const WIDE_PAGES: u64 = 262_144;
 
 /// Functions of the runtime for Linux that those of WebAssembly stand in for.
-const REPLACED: [&str; 3] = ["__fol_rt_attempt_resume", "__fol_rt_abort", RETRY];
+const REPLACED: [&str; 4] = [
+    "__fol_rt_attempt_resume",
+    "__fol_rt_abort",
+    "entropy_read",
+    RETRY,
+];
+
+/// Runs programs where JavaScript runs.
+const HOST_SCRIPT: &str = include_str!("../../../../fol-runtime/src/wasm/host.js");
 
 const HOST: &str = "wasi_snapshot_preview1";
 
@@ -149,10 +157,11 @@ fn number_before(items: &[FunctionItem], id: u8) -> Option<i64> {
 const RETRY: &str = "__fol_rt_retry";
 const RETRIED: &str = "__fol_wasm_retry_";
 
-fn retried(number: i64) -> String {
+fn retried(number: &str) -> String {
     format!(
         ".export fn {RETRIED}{number}() -> i64 {{
     sub rsp, 8
+    mov rax, rdi
     mov rdi, rsi
     mov rsi, rdx
     mov rdx, rcx
@@ -165,9 +174,14 @@ fn retried(number: i64) -> String {
     )
 }
 
-/// Whether a function of the runtime makes a call whose number it is given.
-fn is_chosen(name: &str) -> bool {
-    ["__fol_rt_receive", "write_handle", "plain_call"].contains(&name)
+/// A function that makes the call whose number it finds in rax.
+fn any_call(numbers: &BTreeSet<i64>) -> String {
+    let mut text = format!(".export fn[naked] {SYSTEM_CALL}any() -> i64 {{\n");
+    for number in numbers {
+        let _ = writeln!(text, "    cmp eax, {number}\n    je @{SYSTEM_CALL}{number}");
+    }
+    let _ = write!(text, "    jmp @{NO_CALL}\n}}\n");
+    text
 }
 
 /// Turns the system calls of a module of the runtime into calls of the functions
@@ -176,7 +190,7 @@ pub fn answer_calls(
     module: &mut Module,
     known: &HashSet<String>,
     retries: &mut BTreeSet<i64>,
-) -> Result<(), String> {
+) {
     for function in module
         .sections
         .iter_mut()
@@ -202,9 +216,9 @@ pub fn answer_calls(
                     }
                 }
                 Some(_) => NO_CALL.to_string(),
-                None if is_retry => NO_CALL.to_string(),
-                None if is_chosen(&function.name) => format!("{SYSTEM_CALL}any"),
-                None => return Err(format!("{}: a system call without a number", function.name)),
+                None if is_retry => format!("{RETRIED}any"),
+
+                None => format!("{SYSTEM_CALL}any"),
             };
             if !is_retry {
                 inst.mnemonic = "call".to_string();
@@ -212,7 +226,7 @@ pub fn answer_calls(
             inst.operands = vec![Operand::Symbol(SymbolRef::plain(name))];
         }
     }
-    Ok(())
+
 }
 
 /// The modules of the runtime, ready to be linked.
@@ -237,10 +251,13 @@ pub fn runtime() -> Result<Vec<(&'static str, Module)>, String> {
         .collect();
     let mut retries = BTreeSet::new();
     for (_, module) in &mut modules {
-        answer_calls(module, &known, &mut retries)?;
+        answer_calls(module, &known, &mut retries);
     }
     let mut text = String::from(".arch x86_64\n.abi sysv64\n.section .text, align=16\n");
-    text.extend(retries.into_iter().map(retried));
+    let numbers = known.iter().filter_map(|name| name.strip_prefix(SYSTEM_CALL)?.parse().ok());
+    text.push_str(&any_call(&numbers.collect()));
+    text.push_str(&retried("any"));
+    text.extend(retries.iter().map(|number| retried(&number.to_string())));
     let retries = asma::syntax::parse_module(&text).map_err(|error| error.to_string())?;
     modules.push(("wasm/retries", retries));
     Ok(modules)
@@ -302,7 +319,10 @@ pub fn emit(
         places: Vec::new(),
     };
     let bytes = link(input).map_err(failed)?;
-    publish(session, config, output_root, &bytes)
+    let script = HOST_SCRIPT
+        .replace("@WIDE@", if width.is_wide { "true" } else { "false" })
+        .replace("@ROUTINES@", "{}");
+    publish(session, config, output_root, &bytes, &script)
 }
 
 fn publish(
@@ -310,6 +330,7 @@ fn publish(
     config: &BackendConfig,
     output_root: &Path,
     bytes: &[u8],
+    script: &str,
 ) -> BackendResult<BackendArtifact> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let paths = crate::BackendBuildPaths::prepare(output_root)?;
@@ -324,6 +345,7 @@ fn publish(
     let staged = dir.join(format!(".{name}.stage.{}.{number}", std::process::id()));
     let written = std::fs::create_dir_all(&dir)
         .and_then(|()| std::fs::write(&staged, bytes))
+        .and_then(|()| std::fs::write(place.with_extension("js"), script))
         .and_then(|()| std::fs::rename(&staged, &place));
     written.map_err(|error| {
         let _ = std::fs::remove_file(&staged);

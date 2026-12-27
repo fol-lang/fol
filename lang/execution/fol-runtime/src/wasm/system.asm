@@ -71,6 +71,9 @@ errors:
     jmp .done
 .failed:
     call @__fol_wasm_error
+    mov rdi, rbx
+    mov rsi, rax
+    call @__fol_wasm_file_error
 .done:
     add rsp, 32
     pop rbx
@@ -96,6 +99,9 @@ errors:
     jmp .done
 .failed:
     call @__fol_wasm_error
+    mov rdi, rbx
+    mov rsi, rax
+    call @__fol_wasm_file_error
 .done:
     add rsp, 32
     pop rbx
@@ -249,18 +255,13 @@ errors:
     ud2
 }
 
-// The calls whose number the runtime chooses while it runs.
-.export fn[naked] __fol_wasm_call_any() -> i64 {
-    cmp eax, 0
-    je @__fol_wasm_call_0
-    cmp eax, 1
-    je @__fol_wasm_call_1
-    cmp eax, 17
-    je @__fol_wasm_call_17
-    cmp eax, 18
-    je @__fol_wasm_call_18
-    cmp eax, 217
-    je @__fol_wasm_call_217
-    mov rax, -38
+// Fills p[0..len] with random bytes: 1, or 0 when there are none.
+.export fn entropy_read(p: ptr, len: u64) -> u64 {
+    sub rsp, 8
+    call @__wasi_random_get
+    test eax, eax
+    sete al
+    movzx eax, al
+    add rsp, 8
     ret
 }

@@ -7,12 +7,23 @@
 // directory is the root at first and belongs to the program alone.
 
 .section .rodata, align=8
+name_place:
+    .ascii "PWD\0"
+text_root:
+    .ascii "/\0"
 // The kinds of files as the host numbers them: their modes and their numbers in
 // entries of directories.
 modes:
     .u32 0x1180, 0x61b0, 0x2190, 0x41ed, 0x81a4, 0xc1ed, 0xc1ed, 0xa1ff
 kinds:
     .byte 0, 6, 2, 4, 8, 12, 12, 10
+
+.section .data, align=8
+// The number of the directory that the host calls ".", or -1.
+here:
+    .u64 -1
+mask:
+    .u64 18
 
 .section .bss, align=8
 // Directories of the host: +0 number, +8 name and +16 its length.
@@ -35,7 +46,6 @@ fn find_directories() -> void {
     push rbx; push r12; push r13
     sub rsp, 32
     mov qword ptr [rip + @is_known], 1
-    mov word ptr [rip + @working], 47
     mov ebx, 3
     lea r12, [rip + @directories]
 .next:
@@ -77,6 +87,15 @@ fn find_directories() -> void {
     dec r13
 .noted:
     mov [r12 + 16], r13
+    // The directory that relative paths start from
+    cmp r13, 1
+    jne .entered
+    cmp byte ptr [rax], 46
+    jne .entered
+    cmp qword ptr [rip + @here], -1
+    jne .entered
+    mov [rip + @here], rbx
+.entered:
     add r12, 24
     inc qword ptr [rip + @directory_count]
 .other:
@@ -99,7 +118,7 @@ fn covers(entry: ptr, path: ptr) -> i64 {
     cmp byte ptr [r8], 46
     jne .slash
     cmp r9, 1
-    je .dot
+    je .other
     cmp byte ptr [r8 + 1], 47
     jne .slash
 .dot:
@@ -170,6 +189,17 @@ fn resolve(directory: i64, path: ptr, buffer: ptr) -> i64 {
     jmp .rest
 .from_here:
     call @know
+    cmp byte ptr [rip + @working], 0
+    jne .joined
+    cmp qword ptr [rip + @here], 0
+    jl .joined
+    mov rdi, r12
+    call @__fol_rt_zlen
+    mov rcx, rax
+    mov rdx, r12
+    mov rax, [rip + @here]
+    jmp .done
+.joined:
     mov rdi, r13
     lea rsi, [rip + @working]
     call @__fol_rt_fmt_str
@@ -213,7 +243,12 @@ fn resolve(directory: i64, path: ptr, buffer: ptr) -> i64 {
     jmp .entry
 .chosen:
     test r15, r15
+    jns .covered
+    mov r14, [rip + @here]
+    test r14, r14
     js .missing
+    xor r15d, r15d
+.covered:
     lea rdx, [r13 + r15 + 1]
 .lead:
     cmp byte ptr [rdx], 47
@@ -759,22 +794,42 @@ fn store_status(from: ptr, to: ptr) -> void {
     ret
 }
 
+// The path of the working directory. Until it changes it is what the host says.
+fn place_now() -> ptr {
+    sub rsp, 8
+    call @know
+    lea rax, [rip + @working]
+    cmp byte ptr [rax], 0
+    jne .done
+    lea rdi, [rip + @name_place]
+    call @getenv
+    test rax, rax
+    jz .root
+    cmp byte ptr [rax], 47
+    je .done
+.root:
+    lea rax, [rip + @text_root]
+.done:
+    add rsp, 8
+    ret
+}
+
 // getcwd(out, size): the length with the final zero.
 .export fn __fol_wasm_call_79(out: ptr, size: u64) -> i64 {
     push rbx; push r12
     sub rsp, 8
     mov rbx, rdi
     mov r12, rsi
-    call @know
-    lea rdi, [rip + @working]
+    call @place_now
+    push rax
+    mov rdi, rax
     call @__fol_rt_zlen
-    inc rax
-    cmp rax, r12
+    pop rsi
+    lea rdx, [rax + 1]
+    cmp rdx, r12
     ja .small
-    mov r12, rax
+    mov r12, rdx
     mov rdi, rbx
-    lea rsi, [rip + @working]
-    mov rdx, rax
     call @__fol_rt_memcpy
     mov rax, r12
     jmp .done
@@ -811,7 +866,9 @@ fn store_status(from: ptr, to: ptr) -> void {
     mov rdi, rsp
     cmp byte ptr [rbx], 47
     je .joined
-    lea rsi, [rip + @working]
+    call @place_now
+    mov rsi, rax
+    mov rdi, rsp
     call @__fol_rt_fmt_str
     mov byte ptr [rax], 47
     lea rdi, [rax + 1]
@@ -1235,6 +1292,67 @@ fn times(from: ptr) -> u64 {
     ud2
 .done:
     add rsp, 16
+    pop rbx
+    ret
+}
+
+// umask(mask): the host has no modes, so this only remembers.
+.export fn __fol_wasm_call_95(mask: u64) -> i64 {
+    and edi, 511
+    mov eax, dword ptr [rip + @mask]
+    mov dword ptr [rip + @mask], edi
+    ret
+}
+
+// fchmod(file, mode): the modes that a copy of a file would take over do not
+// exist here.
+.export fn __fol_wasm_call_91() -> i64 {
+    xor eax, eax
+    ret
+}
+
+// truncate(path, size)
+.export fn __fol_wasm_call_76(path: ptr, size: u64) -> i64 {
+    push rbx; push r12
+    sub rsp, 8
+    mov r12, rsi
+    mov esi, 1
+    call @__fol_wasm_call_2
+    test rax, rax
+    js .done
+    mov rbx, rax
+    mov rdi, rax
+    mov rsi, r12
+    call @__fol_wasm_call_77
+    mov r12, rax
+    mov rdi, rbx
+    call @__fol_wasm_call_3
+    mov rax, r12
+.done:
+    add rsp, 8
+    pop r12; pop rbx
+    ret
+}
+
+// The error in rax of reading or writing a file: a directory has one of its own.
+.export fn __fol_wasm_file_error(file: i64, error: i64) -> i64 {
+    push rbx
+    sub rsp, 144
+    mov rbx, rsi
+    cmp rsi, -9
+    jne .done
+    mov rsi, rsp
+    call @__fol_wasm_call_5
+    test rax, rax
+    js .done
+    mov eax, [rsp + 24]
+    and eax, 0xf000
+    cmp eax, 0x4000
+    jne .done
+    mov rbx, -21
+.done:
+    mov rax, rbx
+    add rsp, 144
     pop rbx
     ret
 }
