@@ -11,8 +11,8 @@ FOL source
 ```
 
 `folc` generates the machine code and encodes the object itself. It also links
-programs for the x86-64 Linux machine it runs on, board images, the Cortex-M
-static library, and browser modules, without an outside linker. Other programs
+programs for the x86-64 Linux machine it runs on, Windows programs, board images,
+the Cortex-M static library, and browser modules, without an outside linker. Other programs
 for Linux are linked with the target's C compiler driver. No Rust toolchain
 takes part in either case.
 
@@ -55,16 +55,42 @@ Target precedence is:
 |---|---|
 | `x86_64-unknown-linux-gnu`, `x86_64-unknown-linux-musl` | executables, static and shared libraries |
 | `aarch64-unknown-linux-gnu`, `aarch64-unknown-linux-musl` | executables, static and shared libraries |
+| `x86_64-pc-windows-gnu` | [executables](#windows-programs) |
 | `thumbv7em-none-eabi` | an `mps2-an386` [board image](./800_runtime_models.md#cortex-m-board-images), or a `core` [static library](./200_graph_api.md#graphadd_static_lib) with C exports |
 | `riscv64gc-unknown-none-elf` | a `qemu-virt-rv64` [board image](./800_runtime_models.md#risc-v-supervisor-images) |
 | `wasm32-unknown-unknown` | a [browser module](./800_runtime_models.md#browser-wasm-modules) |
 
-The macOS and Windows targets can be named but not built: `fol code build`
-refuses them and says why. Importing a C library is certified for a shorter list,
+The macOS targets and the `msvc` ones of Windows can be named but not built:
+`fol code build` refuses them and says why. Importing a C library is certified for a shorter list,
 given in the [Interop chapter](../950_interop/_index.md#certified-platforms).
 
 A target may support fewer operations than another. A program that uses one its
 target cannot compile is an error that names the routine and the reason.
+
+## Windows Programs
+
+```bash
+fol code build --target x86_64-windows-gnu
+```
+
+This writes an `.exe` for the console of 64-bit Windows 10 and later. It needs
+neither a C compiler nor any file beside the libraries of Windows itself. So far
+these programs are tested with Wine only, and not on Windows.
+
+The bundled library does the same as on Linux, with these differences:
+
+- Paths are given with `/` and may start with a drive, as in `C:/data`. Both
+  kinds of slash are accepted.
+- `std::os::shell` and `.shell_out` run their command with `cmd.exe`.
+- Permissions tell only whether a file may be written.
+- Ending another process works the same for every signal.
+- What Windows has no counterpart for fails with an error: `epoll`, `inotify`,
+  signals, event and timer descriptors, Unix sockets, and pseudo-terminals.
+- A terminal has no raw mode yet, and `.backtrace()` gives no names. Faults do
+  name their place.
+
+Programs that use C libraries, libraries for other programs, and assembly files
+with system calls are refused.
 
 ## Accepted Target Spellings
 

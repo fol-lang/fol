@@ -38,7 +38,7 @@ Format: `arch-os-env` triple. Examples:
 | `aarch64-linux-musl`  | ARM64 Linux with musl libc     |
 | `x86_64-macos-gnu`    | x86-64 macOS                   |
 | `aarch64-macos-gnu`   | ARM64 macOS                    |
-| `x86_64-windows-gnu`  | x86-64 Windows with MinGW      |
+| `x86_64-windows-gnu`  | x86-64 Windows                 |
 | `x86_64-windows-msvc` | x86-64 Windows with MSVC       |
 | `aarch64-windows-msvc` | ARM64 Windows with MSVC       |
 
@@ -46,8 +46,8 @@ Accepted architectures: `x86_64`, `aarch64`.
 Accepted operating systems: `linux`, `macos`, `windows`.
 Accepted environments: `gnu`, `musl`, `msvc`.
 
-Code is generated for the Linux targets. The macOS and Windows names parse, so a
-`build.fol` can compare against them, but building for one is refused with the
+Code is generated for the Linux targets and `x86_64-windows-gnu`. The other names
+parse, so a `build.fol` can compare against them, but building for one is refused with the
 reason. See [Cross Compilation](./700_cross_compilation.md) for what each target
 builds.
 
