@@ -540,7 +540,8 @@ fn compute_elided_const_locals(
                         candidates.remove(right);
                         continue;
                     };
-                    let skip_ov = routine.proven_safe_instrs.contains(&iid) || !ctx.overflow_checks;
+                    let skip_ov =
+                        routine.proven_safe_instrs.contains_key(&iid) || !ctx.overflow_checks;
                     let rhs_ok = match op {
                         LoweredBinaryOp::Add | LoweredBinaryOp::Sub | LoweredBinaryOp::Xor => {
                             known_int_consts
@@ -1473,7 +1474,7 @@ fn emit_fused_hoisted_index_alu(
     }
 
     let skip_overflow =
-        em.routine.proven_safe_instrs.contains(&fused.alu_iid) || !ctx.overflow_checks;
+        em.routine.proven_safe_instrs.contains_key(&fused.alu_iid) || !ctx.overflow_checks;
     let mnem = if fused.op == LoweredBinaryOp::Add {
         "add"
     } else {
@@ -2101,7 +2102,7 @@ fn emit_instruction(
     em: &mut RoutineEmitter<'_>,
     instr: &LoweredInstr,
 ) -> BackendResult<()> {
-    let proven_safe = em.routine.proven_safe_instrs.contains(&instr.id);
+    let proven_safe = em.routine.proven_safe_instrs.contains_key(&instr.id);
 
     match &instr.kind {
         LoweredInstrKind::Const(op) => {

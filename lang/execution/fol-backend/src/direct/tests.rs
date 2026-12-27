@@ -4737,7 +4737,7 @@ pro[] main(): int = {
         .iter()
         .filter(|instr| {
             matches!(instr.kind, fol_lower::LoweredInstrKind::IndexAccess { .. })
-                && target_routine.proven_safe_instrs.contains(&instr.id)
+                && target_routine.proven_safe_instrs.contains_key(&instr.id)
         })
         .count();
     assert!(
@@ -6542,7 +6542,7 @@ fn phase7b_overwritten_header_bound_does_not_elide_bounds_check() {
         .expect("main");
     let proven_idx = opt_main.instructions.iter().any(|instr| {
         matches!(instr.kind, LoweredInstrKind::IndexAccess { .. })
-            && opt_main.proven_safe_instrs.contains(&instr.id)
+            && opt_main.proven_safe_instrs.contains_key(&instr.id)
     });
     assert!(
         !proven_idx,

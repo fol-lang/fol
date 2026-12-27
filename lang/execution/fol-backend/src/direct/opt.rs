@@ -13,7 +13,7 @@ use fol_lower::{
 };
 use fol_resolver::{PackageIdentity, SymbolId};
 use fol_types::IntWidth;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 #[derive(Debug, Clone, Default)]
 pub struct DirectOptHints {
@@ -1396,8 +1396,8 @@ fn perform_inline(
                 result: new_res,
                 kind: new_kind,
             });
-            if callee.proven_safe_instrs.contains(&old_iid) {
-                caller.proven_safe_instrs.insert(new_iid);
+            if let Some(witness) = callee.proven_safe_instrs.get(&old_iid) {
+                caller.proven_safe_instrs.insert(new_iid, witness.clone());
             }
             caller.set_place(new_iid, callee.place(old_iid).cloned());
             new_instrs.push(new_iid);
@@ -1921,7 +1921,7 @@ fn compact_blocks_and_instrs(routine: &mut LoweredRoutine) -> bool {
     let mut new_blocks = IdTable::new();
     let mut instr_map: HashMap<LoweredInstrId, LoweredInstrId> = HashMap::new();
     let mut new_instrs = IdTable::new();
-    let mut new_proven_safe = BTreeSet::new();
+    let mut new_proven_safe = BTreeMap::new();
     let mut new_places = Vec::new();
 
     for blk in routine.blocks.iter() {
@@ -1948,8 +1948,8 @@ fn compact_blocks_and_instrs(routine: &mut LoweredRoutine) -> bool {
                     result: old_instr.result,
                     kind: old_instr.kind.clone(),
                 });
-                if routine.proven_safe_instrs.contains(&old_iid) {
-                    new_proven_safe.insert(nid);
+                if let Some(witness) = routine.proven_safe_instrs.get(&old_iid) {
+                    new_proven_safe.insert(nid, witness.clone());
                 }
                 new_places.push(routine.place(old_iid).cloned());
                 instr_map.insert(old_iid, nid);
@@ -2739,7 +2739,8 @@ fn is_dead_removable_instr(
         LoweredInstrKind::LengthOf { operand } => !routine.mutex_params.contains(operand),
         LoweredInstrKind::UnaryOp { op, operand } => {
             !routine.mutex_params.contains(operand)
-                && (*op == LoweredUnaryOp::Not || routine.proven_safe_instrs.contains(&instr.id))
+                && (*op == LoweredUnaryOp::Not
+                    || routine.proven_safe_instrs.contains_key(&instr.id))
         }
         LoweredInstrKind::BinaryOp { op, left, right } => {
             if routine.mutex_params.contains(left) || routine.mutex_params.contains(right) {
@@ -2764,7 +2765,7 @@ fn is_dead_removable_instr(
                 .and_then(|t| type_info.peel_borrows_and_owned(t))
                 .and_then(|t| type_info.table.get(t))
                 .is_some_and(|t| matches!(t, LoweredType::Builtin(LoweredBuiltinType::Float(_))));
-            pure_op || float_arith || routine.proven_safe_instrs.contains(&instr.id)
+            pure_op || float_arith || routine.proven_safe_instrs.contains_key(&instr.id)
         }
         _ => false,
     }
@@ -3661,7 +3662,8 @@ fn hoist_loop_checks(
     }
 
     for iid in newly_proven {
-        routine.proven_safe_instrs.insert(iid);
+        let witness = routine.proven_safe_instrs.entry(iid);
+        witness.or_insert(fol_lower::Witness::Loop);
     }
     hints
 }

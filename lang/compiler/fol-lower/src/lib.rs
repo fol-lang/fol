@@ -25,7 +25,7 @@ pub use control::{
     LoweredAsmSpec, LoweredBinaryOp, LoweredBlock, LoweredForeignCall, LoweredInstr,
     LoweredInstrKind, LoweredLinearKind, LoweredLocal, LoweredOperand, LoweredPlaceProj,
     LoweredQuery, LoweredQueryRelation, LoweredRoutine, LoweredSwitchCase, LoweredTerminator,
-    LoweredUnaryOp, PayloadPlace, RelationOp, SourcePlace,
+    LoweredUnaryOp, PayloadPlace, RelationOp, SourcePlace, Witness,
 };
 pub use errors::{LoweringError, LoweringErrorKind};
 pub use ids::{

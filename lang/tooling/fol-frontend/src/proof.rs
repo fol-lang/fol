@@ -116,7 +116,7 @@ pub fn run_proof_pass(
         }
         fuzz_samples = report.samples_tested;
     }
-    let outcome = fol_proof::front::check(
+    let mut outcome = fol_proof::front::check(
         input,
         Some(lowered),
         &options(workspace, config, package_root, lowered.pointer_width()),
@@ -125,11 +125,9 @@ pub fn run_proof_pass(
         return Err(FrontendError::from_errors(outcome.diagnostics));
     }
     if config.proof_opt {
-        lowered.mark_proven_safe_workspace(
-            &outcome.verified_total_routines,
-            &outcome.verified_guarded_routines,
-            &outcome.verified_call_sites,
-        );
+        outcome
+            .remove_checks(lowered)
+            .map_err(|error| FrontendError::new(FrontendErrorKind::Internal, error))?;
     }
     let mut summary = summary_of(&outcome);
     summary.has_proofs = true;

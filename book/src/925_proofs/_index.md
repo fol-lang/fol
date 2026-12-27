@@ -664,6 +664,10 @@ axiom-free and admit-free proof of totality, AND clones preconditioned
 invoked strictly from kernel-verified call sites (unverified callers continue
 invoking the checked entry point; debug builds keep all runtime checks enabled,
 and routines using `admit` or `thm[axm]` remain checked).
+Every check that is left out keeps the reason with it: the theorem, or the
+bounds of the loop around it. The build stops if one of these theorems is not
+among those that the kernel accepted, and `fol code emit lowered` shows the
+reason beside the instruction, as `unchecked by theorem app::safe_bump_total`.
 
 Standard library modules (`std::nums`, `std::chars`, `std::grid`, `std::strn`,
 `std::fmt`, `std::heap`, `std::jsondoc`) ship kernel-checked exported theorems

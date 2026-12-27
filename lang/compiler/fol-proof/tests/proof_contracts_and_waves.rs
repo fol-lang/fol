@@ -261,14 +261,14 @@ pro[] main(): int = {
     assert!(out.is_ok(), "default check failed: {:?}", out.diagnostics);
     assert!(
         out.verified_guarded_routines
-            .iter()
+            .keys()
             .any(|p| p.ends_with("get4")),
         "expected get4 in verified_guarded_routines: {:?}",
         out.verified_guarded_routines
     );
     assert!(
         out.verified_guarded_routines
-            .iter()
+            .keys()
             .any(|p| p.ends_with("safe_div")),
         "expected safe_div in verified_guarded_routines: {:?}",
         out.verified_guarded_routines

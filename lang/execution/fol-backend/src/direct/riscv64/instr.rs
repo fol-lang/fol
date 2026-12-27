@@ -426,7 +426,7 @@ fn emit_instruction(
     em: &mut RoutineEmitter<'_>,
     instr: &LoweredInstr,
 ) -> BackendResult<()> {
-    let proven_safe = em.routine.proven_safe_instrs.contains(&instr.id);
+    let proven_safe = em.routine.proven_safe_instrs.contains_key(&instr.id);
 
     match &instr.kind {
         LoweredInstrKind::Const(op) => {

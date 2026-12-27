@@ -761,6 +761,24 @@ pub struct LoweredAsmSpec {
     pub external_file: Option<String>,
 }
 
+/// Why an instruction runs without a check for a fault.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Witness {
+    /// The theorem that proves its routine to end without a fault.
+    Theorem(std::sync::Arc<str>),
+    /// The bounds of the loop around it.
+    Loop,
+}
+
+impl std::fmt::Display for Witness {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Theorem(path) => write!(f, "theorem {path}"),
+            Self::Loop => f.write_str("the bounds of its loop"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoweredRoutine {
     pub id: LoweredRoutineId,
@@ -787,8 +805,8 @@ pub struct LoweredRoutine {
     /// equivalent become emitted trait bounds; the rest stay FOL-side
     /// obligations checked at the call site.
     pub generic_bounds: BTreeMap<String, BTreeSet<String>>,
-    /// Instructions proved fault-free by an axiom-free kernel proof (`--proof-opt`).
-    pub proven_safe_instrs: BTreeSet<LoweredInstrId>,
+    /// The instructions that run without a check for a fault, with the reason.
+    pub proven_safe_instrs: BTreeMap<LoweredInstrId, Witness>,
     /// The source places of the instructions, by their ids.
     places: Vec<Option<SourcePlace>>,
     /// Native assembly specification when this routine is declared with `asm`; bypasses Rust codegen.
@@ -846,7 +864,7 @@ impl LoweredRoutine {
             body_result: None,
             loop_headers: Vec::new(),
             generic_bounds: BTreeMap::new(),
-            proven_safe_instrs: BTreeSet::new(),
+            proven_safe_instrs: BTreeMap::new(),
             places: Vec::new(),
             asm_spec: None,
             released: BTreeSet::new(),

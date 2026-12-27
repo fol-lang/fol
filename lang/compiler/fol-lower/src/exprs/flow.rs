@@ -532,7 +532,10 @@ pub(crate) fn lower_loop_statement(
                         | crate::LoweredType::Sequence { .. }
                 )
             ) {
-                cursor.routine.proven_safe_instrs.insert(elem_instr_id);
+                cursor
+                    .routine
+                    .proven_safe_instrs
+                    .insert(elem_instr_id, crate::Witness::Loop);
             }
             // binder = element
             cursor.push_instr(
@@ -636,7 +639,10 @@ pub(crate) fn lower_loop_statement(
                         right: one_local,
                     },
                 )?;
-                cursor.routine.proven_safe_instrs.insert(inc_instr_id);
+                cursor
+                    .routine
+                    .proven_safe_instrs
+                    .insert(inc_instr_id, crate::Witness::Loop);
                 cursor.push_instr(
                     None,
                     LoweredInstrKind::StoreLocal {
@@ -689,7 +695,10 @@ pub(crate) fn lower_loop_statement(
                             right: one_local,
                         },
                     )?;
-                    cursor.routine.proven_safe_instrs.insert(inc_instr_id);
+                    cursor
+                        .routine
+                        .proven_safe_instrs
+                        .insert(inc_instr_id, crate::Witness::Loop);
                     cursor.push_instr(
                         None,
                         LoweredInstrKind::StoreLocal {

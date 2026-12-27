@@ -2895,7 +2895,7 @@ impl<'a> EligibilityChecker<'a> {
         routine: &LoweredRoutine,
         instr: &LoweredInstr,
     ) -> Result<(), DirectIneligibleReason> {
-        let proven_safe = routine.proven_safe_instrs.contains(&instr.id);
+        let proven_safe = routine.proven_safe_instrs.contains_key(&instr.id);
 
         match &instr.kind {
             LoweredInstrKind::Const(op) => self.inspect_operand(op)?,
