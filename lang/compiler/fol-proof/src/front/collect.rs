@@ -609,7 +609,7 @@ fn prune_unreachable_std(input: &mut ProofInput) {
             if d.package == "std" && !reachable.contains(&d.path) {
                 if let Some(stem) = d.path.strip_suffix("::inv") {
                     if let Some((routine, tail)) = stem.rsplit_once("::") {
-                        if tail.starts_with("loop") && reachable.contains(routine) {
+                        if crate::names::is_loop_segment(tail) && reachable.contains(routine) {
                             reachable.insert(d.path.clone());
                             changed = true;
                         }

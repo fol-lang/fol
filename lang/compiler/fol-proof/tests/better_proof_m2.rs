@@ -349,3 +349,114 @@ thm (bad_inv_manual)spec(n: int): 0 <= n and n <= 10 -> bad_inv_manual(n) == n =
         "unprovable loop[inv] must be diagnosed even when manual f::spec exists"
     );
 }
+
+const COUNTER: &str = "
+typ Counter: rec = {
+    var hits: int;
+    var limit: int;
+};
+";
+
+#[test]
+fn ens_compares_the_states_of_a_loan() {
+    assert_ok(
+        "states_of_loans",
+        &format!(
+            "{COUNTER}
+pro[req = c.hits < 1000, ens = c.new.hits == c.old.hits + 1 and c.new.limit == c.old.limit]
+hit(c[mut, bor]: Counter): non = {{
+    c.hits = c.hits + 1;
+    return;
+}};
+
+pro[req = 0 <= by and by <= 1000 and c.old.hits >= 0 and c.hits <= 1000,
+    ens = res == c.old.hits and c.new.hits == c.old.hits + by]
+raise(c[mut, bor]: Counter, by: int): int = {{
+    var before: int = c.hits;
+    c.hits = c.hits + by;
+    return before;
+}};
+
+pro[req = true, ens = a.new == b.old and b.new == a.old]
+swap(a[mut, bor]: int, b[mut, bor]: int): int = {{
+    var kept: int = a;
+    a = b;
+    b = kept;
+    return kept;
+}};
+"
+        ),
+    );
+}
+
+#[test]
+fn ens_of_a_loan_reaches_its_callers() {
+    assert_ok(
+        "states_for_callers",
+        &format!(
+            "{COUNTER}
+pro[exp, req = c.hits < 1000, ens = c.new.hits == c.old.hits + 1]
+hit(c[mut, bor]: Counter): non = {{
+    c.hits = c.hits + 1;
+    return;
+}};
+
+pro[req = 0 <= n and n <= 100, ens = res == n + 1]
+hit_once(n: int): int = {{
+    var[mut] c: Counter = {{ hits = n, limit = 9 }};
+    hit([mut, bor]c);
+    return c.hits;
+}};
+"
+        ),
+    );
+}
+
+#[test]
+fn a_loop_invariant_knows_the_first_state() {
+    assert_ok(
+        "states_in_loops",
+        &format!(
+            "{COUNTER}
+pro[req = 0 <= n and n <= 1000 and 0 <= c.hits and c.hits <= 1000,
+    ens = c.new.hits == c.old.hits + n]
+hit_all(c[mut, bor]: Counter, n: int): non = {{
+    var[mut] i: int = 0;
+    loop[dec = big::nat_abs(n - i),
+         inv = 0 <= i and i <= n and n <= 1000 and 0 <= c.old.hits and c.old.hits <= 1000
+             and c.hits == c.old.hits + i](i < n) {{
+        c.hits = c.hits + 1;
+        i = i + 1;
+    }};
+    return;
+}};
+"
+        ),
+    );
+}
+
+#[test]
+fn a_state_must_be_named_where_two_exist() {
+    let refusal = |name: &str, options: &str| {
+        let source = format!(
+            "{COUNTER}
+pro[{options}] hit(c[mut, bor]: Counter): non = {{
+    c.hits = c.hits + 1;
+    return;
+}};
+"
+        );
+        let out = check_source(name, &source);
+        let texts = out.diagnostics.iter().map(|d| d.error.to_string());
+        texts.collect::<Vec<_>>().join("\n")
+    };
+    let bare = refusal("states_bare", "req = c.hits < 9, ens = c.hits < 10");
+    assert!(bare.contains("`c.old` or `c.new`"), "{bare}");
+    let early = refusal("states_early", "req = c.new.hits < 9, ens = true");
+    assert!(early.contains("`req` cannot know"), "{early}");
+    let wrong = refusal(
+        "states_wrong",
+        "req = c.hits < 9, ens = c.new.hits == c.old.hits + 2",
+    );
+    assert!(!wrong.is_empty(), "a false contract is rejected");
+}

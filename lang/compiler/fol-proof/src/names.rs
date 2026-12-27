@@ -6,6 +6,7 @@
 //! `std.logic.propext`. Rendering applies the inverse.
 
 use fol_kernel::{NameId, Store};
+pub use fol_resolver::{is_loop_segment, loop_segment};
 
 /// FOL namespace head ↔ kernel namespace head.
 pub const TYPE_TABLE: &[(&str, &str)] = &[

@@ -65,13 +65,13 @@
 
 (thm gcd_loop_nonneg () ((n nat))
   (all ((a int) (b int))
-    (-> (< (big::nat_abs b) n) (<= 0 a) (<= 0 b) (<= 0 (std::nums::gcd::loop0 a b))))
+    (-> (< (big::nat_abs b) n) (<= 0 a) (<= 0 b) (<= 0 (std::nums::gcd::loop_b a b))))
   (ind n
     (is zero (fix a b h1 h2 h3) exf lia)
-    (is (succ k ih) (fix a b h1 h2 h3) (unf std::nums::gcd::loop0) lia)))
+    (is (succ k ih) (fix a b h1 h2 h3) (unf std::nums::gcd::loop_b) lia)))
 
 (thm gcd_loop_nonneg2 () ((a int) (b int))
-  (-> (<= 0 a) (<= 0 b) (<= 0 (std::nums::gcd::loop0 a b)))
+  (-> (<= 0 a) (<= 0 b) (<= 0 (std::nums::gcd::loop_b a b)))
   (fix h2 h3) (hav (:= L _ (gcd_loop_nonneg (nat::succ (big::nat_abs b))))) lia)
 
 (thm gcd_nonneg () ((x int) (y int))

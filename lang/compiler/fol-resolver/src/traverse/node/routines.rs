@@ -227,10 +227,6 @@ pub fn traverse_theorem(
     Ok(())
 }
 
-fn is_loop_segment(seg: &str) -> bool {
-    seg.starts_with("loop") && seg.len() > 4 && seg[4..].bytes().all(|b| b.is_ascii_digit())
-}
-
 fn resolve_theorem_routine_receiver(
     program: &mut ResolvedProgram,
     source_unit_id: SourceUnitId,
@@ -257,7 +253,11 @@ fn resolve_theorem_routine_receiver(
                 .final_syntax_id
                 .and_then(|id| program.syntax_index().origin(id))
                 .cloned();
-            if path.segments.len() >= 2 && path.segments.last().is_some_and(|s| is_loop_segment(s))
+            if path.segments.len() >= 2
+                && path
+                    .segments
+                    .last()
+                    .is_some_and(|s| crate::is_loop_segment(s))
             {
                 let prefix = &path.segments[..path.segments.len() - 1];
                 if prefix.len() == 1 {

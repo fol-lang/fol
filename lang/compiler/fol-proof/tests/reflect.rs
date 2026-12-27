@@ -92,11 +92,11 @@ fn show_prints_the_reflected_definition() {
     );
     assert!(gcd.contains("check .abs(left) fits int;"), "{gcd}");
     assert!(
-        gcd.contains("fun std::nums::gcd::loop0(a: int, b: int): int = {"),
+        gcd.contains("fun std::nums::gcd::loop_b(a: int, b: int): int = {"),
         "{gcd}"
     );
     assert!(
-        gcd.contains("tail std::nums::gcd::loop0(b, (a % b));"),
+        gcd.contains("tail std::nums::gcd::loop_b(b, (a % b));"),
         "{gcd}"
     );
     let div = r

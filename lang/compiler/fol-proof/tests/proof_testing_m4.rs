@@ -1,5 +1,5 @@
 //! End-to-end tests for PROOF_TESTING M4:
-//! - M4.1: User-overridable `thm (f)spec` and `thm (f::loop0)inv` (and mismatch rejection)
+//! - M4.1: User-overridable `thm (f)spec` and `thm (f::loop_i)inv` (and mismatch rejection)
 //! - M4.2: Universal zero-axiom loop theorems in `std::{vecs, iter, codec, heap}`
 
 mod rsupport;
@@ -185,12 +185,12 @@ thm count_up_loop_aux(k: nat):
     all n, i: int,
         big::nat_abs(n - i) < k ->
         (0 <= i and i <= n) ->
-        out::holds(count_up::loop0(n, i), fun(res: int) => res == n) = prf {
+        out::holds(count_up::loop_i(n, i), fun(res: int) => res == n) = prf {
     ind k {
         is zero -> { fix n, i, hk, hinv; exf; lia; };
         is succ(m, ih) -> {
             fix n, i, hk, hinv;
-            unf count_up::loop0;
+            unf count_up::loop_i;
             cas big::decLt(i, n) {
                 is isFalse(hdone) -> { unf out::holds; lia; };
                 is isTrue(hlt) -> {
@@ -214,9 +214,9 @@ thm count_up_loop_aux(k: nat):
     };
 };
 
-thm (count_up::loop0)inv(n, i: int):
+thm (count_up::loop_i)inv(n, i: int):
     (0 <= i and i <= n) ->
-    out::holds(count_up::loop0(n, i), fun(res: int) => res == n) = prf {
+    out::holds(count_up::loop_i(n, i), fun(res: int) => res == n) = prf {
     fix hinv;
     app count_up_loop_aux(big::nat_abs(n - i) + 1);
     lia;

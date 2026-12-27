@@ -1,6 +1,6 @@
 //! First-class proof contracts (`fun[req = P, ens = Q]`, `loop[dec = m, inv = P]`,
 //! and `typ[inv = P]`): every contract synthesizes a kernel-checked theorem
-//! (`f::spec`, `f::loop<k>::inv`, `T::inv`) and registers proved routine specs
+//! (`f::spec`, `f::loop_<variable>::inv`, `T::inv`) and registers proved routine specs
 //! in `Globals::specs` for modular call-site verification without unfolding.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,9 +12,11 @@ use fol_lower::LoweredWorkspace;
 
 use super::collect::{FunContract, ProofInput, TypeInvariant};
 use super::run::{locate, ProofOutcome, Verdict};
+use super::states::{name_states, new_name, old_name, Clause};
 use crate::cache::VerdictCache;
 use crate::engine::{kernel_limits, Engine, DEFAULT_FUEL};
 use crate::error::{LawFault, LawUnproven, ProofError, ProofErrorKind};
+use crate::names::is_loop_segment;
 use crate::pre::{Ident, Span, Tactic, Term};
 use crate::reflect::{ReflectedFn, Reflector};
 use crate::scope::{LocalKind, Scope};
@@ -94,7 +96,7 @@ struct MappedLoopInv {
 }
 
 /// Contracts and standalone loop invariants waiting for user-written
-/// `thm (f)spec` or `thm (f::loop<k>)inv` declarations to be checked first.
+/// `thm (f)spec` or `thm (f::loop_<variable>)inv` declarations to be checked first.
 #[derive(Default)]
 pub(super) struct PendingContracts {
     loop_invs: BTreeMap<String, BTreeMap<usize, MappedLoopInv>>,
@@ -116,6 +118,16 @@ fn user_proof_paths(input: &ProofInput) -> BTreeSet<String> {
         .collect()
 }
 
+/// The invariants of a routine's loops that the source proves itself.
+fn user_loop_proofs(routine: &str, user_thms: &BTreeSet<String>) -> Vec<String> {
+    let is_wanted = |path: &&String| {
+        let stem = path.strip_suffix("::inv");
+        let parts = stem.and_then(|stem| stem.rsplit_once("::"));
+        parts.is_some_and(|(owner, name)| owner == routine && is_loop_segment(name))
+    };
+    user_thms.iter().filter(is_wanted).cloned().collect()
+}
+
 fn awaited_proofs_for_contract(
     routine: &str,
     loop_invs: &BTreeMap<String, BTreeMap<usize, MappedLoopInv>>,
@@ -126,13 +138,8 @@ fn awaited_proofs_for_contract(
     if user_thms.contains(&spec_path) {
         awaited.push(spec_path);
     }
-    if let Some(by_ord) = loop_invs.get(routine) {
-        for ord in by_ord.keys() {
-            let lp_path = format!("{routine}::loop{ord}::inv");
-            if user_thms.contains(&lp_path) {
-                awaited.push(lp_path);
-            }
-        }
+    if loop_invs.contains_key(routine) {
+        awaited.extend(user_loop_proofs(routine, user_thms));
     }
     awaited
 }
@@ -150,7 +157,7 @@ fn all_present(session: &mut Session, paths: &[String]) -> bool {
 }
 
 /// Checks every `fun[req = ..., ens = ...]` contract and standalone `loop[inv = ...]`.
-/// Contracts with an explicit user `thm (f)spec` or `thm (f::loop<k>)inv` are deferred
+/// Contracts with an explicit user `thm (f)spec` or `thm (f::loop_<variable>)inv` are deferred
 /// until those theorems are checked, then finalized by [`flush_contracts`].
 pub(super) fn check_contracts(
     session: &mut Session,
@@ -196,13 +203,12 @@ pub(super) fn check_contracts(
         if contracted_routines.contains(routine) {
             continue;
         }
+        let awaited = user_loop_proofs(routine, &user_thms);
         for &ord in by_ord.keys() {
-            let lp_path = format!("{routine}::loop{ord}::inv");
-            if user_thms.contains(&lp_path) && !all_present(session, std::slice::from_ref(&lp_path))
-            {
+            if !all_present(session, &awaited) {
                 pending
                     .standalone_loops
-                    .push((routine.clone(), ord, vec![lp_path]));
+                    .push((routine.clone(), ord, awaited.clone()));
                 continue;
             }
             check_standalone_loop_inv(session, r, input, routine, ord, &by_ord[&ord], out);
@@ -212,7 +218,7 @@ pub(super) fn check_contracts(
     pending
 }
 
-/// Finalizes deferred contracts whose user-written `thm (f)spec` / `thm (f::loop<k>)inv`
+/// Finalizes deferred contracts whose user-written `thm (f)spec` / `thm (f::loop_<variable>)inv`
 /// proofs are now in the kernel environment (or all remaining ones when `force` is true).
 pub(super) fn flush_contracts(
     pending: &mut PendingContracts,
@@ -299,10 +305,10 @@ fn check_standalone_loop_inv(
             input,
             &mapped.file,
             ProofError {
-                decl: format!("{routine}::loop{ord}::inv"),
+                decl: format!("{routine}::loop::inv"),
                 span: mapped.span,
                 kind: ProofErrorKind::NotReflectable {
-                    construct: format!("loop {ord}"),
+                    construct: "loop".to_string(),
                     message: "a `loop[inv = ...]` requires a `[dec = m]` termination measure"
                         .to_string(),
                 },
@@ -914,10 +920,10 @@ fn check_one_contract(
                     input,
                     &mapped.file,
                     ProofError {
-                        decl: format!("{}::loop{ord}::inv", c.routine),
+                        decl: format!("{}::loop::inv", c.routine),
                         span: mapped.span,
                         kind: ProofErrorKind::NotReflectable {
-                            construct: format!("loop {ord}"),
+                            construct: "loop".to_string(),
                             message:
                                 "a `loop[inv = ...]` requires a `[dec = m]` termination measure"
                                     .to_string(),
@@ -1142,29 +1148,58 @@ pub(crate) fn build_contract_statement(
         return Err(format!("`{}` does not return an outcome type", c.routine));
     };
     let prop = e.prop();
+    let loans = loan_names(rfn);
     let mut req_exprs = param_invs;
-    for req in &c.requires {
+    for req in &name_states(&c.requires, &loans, Clause::Requires)? {
         let r_expr = e
             .elab_against(&mut sc, req, prop)
             .map_err(|l| l.fail.text())?;
         req_exprs.push(e.instantiate(r_expr));
     }
-    let res_var = e.mk_local("res", r_ty, BinderInfo::Default);
-    let mut post_sc = sc.clone();
-    post_sc.push(res_var, "res", r_ty, LocalKind::Param);
-    let mut ens_exprs = Vec::new();
-    if let Some(inv_fn) = type_inv_for(e, r_ty) {
-        let c_inv = e.k.store.mk_const(inv_fn, &[]);
-        ens_exprs.push(e.app(c_inv, &[res_var]));
+    // The outcome holds the result with the last value of each loan behind it.
+    let outcome = e.mk_local("res", r_ty, BinderInfo::Default);
+    let mut states = Vec::new();
+    let (mut rest, mut rest_ty) = (outcome, r_ty);
+    let prod = e.k.store.name("Prod");
+    let first_param = param_fvars.len() - p_idx;
+    for &at in rfn.mut_borrow_params.iter().rev() {
+        let (_, parts) = e.k.store.app_args(rest_ty);
+        let [before, last] = parts[..] else {
+            return Err(format!("`{}` does not return its loans", c.routine));
+        };
+        let value = e.k.store.mk_proj(prod, 1, rest);
+        states.push((new_name(&rfn.params[at].0), last, value));
+        let entry = param_fvars[first_param + at];
+        states.push((old_name(&rfn.params[at].0), last, entry));
+        (rest, rest_ty) = (e.k.store.mk_proj(prod, 0, rest), before);
     }
-    for ens in &c.ensures {
+    states.push(("res".to_string(), rest_ty, rest));
+    let mut post_sc = sc.clone();
+    let mut stand_ins = Vec::new();
+    let mut ens_exprs = Vec::new();
+    for (name, ty, value) in states.into_iter().rev() {
+        let local = e.mk_local(&name, ty, BinderInfo::Default);
+        post_sc.push(local, &name, ty, LocalKind::Param);
+        stand_ins.push((local, value));
+        if name.ends_with(".old") {
+            continue;
+        }
+        if let Some(inv_fn) = type_inv_for(e, ty) {
+            let c_inv = e.k.store.mk_const(inv_fn, &[]);
+            ens_exprs.push(e.app(c_inv, &[local]));
+        }
+    }
+    for ens in &name_states(&c.ensures, &loans, Clause::Ensures)? {
         let e_expr = e
             .elab_against(&mut post_sc, ens, prop)
             .map_err(|l| l.fail.text())?;
         ens_exprs.push(e.instantiate(e_expr));
     }
-    let ens_body = conjoin_exprs(e, &ens_exprs);
-    let post_lam = e.k.store.mk_lambda_fvars(&[res_var], ens_body);
+    let mut ens_body = conjoin_exprs(e, &ens_exprs);
+    for (local, value) in stand_ins {
+        ens_body = e.replace_local_with(ens_body, local, value);
+    }
+    let post_lam = e.k.store.mk_lambda_fvars(&[outcome], ens_body);
     let f_const = e.k.store.mk_const(rfn.kernel, &[]);
     let f_call = e.app(f_const, &param_fvars);
     let holds_const = {
@@ -1179,6 +1214,12 @@ pub(crate) fn build_contract_statement(
     }
     let spec_ty = e.k.store.mk_pi_fvars(&param_fvars, body_ty);
     Ok((param_fvars, req_exprs, post_lam, holds_expr, spec_ty))
+}
+
+/// The parameters through which a routine changes a value of its caller.
+fn loan_names(rfn: &ReflectedFn) -> BTreeSet<String> {
+    let loans = rfn.mut_borrow_params.iter();
+    loans.map(|&at| rfn.params[at].0.clone()).collect()
 }
 
 fn type_inv_for(e: &Engine, ty: ExprId) -> Option<NameId> {
@@ -1219,7 +1260,7 @@ fn conjoin_exprs(e: &mut Engine, exprs: &[ExprId]) -> ExprId {
 #[allow(clippy::too_many_arguments)]
 fn prove_loop_invariant(
     session: &mut Session,
-    _rfn: &ReflectedFn,
+    rfn: &ReflectedFn,
     lp: &crate::reflect::ReflectedLoop,
     measure: &Term,
     inv_terms: &[Term],
@@ -1262,13 +1303,27 @@ fn prove_loop_invariant(
         l_names.push(name);
         lty = e.k.store.instantiate1(b, x);
     }
+    // A loan may have changed before the loop, so its first value stays apart.
+    let loans = loan_names(rfn);
     let mut post_lam = post_lam;
     for &op in outer_params {
         let oname = e.local_name(op);
+        if loans.contains(&oname) {
+            if let Ok(ty) = e.infer(op) {
+                sc.push(op, &old_name(&oname), ty, LocalKind::Param);
+            }
+            continue;
+        }
         if let Some(pos) = l_names.iter().position(|n| n == &oname) {
             post_lam = e.replace_local_with(post_lam, op, l_fvars[pos]);
         }
     }
+    let inv_terms =
+        &name_states(inv_terms, &loans, Clause::Invariant).map_err(|message| ProofError {
+            decl: format!("{}::inv", lp.fol_name),
+            span,
+            kind: ProofErrorKind::Elaboration { message },
+        })?;
     let Some((r_ty, e_ty)) = e.peel_out(lty) else {
         return Err(ProofError {
             decl: format!("{}::inv", lp.fol_name),
@@ -1303,12 +1358,20 @@ fn prove_loop_invariant(
         e.k.store.mk_const(n, &[])
     };
     let holds = e.app(holds_c, &[r_ty, e_ty, l_call, post_lam]);
+    // What the clauses say about the parameters of the routine holds for all.
+    let is_used = |e: &mut Engine, local: ExprId| {
+        let mut is_local = |_: &_, x: ExprId| x == local;
+        e.k.store.find_expr(holds, &mut is_local) || e.k.store.find_expr(inv_expr, &mut is_local)
+    };
+    let mut fixed: Vec<ExprId> = outer_params.to_vec();
+    fixed.retain(|&param| is_used(e, param));
+    let l_binders = [fixed.as_slice(), &l_fvars].concat();
     let anon = e.k.store.anonymous();
 
-    // If the user already proved `thm (f::loop<k>)inv`, verify its statement matches.
+    // If the user already proved `thm (f::loop_<variable>)inv`, verify its statement matches.
     let expected_inv_ty = {
         let inv_holds = e.k.store.mk_pi(anon, BinderInfo::Default, inv_expr, holds);
-        e.k.store.mk_pi_fvars(&l_fvars, inv_holds)
+        e.k.store.mk_pi_fvars(&l_binders, inv_holds)
     };
     if let Some(existing_ty) = e.find(inv_kname).map(|i| i.ty) {
         let ok = e
@@ -1354,23 +1417,21 @@ fn prove_loop_invariant(
     let zero = e.cnst(e.n.nat_zero, &[]);
     let base_app = e.app(motive, &[zero]);
     let base_ty = e.head_beta(base_app);
-    let base_proof =
-        prove_loop_step(e, lp.kernel, base_ty, None, namespace, span).map_err(|goal_text| {
-            ProofError {
-                decl: format!("{}::inv", lp.fol_name),
-                span,
-                kind: ProofErrorKind::LawUnproven(Box::new(LawUnproven {
-                    standard: "loop".to_string(),
-                    law: "inv (base)".to_string(),
-                    ty: lp.fol_name.clone(),
+    let base_proof = prove_loop_step(e, lp.kernel, base_ty, None, &fixed, namespace, span)
+        .map_err(|goal_text| ProofError {
+            decl: format!("{}::inv", lp.fol_name),
+            span,
+            kind: ProofErrorKind::LawUnproven(Box::new(LawUnproven {
+                standard: "loop".to_string(),
+                law: "inv (base)".to_string(),
+                ty: lp.fol_name.clone(),
+                generics: Vec::new(),
+                fault: LawFault::Missing {
+                    law_text: goal_text,
                     generics: Vec::new(),
-                    fault: LawFault::Missing {
-                        law_text: goal_text,
-                        generics: Vec::new(),
-                        tried: vec!["unf + lia".to_string()],
-                    },
-                })),
-            }
+                    tried: vec!["unf + lia".to_string()],
+                },
+            })),
         })?;
 
     // Step case: `n = Nat.succ k`, with `ih : motive k`
@@ -1387,6 +1448,7 @@ fn prove_loop_invariant(
         lp.kernel,
         step_ty,
         Some((k_var, ih_var, ih_ty)),
+        &fixed,
         namespace,
         span,
     )
@@ -1423,7 +1485,7 @@ fn prove_loop_invariant(
     let refl_m = e.app(le_refl, &[m_expr]);
     applied = e.app(applied, &[refl_m, h_inv]);
 
-    let mut all_binders = l_fvars;
+    let mut all_binders = l_binders;
     all_binders.push(h_inv);
     let lemma_ty = e.k.store.mk_pi_fvars(&all_binders, holds);
     let lemma_val = e.k.store.mk_lambda_fvars(&all_binders, applied);
@@ -1444,16 +1506,23 @@ fn prove_loop_invariant(
     Ok(inv_kname)
 }
 
+/// Proves one step of a loop's induction for parameters that stay fixed.
 fn prove_loop_step(
     e: &mut Engine,
     loop_kname: NameId,
     step_ty: ExprId,
     ih: Option<(ExprId, ExprId, ExprId)>,
+    fixed: &[ExprId],
     namespace: &[String],
     span: Span,
 ) -> Result<ExprId, String> {
     e.fuel = crate::engine::Fuel::new(DEFAULT_FUEL);
     let mut sc = Scope::new(namespace);
+    for &param in fixed {
+        let ty = e.infer(param).map_err(|f| f.text())?;
+        let name = e.local_name(param);
+        sc.push(param, &name, ty, LocalKind::Param);
+    }
     if let Some((k_var, ih_var, ih_ty)) = ih {
         let nat = e.nat_ty();
         sc.push(k_var, "k", nat, LocalKind::Param);

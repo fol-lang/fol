@@ -211,7 +211,7 @@ thm[exp] take_empty(T)(xs: vec[T], count: int):
     xs == lst::nil -> take(xs, count) == lst::nil = prf {
     fix h;
     rew h;
-    unf take, take::loop0;
+    unf take, take::loop_i;
     lia;
 };
 
@@ -222,7 +222,7 @@ thm[exp] skip_empty(T)(xs: vec[T], count: int):
         is intro(hxs, hc) -> {
             rew hxs;
             unf skip;
-            unf skip::loop0;
+            unf skip::loop_i;
             hav h0: lst::len(lst::nil) == 0 = lst::len_nil;
             rew h0;
             lia;
@@ -242,13 +242,13 @@ thm map_to_loop_len(T, U)(k: nat):
         (all v: T, out::holds(step(v), fun(u: U) => u == u)) ->
         big::nat_abs(big::ofNat(lst::len(values)) - i) < k ->
         0 <= i -> i <= big::ofNat(lst::len(values)) -> lst::len(values) <= 1000000 ->
-        lst::len(map_to::loop0(values, step, out, i)) ==
+        lst::len(map_to::loop_i(values, step, out, i)) ==
             lst::len(out) + big::nat_abs(big::ofNat(lst::len(values)) - i) = prf {
     ind k {
         is zero -> { fix values, step, out, i, htot, hk, hi0, hle, hmax; exf; lia; };
         is succ(m, ih) -> {
             fix values, step, out, i, htot, hk, hi0, hle, hmax;
-            unf map_to::loop0;
+            unf map_to::loop_i;
             unf int::chk;
             cas big::decLe(-9223372036854775808, big::ofNat(lst::len(values))) {
                 is isFalse(hbad) -> { exf; lia; };
@@ -347,13 +347,13 @@ thm filter_loop_len(T)(k: nat):
         (all v: T, out::holds(keep(v), fun(b: bol) => b == b)) ->
         big::nat_abs(big::ofNat(lst::len(values)) - i) < k ->
         0 <= i -> i <= big::ofNat(lst::len(values)) -> lst::len(values) <= 1000000 ->
-        lst::len(filter::loop0(values, keep, out, i)) <=
+        lst::len(filter::loop_i(values, keep, out, i)) <=
             lst::len(out) + big::nat_abs(big::ofNat(lst::len(values)) - i) = prf {
     ind k {
         is zero -> { fix values, keep, out, i, htot, hk, hi0, hle, hmax; exf; lia; };
         is succ(m, ih) -> {
             fix values, keep, out, i, htot, hk, hi0, hle, hmax;
-            unf filter::loop0;
+            unf filter::loop_i;
             unf int::chk;
             cas big::decLe(-9223372036854775808, big::ofNat(lst::len(values))) {
                 is isFalse(hbad) -> { exf; lia; };
@@ -481,12 +481,12 @@ thm count_if_loop_bounds(T)(k: nat):
         big::nat_abs(big::ofNat(lst::len(values)) - i) < k ->
         0 <= total -> total <= i -> 0 <= i ->
         i <= big::ofNat(lst::len(values)) -> lst::len(values) <= 1000000 ->
-        count_bounds_ok(total, i, lst::len(values), count_if::loop0(values, test, total, i)) = prf {
+        count_bounds_ok(total, i, lst::len(values), count_if::loop_i(values, test, total, i)) = prf {
     ind k {
         is zero -> { fix values, test, total, i, htot, hk, ht0, hti, hi0, hle, hmax; exf; lia; };
         is succ(m, ih) -> {
             fix values, test, total, i, htot, hk, ht0, hti, hi0, hle, hmax;
-            unf count_if::loop0;
+            unf count_if::loop_i;
             unf int::chk;
             cas big::decLe(-9223372036854775808, big::ofNat(lst::len(values))) {
                 is isFalse(hbad) -> { exf; lia; };

@@ -12,6 +12,7 @@ pub mod diag;
 pub mod laws;
 pub mod run;
 pub mod source;
+mod states;
 
 pub use audit::{Audit, TrustKind, Trusted};
 pub use collect::{

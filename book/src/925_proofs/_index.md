@@ -256,7 +256,10 @@ fun[exp] count_up(n: int): int = {
 thm count_three: count_up(3) == 3 = prf { evl; };
 ```
 
-A reflected loop is also named in proofs, as `count_up::loop0`, so a property
+A reflected loop is also named in proofs, after the first variable in its measure
+that the loop changes: `count_up::loop_i`. A second loop over a variable of the
+same name is `loop_i_2`. Loops that are added or removed elsewhere in the routine
+do not change the name. So a property
 of every input is proven by induction over the loop. The showcase
 `test/apps/showcases/proven_nums` proves this way that `std::nums::clamp_int`
 stays in range, that `std::nums::sign_int` matches the sign, and that
@@ -293,7 +296,7 @@ kernel and erased completely from the compiled program:
   without unfolding the callee.
 - `loop[dec = m, inv = P]` proves loop invariant `P` alongside termination
   measure `m` by strong induction over `m`, without writing a separate theorem
-  over `loop0`.
+  over the loop.
 - `typ[inv = P]` states a type invariant `P` over a record's `self` fields,
   enforced whenever a value of that type is constructed and assumed whenever
   one is received.
@@ -318,6 +321,36 @@ typ[inv = self.lo <= self.hi] BoundRange: rec = {
 
 fun[req = a <= b, ens = true] make_bound_range(a, b: int): BoundRange = {
     return { lo = a, hi = b };
+};
+```
+
+A routine changes a value of its caller through a `[mut, bor]` parameter, so
+`ens` has two values to speak of: `c.old` is the value at the entry and `c.new`
+the one at the exit. The bare name is an error there. In `req` the name is the
+value at the entry. A loop invariant uses the bare name for the value at each
+turn, and `c.old` for the one at the entry of the routine.
+
+```fol
+typ Counter: rec = {
+    var hits: int;
+    var limit: int;
+};
+
+pro[req = c.hits < 1000, ens = c.new.hits == c.old.hits + 1 and c.new.limit == c.old.limit]
+hit(c[mut, bor]: Counter): non = {
+    c.hits = c.hits + 1;
+    return;
+};
+
+pro[req = 0 <= n and n <= 1000 and 0 <= c.hits and c.hits <= 1000, ens = c.new.hits == c.old.hits + n]
+hit_all(c[mut, bor]: Counter, n: int): non = {
+    var[mut] i: int = 0;
+    loop[dec = big::nat_abs(n - i),
+         inv = 0 <= i and i <= n and c.old.hits <= 1000 and c.hits == c.old.hits + i](i < n) {
+        c.hits = c.hits + 1;
+        i = i + 1;
+    };
+    return;
 };
 ```
 

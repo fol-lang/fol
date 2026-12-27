@@ -237,17 +237,17 @@ thm[exp] reverse_empty(T)(xs: vec[T]): xs == lst::nil -> reverse(xs) == lst::nil
 thm[exp] is_sorted_empty(T: ord)(xs: vec[T]): xs == lst::nil -> is_sorted(xs) == true = prf {
     fix h;
     rew h;
-    unf is_sorted, is_sorted::loop0;
+    unf is_sorted, is_sorted::loop_i;
     lia;
 };
 
 thm[exp] index_of_empty(T: ord)(needle: T): index_of(lst::nil, needle) == -1 = prf {
-    unf index_of, index_of::loop0;
+    unf index_of, index_of::loop_i;
     lia;
 };
 
 thm[exp] contains_empty(T: ord)(needle: T): contains(lst::nil, needle) == false = prf {
-    unf contains, index_of, index_of::loop0;
+    unf contains, index_of, index_of::loop_i;
     lia;
 };
 
@@ -271,7 +271,7 @@ thm[exp] max_of_empty(T: ord)(fallback: T): max_of(lst::nil, fallback) == fallba
 thm[exp] fill_nonpos_empty(T)(count: int, value: T):
     count <= 0 -> fill(count, value) == lst::nil = prf {
     fix h;
-    unf fill, fill::loop0;
+    unf fill, fill::loop_i;
     lia;
 };
 
@@ -301,14 +301,14 @@ thm[exp] slice_empty(T)(xs: vec[T], start, count: int):
 thm[exp] concat_empty(T)(xs: vec[T]): xs == lst::nil -> concat(xs, xs) == lst::nil = prf {
     fix h;
     rew h;
-    unf concat, concat::loop0, concat::loop1;
+    unf concat, concat::loop_i, concat::loop_j;
     lia;
 };
 
 thm[exp] dedup_sorted_empty(T: ord)(xs: vec[T]): xs == lst::nil -> dedup_sorted(xs) == lst::nil = prf {
     fix h;
     rew h;
-    unf dedup_sorted, dedup_sorted::loop0;
+    unf dedup_sorted, dedup_sorted::loop_i;
     lia;
 };
 
@@ -319,7 +319,7 @@ thm[exp] sum_int_empty: sum_int(lst::nil) == 0 = prf {
 thm[exp] range_int_empty(start, stop: int):
     stop <= start -> range_int(start, stop) == lst::nil = prf {
     fix h;
-    unf range_int, range_int::loop0;
+    unf range_int, range_int::loop_i;
     lia;
 };
 
@@ -327,12 +327,12 @@ thm fill_loop_len(T)(k: nat):
     all count, i: int, all value: T, all out: vec[T],
         big::nat_abs(count - i) < k ->
         0 <= i -> i <= count -> count <= 1000000 ->
-        lst::len(fill::loop0(count, value, out, i)) == lst::len(out) + big::nat_abs(count - i) = prf {
+        lst::len(fill::loop_i(count, value, out, i)) == lst::len(out) + big::nat_abs(count - i) = prf {
     ind k {
         is zero -> { fix count, i, value, out, hk, hi0, hle, hmax; exf; lia; };
         is succ(m, ih) -> {
             fix count, i, value, out, hk, hi0, hle, hmax;
-            unf fill::loop0;
+            unf fill::loop_i;
             cas big::decLt(i, count) {
                 is isFalse(hdone) -> {
                     hav hz: big::nat_abs(count - i) == 0;
@@ -393,12 +393,12 @@ thm reverse_loop_len(T)(k: nat):
     all values, out: vec[T], all i: int,
         big::nat_abs(i + 1) < k ->
         -1 <= i -> i + 1 <= big::ofNat(lst::len(values)) -> lst::len(values) <= 1000000 ->
-        lst::len(reverse::loop0(values, out, i)) == lst::len(out) + big::nat_abs(i + 1) = prf {
+        lst::len(reverse::loop_i(values, out, i)) == lst::len(out) + big::nat_abs(i + 1) = prf {
     ind k {
         is zero -> { fix values, out, i, hk, hi0, hle, hmax; exf; lia; };
         is succ(m, ih) -> {
             fix values, out, i, hk, hi0, hle, hmax;
-            unf reverse::loop0;
+            unf reverse::loop_i;
             cas big::decLe(0, i) {
                 is isFalse(hdone) -> {
                     hav hz: big::nat_abs(i + 1) == 0;
@@ -485,16 +485,16 @@ thm[exp] reverse_len(T)(xs: vec[T]):
     };
 };
 
-thm concat_loop1_len(T)(k: nat):
+thm concat_loop_j_len(T)(k: nat):
     all right, out: vec[T], all j: int,
         big::nat_abs(big::ofNat(lst::len(right)) - j) < k ->
         0 <= j -> j <= big::ofNat(lst::len(right)) -> lst::len(right) <= 1000000 ->
-        lst::len(concat::loop1(right, out, j)) == lst::len(out) + big::nat_abs(big::ofNat(lst::len(right)) - j) = prf {
+        lst::len(concat::loop_j(right, out, j)) == lst::len(out) + big::nat_abs(big::ofNat(lst::len(right)) - j) = prf {
     ind k {
         is zero -> { fix right, out, j, hk, hj0, hle, hmax; exf; lia; };
         is succ(m, ih) -> {
             fix right, out, j, hk, hj0, hle, hmax;
-            unf concat::loop1;
+            unf concat::loop_j;
             unf int::chk;
             cas big::decLe(-9223372036854775808, big::ofNat(lst::len(right))) {
                 is isFalse(hbad) -> { exf; lia; };
@@ -554,18 +554,18 @@ thm concat_loop1_len(T)(k: nat):
     };
 };
 
-thm concat_loop0_len(T)(k: nat):
+thm concat_loop_i_len(T)(k: nat):
     all left, right, out: vec[T], all i: int,
         big::nat_abs(big::ofNat(lst::len(left)) - i) < k ->
         0 <= i -> i <= big::ofNat(lst::len(left)) ->
         lst::len(left) <= 1000000 -> lst::len(right) <= 1000000 ->
-        lst::len(concat::loop0(left, right, out, i)) ==
+        lst::len(concat::loop_i(left, right, out, i)) ==
             lst::len(out) + big::nat_abs(big::ofNat(lst::len(left)) - i) + lst::len(right) = prf {
     ind k {
         is zero -> { fix left, right, out, i, hk, hi0, hle, hl, hr; exf; lia; };
         is succ(m, ih) -> {
             fix left, right, out, i, hk, hi0, hle, hl, hr;
-            unf concat::loop0;
+            unf concat::loop_i;
             unf int::chk;
             cas big::decLe(-9223372036854775808, big::ofNat(lst::len(left))) {
                 is isFalse(hbad) -> { exf; lia; };
@@ -575,9 +575,9 @@ thm concat_loop0_len(T)(k: nat):
                         is isTrue(hh0) -> {
                             cas big::decLt(i, big::ofNat(lst::len(left))) {
                                 is isFalse(hdone) -> {
-                                    shw out::holds(concat::loop1(right, out, 0), fun(r3: vec[T]) => lst::len(r3) == lst::len(out) + big::nat_abs(big::ofNat(lst::len(left)) - i) + lst::len(right));
+                                    shw out::holds(concat::loop_j(right, out, 0), fun(r3: vec[T]) => lst::len(r3) == lst::len(out) + big::nat_abs(big::ofNat(lst::len(left)) - i) + lst::len(right));
                                     app out::holds_mono;
-                                    app concat_loop1_len(lst::len(right) + 1);
+                                    app concat_loop_j_len(lst::len(right) + 1);
                                     lia;
                                     lia;
                                     lia;
@@ -638,7 +638,7 @@ thm[exp] concat_len(T)(a, b: vec[T]):
     fix hmax;
     unf concat;
     app out::holds_mono;
-    app concat_loop0_len(lst::len(a) + 1);
+    app concat_loop_i_len(lst::len(a) + 1);
     lia;
     lia;
     lia;
@@ -656,12 +656,12 @@ thm range_int_loop_len(k: nat):
         big::nat_abs(stop - i) < k ->
         i <= stop -> stop - i <= 1000000 ->
         stop <= 9223372036854775806 ->
-        lst::len(range_int::loop0(stop, out, i)) == lst::len(out) + big::nat_abs(stop - i) = prf {
+        lst::len(range_int::loop_i(stop, out, i)) == lst::len(out) + big::nat_abs(stop - i) = prf {
     ind k {
         is zero -> { fix stop, i, out, hk, hle, hspan, htop; exf; lia; };
         is succ(m, ih) -> {
             fix stop, i, out, hk, hle, hspan, htop;
-            unf range_int::loop0;
+            unf range_int::loop_i;
             cas big::decLt(i, stop) {
                 is isFalse(hdone) -> {
                     hav hz: big::nat_abs(stop - i) == 0;

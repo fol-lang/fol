@@ -741,14 +741,10 @@ fn candidates(ns: &[String], written: &str) -> Vec<String> {
     out
 }
 
-/// The routine a path names, dropping a `::loop<k>` suffix.
+/// The routine a path names, dropping the name of a loop in it.
 fn routine_of(path: &str) -> &str {
     match path.rsplit_once("::") {
-        Some((head, last))
-            if last.starts_with("loop") && last[4..].bytes().all(|b| b.is_ascii_digit()) =>
-        {
-            head
-        }
+        Some((head, last)) if crate::names::is_loop_segment(last) => head,
         _ => path,
     }
 }

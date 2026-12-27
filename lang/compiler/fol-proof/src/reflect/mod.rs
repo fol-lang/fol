@@ -11,7 +11,7 @@
 //! hypothesis) or `Bool.rec`; every arithmetic instruction is its checked
 //! model (`Int64.chk`, `Int64.nz`, `Int64.nov`), so overflow, division by
 //! zero, out-of-bounds, `assert`, and `panic` are `out.brk`, and `report` is
-//! `out.rpt`. A loop becomes a top-level definition `f::loop<k>` by
+//! `out.rpt`. A loop becomes a top-level definition `f::loop_<variable>` by
 //! well-founded recursion on its state under a `[dec = m]` measure, whose
 //! decrease obligation `lia` discharges when the definition is built.
 //!
@@ -93,7 +93,7 @@ impl ReflectOptions {
     }
 }
 
-/// A reflected loop: `f::loop<k>(captures.., state..)`.
+/// A reflected loop: `f::loop_<variable>(captures.., state..)`.
 #[derive(Clone, Debug)]
 pub struct ReflectedLoop {
     pub fol_name: String,
