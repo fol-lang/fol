@@ -12,7 +12,7 @@ use fol_lower::{
     LoweredTypeDeclKind, LoweredTypeId, LoweredTypeTable, LoweredUnaryOp, LoweredWorkspace,
 };
 use fol_resolver::{PackageIdentity, SymbolId};
-use fol_types::IntWidth;
+use fol_types::{IntWidth, TargetArch};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 #[derive(Debug, Clone, Default)]
@@ -76,6 +76,9 @@ pub fn optimize_direct_workspace(
         unroll_recursion(workspace, plan, &type_info);
     }
 
+    // The machine optimizer of x86-64 code finds these itself, with more to go by.
+    let computes_once =
+        profile.is_release() && !matches!(plan.arch, TargetArch::X86_64 | TargetArch::Aarch64);
     let hints = each_routine(workspace, |package, rid, routine| {
         if !plan.reachable_routines.contains(&rid) || routine.blocks.is_empty() {
             return None;
@@ -99,6 +102,9 @@ pub fn optimize_direct_workspace(
         if eliminate_self_tail_calls(routine, &type_info) {
             propagate_copies_and_dce(routine, &type_info);
             simplify_cfg(routine);
+        }
+        if computes_once && super::values::compute_once(routine, &type_info) {
+            propagate_copies_and_dce(routine, &type_info);
         }
         let hints = hoist_loop_checks(routine, &type_info, pointer_width);
         (!hints.hoisted_ptrs.is_empty()).then_some((rid, hints))
@@ -193,13 +199,13 @@ fn write_out_constants(workspace: &mut LoweredWorkspace, type_info: &TypeInfo) {
     }
 }
 
-struct TypeInfo {
+pub(super) struct TypeInfo {
     table: LoweredTypeTable,
     named_targets: HashMap<(PackageIdentity, SymbolId), LoweredTypeId>,
 }
 
 impl TypeInfo {
-    fn from_workspace(workspace: &LoweredWorkspace) -> Self {
+    pub(super) fn from_workspace(workspace: &LoweredWorkspace) -> Self {
         let mut named_targets = HashMap::new();
         for package in workspace.packages() {
             for (&symbol_id, decl) in &package.type_decls {
@@ -218,7 +224,7 @@ impl TypeInfo {
         }
     }
 
-    fn resolve(&self, mut type_id: LoweredTypeId) -> Option<LoweredTypeId> {
+    pub(super) fn resolve(&self, mut type_id: LoweredTypeId) -> Option<LoweredTypeId> {
         let mut visited = HashSet::new();
         loop {
             match self.table.get(type_id)? {
@@ -363,6 +369,23 @@ impl TypeInfo {
             Some(LoweredType::Builtin(
                 LoweredBuiltinType::Int(_) | LoweredBuiltinType::Bool | LoweredBuiltinType::Char(_)
             ))
+        )
+    }
+
+    /// Whether a value is one number, character or flag that fits a register.
+    pub(super) fn is_number(&self, type_id: LoweredTypeId) -> bool {
+        self.is_scalar_foldable_value(type_id)
+            && !matches!(
+                self.get_resolved(type_id),
+                Some(LoweredType::Borrowed { .. })
+            )
+    }
+
+    pub(super) fn is_float(&self, type_id: LoweredTypeId) -> bool {
+        let found = self.get_resolved(type_id);
+        matches!(
+            found,
+            Some(LoweredType::Builtin(LoweredBuiltinType::Float(_)))
         )
     }
 
@@ -580,7 +603,7 @@ impl TypeInfo {
     }
 }
 
-fn compute_recoverable_locals(routine: &LoweredRoutine) -> HashSet<LoweredLocalId> {
+pub(super) fn compute_recoverable_locals(routine: &LoweredRoutine) -> HashSet<LoweredLocalId> {
     let mut found = HashSet::new();
     let mut joins = Vec::new();
     for instr in routine.instructions.iter() {
@@ -2771,7 +2794,7 @@ fn is_dead_removable_instr(
     }
 }
 
-fn count_defs_and_reads(routine: &LoweredRoutine) -> (Vec<u32>, Vec<u32>) {
+pub(super) fn count_defs_and_reads(routine: &LoweredRoutine) -> (Vec<u32>, Vec<u32>) {
     let n = routine.locals.len();
     let mut defs = vec![0u32; n];
     let mut reads = vec![0u32; n];
@@ -2839,7 +2862,9 @@ fn count_defs_and_reads(routine: &LoweredRoutine) -> (Vec<u32>, Vec<u32>) {
     (defs, reads)
 }
 
-fn collect_all_read_sites(routine: &LoweredRoutine) -> Vec<Vec<(LoweredBlockId, Option<usize>)>> {
+pub(super) fn collect_all_read_sites(
+    routine: &LoweredRoutine,
+) -> Vec<Vec<(LoweredBlockId, Option<usize>)>> {
     let n = routine.locals.len();
     let mut read_sites = vec![Vec::new(); n];
     let mut buf = Vec::new();
@@ -4444,7 +4469,7 @@ fn rewrite_place(
     changed
 }
 
-fn rewrite_instr_reads(
+pub(super) fn rewrite_instr_reads(
     kind: &mut LoweredInstrKind,
     alias: &HashMap<LoweredLocalId, LoweredLocalId>,
 ) -> bool {
@@ -4610,7 +4635,7 @@ fn rewrite_instr_reads(
     changed
 }
 
-fn rewrite_term_reads(
+pub(super) fn rewrite_term_reads(
     term: &mut LoweredTerminator,
     alias: &HashMap<LoweredLocalId, LoweredLocalId>,
 ) -> bool {

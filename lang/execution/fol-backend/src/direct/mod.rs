@@ -19,6 +19,7 @@ mod slots;
 pub(crate) mod thumb;
 pub mod translate;
 mod unset;
+mod values;
 pub mod wasm32;
 mod wide;
 pub mod x86_64;

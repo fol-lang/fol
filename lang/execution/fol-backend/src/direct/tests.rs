@@ -13544,6 +13544,17 @@ mod riscv64_qemu_tests {
     }
 
     fn compile_and_run_riscv64(name: &str, source: &str) -> ExitStatus {
+        let [debug, release] = [BackendBuildProfile::Debug, BackendBuildProfile::Release]
+            .map(|profile| compile_and_run_riscv64_as(name, source, profile));
+        assert_eq!(debug, release, "'{name}' differs when it is optimized");
+        debug
+    }
+
+    fn compile_and_run_riscv64_as(
+        name: &str,
+        source: &str,
+        build_profile: BackendBuildProfile,
+    ) -> ExitStatus {
         let src_fixture = fol_testkit::TempFixture::new(&format!("{name}_rv_src"));
         fs::create_dir_all(src_fixture.path()).expect("src dir");
         let entry = src_fixture.path().join("main.fol");
@@ -13551,7 +13562,7 @@ mod riscv64_qemu_tests {
         let workspace = lowered_workspace_from_entry_path(&entry);
         let session = BackendSession::new(workspace);
         let cfg = BackendConfig {
-            build_profile: BackendBuildProfile::Debug,
+            build_profile,
             machine_target: ResolvedTarget::resolve("riscv64gc-unknown-none-elf").unwrap(),
             ..BackendConfig::default()
         };
@@ -16269,6 +16280,19 @@ mod wasm32_direct_tests {
         );
         if name != "wasm_browser_arena" {
             agrees_with_webassembly(&session, &cfg, &plan, &bytes);
+            // The optimized program does the same on both processors.
+            let mut release = wasm32_config("app");
+            release.build_profile = BackendBuildProfile::Release;
+            if let Some(plan) = &mut release.artifact_plan {
+                plan.optimize = BuildOptimizeMode::ReleaseSafe;
+            }
+            let plan = check_wasm32_direct_eligibility(&session, &release)
+                .unwrap_or_else(|e| panic!("wasm32 eligibility failed for '{name}': {e}"));
+            let better = emit_wasm32_module(&session, &release, &plan)
+                .unwrap_or_else(|e| panic!("wasm32 emission failed for '{name}': {e}"));
+            for one in [&bytes, &better] {
+                agrees_with_webassembly(&session, &release, &plan, one);
+            }
         }
         bytes
     }
