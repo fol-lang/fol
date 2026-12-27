@@ -154,6 +154,7 @@ pub fn type_program(typed: &mut TypedProgram) -> TypecheckResult<()> {
                 continue;
             }
             match is_routine_declaration(&item.node) {
+                true if syntax.syntax_index.left_out(item.node_id).is_some() => {}
                 true => routines.push(RootItem { unit, item }),
                 false => values.push(RootItem { unit, item }),
             }
@@ -183,7 +184,9 @@ pub fn type_program(typed: &mut TypedProgram) -> TypecheckResult<()> {
     }
 
     if errors.is_empty() {
-        errors.extend(crate::loan_analysis::validate_loans(typed));
+        let (found, facts) = crate::loan_analysis::validate_loans(typed);
+        errors.extend(found);
+        typed.set_body_facts(facts);
     }
 
     if errors.is_empty() {

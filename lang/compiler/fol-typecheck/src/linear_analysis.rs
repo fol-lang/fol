@@ -179,6 +179,7 @@ pub(crate) fn validate_linear_resources(typed: &TypedProgram) -> Result<(), Type
             .items
             .iter()
             .filter(|item| !item.node.is_erased_declaration())
+            .filter(|item| syntax.syntax_index.left_out(item.node_id).is_none())
         {
             collect_routines(resolved, &index, source_unit, &item.node, &mut routines);
         }

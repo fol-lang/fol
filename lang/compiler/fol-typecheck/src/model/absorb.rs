@@ -71,6 +71,7 @@ impl TypedProgram {
             disturbed_bindings,
             loop_breaks: _,
             repeated_rounds: _,
+            body_facts: _,
         } = part;
 
         let ids = Renumbered::join(&mut self.type_table, &type_table, shared_types);

@@ -33,6 +33,7 @@ use fol_parser::ast::{
     OwnershipOption, ParsedSourceUnitKind, RoutineCapture, SyntaxNodeId, SyntaxOrigin,
     UnaryOperator, WhenCase,
 };
+use fol_parser::outline::BodyFacts;
 use fol_resolver::{ReferenceKind, ResolvedProgram, SymbolId, SymbolKind};
 use fol_types::canonical_identifier_key;
 use std::cell::RefCell;
@@ -396,8 +397,26 @@ fn binding_key<'a>(origin: &'a SyntaxOrigin, name: &'a str) -> BindingKey<'a> {
     (origin.file.as_deref(), origin.line, origin.column, name)
 }
 
+/// What the routine declared as `symbol` was found to do with loans.
+fn body_facts(symbol: SymbolId, plain: bool, told: &Stores) -> BodyFacts {
+    let kept = told.kept.range((symbol, String::new(), String::new())..);
+    let kept = kept.take_while(|(routine, ..)| *routine == symbol);
+    let lent = told.lent.range((symbol, String::new())..);
+    let lent = lent.take_while(|(routine, _)| *routine == symbol);
+    BodyFacts {
+        plain,
+        kept: kept
+            .map(|(_, into, from)| (into.clone(), from.clone()))
+            .collect(),
+        lent: lent.map(|(_, open)| open.clone()).collect(),
+    }
+}
+
+/// The facts about each declared routine by its declaration.
+type FoundFacts = BTreeMap<SyntaxNodeId, BodyFacts>;
+
 /// Check every routine of the program for loans that outlive their owners.
-pub(crate) fn validate_loans(typed: &TypedProgram) -> Vec<TypecheckError> {
+pub(crate) fn validate_loans(typed: &TypedProgram) -> (Vec<TypecheckError>, FoundFacts) {
     let resolved = typed.resolved();
     let mut bindings = BindingIndex::new();
     let mut declared = BindingIndex::new();
@@ -421,15 +440,33 @@ pub(crate) fn validate_loans(typed: &TypedProgram) -> Vec<TypecheckError> {
             }
         }
     }
-    let routines: Vec<_> = routines
+    let mut routines: Vec<_> = routines
         .into_iter()
         .map(|node| (node, declared_routine(resolved, &declared, node)))
         .collect();
+    let index = resolved.syntax_index();
+    let left_out = |node: &AstNode| index.left_out(node.syntax_id()?);
     let known: BTreeMap<_, _> = routines
         .iter()
+        .filter(|(node, _)| left_out(node).is_none_or(|facts| facts.plain))
         .filter_map(|&(node, symbol)| Some((symbol?, plain_parameters(node)?)))
         .collect();
     let mut told = Stores::default();
+    for &(node, symbol) in &routines {
+        let (Some(facts), Some(symbol)) = (left_out(node), symbol) else {
+            continue;
+        };
+        let kept = facts.kept.iter().cloned();
+        told.kept
+            .extend(kept.map(|(into, from)| (symbol, into, from)));
+        let lent = facts.lent.iter().cloned();
+        told.lent.extend(lent.map(|open| (symbol, open)));
+    }
+    let declared: Vec<_> = routines
+        .iter()
+        .filter_map(|&(node, symbol)| Some((node.syntax_id()?, symbol?)))
+        .collect();
+    routines.retain(|(node, _)| left_out(node).is_none());
     // What a routine keeps can depend on the routines that it calls.
     loop {
         let caches = || (ReachCache::default(), CarryCache::default());
@@ -464,7 +501,10 @@ pub(crate) fn validate_loans(typed: &TypedProgram) -> Vec<TypecheckError> {
             learned |= told.learn(found);
         }
         if !learned {
-            return errors;
+            let facts = declared
+                .into_iter()
+                .map(|(id, symbol)| (id, body_facts(symbol, known.contains_key(&symbol), &told)));
+            return (errors, facts.collect());
         }
     }
 }

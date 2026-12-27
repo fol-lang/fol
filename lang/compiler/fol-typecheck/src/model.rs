@@ -3,6 +3,7 @@ use crate::types::GenericConstraint;
 use crate::{BuiltinTypeIds, CheckedTypeId, RoutineType, TypeTable, TypecheckCapabilityModel};
 use fol_intrinsics::IntrinsicId;
 use fol_parser::ast::{AstNode, ParsedSourceUnitKind, StandardKind, SyntaxNodeId, SyntaxOrigin};
+use fol_parser::outline::BodyFacts;
 use fol_resolver::{
     MountedSymbolProvenance, PackageIdentity, ReferenceKind, ScopeId, SourceUnitId, SymbolId,
     SymbolKind,
@@ -502,6 +503,8 @@ pub struct TypedProgram {
     loop_breaks: Vec<Vec<OwnershipFlowState>>,
     /// How many of those loops are checked with the moves of an earlier round.
     repeated_rounds: usize,
+    /// What the bodies of the routines were found to do with loans.
+    body_facts: BTreeMap<SyntaxNodeId, BodyFacts>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1651,7 +1654,18 @@ impl TypedProgram {
             disturbed_bindings: BTreeSet::new(),
             loop_breaks: Vec::new(),
             repeated_rounds: 0,
+            body_facts: BTreeMap::new(),
         }
+    }
+
+    pub(crate) fn set_body_facts(&mut self, facts: BTreeMap<SyntaxNodeId, BodyFacts>) {
+        self.body_facts = facts;
+    }
+
+    /// What the bodies of the routines, by their declarations, were found to do
+    /// with the loans in their parameters.
+    pub fn body_facts(&self) -> &BTreeMap<SyntaxNodeId, BodyFacts> {
+        &self.body_facts
     }
 
     pub(crate) fn enter_loop_round(&mut self, repeated: bool) {
