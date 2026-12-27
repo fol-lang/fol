@@ -1873,7 +1873,8 @@ impl Lifting<'_> {
             return Err("a narrow shift by a register".to_string());
         }
         if fixed == Some(0) {
-            return Ok(());
+            // The upper half of a register is cleared even so.
+            return self.write(&ops[0], width, a);
         }
         let is_left = matches!(word, "shl" | "sal");
         let source = match word {
@@ -2075,7 +2076,11 @@ impl Lifting<'_> {
                     let source = self.plain(low, width, true);
                     self.graph.constant(by) == Some(all) && value == source
                 }
-                _ => false,
+                // The sign of a number that is known.
+                _ => match (self.graph.constant(low), self.graph.constant(high)) {
+                    (Some(low), Some(high)) => high == low >> 63,
+                    _ => false,
+                },
             },
         };
         let (quotient, rest) = if is_plain {
