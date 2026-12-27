@@ -514,17 +514,50 @@ fn rv64_task_intrinsics_are_not_available_on_arm_or_hosted_targets() {
 }
 
 #[test]
-fn rv64_board_refuses_float_context_before_linking() {
-    let (_temp, workspace) = fixture(
-        Some(VIRT),
-        Some(RV64),
-        "pro[] main(): non = { var f: flt = 1.5; if (f > 0.0) { .board_uart_try_write(82); }; return; };",
-    );
-    let error = checked_build(&workspace).unwrap_err();
-    assert!(
-        format!("{error:?}").contains("does not support floating-point context on qemu-virt-rv64")
-    );
-    assert!(!workspace.build_root.join("debug/firmware").exists());
+fn rv64_floats_survive_the_timer_and_a_task() {
+    // The sum is worked out again and again, while the timer interrupts it and a
+    // task that never ends takes slices in between, and stays the same.
+    let program = r#"
+pro[] put(byte: int): non = {
+    loop (not .board_uart_try_write(byte)) { };
+    return;
+};
+fun[] sum(steps: int): flt = {
+    var[mut] total: flt = 0.0;
+    var[mut] place: flt = 1.0;
+    var[mut] step: int = 0;
+    loop (step < steps) { total = total + 1.0 / (place * place + 0.5); place = place + 1.0; step = step + 1; };
+    return total;
+};
+pro[] main(): non = {
+    var zero: int = 0;
+    var ready: bol = .board_user_create(1, 2151677952, 2151682048)
+        and .board_user_push(1, 111) and .board_user_seal(1);
+    if (not ready) { put(69); return; };
+    var first: flt = sum(20000);
+    var[mut] same: bol = first > 1.0 and first < 1.3;
+    var start: u32 = .board_ticks();
+    var[mut] rounds: int = 0;
+    loop (.board_ticks() - start < 200) {
+        same = same and .board_user_run(1, 5000) == 2 and sum(20000) == first;
+        rounds = rounds + 1;
+    };
+    if (same and rounds > 3) { put(89); } else { put(78); };
+    put(10);
+    put(1 / zero);
+    return;
+};"#;
+    let (_temp, workspace) = fixture(Some(VIRT), Some(RV64), program);
+    let result = checked_build(&workspace).unwrap();
+    let image = result
+        .artifacts
+        .iter()
+        .find(|entry| entry.kind == FrontendArtifactKind::FirmwareImage)
+        .and_then(|entry| entry.path.as_ref())
+        .unwrap();
+    if let Some(output) = fol_testkit::boot(&fol_testkit::RV64_MACHINE, image, "FOL-RV-TRAP") {
+        assert!(output.contains("Y\n"), "{output}");
+    }
 }
 
 #[test]

@@ -147,13 +147,6 @@ fn validate_type(
         Some(LoweredType::Builtin(LoweredBuiltinType::Str)) => {
             Err(reject("does not support str values"))
         }
-        Some(LoweredType::Builtin(LoweredBuiltinType::Float(_)))
-            if environment == PortableEnvironment::Board(TargetBoard::QemuVirtRv64) =>
-        {
-            Err(reject(
-                "does not support floating-point context on qemu-virt-rv64",
-            ))
-        }
         Some(LoweredType::Builtin(_)) => Ok(()),
         Some(LoweredType::ForeignHandle { .. }) if managed_archive(environment) => Ok(()),
         Some(LoweredType::Borrowed { inner, .. })

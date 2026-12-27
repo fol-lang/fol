@@ -142,9 +142,9 @@ read-only code, unmapped stack guards and a separate trap stack. The
 device intrinsics use UART0 and the supervisor timer; returning from
 `main` requests SBI shutdown instead of a host process exit.
 
-The ELF uses the target's LP64D ABI, but the current supervisor context
-does not enable or save floating-point registers. The backend refuses
-FOL floating-point values in this board profile.
+The ELF uses the target's LP64D ABI, and programs may use floating-point
+values: interrupts save and restore their registers. User tasks run without
+floating-point registers, and an instruction that uses one traps.
 
 The RV64-only device intrinsics expose two integer-context slots with
 separate Sv39 roots. User code starts at `0x10000` (RX), private data
