@@ -3,6 +3,7 @@
 
 pub mod node;
 pub mod options;
+mod source_parsing;
 pub mod syntax;
 pub mod types;
 pub mod visitor;
@@ -18,6 +19,7 @@ pub use options::{
     OwnershipOption, StandardKind, TypeOption, UnaryOperator, UseOption, UsePathSegment,
     UsePathSeparator, VarOption, CAPABILITY_STANDARDS,
 };
+pub use source_parsing::parse_sources;
 pub use syntax::{
     ParsedDeclScope, ParsedDeclVisibility, ParsedPackage, ParsedSourceUnit, ParsedSourceUnitKind,
     ParsedTopLevel, ParsedTopLevelMeta, SyntaxIndex, SyntaxNodeId, SyntaxOrigin,

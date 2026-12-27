@@ -27,12 +27,21 @@ impl AstParser {
         tokens: &mut Elements,
     ) -> Result<ParsedPackage, Vec<fol_diagnostics::Diagnostic>> {
         let (package, errors) =
-            self.parse_package_with_surface(tokens, RootSurface::DeclarationOnly);
+            self.parse_package_with_surface(tokens, RootSurface::DeclarationOnly, 0);
         if errors.is_empty() {
             Ok(package)
         } else {
             Err(Self::glitch_vec_to_diagnostics(errors))
         }
+    }
+
+    /// Parses the source with the number `unit` of a package.
+    pub(crate) fn parse_unit(
+        &mut self,
+        unit: usize,
+        tokens: &mut Elements,
+    ) -> (ParsedPackage, Vec<ParseError>) {
+        self.parse_package_with_surface(tokens, RootSurface::DeclarationOnly, unit)
     }
 
     /// Parses a package and leaves out statements that end in a '.' without a
@@ -42,7 +51,7 @@ impl AstParser {
         tokens: &mut Elements,
     ) -> (Option<ParsedPackage>, Vec<fol_diagnostics::Diagnostic>) {
         let (package, errors) =
-            self.parse_package_with_surface(tokens, RootSurface::DeclarationOnly);
+            self.parse_package_with_surface(tokens, RootSurface::DeclarationOnly, 0);
         let usable = errors.iter().all(ParseError::is_unfinished_member);
         (
             usable.then_some(package),
@@ -54,7 +63,8 @@ impl AstParser {
         &mut self,
         tokens: &mut Elements,
     ) -> Result<ParsedPackage, Vec<fol_diagnostics::Diagnostic>> {
-        let (package, errors) = self.parse_package_with_surface(tokens, RootSurface::MixedProgram);
+        let (package, errors) =
+            self.parse_package_with_surface(tokens, RootSurface::MixedProgram, 0);
         if errors.is_empty() {
             Ok(package)
         } else {
@@ -66,9 +76,11 @@ impl AstParser {
         &mut self,
         tokens: &mut Elements,
         surface: RootSurface,
+        unit: usize,
     ) -> (ParsedPackage, Vec<ParseError>) {
         let sources = tokens.sources().to_vec();
-        let (entries, syntax_index) = self.parse_top_level_entries_with_surface(tokens, surface);
+        let (entries, syntax_index) =
+            self.parse_top_level_entries_with_surface(tokens, surface, unit);
         let errors = self.take_errors();
         let package = ParsedPackage::from_sources_and_entries(&sources, entries, syntax_index);
         (package, errors)
@@ -119,8 +131,9 @@ impl AstParser {
         &mut self,
         tokens: &mut Elements,
         surface: RootSurface,
+        unit: usize,
     ) -> (Vec<ParsedTopLevel>, SyntaxIndex) {
-        self.start_syntax_tracking();
+        self.start_syntax_tracking(unit);
         let mut entries = Vec::new();
 
         loop {

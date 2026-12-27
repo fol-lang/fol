@@ -7,8 +7,7 @@ use crate::{
     PackageBuildDefinition, PackageBuildMode, PackageConfig, PackageError, PackageErrorKind,
     PackageIdentity, PackageSourceKind, PreparedPackage,
 };
-use fol_lexer::lexer::stage3::Elements;
-use fol_parser::ast::{AstParser, ParsedPackage, UsePathSegment};
+use fol_parser::ast::{parse_sources, ParsedPackage, UsePathSegment};
 use fol_stream::{FileStream, Source, SourceType};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -750,26 +749,19 @@ fn parse_filtered_directory_package_syntax(
     }
     let timings = std::env::var_os("FOL_TIMINGS").is_some();
     let t_stream_0 = std::time::Instant::now();
-    let mut stream = FileStream::from_sources(sources).map_err(|error| {
+    let stream = FileStream::from_sources(sources).map_err(|error| {
         let context = format!("could not read the package sources in '{}'", root.display());
         PackageError::from_stream(&error, &context)
     })?;
     let t_stream = t_stream_0.elapsed();
-    let t_lex_0 = std::time::Instant::now();
-    let mut lexer = Elements::init(&mut stream);
-    let t_lex = t_lex_0.elapsed();
     let t_parse_0 = std::time::Instant::now();
-    let mut parser = AstParser::new();
 
-    let mut parsed = parser
-        .parse_package(&mut lexer)
-        .map_err(PackageError::from_syntax)?;
+    let mut parsed = parse_sources(stream.sources().to_vec()).map_err(PackageError::from_syntax)?;
     if timings {
         eprintln!(
-            "[fol-timings] pkg_parse={} stream={:.1}ms lex={:.1}ms parse={:.1}ms",
+            "[fol-timings] pkg_parse={} stream={:.1}ms parse={:.1}ms",
             display_name,
             t_stream.as_secs_f64() * 1000.0,
-            t_lex.as_secs_f64() * 1000.0,
             t_parse_0.elapsed().as_secs_f64() * 1000.0,
         );
     }
