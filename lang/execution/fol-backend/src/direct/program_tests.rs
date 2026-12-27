@@ -646,6 +646,7 @@ fn many_routines(name: &str, count: usize) -> String {
 #[test]
 fn a_program_of_many_shares_is_one_program() {
     const COUNT: usize = 120;
+    const SHARED: &str = "use shared: loc = {\"../shared\"};\n";
     let fixture = TempFixture::new("program_shares");
     let calls = |name: &str| -> String {
         let calls = (0..COUNT).map(|at| format!("    sum = sum + {name}{at}(2);\n"));
@@ -653,7 +654,7 @@ fn a_program_of_many_shares_is_one_program() {
     };
     let own = many_routines("near", COUNT);
     let main = format!(
-        "use shared: loc = {{\"../shared\"}};\n{own}pro[] main(): int = {{\n    \
+        "{SHARED}{own}pro[] main(): int = {{\n    \
          var[mut] sum: int = 0;\n{}{}    .echo(sum);\n    .echo(\"shared\");\n    \
          return broken(sum);\n}};\n",
         calls("near"),
