@@ -46,12 +46,74 @@ use fol_types::{FloatWidth, IntWidth, TargetArch};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-/// Emits the object of a workspace for x86-64, or for AArch64 by translation.
+/// Ends a program that runs without a system after a fault.
+pub const BOARD_FAULT: &str = "__fol_board_fault";
+
+/// The code of a workspace in the instructions of its processor.
+struct Emitted {
+    module: Module,
+    target: TargetSpec,
+    /// The names of the constants, by content.
+    names: HashMap<String, String>,
+    /// The files that calls come from, if the program tells places.
+    files: Option<Vec<String>>,
+    public_abi_symbols: BTreeSet<String>,
+}
+
+/// Emits the module of a program that runs without a system.
+pub fn emit_board_module(
+    session: &BackendSession,
+    config: &BackendConfig,
+    plan: &DirectEligibilityPlan,
+) -> BackendResult<Module> {
+    let Emitted {
+        mut module, names, ..
+    } = emit_module(session, config, plan)?;
+    let functions = module.sections.iter_mut();
+    let functions = functions.flat_map(|section| &mut section.functions);
+    for item in functions.flat_map(|function| &mut function.items) {
+        if let asma::ir::FunctionItem::Inst(inst) = item {
+            for operand in &mut inst.operands {
+                if let Operand::Symbol(symbol) = operand {
+                    if let Some(name) = names.get(&symbol.name) {
+                        symbol.name.clone_from(name);
+                    }
+                }
+            }
+        }
+    }
+    Ok(module)
+}
+
+/// Emits the object of a workspace for x86-64, or for another processor by
+/// translation.
 pub fn emit_native_object(
     session: &BackendSession,
     config: &BackendConfig,
     plan: &DirectEligibilityPlan,
 ) -> BackendResult<Vec<u8>> {
+    let emitted = emit_module(session, config, plan)?;
+    let assemble::Assembled {
+        module: mut assembled,
+        calls,
+    } = assemble::assemble(emitted.module, &emitted.names)
+        .map_err(|error| emission_failure("assembly", &error))?;
+    if let Some(files) = emitted.files {
+        places::add_table(calls, &mut assembled, &files);
+    }
+    let mut object = emit(&mut assembled, emitted.target)
+        .map_err(|error| emission_failure("ELF emission", &error))?;
+    if !emitted.public_abi_symbols.is_empty() {
+        super::link::patch_elf64_symbol_visibility(&mut object, &emitted.public_abi_symbols)?;
+    }
+    Ok(object)
+}
+
+fn emit_module(
+    session: &BackendSession,
+    config: &BackendConfig,
+    plan: &DirectEligibilityPlan,
+) -> BackendResult<Emitted> {
     let mut workspace = plan
         .monomorphized_workspace
         .clone()
@@ -170,19 +232,14 @@ pub fn emit_native_object(
         }
         _ => TargetSpec::X86_64_LINUX_ELF,
     };
-    let assemble::Assembled {
-        module: mut assembled,
-        calls,
-    } = assemble::assemble(module, &names).map_err(|error| emission_failure("assembly", &error))?;
-    if opt_plan.entry_routine.is_some() && opt_plan.needs_runtime_archive {
-        places::add_table(calls, &mut assembled, &files);
-    }
-    let mut obj_bytes =
-        emit(&mut assembled, target).map_err(|error| emission_failure("ELF emission", &error))?;
-    if !public_abi_symbols.is_empty() {
-        super::link::patch_elf64_symbol_visibility(&mut obj_bytes, &public_abi_symbols)?;
-    }
-    Ok(obj_bytes)
+    let has_table = opt_plan.entry_routine.is_some() && opt_plan.needs_runtime_archive;
+    Ok(Emitted {
+        module,
+        target,
+        names,
+        files: has_table.then_some(files),
+        public_abi_symbols,
+    })
 }
 
 /// Emits a routine that the program reaches, with what calls of it need.
@@ -289,7 +346,7 @@ fn emit_reachable(
     Ok(())
 }
 
-fn emission_failure(step: &str, error: &dyn std::fmt::Display) -> BackendError {
+pub fn emission_failure(step: &str, error: &dyn std::fmt::Display) -> BackendError {
     BackendError::new(
         BackendErrorKind::EmissionFailure,
         format!("{step} failed: {error}"),
@@ -523,6 +580,8 @@ impl<'a> ModuleContext<'a> {
     pub fn trap_symbol(&self, runtime_sym: &'static str) -> &'static str {
         if self.abi_trap_containment {
             abi_export::ABI_TRAP_OR_ABORT_SYM
+        } else if self.plan.is_pure {
+            BOARD_FAULT
         } else {
             runtime_sym
         }

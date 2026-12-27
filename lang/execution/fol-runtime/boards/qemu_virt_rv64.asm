@@ -366,6 +366,11 @@
     tail @__fol_virt_fault
 }
 
+// Ends the program after a fault that it found itself.
+.export fn __fol_board_fault() {
+    tail @__fol_virt_fault
+}
+
 // Reports a fault on the serial port and powers off with a failure.
 .export fn __fol_virt_fault() {
     csrci sstatus, 2

@@ -13,6 +13,7 @@ use super::instr::{
 use super::ModuleContext;
 use crate::direct::eligibility::{hosted_hook_spec, HostedHookSpec, HostedValueType};
 use crate::direct::layout::{RecoverLayout, TypeLayout, ValueClass};
+use crate::direct::translate::boundary::CShape;
 use crate::{BackendError, BackendErrorKind, BackendResult};
 use asma::ir::Operand;
 use fol_intrinsics::intrinsic_by_id;
@@ -308,6 +309,22 @@ pub fn emit_runtime_hook(
         if !is_text && super::instr::type_needs_drop(ctx, ty)? {
             emit_drop_local_slot(ctx, em, res_id)?;
         }
+    }
+
+    if name.starts_with("board_") {
+        for (&arg, register) in args.iter().zip([RDI, RSI, RDX]) {
+            emit_load_scalar_peeled(ctx, em, arg, register)?;
+        }
+        ctx.mark_c_call(&mut em.b, CShape::registers());
+        em.b.call_sym(format!("__fol_{name}"));
+        if let Some(result) = res {
+            let layout = em.local_layout(result)?;
+            if !layout.is_zero_sized() {
+                let offset = em.local_off(result)?;
+                em.b.store_gpr_to_mem(super::emit::RBP, offset, RAX, layout.size);
+            }
+        }
+        return Ok(());
     }
 
     match name {

@@ -1691,7 +1691,7 @@ impl<'a> Translator<'a> {
                 Ok(())
             }
             "ud2" => {
-                put!(self, ".u32 0");
+                put!(self, "ebreak");
                 Ok(())
             }
             "syscall" => {
