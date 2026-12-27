@@ -8,6 +8,7 @@ mod image;
 mod library;
 mod object;
 mod publish;
+mod windows;
 
 use super::ar;
 use image::Image;
@@ -77,14 +78,40 @@ pub fn link(objects: &[Vec<u8>], archive: Option<&[u8]>) -> Result<Vec<u8>, Refu
     add_needed(
         &mut program,
         files.map(Object::read).collect::<Result<_, _>>()?,
+        &[],
     )?;
 
     let imports = host.imports(program.missing())?;
     Image::new(&program, &host.loader, &imports).write()
 }
 
-/// Adds the members that define what the program misses, in their own order.
-fn add_needed<'a>(program: &mut Program<'a>, members: Vec<Object<'a>>) -> Result<(), Refusal> {
+/// Links objects and the members of the runtime that they need into a program
+/// for Windows, whose start is one of these members.
+pub fn link_for_windows(objects: &[Vec<u8>], runtime: &[u8]) -> Result<Vec<u8>, Refusal> {
+    let members = ar::read(runtime)?;
+    let mut program = Program {
+        objects: Vec::new(),
+        known: HashMap::new(),
+    };
+    for file in objects {
+        program.add(Object::read(file)?)?;
+    }
+    let members = members.iter().map(|member| Object::read(&member.bytes));
+    add_needed(
+        &mut program,
+        members.collect::<Result<_, _>>()?,
+        &["_start"],
+    )?;
+    windows::write(&program)
+}
+
+/// Adds the members that define what the program misses or `also` names, in their
+/// own order.
+fn add_needed<'a>(
+    program: &mut Program<'a>,
+    members: Vec<Object<'a>>,
+    also: &[&'a str],
+) -> Result<(), Refusal> {
     let mut makers: HashMap<&str, usize> = HashMap::new();
     for (number, member) in members.iter().enumerate() {
         for symbol in &member.symbols {
@@ -95,6 +122,7 @@ fn add_needed<'a>(program: &mut Program<'a>, members: Vec<Object<'a>>) -> Result
     }
     let mut needed = BTreeSet::new();
     let mut missing: Vec<&str> = program.missing().into_iter().collect();
+    missing.extend(also);
     while let Some(name) = missing.pop() {
         let Some(&number) = makers.get(name) else {
             continue;

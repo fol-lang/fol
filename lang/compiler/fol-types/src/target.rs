@@ -251,7 +251,7 @@ pub const TARGETS: &[TargetFacts] = &[
         object_format: ObjectFormat::Pe,
         pointer_width: 64,
         endianness: Endianness::Little,
-        tier: TargetTier::Experimental,
+        tier: TargetTier::Candidate,
         naming: MINGW_NAMING,
     },
     TargetFacts {

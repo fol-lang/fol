@@ -87,20 +87,20 @@ fn part_of(place: Place) -> Part {
 
 /// Appends little-endian fields.
 #[derive(Default)]
-struct Fields(Vec<u8>);
+pub struct Fields(pub Vec<u8>);
 
 impl Fields {
-    fn half(&mut self, value: u16) -> &mut Self {
+    pub fn half(&mut self, value: u16) -> &mut Self {
         self.0.extend_from_slice(&value.to_le_bytes());
         self
     }
 
-    fn word(&mut self, value: u32) -> &mut Self {
+    pub fn word(&mut self, value: u32) -> &mut Self {
         self.0.extend_from_slice(&value.to_le_bytes());
         self
     }
 
-    fn wide(&mut self, value: u64) -> &mut Self {
+    pub fn wide(&mut self, value: u64) -> &mut Self {
         self.0.extend_from_slice(&value.to_le_bytes());
         self
     }
@@ -399,19 +399,11 @@ impl<'a> Image<'a> {
         fixes: &[Fix],
     ) -> Result<(), Refusal> {
         for fix in fixes {
-            let symbol = object.symbols.get(fix.symbol);
-            let symbol = symbol.ok_or("a relocation names no symbol")?;
-            let target = match symbol.section {
+            let target = object.target_of(fix, |symbol| match symbol.section {
                 Some(_) => self.address_in(number, symbol),
                 None => self.address_of(symbol.name),
-            };
-            let target = target.ok_or_else(|| format!("nothing defines '{}'", symbol.name))?;
-            let distance = target as i64 + fix.addend - (address + fix.offset) as i64;
-            let distance = i32::try_from(distance).map_err(|_| "the program is too large")?;
-            let at = fix.offset as usize;
-            let field = bytes.get_mut(at..at + 4);
-            let field = field.ok_or("a relocation lies outside its section")?;
-            field.copy_from_slice(&distance.to_le_bytes());
+            })?;
+            fix.write(bytes, address, target)?;
         }
         Ok(())
     }
@@ -628,7 +620,7 @@ impl<'a> Image<'a> {
     }
 }
 
-fn section(kind: [u32; 2], place: [u64; 4], links: [u32; 2], shape: [u64; 2]) -> Fields {
+pub fn section(kind: [u32; 2], place: [u64; 4], links: [u32; 2], shape: [u64; 2]) -> Fields {
     let mut fields = Fields::default();
     kind.into_iter().for_each(|field| _ = fields.word(field));
     place.into_iter().for_each(|field| _ = fields.wide(field));
@@ -639,7 +631,7 @@ fn section(kind: [u32; 2], place: [u64; 4], links: [u32; 2], shape: [u64; 2]) ->
 
 /// The length of the frames of an object without the zero that ends them, and
 /// where each description of a function starts.
-fn frames(bytes: &[u8]) -> (usize, Vec<usize>) {
+pub fn frames(bytes: &[u8]) -> (usize, Vec<usize>) {
     let word = |at: usize| {
         let field = bytes.get(at..at + 4)?;
         Some(u32::from_le_bytes(field.try_into().ok()?) as usize)

@@ -78,6 +78,7 @@ const LINUX_MODULES: &[(&str, &str)] = runtime_modules![
     "posix_term",
     "posix_env",
     "posix_proc",
+    "posix_start",
     "posix_net",
     "posix_io",
     "posix_dir",
@@ -107,6 +108,22 @@ const AARCH64_SHA: (&str, &str) = runtime_modules!["aarch64/sha"][0];
 
 /// Support that the translated runtime calls.
 const AARCH64_NATIVE: (&str, &str) = runtime_modules!["aarch64/native"][0];
+
+/// What stands in for the kernel and the C library on Windows. Of these, `stack`,
+/// `image` and `programs` take the places of `stack`, `image` and `posix_start`.
+const WINDOWS_MODULES: &[(&str, &str)] = runtime_modules![
+    "windows/start",
+    "windows/system",
+    "windows/library",
+    "windows/environment",
+    "windows/files",
+    "windows/host",
+    "windows/image",
+    "windows/programs",
+    "windows/sockets",
+    "windows/threads",
+    "windows/stack",
+];
 
 /// Modules that share no memory between threads without a lock.
 const UNSHARED_MODULES: &[&str] = &[
@@ -176,6 +193,10 @@ pub fn cached_runtime_archive(
         modules.retain(|(name, _)| !["unwind", "x86_64/sha"].contains(name));
         modules.extend([AARCH64_UNWIND, AARCH64_SHA, AARCH64_NATIVE]);
     }
+    let is_windows = machine_target.os() == TargetOs::Windows;
+    if is_windows {
+        modules = windows_modules(modules);
+    }
     let modules = &modules;
     let target = machine_target.rust_target_triple().to_string();
     let entry = runtime_cache_root(paths)
@@ -188,8 +209,32 @@ pub fn cached_runtime_archive(
         return Ok(archive);
     }
     crate::progress::notify(crate::BackendProgressEvent::RuntimeCompiling { target });
-    publish_archive(&entry, modules, spec)?;
+    publish_archive(&entry, modules, spec, is_windows)?;
     Ok(archive)
+}
+
+/// Sends the system calls of a module to those of Windows, and takes the address
+/// that tells threads apart from where Windows keeps it.
+fn for_windows(source: &str) -> String {
+    let lines = source.lines().map(|line| match line.trim() {
+        "syscall" => "    call @__fol_win_system_call".to_string(),
+        bytes if bytes.starts_with(".byte 0x64, ") => {
+            // The segment gs instead of fs, and 48 instead of 0 behind it.
+            let line = line.replacen("0x64", "0x65", 1);
+            line.replacen("0x25, 0,", "0x25, 0x30,", 1)
+        }
+        _ => line.to_string(),
+    });
+    lines.flat_map(|line| [line, "\n".to_string()]).collect()
+}
+
+/// The modules of a program for Windows, from those of one for Linux.
+fn windows_modules(
+    mut modules: Vec<(&'static str, &'static str)>,
+) -> Vec<(&'static str, &'static str)> {
+    modules.retain(|(name, _)| !["stack", "posix_start", "image"].contains(name));
+    modules.extend(WINDOWS_MODULES);
+    modules
 }
 
 /// Whether an entry holds the archive that its digest was recorded for.
@@ -218,7 +263,9 @@ fn select_heap(
 
 fn runtime_target(machine_target: &ResolvedTarget) -> BackendResult<TargetSpec> {
     match (machine_target.arch(), machine_target.os()) {
-        (TargetArch::X86_64, TargetOs::Linux) => Ok(TargetSpec::X86_64_LINUX_ELF),
+        (TargetArch::X86_64, TargetOs::Linux | TargetOs::Windows) => {
+            Ok(TargetSpec::X86_64_LINUX_ELF)
+        }
         (TargetArch::Aarch64, TargetOs::Linux) => Ok(TargetSpec::AARCH64_LINUX_ELF),
         _ => Err(BackendError::new(
             BackendErrorKind::Unsupported,
@@ -231,7 +278,12 @@ fn runtime_target(machine_target: &ResolvedTarget) -> BackendResult<TargetSpec> 
 }
 
 /// Assembles a runtime module, translating it when the target is not x86-64.
-fn assemble(name: &str, source: &str, spec: TargetSpec) -> Result<Vec<u8>, String> {
+fn assemble(
+    name: &str,
+    source: &str,
+    spec: TargetSpec,
+    is_windows: bool,
+) -> Result<Vec<u8>, String> {
     if name == AARCH64_NATIVE.0 {
         return asma::assemble_source_to_object(source, spec).map_err(|error| error.to_string());
     }
@@ -242,6 +294,12 @@ fn assemble(name: &str, source: &str, spec: TargetSpec) -> Result<Vec<u8>, Strin
             let error = asma::diag::AsmaError::Diagnostics(report.diagnostics);
             return Err(error.to_string());
         }
+        // The check of the stack is one for the module as it is written.
+        let module = match is_windows {
+            true => asma::syntax::parse_module(&for_windows(source))
+                .map_err(|error| error.to_string())?,
+            false => module,
+        };
         let done = assemble_text(module, &HashMap::new()).map_err(|error| error.to_string())?;
         return asma::object::emit_object(&done.module, spec).map_err(|error| error.to_string());
     }
@@ -292,9 +350,14 @@ fn runtime_cache_root(paths: &BackendBuildPaths) -> PathBuf {
 }
 
 /// Builds the archive in a private directory and renames it into place.
-fn publish_archive(entry: &Path, modules: &[(&str, &str)], spec: TargetSpec) -> BackendResult<()> {
+fn publish_archive(
+    entry: &Path,
+    modules: &[(&str, &str)],
+    spec: TargetSpec,
+    is_windows: bool,
+) -> BackendResult<()> {
     let staging = create_staging(entry)?;
-    let built = build_archive(&staging, modules, spec).and_then(|()| {
+    let built = build_archive(&staging, modules, spec, is_windows).and_then(|()| {
         if fs::rename(&staging, entry).is_ok() || is_intact(entry) {
             return Ok(());
         }
@@ -333,9 +396,14 @@ fn create_staging(entry: &Path) -> BackendResult<PathBuf> {
     }
 }
 
-fn build_archive(staging: &Path, modules: &[(&str, &str)], spec: TargetSpec) -> BackendResult<()> {
+fn build_archive(
+    staging: &Path,
+    modules: &[(&str, &str)],
+    spec: TargetSpec,
+    is_windows: bool,
+) -> BackendResult<()> {
     let assembled = fol_stack::map_parallel(modules.to_vec(), |(name, source)| {
-        (name, assemble(name, source, spec))
+        (name, assemble(name, source, spec, is_windows))
     });
     let members = assembled.into_iter().map(|(name, object)| {
         let bytes = object.map_err(|error| failure("assemble", Path::new(name), &error))?;
@@ -369,7 +437,7 @@ mod tests {
 
     fn build_in(root: &Path) -> Vec<u8> {
         let entry = root.join("runtime");
-        publish_archive(&entry, LINUX_MODULES, TargetSpec::X86_64_LINUX_ELF).unwrap();
+        publish_archive(&entry, LINUX_MODULES, TargetSpec::X86_64_LINUX_ELF, false).unwrap();
         assert_eq!(fs::read_dir(root).unwrap().count(), 1, "staging must go");
         fs::read(entry.join(RUNTIME_ARCHIVE_NAME)).unwrap()
     }
@@ -381,6 +449,36 @@ mod tests {
         fs::create_dir_all(first.path()).unwrap();
         fs::create_dir_all(second.path()).unwrap();
         assert!(build_in(first.path()) == build_in(second.path()));
+    }
+
+    /// Whatever routines a program uses, nothing is missing on Windows.
+    #[test]
+    fn the_whole_runtime_links_for_windows() {
+        let modules = windows_modules(LINUX_MODULES.to_vec());
+        let spec = TargetSpec::X86_64_LINUX_ELF;
+        let mut uses = String::from(".arch x86_64\n.abi sysv64\n.section .text, align=16\n");
+        uses.push_str(".export fn main() -> i32 {\n    sub rsp, 8\n");
+        let mut members = Vec::new();
+        for (name, source) in modules {
+            let bytes = assemble(name, source, spec, true).unwrap();
+            let name = format!("{}.o", name.replace('/', "_"));
+            members.push(Member { name, bytes });
+            for line in source.lines() {
+                let Some(function) = line.strip_prefix(".export fn") else {
+                    continue;
+                };
+                let function = function.trim_start_matches("[naked]").trim_start();
+                let function = function.split('(').next().unwrap();
+                uses.push_str(&format!("    call @{function}\n"));
+            }
+        }
+        uses.push_str("    add rsp, 8\n    ret\n}\n");
+        let object = asma::assemble_source_to_object(&uses, spec).unwrap();
+        let archive = ar::write(&members).unwrap();
+        let link =
+            || super::super::hosted::link_for_windows(std::slice::from_ref(&object), &archive);
+        let program = link().unwrap();
+        assert!(program == link().unwrap());
     }
 
     #[test]
@@ -409,9 +507,11 @@ mod tests {
         };
         let mut on_disk = modules_in("");
         on_disk.extend(modules_in("x86_64/"));
+        on_disk.extend(modules_in("windows/"));
         on_disk.sort();
         let mut sorted = embedded;
         sorted.push(C_HEAP.0);
+        sorted.extend(WINDOWS_MODULES.iter().map(|(name, _)| *name));
         sorted.sort_unstable();
         assert_eq!(sorted, on_disk);
     }

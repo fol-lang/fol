@@ -1411,7 +1411,10 @@ fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectInelig
             ),
         ));
     }
-    if config.machine_target.object_format() != ObjectFormat::Elf {
+    let is_windows_program = config.machine_target.object_format() == ObjectFormat::Pe
+        && config.machine_target.arch() == TargetArch::X86_64
+        && config.product_kind() == BackendProductKind::Executable;
+    if config.machine_target.object_format() != ObjectFormat::Elf && !is_windows_program {
         return Err(DirectIneligibleReason::new(
             "target-format",
             format!(

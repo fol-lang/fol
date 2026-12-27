@@ -132,6 +132,19 @@ pub struct Fix {
     pub addend: i64,
 }
 
+impl Fix {
+    /// Writes the distance to a target into the bytes of a section.
+    pub fn write(&self, bytes: &mut [u8], address: u64, target: u64) -> Result<(), Refusal> {
+        let distance = target as i64 + self.addend - (address + self.offset) as i64;
+        let distance = i32::try_from(distance).map_err(|_| "the program is too large")?;
+        let at = self.offset as usize;
+        let field = bytes.get_mut(at..at + 4);
+        let field = field.ok_or("a relocation lies outside its section")?;
+        field.copy_from_slice(&distance.to_le_bytes());
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Symbol<'a> {
     pub name: &'a str,
@@ -181,6 +194,17 @@ impl<'a> Object<'a> {
             }
         }
         Ok(Self { sections, symbols })
+    }
+
+    /// Where the symbol of a fix lies, by a function that finds symbols.
+    pub fn target_of(
+        &self,
+        fix: &Fix,
+        find: impl Fn(&Symbol<'a>) -> Option<u64>,
+    ) -> Result<u64, Refusal> {
+        let symbol = self.symbols.get(fix.symbol);
+        let symbol = symbol.ok_or("a relocation names no symbol")?;
+        find(symbol).ok_or_else(|| format!("nothing defines '{}'", symbol.name))
     }
 }
 

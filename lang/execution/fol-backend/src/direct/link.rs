@@ -484,7 +484,8 @@ fn link_direct_dev_binary_inner(
         });
     }
 
-    let runtime_archive = if plan.needs_runtime_archive {
+    let is_windows = config.machine_target.os() == fol_types::TargetOs::Windows;
+    let runtime_archive = if plan.needs_runtime_archive || is_windows {
         Some(cached_runtime_archive(
             paths,
             &config.machine_target,
@@ -504,15 +505,24 @@ fn link_direct_dev_binary_inner(
     });
 
     let linked = match needs_driver(config) {
+        Some(reason) if is_windows => {
+            let message = format!("a Windows program cannot be linked: {reason}");
+            return Err(BackendError::new(BackendErrorKind::Unsupported, message));
+        }
         Some(reason) => Err(reason.to_string()),
         None => link_program(
             obj_path,
             &asm_objects,
             runtime_archive.as_deref(),
             &staged_binary,
+            is_windows,
         ),
     };
     if let Err(reason) = linked {
+        if is_windows {
+            let message = format!("a Windows program cannot be linked: {reason}");
+            return Err(BackendError::new(BackendErrorKind::BuildFailure, message));
+        }
         link_with_driver(
             config,
             direct_dir,
@@ -555,7 +565,8 @@ fn needs_driver(config: &BackendConfig) -> Option<&'static str> {
         .as_ref()
         .is_some_and(|plan| !plan.atoms.is_empty());
     let is_own = target.runs_on_host().unwrap_or(false)
-        && target.rust_target_triple() == "x86_64-unknown-linux-gnu";
+        && target.rust_target_triple() == "x86_64-unknown-linux-gnu"
+        || target.os() == fol_types::TargetOs::Windows;
     if config.product_kind() == BackendProductKind::SharedLibrary {
         Some("it is a shared library")
     } else if has_libraries || config.linked_imports.is_some() {
@@ -576,6 +587,7 @@ fn link_program(
     assembly: &[PathBuf],
     runtime: Option<&Path>,
     output: &Path,
+    is_windows: bool,
 ) -> Result<(), String> {
     let read = |path: &Path| {
         fs::read(path).map_err(|error| format!("'{}' cannot be read: {error}", path.display()))
@@ -583,8 +595,11 @@ fn link_program(
     let assembly = assembly.iter().map(PathBuf::as_path);
     let objects = std::iter::once(object).chain(assembly).map(read);
     let runtime = runtime.map(read).transpose()?;
-    let program =
-        super::hosted::link(&objects.collect::<Result<Vec<_>, _>>()?, runtime.as_deref())?;
+    let objects = objects.collect::<Result<Vec<_>, _>>()?;
+    let program = match runtime.as_deref() {
+        Some(runtime) if is_windows => super::hosted::link_for_windows(&objects, runtime)?,
+        runtime => super::hosted::link(&objects, runtime)?,
+    };
     super::hosted::write_program(output, &program)
         .map_err(|error| format!("'{}' cannot be written: {error}", output.display()))
 }
@@ -868,6 +883,18 @@ fn assemble_standalone_asm_objects(
                 ),
             )
         })?;
+        let calls_linux = |line: &str| line.split("//").next().unwrap_or(line).trim() == "syscall";
+        if config.machine_target.os() == fol_types::TargetOs::Windows
+            && src.lines().any(calls_linux)
+        {
+            return Err(BackendError::new(
+                BackendErrorKind::Unsupported,
+                format!(
+                    "'{}' calls the Linux kernel, which a Windows program cannot",
+                    asm_path.display()
+                ),
+            ));
+        }
         let target_spec = match config.machine_target.arch() {
             fol_types::TargetArch::X86_64 => TargetSpec::X86_64_LINUX_ELF,
             fol_types::TargetArch::Aarch64 => TargetSpec::AARCH64_LINUX_ELF,

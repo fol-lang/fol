@@ -65,6 +65,7 @@ pro[] build(): non = {
     lib.add_asm("src/posix_term.asm");
     lib.add_asm("src/posix_env.asm");
     lib.add_asm("src/posix_proc.asm");
+    lib.add_asm("src/posix_start.asm");
     lib.add_asm("src/posix_net.asm");
     lib.add_asm("src/posix_io.asm");
     lib.add_asm("src/posix_dir.asm");

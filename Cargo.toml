@@ -130,6 +130,11 @@ path = "test/native_recursive_types.rs"
 name = "native_threads"
 path = "test/native_threads.rs"
 
+# Programs for Windows, which run where Wine is installed.
+[[test]]
+name = "native_windows"
+path = "test/native_windows.rs"
+
 [[test]]
 name = "std_library"
 path = "test/std_library.rs"
