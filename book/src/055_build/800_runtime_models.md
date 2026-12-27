@@ -113,6 +113,8 @@ parameterless procedure returning `non` without a recoverable error. The output 
 `firmware-image` and `link-map` identify the paired ARM ELF and map. The board
 owns reset, the memory layout, SysTick, and UART0. Board images do not link
 the hosted runtime and cannot be run or installed as host executables.
+Their code comes from the same optimiser as that of other targets, in both
+profiles, and prefers small code.
 Native link inputs, C imports and sanitizers are not supported in this profile.
 
 Procedures on this board can use:

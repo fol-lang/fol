@@ -173,7 +173,10 @@ target must equal every sibling target fingerprint before generated files or
 backend compilation are allowed.
 
 A `core` static library for `thumbv7em-none-eabi` can import a static C provider
-as well; the provider's objects are bundled into the archive `folc` writes.
+as well; the provider's objects are bundled into the archive `folc` writes. Such a
+library has no heap, so callbacks live in fixed storage: up to four at a time for
+each place in the program that passes one, each with at most 32 bytes of captures.
+One too many raises a CPU fault, and captures that do not fit are a build error.
 
 Other Linux architectures, Apple targets, Windows targets, frameworks, and
 import libraries remain uncertified. Multiple `add_c_import` attachments on one
