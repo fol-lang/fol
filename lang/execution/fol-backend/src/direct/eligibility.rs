@@ -1323,7 +1323,13 @@ fn check_workspace_eligibility(
             .with_pure(is_pure)
             .with_linked_imports(config.linked_imports.as_deref())
             .with_board(config.board().is_some());
-        checker.validate_entry_and_walk(entry_candidate.routine_id)?
+        let exports = match arch {
+            TargetArch::Wasm => super::wasm::exports::requested(workspace, config)
+                .map_err(|error| DirectIneligibleReason::new("script-exports", error))?,
+            _ => Vec::new(),
+        };
+        let exports = exports.into_iter().map(|(id, _)| id).collect();
+        checker.validate_entry_and_walk(entry_candidate.routine_id, exports)?
     } else if let Some(export_set) = &config.abi_exports {
         let artifact_name = config
             .artifact_plan
@@ -1431,7 +1437,7 @@ fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectInelig
             ),
         ));
     }
-    if config.abi_exports.is_some() {
+    if config.abi_exports.is_some() && !is_wasm_program {
         if is_pure_fol(config.machine_target.arch(), config.machine_target.os()) {
             return Err(DirectIneligibleReason::new(
                 "abi-exports-arch",
@@ -1779,6 +1785,7 @@ impl<'a> EligibilityChecker<'a> {
     fn validate_entry_and_walk(
         mut self,
         entry_routine_id: LoweredRoutineId,
+        exports: BTreeSet<LoweredRoutineId>,
     ) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
         self.check_entry_discriminant_conflicts()?;
 
@@ -1870,12 +1877,16 @@ impl<'a> EligibilityChecker<'a> {
         }
 
         self.enqueue_routine(entry_routine_id);
+        for &id in &exports {
+            self.needs_runtime_archive = true;
+            self.enqueue_routine(id);
+        }
         self.walk_pending()?;
 
         Ok(DirectEligibilityPlan {
             arch: self.arch,
             entry_routine: Some(entry_routine_id),
-            abi_exported_routines: BTreeSet::new(),
+            abi_exported_routines: exports,
             reachable_routines: self.reachable_routines,
             reachable_globals: self.reachable_globals,
             reachable_logic_facts: self.reachable_logic_facts,

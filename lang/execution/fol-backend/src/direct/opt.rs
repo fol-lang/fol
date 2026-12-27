@@ -1715,13 +1715,15 @@ fn recompute_reachable_routines(workspace: &LoweredWorkspace, plan: &mut DirectE
     if let Some(entry_id) = plan.entry_routine {
         visited.insert(entry_id);
         queue.push_back(entry_id);
-    } else if !plan.abi_exported_routines.is_empty() {
+    }
+    if !plan.abi_exported_routines.is_empty() {
         for &rid in &plan.abi_exported_routines {
             if visited.insert(rid) {
                 queue.push_back(rid);
             }
         }
-    } else {
+    }
+    if plan.entry_routine.is_none() && plan.abi_exported_routines.is_empty() {
         for &rid in workspace.entry_package().routine_decls.keys() {
             if plan.reachable_routines.contains(&rid) && visited.insert(rid) {
                 queue.push_back(rid);

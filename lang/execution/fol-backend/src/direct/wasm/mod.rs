@@ -6,6 +6,7 @@
 
 pub mod emit;
 pub mod encode;
+pub mod exports;
 pub mod graph;
 pub mod lift;
 pub mod link;

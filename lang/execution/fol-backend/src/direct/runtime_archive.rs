@@ -176,6 +176,7 @@ const WASM_MODULES: &[(&str, &str)] = runtime_modules![
     "wasm/environment",
     "wasm/attempt",
     "wasm/place",
+    "wasm/script",
 ];
 
 /// The modules that those take the places of.

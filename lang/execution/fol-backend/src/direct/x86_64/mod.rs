@@ -58,6 +58,8 @@ struct Emitted {
     /// The files that calls come from, if the program tells places.
     files: Option<Vec<String>>,
     public_abi_symbols: BTreeSet<String>,
+    /// What JavaScript may call.
+    exports: super::wasm::exports::Exports,
 }
 
 /// Emits the module of a program that runs without a system.
@@ -74,20 +76,21 @@ pub fn emit_board_module(
 }
 
 /// Emits the module of a program for WebAssembly, with the source files that its
-/// calls come from.
+/// calls come from and what JavaScript may call.
 pub fn emit_wasm_module(
     session: &BackendSession,
     config: &BackendConfig,
     plan: &DirectEligibilityPlan,
-) -> BackendResult<(Module, Vec<String>)> {
+) -> BackendResult<(Module, Vec<String>, super::wasm::exports::Exports)> {
     let Emitted {
         mut module,
         names,
         files,
+        exports,
         ..
     } = emit_module(session, config, plan)?;
     name_constants(&mut module, &names);
-    Ok((module, files.unwrap_or_default()))
+    Ok((module, files.unwrap_or_default(), exports))
 }
 
 /// Names constants as the section that holds them does.
@@ -186,6 +189,7 @@ fn emit_module(
     entry::emit_all_thunks(&mut ctx)?;
     logic::emit_all_logic(&mut ctx)?;
     let mut public_abi_symbols = BTreeSet::new();
+    let mut exports = super::wasm::exports::Exports::default();
     if opt_plan.entry_routine.is_some() {
         let init_fn = entry::emit_init_globals(&mut ctx)?;
         ctx.text.functions.push(init_fn);
@@ -193,6 +197,11 @@ fn emit_module(
             .add_entry("main", CShape::with_integers(2), true);
         let main_fn = entry::emit_c_main(&mut ctx)?;
         ctx.text.functions.push(main_fn);
+        if opt_plan.arch == TargetArch::Wasm {
+            let routines = super::wasm::exports::requested(&workspace, config)
+                .map_err(|error| emission_failure("export", &error))?;
+            exports = super::wasm::exports::emit(&mut ctx, &routines)?;
+        }
     } else if has_abi_exports {
         let has_globals_init = !opt_plan.reachable_globals.is_empty();
         if has_globals_init {
@@ -268,6 +277,7 @@ fn emit_module(
         names,
         files: has_table.then_some(files),
         public_abi_symbols,
+        exports,
     })
 }
 

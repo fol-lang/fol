@@ -2,7 +2,8 @@
 //
 //   import { load } from "./app.js";
 //   const app = await load({ args: ["one"], stdout: (text) => show(text) });
-//   const status = app.run();
+//   const status = app.run();         // the program itself
+//   const sum = app.add(2, 3);        // a routine that build.fol exports
 //
 // Options: args, env, stdin (a text, bytes, or a function that returns the next
 // ones or null), stdout and stderr (functions that take text), files (contents by
@@ -767,8 +768,200 @@ export async function load(options = {}) {
   return Object.assign(app, routines(host, instance.exports));
 }
 
-function routines() {
-  return ROUTINES;
+// What a routine reported, with its value.
+export class FolError extends Error {
+  constructor(value) {
+    super(typeof value === "string" ? value : `a FOL routine reported ${JSON.stringify(value)}`);
+    this.name = "FolError";
+    this.value = value;
+  }
+}
+
+// A runtime fault in a routine, with the message that a program would end with.
+export class FolFault extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "FolFault";
+  }
+}
+
+// Moves values between JavaScript and the memory of the program.
+class Values {
+  constructor(host, functions) {
+    this.host = host;
+    this.functions = functions;
+  }
+
+  call(name, ...values) {
+    const given = [0, 1, 2].map((index) => values[index] ?? 0);
+    const answer = this.functions[`fol:${name}`](...(WIDE ? given.map(BigInt) : given));
+    return Number(WIDE ? BigInt.asUintN(64, answer) : answer >>> 0);
+  }
+
+  address(at) {
+    return Number(this.host.view().getBigUint64(at, true));
+  }
+
+  storeAddress(at, value) {
+    this.host.view().setBigUint64(at, BigInt(value), true);
+  }
+
+  whole(value, { size, signed }) {
+    if (typeof value === "number" && !Number.isInteger(value)) {
+      throw new TypeError(`${value} is not a whole number`);
+    }
+    const number = BigInt(value);
+    const bits = size * 8;
+    const fits = signed ? BigInt.asIntN(bits, number) : BigInt.asUintN(bits, number);
+    if (fits !== number) throw new RangeError(`${value} does not fit in ${bits} bits`);
+    return BigInt.asUintN(bits, number);
+  }
+
+  write(at, type, value) {
+    const { kind, size, of } = type;
+    const view = this.host.view();
+    switch (kind) {
+      case "int": {
+        const number = this.whole(value, type);
+        for (let index = 0; index < size; index += 1) {
+          view.setUint8(at + index, Number((number >> BigInt(index * 8)) & 255n));
+        }
+        return;
+      }
+      case "flt":
+        if (typeof value !== "number") throw new TypeError(`${value} is not a number`);
+        return size === 4 ? view.setFloat32(at, value, true) : view.setFloat64(at, value, true);
+      case "bol":
+        if (typeof value !== "boolean") throw new TypeError(`${value} is not true or false`);
+        return view.setUint8(at, value ? 1 : 0);
+      case "chr": {
+        const code = [...String(value)].length === 1 ? value.codePointAt(0) : undefined;
+        if (code === undefined) throw new TypeError(`"${value}" is not one character`);
+        return view.setUint32(at, code, true);
+      }
+      case "str": {
+        if (typeof value !== "string") throw new TypeError(`${value} is not a text`);
+        const bytes = encoder.encode(value);
+        const room = this.call("alloc", Math.max(bytes.length, 1), 1);
+        this.host.bytes(room, bytes.length).set(bytes);
+        this.call("text", room, bytes.length, at);
+        this.call("free", room, Math.max(bytes.length, 1), 1);
+        return;
+      }
+      case "vec": {
+        const items = Array.from(value);
+        const room = items.length * of.size;
+        const place = room > 0 ? this.call("alloc", room, of.align) : of.align;
+        items.forEach((item, index) => this.write(place + index * of.size, of, item));
+        [place, items.length, items.length].forEach((one, index) => {
+          this.storeAddress(at + index * 8, one);
+        });
+        return;
+      }
+      case "arr":
+        if (value.length !== type.count) throw new TypeError(`a list of ${type.count} is needed`);
+        return Array.from(value).forEach((item, index) => this.write(at + index * of.size, of, item));
+      case "opt": {
+        const isThere = value !== null && value !== undefined;
+        view.setUint8(at, isThere ? 1 : 0);
+        return isThere ? this.write(at + type.at, of, value) : undefined;
+      }
+      default:
+        for (const field of type.fields) {
+          if (!(field.name in Object(value))) throw new TypeError(`the field "${field.name}" is missing`);
+          this.write(at + field.at, field.of, value[field.name]);
+        }
+    }
+  }
+
+  // Whole numbers that a JavaScript number cannot hold exactly come as a BigInt.
+  readWhole(at, { size, signed }) {
+    const view = this.host.view();
+    let number = 0n;
+    for (let index = size - 1; index >= 0; index -= 1) {
+      number = (number << 8n) | BigInt(view.getUint8(at + index));
+    }
+    if (signed) number = BigInt.asIntN(size * 8, number);
+    const plain = Number(number);
+    return Number.isSafeInteger(plain) ? plain : number;
+  }
+
+  read(at, type) {
+    const { kind, size, of } = type;
+    const view = this.host.view();
+    const list = (place, count) => {
+      if (of.kind === "int" && of.size === 1 && !of.signed) return this.host.bytes(place, count).slice();
+      return Array.from({ length: count }, (_, index) => this.read(place + index * of.size, of));
+    };
+    switch (kind) {
+      case "int":
+        return this.readWhole(at, type);
+      case "flt":
+        return size === 4 ? view.getFloat32(at, true) : view.getFloat64(at, true);
+      case "bol":
+        return view.getUint8(at) !== 0;
+      case "chr":
+        return String.fromCodePoint(view.getUint32(at, true));
+      case "str":
+        return this.host.text(this.address(at), this.address(at + 8));
+      case "vec":
+        return list(this.address(at), this.address(at + 8));
+      case "arr":
+        return list(at, type.count);
+      case "opt":
+        return view.getUint8(at) === 0 ? null : this.read(at + type.at, of);
+      default:
+        return Object.fromEntries(type.fields.map((field) => [field.name, this.read(at + field.at, field.of)]));
+    }
+  }
+
+  // Runs a function that tells of a fault by zero and has printed it by then.
+  attempt(name, frame) {
+    const errors = this.host.open[2];
+    const { write } = errors;
+    const parts = [];
+    errors.write = (bytes) => {
+      parts.push(bytes.slice());
+      return bytes.length;
+    };
+    let isDone = false;
+    try {
+      isDone = (this.call(name, frame) & 255) !== 0;
+    } finally {
+      errors.write = write;
+    }
+    if (isDone) return parts.forEach((bytes) => write(bytes));
+    const decoder = new TextDecoder();
+    throw new FolFault(parts.map((bytes) => decoder.decode(bytes, { stream: true })).join("").trimEnd());
+  }
+}
+
+function routines(host, functions) {
+  const values = new Values(host, functions);
+  let isReady = false;
+  return Object.fromEntries(ROUTINES.map(({ name, size, takes, gives, fails, drops }) => {
+    const routine = (...args) => {
+      if (args.length !== takes.length) {
+        throw new TypeError(`${name} takes ${takes.length} values, not ${args.length}`);
+      }
+      if (!isReady) values.attempt("init", 0);
+      isReady = true;
+      const frame = values.call("alloc", size, 16);
+      try {
+        takes.forEach(({ at, of }, index) => values.write(frame + at, of, args[index]));
+        values.attempt(`call:${name}`, frame);
+        const isFailed = fails !== null && host.view().getUint8(frame + fails.tag) !== 0;
+        const from = isFailed ? fails : gives;
+        const result = from ? values.read(frame + from.at, from.of) : undefined;
+        if (drops) values.call(`drop:${name}`, frame);
+        if (isFailed) throw new FolError(result);
+        return result;
+      } finally {
+        values.call("free", frame, size, 16);
+      }
+    };
+    return [name, routine];
+  }));
 }
 
 // Runs the program at once when an engine is started with this script.

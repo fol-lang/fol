@@ -186,11 +186,7 @@ fn any_call(numbers: &BTreeSet<i64>) -> String {
 
 /// Turns the system calls of a module of the runtime into calls of the functions
 /// that answer them, and adds the numbers of those that it retries.
-pub fn answer_calls(
-    module: &mut Module,
-    known: &HashSet<String>,
-    retries: &mut BTreeSet<i64>,
-) {
+pub fn answer_calls(module: &mut Module, known: &HashSet<String>, retries: &mut BTreeSet<i64>) {
     for function in module
         .sections
         .iter_mut()
@@ -226,7 +222,6 @@ pub fn answer_calls(
             inst.operands = vec![Operand::Symbol(SymbolRef::plain(name))];
         }
     }
-
 }
 
 /// The modules of the runtime, ready to be linked.
@@ -254,7 +249,9 @@ pub fn runtime() -> Result<Vec<(&'static str, Module)>, String> {
         answer_calls(module, &known, &mut retries);
     }
     let mut text = String::from(".arch x86_64\n.abi sysv64\n.section .text, align=16\n");
-    let numbers = known.iter().filter_map(|name| name.strip_prefix(SYSTEM_CALL)?.parse().ok());
+    let numbers = known
+        .iter()
+        .filter_map(|name| name.strip_prefix(SYSTEM_CALL)?.parse().ok());
     text.push_str(&any_call(&numbers.collect()));
     text.push_str(&retried("any"));
     text.extend(retries.iter().map(|number| retried(&number.to_string())));
@@ -298,30 +295,45 @@ pub fn emit(
         is_wide: config.machine_target.has_wide_memory(),
     };
     let failed = |error: String| emission_failure("WebAssembly", &error);
-    let (program, files) = emit_wasm_module(session, config, plan)?;
+    let (program, files, routines) = emit_wasm_module(session, config, plan)?;
     let mut modules = vec![
         ("program", program),
         ("facts", facts(width, &files).map_err(failed)?),
     ];
     modules.extend(runtime().map_err(failed)?);
+    let mut exports = vec![Public {
+        symbol: "__fol_wasm_start".to_string(),
+        name: "_start".to_string(),
+        takes: Vec::new(),
+        gives: Vec::new(),
+    }];
+    // All take at most three addresses or sizes and give a number or an address.
+    exports.extend(routines.functions.iter().map(|(symbol, name)| Public {
+        symbol: symbol.clone(),
+        name: name.clone(),
+        takes: [RDI, RSI, RDX].map(|var| (var, width.address())).to_vec(),
+        gives: vec![(RAX, width.address())],
+    }));
     let input = Input {
         modules,
         fixed: fixed(),
         width,
         stack: STACK,
         pages: if width.is_wide { WIDE_PAGES } else { PAGES },
-        exports: vec![Public {
-            symbol: "__fol_wasm_start".to_string(),
-            name: "_start".to_string(),
-            takes: Vec::new(),
-            gives: Vec::new(),
-        }],
+        exports,
         places: Vec::new(),
     };
     let bytes = link(input).map_err(failed)?;
     let script = HOST_SCRIPT
         .replace("@WIDE@", if width.is_wide { "true" } else { "false" })
-        .replace("@ROUTINES@", "{}");
+        .replace(
+            "@ROUTINES@",
+            if routines.description.is_empty() {
+                "[]"
+            } else {
+                &routines.description
+            },
+        );
     publish(session, config, output_root, &bytes, &script)
 }
 

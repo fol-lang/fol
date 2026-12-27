@@ -1205,7 +1205,8 @@ fn build_selected_artifacts_inner(
             }
             // The C surface's own roles: header, manifest, and symbol allowlist,
             // all rendered from one resolved surface so they cannot disagree.
-            if let Some(request) = &selected_backend_config.abi_exports {
+            let surface_request = selected_backend_config.abi_exports.as_ref();
+            if let Some(request) = surface_request.filter(|_| !is_wasm) {
                 let surface = fol_backend::abi::surface::resolve_surface(
                     &backend_session,
                     &selection.label,
