@@ -4,6 +4,7 @@ mod ar;
 pub(crate) mod board;
 pub(crate) mod c_archive;
 pub mod eligibility;
+mod hosted;
 pub mod layout;
 pub mod link;
 pub mod opt;

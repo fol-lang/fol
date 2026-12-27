@@ -272,8 +272,8 @@ LAYER 7 — code generation
   │  3. checks that it can compile every reachable routine, and optimizes the IR     │
   │  4. generates machine code and encodes it into an object with asma               │
   │  5. assembles the embedded runtime into libfol_runtime.a, or reuses a cached one │
-  │  6. links with the target's C compiler driver; board images, the Cortex-M        │
-  │     archive, and the browser module need no outside linker                       │
+  │  6. links host programs, board images, the Cortex-M archive, and the browser     │
+  │     module itself, and all else with the target's C compiler driver              │
   │                                                                                  │
   │  includes: name mangling, layout planning, register allocation,                  │
   │            unwind tables, C ABI exports and imports                              │
@@ -506,18 +506,22 @@ Building a FOL program needs no Rust toolchain. The build flow is:
    loop-invariant work out of loops
 3. generate machine code and encode it with `asma` into a relocatable object
    with unwind tables
-4. link the object, the runtime archive, and any C providers with the target's
-   C compiler driver
+4. link the object with the runtime archive, or have the target's C compiler
+   driver link both with the C providers of the program
 5. place the resulting binary in the output directory
 
 x86_64 and aarch64 Linux share one code generator: the backend emits x86-64
 code and translates it for aarch64. Cortex-M, RISC-V, and wasm32 have their own
 emitters.
 
-The C compiler driver is `CC_<triple>` when set, `CC` or `cc` for the host, or
-a cross compiler such as `aarch64-linux-gnu-gcc` found on `PATH`. The board
-images, the Cortex-M static archive, and the browser module are written by the
-backend itself, without an outside linker.
+`direct/hosted` links a program for the x86-64 glibc machine that builds it, if
+all that it needs from outside is the C library. It reads the symbol versions of
+that library, and writes a position-independent program that is bound when it
+starts. Programs with C libraries or a sanitizer, shared libraries, and programs
+for other Linux targets are linked with a C compiler driver:
+`CC_<triple>` when set, `CC` or `cc` for the host, or a cross compiler such as
+`aarch64-linux-gnu-gcc` found on `PATH`. The board images, the Cortex-M static
+archive, and the browser module are written by the backend itself.
 
 ### fol-editor runs a partial pipeline
 

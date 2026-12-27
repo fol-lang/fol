@@ -35,9 +35,10 @@ $ chmod +x ~/.local/bin/fol
 $ export FOL_HOME="$HOME/.fol"     # add to your shell profile
 ```
 
-Building a FOL program needs a C compiler driver to link with (`cc`, or the one
-`CC` names) and `ar`. It does not need a Rust toolchain: `folc` generates
-machine code itself.
+Building a FOL program needs no other tools: `folc` generates the machine code
+and links it itself. Programs that use C libraries, shared libraries, and
+programs for other machines also need a C compiler driver to link with (`cc`, or
+the one `CC` names) and `ar`.
 
 Toolchains, packages, and configuration live under `FOL_HOME`. Without the
 variable, `fol` falls back to `<project>/.fol/toolchain`, keeping everything
@@ -56,7 +57,8 @@ $FOL_HOME/
 
 The repository is a flake, so using the compiler needs no checkout, no
 `FOL_HOME`, and no separately installed C toolchain — a C compiler and
-binutils are wrapped into the binaries, because a FOL build links with them.
+binutils are wrapped into the binaries, for the builds that link with C
+libraries or for other machines.
 
 ```console
 $ nix run github:fol-lang/fol -- code run   # compile and run a package

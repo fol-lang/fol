@@ -46,9 +46,11 @@ $FOL_HOME/
 
 A toolchain directory is **self-contained**: `folc` resolves `std/` relative to
 its own binary and has the runtime library embedded in it, so it needs no
-environment variables, no source checkout, and no Rust toolchain. The one thing
-it takes from the machine is a C compiler driver (`cc`, or the one `CC` names)
-with `ar`, which it links programs with.
+environment variables, no source checkout, and no Rust toolchain. On x86-64
+Linux with glibc it links programs itself and needs nothing else from the
+machine. For other targets, C libraries, and shared libraries it links with a C
+compiler driver (`cc`, or the one `CC` names); see
+[Cross Compilation](../055_build/700_cross_compilation.md).
 
 ## Where packages are read from and written to
 

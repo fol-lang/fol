@@ -508,8 +508,35 @@ mod linking {
     }
 
     #[test]
+    #[cfg(all(target_arch = "x86_64", target_env = "gnu"))]
+    fn a_program_is_built_without_outside_tools() {
+        let root = package(BUILD, MAIN);
+        let empty = root.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        for arguments in [&["code", "build"][..], &["code", "build", "--release"]] {
+            let output = folc(&root)
+                .args(arguments)
+                .env("PATH", &empty)
+                .env("CC", "/no/such/cc")
+                .env("AR", "/no/such/ar")
+                .env("FOL_CACHE_DIR", root.join("cache"))
+                .env_remove("CC_x86_64_unknown_linux_gnu")
+                .env_remove("AR_x86_64_unknown_linux_gnu")
+                .output()
+                .unwrap();
+            Ran::new(output).succeeds();
+            let program = Command::new(root.join(".fol/install/bin/demo"))
+                .output()
+                .unwrap();
+            assert_eq!(program.stdout, b"hi\n");
+            assert_eq!(program.status.code(), Some(0));
+        }
+    }
+
+    #[test]
     fn a_link_that_cannot_run_says_why() {
         let root = package(BUILD, MAIN);
+        let variable = format!("CC_{}_unknown_linux_gnu", std::env::consts::ARCH);
         for (compiler, needles) in [
             (
                 "/no/such/cc",
@@ -519,7 +546,7 @@ mod linking {
         ] {
             let output = folc(&root)
                 .args(["code", "build"])
-                .env("CC", compiler)
+                .env(&variable, compiler)
                 .output()
                 .unwrap();
             let ran = Ran::new(output);

@@ -10,10 +10,11 @@ FOL source
   -> linked binary
 ```
 
-`folc` generates the machine code and encodes the object itself. Programs for
-Linux are then linked with the target's C compiler driver. Board images, the
-Cortex-M static library, and browser modules are written by `folc` without an
-outside linker. No Rust toolchain takes part in either case.
+`folc` generates the machine code and encodes the object itself. It also links
+programs for the x86-64 Linux machine it runs on, board images, the Cortex-M
+static library, and browser modules, without an outside linker. Other programs
+for Linux are linked with the target's C compiler driver. No Rust toolchain
+takes part in either case.
 
 ## Selecting A Target
 
@@ -86,8 +87,17 @@ Unknown spellings are rejected before the backend tries to build.
 
 ## The C Compiler Driver
 
-Linking a Linux program needs a C compiler driver for its target and `ar`. The
-driver is the first of these that exists:
+A program needs a C compiler driver to link when it
+
+- is for another target than the x86-64 glibc Linux machine that builds it
+- links C libraries or imports from C
+- is a shared library, or has a sanitizer
+
+A static library with C archives in it also needs `ar`. All other programs are
+linked by `folc`, unless `CC_<triple>` or `FOL_LINKER` is set, which asks for
+the driver.
+
+The driver is the first of these that exists:
 
 1. `CC_<triple>`, with `_` for `-`, such as `CC_aarch64_unknown_linux_gnu`; the
    value may carry arguments

@@ -1,6 +1,6 @@
 //! Assembles the runtime archive that direct programs link and caches it by content.
 
-use super::link::{normalize_ar_archive_determinism, resolve_archiver};
+use super::ar::{self, Member};
 use super::translate::boundary::{CBoundary, CShape};
 use super::translate::{translate_to_aarch64, Ordering};
 use super::x86_64::assemble::assemble as assemble_text;
@@ -10,7 +10,6 @@ use fol_types::{TargetArch, TargetOs};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{self, AtomicU64};
 
 pub const RUNTIME_ARCHIVE_NAME: &str = "libfol_runtime.a";
@@ -159,6 +158,7 @@ const TRANSLATOR: &str = concat!(
     include_str!("translate/boundary.rs"),
     include_str!("translate/depth.rs"),
     include_str!("translate/flags.rs"),
+    include_str!("ar.rs"),
     include_str!("x86_64/assemble.rs"),
     include_str!("x86_64/rows.rs"),
 );
@@ -188,8 +188,7 @@ pub fn cached_runtime_archive(
         return Ok(archive);
     }
     crate::progress::notify(crate::BackendProgressEvent::RuntimeCompiling { target });
-    let archiver = resolve_archiver(machine_target);
-    publish_archive(&entry, modules, spec, &archiver)?;
+    publish_archive(&entry, modules, spec)?;
     Ok(archive)
 }
 
@@ -293,14 +292,9 @@ fn runtime_cache_root(paths: &BackendBuildPaths) -> PathBuf {
 }
 
 /// Builds the archive in a private directory and renames it into place.
-fn publish_archive(
-    entry: &Path,
-    modules: &[(&str, &str)],
-    spec: TargetSpec,
-    archiver: &str,
-) -> BackendResult<()> {
+fn publish_archive(entry: &Path, modules: &[(&str, &str)], spec: TargetSpec) -> BackendResult<()> {
     let staging = create_staging(entry)?;
-    let built = build_archive(&staging, modules, spec, archiver).and_then(|()| {
+    let built = build_archive(&staging, modules, spec).and_then(|()| {
         if fs::rename(&staging, entry).is_ok() || is_intact(entry) {
             return Ok(());
         }
@@ -339,41 +333,19 @@ fn create_staging(entry: &Path) -> BackendResult<PathBuf> {
     }
 }
 
-fn build_archive(
-    staging: &Path,
-    modules: &[(&str, &str)],
-    spec: TargetSpec,
-    archiver: &str,
-) -> BackendResult<()> {
-    let mut objects = Vec::with_capacity(modules.len());
+fn build_archive(staging: &Path, modules: &[(&str, &str)], spec: TargetSpec) -> BackendResult<()> {
     let assembled = fol_stack::map_parallel(modules.to_vec(), |(name, source)| {
         (name, assemble(name, source, spec))
     });
-    for (name, object) in assembled {
-        let object = object.map_err(|error| failure("assemble", Path::new(name), &error))?;
-        let file_name = format!("{}.o", name.rsplit('/').next().unwrap_or(name));
-        let path = staging.join(&file_name);
-        fs::write(&path, object).map_err(|error| failure("write", &path, &error))?;
-        objects.push(file_name);
-    }
-
-    let output = Command::new(archiver)
-        .arg("rcs")
-        .arg(RUNTIME_ARCHIVE_NAME)
-        .args(&objects)
-        .current_dir(staging)
-        .output()
-        .map_err(|error| failure("run", Path::new(archiver), &error))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(failure("archive with", Path::new(archiver), &stderr.trim()));
-    }
-    for object in &objects {
-        let _ = fs::remove_file(staging.join(object));
-    }
+    let members = assembled.into_iter().map(|(name, object)| {
+        let bytes = object.map_err(|error| failure("assemble", Path::new(name), &error))?;
+        let name = format!("{}.o", name.rsplit('/').next().unwrap_or(name));
+        Ok(Member { name, bytes })
+    });
+    let members = members.collect::<BackendResult<Vec<_>>>()?;
     let archive = staging.join(RUNTIME_ARCHIVE_NAME);
-    normalize_ar_archive_determinism(&archive)?;
-    let bytes = fs::read(&archive).map_err(|error| failure("read", &archive, &error))?;
+    let bytes = ar::write(&members).map_err(|error| failure("pack", &archive, &error))?;
+    fs::write(&archive, &bytes).map_err(|error| failure("write", &archive, &error))?;
     let digest = staging.join(ARCHIVE_DIGEST_NAME);
     fs::write(&digest, asma::content_digest_hex(&bytes))
         .map_err(|error| failure("write", &digest, &error))
@@ -392,10 +364,12 @@ fn failure(action: &str, subject: &Path, error: &dyn std::fmt::Display) -> Backe
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_arch = "x86_64")]
+    use std::process::Command;
 
     fn build_in(root: &Path) -> Vec<u8> {
         let entry = root.join("runtime");
-        publish_archive(&entry, LINUX_MODULES, TargetSpec::X86_64_LINUX_ELF, "ar").unwrap();
+        publish_archive(&entry, LINUX_MODULES, TargetSpec::X86_64_LINUX_ELF).unwrap();
         assert_eq!(fs::read_dir(root).unwrap().count(), 1, "staging must go");
         fs::read(entry.join(RUNTIME_ARCHIVE_NAME)).unwrap()
     }

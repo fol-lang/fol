@@ -1,0 +1,210 @@
+//! Links programs for the computer that builds them, without a C compiler.
+//!
+//! A program is made of its own object, its assembly files, and the members of
+//! the runtime that they use. All else comes from the C library, which the
+//! program is bound to when it starts.
+
+mod image;
+mod library;
+mod object;
+
+use super::ar;
+use image::Image;
+use library::Host;
+use object::{Object, Refusal};
+use std::collections::{BTreeSet, HashMap};
+
+const START: &str = include_str!("start.asm");
+const AT_FORK: &str = include_str!("atfork.asm");
+
+/// The name of the first header of the program.
+const HEADER: &str = "__ehdr_start";
+
+/// A symbol by the object that defines it and its number there.
+type Definition = (usize, usize);
+
+/// The objects of a program and the global symbols that they define.
+struct Program<'a> {
+    objects: Vec<Object<'a>>,
+    known: HashMap<&'a str, Definition>,
+}
+
+impl<'a> Program<'a> {
+    fn add(&mut self, object: Object<'a>) -> Result<(), Refusal> {
+        let number = self.objects.len();
+        for (at, symbol) in object.symbols.iter().enumerate() {
+            let is_defined = symbol.is_global && symbol.section.is_some();
+            if is_defined && self.known.insert(symbol.name, (number, at)).is_some() {
+                return Err(format!("symbol '{}' is defined twice", symbol.name));
+            }
+        }
+        self.objects.push(object);
+        Ok(())
+    }
+
+    /// The names that the objects use and none of them defines.
+    fn missing(&self) -> BTreeSet<&'a str> {
+        let symbols = self.objects.iter().flat_map(|object| &object.symbols);
+        symbols
+            .filter(|symbol| symbol.is_global && symbol.section.is_none())
+            .map(|symbol| symbol.name)
+            .filter(|name| *name != HEADER && !self.known.contains_key(name))
+            .collect()
+    }
+}
+
+/// Links objects and the members of an archive that they need into a program.
+pub fn link(objects: &[Vec<u8>], archive: Option<&[u8]>) -> Result<Vec<u8>, Refusal> {
+    let host = Host::find().ok_or("no C library was found on this computer")?;
+    let own = |source| {
+        asma::assemble_source_to_object(source, asma::target::TargetSpec::X86_64_LINUX_ELF)
+            .map_err(|error| error.to_string())
+    };
+    let (start, at_fork) = (own(START)?, own(AT_FORK)?);
+
+    let members = archive.map_or(Ok(Vec::new()), ar::read)?;
+    let mut program = Program {
+        objects: Vec::new(),
+        known: HashMap::new(),
+    };
+    for file in objects.iter().chain([&start]) {
+        program.add(Object::read(file)?)?;
+    }
+    let files = members.iter().map(|member| member.bytes.as_slice());
+    let files = files.chain([at_fork.as_slice()]);
+    add_needed(
+        &mut program,
+        files.map(Object::read).collect::<Result<_, _>>()?,
+    )?;
+
+    let imports = host.imports(program.missing())?;
+    Image::new(&program, &host.loader, &imports).write()
+}
+
+/// Adds the members that define what the program misses, in their own order.
+fn add_needed<'a>(program: &mut Program<'a>, members: Vec<Object<'a>>) -> Result<(), Refusal> {
+    let mut makers: HashMap<&str, usize> = HashMap::new();
+    for (number, member) in members.iter().enumerate() {
+        for symbol in &member.symbols {
+            if symbol.is_global && symbol.section.is_some() {
+                makers.entry(symbol.name).or_insert(number);
+            }
+        }
+    }
+    let mut needed = BTreeSet::new();
+    let mut missing: Vec<&str> = program.missing().into_iter().collect();
+    while let Some(name) = missing.pop() {
+        let Some(&number) = makers.get(name) else {
+            continue;
+        };
+        if needed.insert(number) {
+            let used = members[number].symbols.iter();
+            let used = used.filter(|symbol| symbol.is_global && symbol.section.is_none());
+            missing.extend(used.map(|symbol| symbol.name));
+        }
+    }
+    let members = members.into_iter().enumerate();
+    let mut chosen = members.filter(|(number, _)| needed.contains(number));
+    chosen.try_for_each(|(_, member)| program.add(member))
+}
+
+#[cfg(all(test, target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+mod tests {
+    use super::{ar, link};
+    use asma::target::TargetSpec;
+    use std::process::Command;
+
+    fn object(source: &str) -> Vec<u8> {
+        let source = format!(".arch x86_64\n.abi sysv64\n{source}");
+        asma::assemble_source_to_object(&source, TargetSpec::X86_64_LINUX_ELF).unwrap()
+    }
+
+    fn archive(sources: &[&str]) -> Vec<u8> {
+        let member = |(at, source): (usize, &&str)| ar::Member {
+            name: format!("{at}.o"),
+            bytes: object(source),
+        };
+        ar::write(&sources.iter().enumerate().map(member).collect::<Vec<_>>()).unwrap()
+    }
+
+    const MAIN: &str = "
+.section .data, align=8
+numbers:
+    .quad 30
+.section .bss, align=64
+sum:
+    .zero 4096
+.section .text, align=16
+.export fn main() -> i32 {
+    sub rsp, 8
+    xor edi, edi
+    xor esi, esi
+    xor edx, edx
+    call @pthread_atfork
+    test eax, eax
+    jnz .failed
+    mov rdi, [rip + @numbers]
+    call @add_length
+    mov [rip + @sum], rax
+    mov edi, [rip + @sum]
+    call @exit
+.failed:
+    mov eax, 1
+    add rsp, 8
+    ret
+}
+";
+
+    const LENGTH: &str = "
+.section .rodata, align=8
+text:
+    .ascii \"twelve bytes\\0\"
+.section .text, align=16
+.export fn add_length(to: u64) -> u64 {
+    push rbx
+    mov rbx, rdi
+    lea rdi, [rip + @text]
+    call @strlen
+    add rax, rbx
+    pop rbx
+    ret
+}
+";
+
+    #[test]
+    fn a_program_runs_with_the_members_it_needs() {
+        let unused = "
+.section .text, align=16
+.export fn unused() -> void {
+    jmp @no_such_function
+}
+";
+        let runtime = archive(&[unused, LENGTH]);
+        let program = link(&[object(MAIN)], Some(&runtime)).unwrap();
+        assert!(program == link(&[object(MAIN)], Some(&runtime)).unwrap());
+
+        let fixture = fol_testkit::TempFixture::new("hosted_program");
+        std::fs::create_dir_all(fixture.path()).unwrap();
+        let path = fixture.path().join("program");
+        // A child that starts at this moment may keep the file open for a while.
+        crate::direct::link::write_program(&path, &program).unwrap();
+        let status = loop {
+            match Command::new(&path).status() {
+                Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {}
+                status => break status.unwrap(),
+            }
+        };
+        assert_eq!(status.code(), Some(42));
+    }
+
+    #[test]
+    fn what_cannot_be_linked_is_named() {
+        let refusal = |objects: &[Vec<u8>], runtime| link(objects, runtime).unwrap_err();
+        let missing = refusal(&[object(MAIN)], None);
+        assert!(missing.contains("'add_length'"), "{missing}");
+        let twice = refusal(&[object(MAIN), object(MAIN)], None);
+        assert!(twice.contains("'main' is defined twice"), "{twice}");
+        let text = refusal(&[b"not an object".to_vec()], None);
+        assert!(text.contains("ELF"), "{text}");
+    }
+}
