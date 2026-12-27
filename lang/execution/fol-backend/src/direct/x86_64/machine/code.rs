@@ -460,6 +460,8 @@ pub enum Aim {
     /// Translation for another processor, for which places and distances in x86-64
     /// code mean nothing.
     Processor,
+    /// The same for one without vectors, or jumps by a table.
+    Small,
     /// The same for WebAssembly, which has jumps by a table of its own.
     Module,
 }

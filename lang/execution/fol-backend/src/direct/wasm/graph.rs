@@ -42,6 +42,19 @@ pub fn is_small(var: Var) -> bool {
     (FLAGS..PLACES).contains(&var)
 }
 
+/// What an address that is no number starts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Space {
+    /// The data that never changes.
+    Constants,
+    /// All other data.
+    Data,
+    /// Functions that C calls, by number.
+    Code,
+    /// The frame of the function.
+    Frame,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Node {
     /// What a variable holds when the block starts.
@@ -52,6 +65,8 @@ pub enum Node {
     Int32(i32),
     Int64(i64),
     Vector(u128),
+    /// An address by its distance from a start that is known only later.
+    Place(Space, i64),
     Un(Op, Id),
     Bin(Op, Id, Id),
     /// The first value if the condition holds, else the second.
@@ -196,6 +211,7 @@ impl Graph {
             Node::Get(var) if is_small(var) => Type::I32,
             Node::Undefined(..) => Type::I64,
             Node::Get(_) | Node::Int64(_) | Node::Insert(..) | Node::Upper(_) => Type::I64,
+            Node::Place(..) => Type::I64,
             Node::Int32(_) => Type::I32,
             Node::Vector(_) | Node::Alone(_) | Node::Replace(..) | Node::Shuffle(..) => Type::V128,
             Node::Un(op, _) | Node::Bin(op, ..) => op.result(),
@@ -394,6 +410,9 @@ impl Graph {
                 }
             }
             (O::ADD64 | O::ADD32, Some(value)) => {
+                if let Node::Place(space, offset) = self.node(a) {
+                    return self.add(Node::Place(space, offset.wrapping_add(value)));
+                }
                 if let Node::Bin(inner, base, other) = self.node(a) {
                     if let Some(other) = self.constant(other).filter(|_| inner == op) {
                         let sum = value.wrapping_add(other);
@@ -510,6 +529,7 @@ impl Graph {
             | Node::Int32(_)
             | Node::Int64(_)
             | Node::Vector(_)
+            | Node::Place(..)
             | Node::Loaded(..)
             | Node::Result(..) => {}
             Node::Un(op, a) => take(

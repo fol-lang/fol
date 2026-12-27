@@ -38,8 +38,8 @@ use emit::{
 use fol_abi::{LinkedImport, LinkedImportSet};
 use fol_lower::{
     LoweredAsmArm, LoweredAsmSpec, LoweredBuiltinType, LoweredGlobal, LoweredGlobalId,
-    LoweredRoutine, LoweredRoutineId, LoweredRoutineType, LoweredType, LoweredTypeId,
-    LoweredWorkspace, SourcePlace,
+    LoweredGlobalInit, LoweredOperand, LoweredRoutine, LoweredRoutineId, LoweredRoutineType,
+    LoweredType, LoweredTypeId, LoweredWorkspace, SourcePlace,
 };
 use fol_resolver::{PackageIdentity, SymbolId};
 use fol_types::{FloatWidth, IntWidth, TargetArch};
@@ -60,6 +60,7 @@ struct Emitted {
     public_abi_symbols: BTreeSet<String>,
     /// What JavaScript may call.
     exports: super::wasm::exports::Exports,
+    boundary: CBoundary,
 }
 
 /// Emits the module of a program that runs without a system.
@@ -72,6 +73,50 @@ pub fn emit_board_module(
         mut module, names, ..
     } = emit_module(session, config, plan)?;
     name_constants(&mut module, &names);
+    Ok(module)
+}
+
+/// The module of a program whose entry takes numbers, with `fol_dispatch` to call
+/// it as often as a test likes.
+#[cfg(test)]
+pub fn emit_reference_module(
+    session: &BackendSession,
+    config: &BackendConfig,
+    plan: &DirectEligibilityPlan,
+) -> BackendResult<Module> {
+    let mut module = emit_board_module(session, config, plan)?;
+    let entry = plan.entry_routine.expect("an entry").0;
+    let start = asma::syntax::parse_module(&format!(
+        ".arch x86_64\n.abi sysv64\n.section .text, align=16\n
+.export fn[naked] fol_dispatch(a: i64, b: i64, c: i64, d: i64) -> i64 {{
+    cmp byte ptr [rip + @fol_started], 0
+    jne .Lstarted
+    mov byte ptr [rip + @fol_started], 1
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    sub rsp, 8
+    call @__fol_init_globals
+    add rsp, 8
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+.Lstarted:
+    jmp @__fol_fn_{entry}
+}}
+.export fn[naked] fol_dispatch_anew(a: i64, b: i64, c: i64, d: i64) -> i64 {{
+    mov byte ptr [rip + @fol_started], 0
+    jmp @fol_dispatch
+}}
+.section .bss, align=8
+fol_started:
+    .zero 8
+"
+    ));
+    let start = start.map_err(|error| emission_failure("assembly", &error))?;
+    super::riscv64::merge(&mut module, start);
     Ok(module)
 }
 
@@ -91,6 +136,23 @@ pub fn emit_wasm_module(
     } = emit_module(session, config, plan)?;
     name_constants(&mut module, &names);
     Ok((module, files.unwrap_or_default(), exports))
+}
+
+/// Emits the module of a C library for a processor without a system, with the
+/// functions where it meets C.
+pub fn emit_small_library(
+    session: &BackendSession,
+    config: &BackendConfig,
+    plan: &DirectEligibilityPlan,
+) -> BackendResult<(Module, CBoundary)> {
+    let Emitted {
+        mut module,
+        names,
+        boundary,
+        ..
+    } = emit_module(session, config, plan)?;
+    name_constants(&mut module, &names);
+    Ok((module, boundary))
 }
 
 /// Names constants as the section that holds them does.
@@ -157,15 +219,18 @@ fn emit_module(
     let overflow_checks = config.build_profile != crate::BackendBuildProfile::ReleaseFast;
     let has_abi_exports = config.abi_exports.is_some();
     let mut ctx = ModuleContext::new(&workspace, &opt_plan, overflow_checks);
-    ctx.optimizes = config.build_profile.is_release();
+    // A small processor has no room for code as it was first written.
+    let is_small = opt_plan.arch == TargetArch::ThumbV7em;
+    ctx.optimizes = is_small || config.build_profile.is_release();
     if opt_plan.arch == TargetArch::Aarch64 {
         ctx.arch = Arch::Aarch64;
     }
     if opt_plan.arch == TargetArch::Riscv64Gc {
         ctx.arch = Arch::Riscv64;
     }
-    ctx.abi_trap_containment = has_abi_exports && !opt_plan.needs_runtime_archive;
-    ctx.contained_cleanup = has_abi_exports && opt_plan.needs_runtime_archive;
+    let is_hosted = opt_plan.needs_runtime_archive && !is_small;
+    ctx.abi_trap_containment = has_abi_exports && !is_hosted;
+    ctx.contained_cleanup = has_abi_exports && is_hosted;
     ctx.opt_hints = Arc::new(opt_hints);
     if let Some(linked) = &config.linked_imports {
         ctx.link_imports(linked);
@@ -182,7 +247,13 @@ fn emit_module(
     shares::emit_routines(&mut ctx, reachable, |rid| {
         are_exported && entry_pkg_routines.contains_key(&rid)
     })?;
-    ctx.emit_global_bss_slots()?;
+    let has_fixed_globals = is_small && has_abi_exports;
+    let fixed_globals = if has_fixed_globals {
+        ctx.fixed_globals()?
+    } else {
+        ctx.emit_global_bss_slots()?;
+        Vec::new()
+    };
 
     finish::finish_routines(&mut ctx);
 
@@ -203,7 +274,7 @@ fn emit_module(
             exports = super::wasm::exports::emit(&mut ctx, &routines)?;
         }
     } else if has_abi_exports {
-        let has_globals_init = !opt_plan.reachable_globals.is_empty();
+        let has_globals_init = !opt_plan.reachable_globals.is_empty() && !is_small;
         if has_globals_init {
             let init_fn = entry::emit_init_globals(&mut ctx)?;
             ctx.text.functions.push(init_fn);
@@ -249,6 +320,13 @@ fn emit_module(
     }
     module.sections.push(ctx.text);
     let (constants, names) = ctx.constants.into_section();
+    if !fixed_globals.is_empty() {
+        module.sections.push(Section {
+            align: 8,
+            data: fixed_globals,
+            ..Section::rodata()
+        });
+    }
     if !constants.data.is_empty() {
         module.sections.push(constants);
     }
@@ -277,6 +355,7 @@ fn emit_module(
         names,
         files: has_table.then_some(files),
         public_abi_symbols,
+        boundary: ctx.c_boundary,
         exports,
     })
 }
@@ -616,8 +695,15 @@ impl<'a> ModuleContext<'a> {
         format!("__fol_import_{kind}_{}_{id}", self.share)
     }
 
+    /// Whether the code is for a processor without a system or room to spare.
+    pub fn is_small(&self) -> bool {
+        self.plan.arch == TargetArch::ThumbV7em
+    }
+
     pub fn trap_symbol(&self, runtime_sym: &'static str) -> &'static str {
-        if self.abi_trap_containment {
+        if self.is_small() {
+            BOARD_FAULT
+        } else if self.abi_trap_containment {
             abi_export::ABI_TRAP_OR_ABORT_SYM
         } else if self.plan.is_pure {
             BOARD_FAULT
@@ -843,6 +929,47 @@ impl<'a> ModuleContext<'a> {
 
     pub fn intern_u64(&mut self, value: u64) -> String {
         self.constants.name(Constant::Number(value))
+    }
+
+    /// The globals of a library, which nothing sets up, with their values. They hold
+    /// scalar literals only.
+    fn fixed_globals(&mut self) -> BackendResult<Vec<DataItem>> {
+        let mut items = Vec::new();
+        let plan = self.plan;
+        for &id in &plan.reachable_globals {
+            let global = self.global(id)?;
+            let layout = self.layout.layout_of(global.type_id)?;
+            items.push(DataItem::Align(layout.align.max(1)));
+            items.push(DataItem::Label {
+                name: Self::global_symbol(id),
+                export: false,
+            });
+            let size = layout.size as usize;
+            let value = match &global.initializer {
+                None => 0,
+                Some(LoweredGlobalInit::Operand(operand)) => match operand {
+                    LoweredOperand::Float(bits) if size == 4 => {
+                        u128::from((f64::from_bits(*bits) as f32).to_bits())
+                    }
+                    LoweredOperand::Float(bits) => u128::from(*bits),
+                    LoweredOperand::Int(value) => *value as u128,
+                    LoweredOperand::UInt(value) => *value,
+                    LoweredOperand::Bool(value) => u128::from(*value),
+                    LoweredOperand::Char(value) => u128::from(u32::from(*value)),
+                    _ => return Err(self.no_literal(&global.name)),
+                },
+                Some(_) => return Err(self.no_literal(&global.name)),
+            };
+            items.push(DataItem::Bytes(value.to_le_bytes()[..size].to_vec()));
+        }
+        Ok(items)
+    }
+
+    fn no_literal(&self, name: &str) -> BackendError {
+        BackendError::new(
+            BackendErrorKind::Unsupported,
+            format!("global '{name}' is not a scalar literal"),
+        )
     }
 
     fn emit_global_bss_slots(&mut self) -> BackendResult<()> {

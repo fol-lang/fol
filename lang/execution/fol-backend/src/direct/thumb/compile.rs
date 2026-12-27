@@ -3,17 +3,23 @@
 //! A frame holds, from the stack pointer up: outgoing stack arguments, the
 //! WebAssembly locals, the routine's own frame, and spilled operands.
 
-use super::decode::{decode, Operation};
+use super::decode::Operation;
 use super::encode::*;
-use crate::direct::wasm32::encode::{FuncType, ValType};
+use super::homes::{Home, Lives};
+use crate::direct::wasm::encode::{Body, Signature, Type};
+use crate::direct::wasm::graph::Space;
 use std::collections::BTreeSet;
 
 pub(crate) const GLOBALS: &str = "__fol_globals";
+pub(crate) const CONSTANTS: &str = "__fol_constants";
 pub(super) const ROUTINES: &str = "__fol_routines";
 const POOL: [Reg; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 const SAVED: std::ops::Range<Reg> = 4..12;
+/// The registers for locals, which calls leave alone.
+const HOMES: [Reg; 8] = [4, 5, 6, 7, 8, 9, 10, 11];
 const INLINE_BYTES: u32 = 16;
 const UNCHECKED_LEAF: u32 = 256;
+const TOO_MANY: &str = "an operation needs too many registers";
 
 /// One 32-bit part of an operand and where it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +30,7 @@ enum Half {
     Local(u32),
     Frame(u32),
     Global(u32),
+    Constant(u32),
     Truth(Cond),
 }
 
@@ -31,32 +38,43 @@ enum Half {
 enum Value {
     One(Half),
     Two(Half, Half),
+    Four([Half; 4]),
 }
 
 impl Value {
     fn halves(self) -> impl Iterator<Item = Half> {
-        let (first, second) = match self {
-            Self::One(half) => (half, None),
-            Self::Two(low, high) => (low, Some(high)),
+        let parts = match self {
+            Self::One(half) => [Some(half), None, None, None],
+            Self::Two(low, high) => [Some(low), Some(high), None, None],
+            Self::Four(parts) => parts.map(Some),
         };
-        std::iter::once(first).chain(second)
+        parts.into_iter().flatten()
     }
 
     fn halves_mut(&mut self) -> impl Iterator<Item = &mut Half> {
-        let (first, second) = match self {
-            Self::One(half) => (half, None),
-            Self::Two(low, high) => (low, Some(high)),
+        let parts = match self {
+            Self::One(half) => [Some(half), None, None, None],
+            Self::Two(low, high) => [Some(low), Some(high), None, None],
+            Self::Four(parts) => parts.each_mut().map(Some),
         };
-        std::iter::once(first).chain(second)
+        parts.into_iter().flatten()
+    }
+
+    fn of(parts: &[Half]) -> Self {
+        match *parts {
+            [one] => Self::One(one),
+            [low, high] => Self::Two(low, high),
+            _ => Self::Four(std::array::from_fn(|at| parts[at])),
+        }
     }
 }
 
 /// The functions a body may call and the stack limit it checks.
 pub(super) struct Environment<'a> {
-    pub types: &'a [FuncType],
+    pub types: &'a [Signature],
     pub functions: &'a [(String, u32)],
     pub copy: u32,
-    pub clear: u32,
+    pub fill: u32,
     pub stack_limit: Option<&'a str>,
 }
 
@@ -65,9 +83,7 @@ struct Control {
     start: Option<Label>,
     otherwise: Option<Label>,
     height: usize,
-    result: Option<ValType>,
     reached: bool,
-    cases: Vec<Label>,
 }
 
 struct Compiler<'a> {
@@ -80,27 +96,37 @@ struct Compiler<'a> {
     held_slots: Vec<u32>,
     used: BTreeSet<Reg>,
     controls: Vec<Control>,
-    homes: Vec<(u32, ValType)>,
+    homes: Vec<(u32, Type)>,
     local_base: u32,
     frame_base: u32,
     spill_base: u32,
     spills: Vec<bool>,
-    dispatch: Option<u32>,
-    entry_case: Option<u32>,
-    frame_local: Option<u32>,
     calls: bool,
+    /// The place of the frame that its first byte holds.
+    frame_start: i64,
+    /// What the function gives.
+    results: Vec<Type>,
+    /// The place of what the caller passes on the stack.
+    above: u32,
+    /// The registers of the parts of locals.
+    registers: Vec<Option<Home>>,
+    /// The places of the others in the frame.
+    slots: Vec<u32>,
+    /// Whether a local may be read before it is set.
+    early: Vec<bool>,
 }
 
-fn words(kind: ValType) -> u32 {
+fn words(kind: Type) -> u32 {
     match kind {
-        ValType::I32 | ValType::F32 => 1,
-        ValType::I64 | ValType::F64 => 2,
+        Type::I32 | Type::F32 => 1,
+        Type::I64 | Type::F64 => 2,
+        Type::V128 => 4,
     }
 }
 
 /// The first argument word of each value: words 0 to 3 are registers and the
 /// others are on the stack.
-fn argument_words(kinds: &[ValType]) -> (Vec<u32>, u32) {
+fn argument_words(kinds: &[Type]) -> (Vec<u32>, u32) {
     let mut next = 0u32;
     let places = kinds
         .iter()
@@ -141,120 +167,127 @@ fn exchanged(cond: Cond) -> Cond {
     }
 }
 
+/// A function to compile.
+pub(super) struct Source<'a> {
+    pub name: &'a str,
+    pub signature: &'a Signature,
+    pub body: &'a Body,
+    pub operations: Vec<Operation>,
+}
+
 /// Compiles one function body.
 pub(super) fn compile(
     environment: &Environment<'_>,
-    name: &str,
-    signature: &FuncType,
-    body: &[u8],
+    source: &Source<'_>,
 ) -> Result<Assembled, String> {
-    let (extra, operations) = decode(body)?;
+    // Fewer locals in registers leave more of them to operations.
+    const MOST_HOMES: [usize; 4] = [8, 6, 4, 0];
+    let mut result = Err(String::new());
+    for most in MOST_HOMES {
+        // Where the caller expects more results is known when the frame is.
+        result = compile_at(environment, source, most, 0);
+        if let Ok((code, above)) = result {
+            if argument_words(&source.signature.results).1 == 0 {
+                return Ok(code);
+            }
+            return Ok(compile_at(environment, source, most, above)?.0);
+        }
+        if !matches!(&result, Err(error) if error.starts_with(TOO_MANY)) {
+            break;
+        }
+    }
+    result.map(|(code, _)| code)
+}
+
+fn compile_at(
+    environment: &Environment<'_>,
+    source: &Source<'_>,
+    most: usize,
+    above: u32,
+) -> Result<(Assembled, u32), String> {
+    let (name, signature) = (source.name, source.signature);
+    let operations = source.operations.clone();
     let mut homes = Vec::new();
     let mut next = 0u32;
-    for &kind in signature.params.iter().chain(&extra) {
+    for &kind in signature.params.iter().chain(&source.body.locals) {
         homes.push((next, kind));
         next += words(kind);
     }
+    let stacked = |kind: u32| {
+        let kind = &environment.types[kind as usize];
+        argument_words(&kind.params)
+            .1
+            .max(argument_words(&kind.results).1)
+    };
     let outgoing = operations
         .iter()
         .map(|operation| match operation {
-            Operation::Call(index) => {
-                let (_, kind) = environment.functions[*index as usize];
-                argument_words(&environment.types[kind as usize].params).1
-            }
-            Operation::CallIndirect(kind) => {
-                argument_words(&environment.types[*kind as usize].params).1
-            }
+            Operation::Call(index) => stacked(environment.functions[*index as usize].1),
+            Operation::CallIndirect(kind) => stacked(*kind),
             _ => 0,
         })
         .max()
         .unwrap_or(0);
-    let reserved = operations.iter().find_map(|operation| match operation {
-        Operation::Reserve(size) => Some(*size),
-        _ => None,
-    });
-    let frame_local = operations.windows(2).find_map(|pair| match pair {
-        [Operation::Reserve(_), Operation::Set(local)] => Some(*local),
-        _ => None,
-    });
-    let frame_base = (4 * (outgoing + next)).next_multiple_of(8);
+    let lives = Lives::of(&operations, homes.len(), signature.params.len());
+    let sizes: Vec<u32> = homes.iter().map(|&(_, kind)| words(kind)).collect();
+    let mut registers: Vec<Option<Home>> = Vec::new();
+    for (home, (_, kind)) in lives.homes(&sizes, &HOMES[..most]).into_iter().zip(&homes) {
+        match home {
+            Some(parts) => registers.extend(parts.into_iter().map(Some)),
+            None => registers.extend((0..words(*kind)).map(|_| None)),
+        }
+    }
+    let mut slots = Vec::new();
+    let mut count = 0;
+    for register in &registers {
+        slots.push(count);
+        count += u32::from(register.is_none());
+    }
+    let frame_base = (4 * (outgoing + count)).next_multiple_of(8);
+    let frame = source.body.frame.clone();
+    let own = (frame.end - frame.start) as u32;
     let mut compiler = Compiler {
         environment,
-        dispatch: dispatch_local(&operations),
         operations,
         at: 0,
         code: Code::default(),
         stack: Vec::new(),
         held: Vec::new(),
         held_slots: Vec::new(),
-        used: BTreeSet::new(),
+        used: registers
+            .iter()
+            .flatten()
+            .map(|home| home.register)
+            .collect(),
         controls: Vec::new(),
         homes,
         local_base: 4 * outgoing,
         frame_base,
-        spill_base: frame_base + reserved.unwrap_or(0),
+        spill_base: frame_base + own,
         spills: Vec::new(),
-        entry_case: None,
-        frame_local,
-        calls: reserved.is_some_and(|size| size > INLINE_BYTES),
+        calls: false,
+        frame_start: frame.start,
+        results: signature.results.clone(),
+        above,
+        registers,
+        slots,
+        early: lives.early,
     };
-    compiler.body(signature)?;
+    compiler.body()?;
     compiler
-        .finish(name, signature, reserved)
+        .finish(name, signature)
         .map_err(|error| format!("{error} in '{name}'"))
 }
 
-/// Tells for each local whether a read may come before every write. A write in
-/// a block counts for the rest of that block only.
-fn read_early(operations: &[Operation], count: usize) -> Vec<bool> {
-    let mut early = vec![false; count];
-    let mut written = vec![false; count];
-    let mut outer = Vec::new();
-    for operation in operations {
-        match operation {
-            Operation::Block(_) | Operation::Loop | Operation::If(_) => outer.push(written.clone()),
-            Operation::Else => {
-                if let Some(before) = outer.last() {
-                    written.clone_from(before);
-                }
-            }
-            Operation::End => {
-                if let Some(before) = outer.pop() {
-                    written = before;
-                }
-            }
-            Operation::Get(local) => early[*local as usize] |= !written[*local as usize],
-            Operation::Set(local) | Operation::Tee(local) => written[*local as usize] = true,
-            _ => {}
-        }
-    }
-    early
-}
-
-/// The local that a dispatch loop reads to choose its next block.
-fn dispatch_local(operations: &[Operation]) -> Option<u32> {
-    let local = operations.windows(2).find_map(|pair| match pair {
-        [Operation::Get(local), Operation::BranchTable(_)] => Some(*local),
-        _ => None,
-    })?;
-    let reads = operations
-        .iter()
-        .filter(|operation| **operation == Operation::Get(local))
-        .count();
-    (reads == 1).then_some(local)
-}
-
 impl Compiler<'_> {
-    fn body(&mut self, signature: &FuncType) -> Result<(), String> {
+    fn body(&mut self) -> Result<(), String> {
         let exit = self.code.fresh();
         self.controls.push(Control {
             end: exit,
             start: None,
             otherwise: None,
             height: 0,
-            result: signature.results.first().copied(),
             reached: false,
-            cases: Vec::new(),
         });
         while self.at < self.operations.len() {
             let operation = self.operations[self.at].clone();
@@ -266,12 +299,7 @@ impl Compiler<'_> {
     }
 
     /// Adds the entry and exit code around the compiled body.
-    fn finish(
-        mut self,
-        name: &str,
-        signature: &FuncType,
-        reserved: Option<u32>,
-    ) -> Result<Assembled, String> {
+    fn finish(mut self, name: &str, signature: &Signature) -> Result<(Assembled, u32), String> {
         let mut saved: Vec<Reg> = self
             .used
             .iter()
@@ -310,58 +338,59 @@ impl Compiler<'_> {
             let (home, kind) = self.homes[index];
             for part in 0..words(kind) {
                 let word = place + part;
+                let own = self.registers[(home + part) as usize].map(|home| home.register);
                 let register = if word < 4 {
                     word as Reg
                 } else {
-                    let offset = frame + pushed + 4 * (word - 4);
-                    self.stack_access(false, R12, offset);
-                    R12
+                    let register = own.unwrap_or(R12);
+                    self.stack_access(false, register, frame + pushed + 4 * (word - 4));
+                    register
                 };
-                self.stack_access(true, register, self.local_base + 4 * (home + part));
+                match own {
+                    Some(own) => self.code.mov(own, register),
+                    None => self.stack_access(true, register, self.local_place(home + part)),
+                }
             }
         }
         self.clear_locals(signature.params.len());
-        if let Some(size) = reserved {
-            self.clear_frame(size);
-        }
         self.code.append(body);
         self.code.move_stack(frame as i32);
         *saved.last_mut().expect("the return address is saved") = PC;
         self.code.pop(&saved);
-        self.code.assemble(name)
+        Ok((self.code.assemble(name)?, frame + pushed))
     }
 
     /// Zeroes the locals that may be read before the body sets them.
     fn clear_locals(&mut self, params: usize) {
-        let mut cleared = false;
-        let early = read_early(&self.operations, self.homes.len());
-        for local in params as u32..self.homes.len() as u32 {
-            if !early[local as usize] || Some(local) == self.frame_local {
+        for local in params..self.homes.len() {
+            if !self.early[local] {
                 continue;
             }
-            if !cleared {
-                self.code.constant_any(R0, 0);
-                cleared = true;
-            }
-            let (home, kind) = self.homes[local as usize];
-            for part in 0..words(kind) {
-                self.stack_access(true, R0, self.local_base + 4 * (home + part));
+            let (home, kind) = self.homes[local];
+            for word in home..home + words(kind) {
+                match self.register_of(Half::Local(word)) {
+                    Some(register) => self.code.constant_any(register, 0),
+                    None => {
+                        self.code.constant_any(R0, 0);
+                        self.stack_access(true, R0, self.local_place(word));
+                    }
+                }
             }
         }
     }
 
-    fn clear_frame(&mut self, size: u32) {
-        if size <= INLINE_BYTES {
-            self.code.constant_any(R0, 0);
-            for word in 0..size / 4 {
-                self.stack_access(true, R0, self.frame_base + 4 * word);
-            }
-            return;
+    /// The place in the frame of a part of a local without a register.
+    fn local_place(&self, word: u32) -> u32 {
+        self.local_base + 4 * self.slots[word as usize]
+    }
+
+    /// The register that holds an operand or a local now.
+    fn register_of(&self, half: Half) -> Option<Reg> {
+        match half {
+            Half::Reg(register) => Some(register),
+            Half::Local(word) => self.registers[word as usize].map(|home| home.register),
+            _ => None,
         }
-        self.stack_address(R0, self.frame_base);
-        self.code.constant_any(R1, size);
-        let (name, _) = &self.environment.functions[self.environment.clear as usize];
-        self.code.call(name.clone());
     }
 
     /// Loads or stores a word of the frame at any distance.
@@ -397,12 +426,17 @@ impl Compiler<'_> {
     }
 
     fn live(&self, register: Reg) -> bool {
+        let at = self.at.saturating_sub(1);
+        let halves = self.stack.iter().flat_map(|value| value.halves());
         self.held.contains(&register)
             || self
-                .stack
+                .registers
                 .iter()
-                .flat_map(|value| value.halves())
-                .any(|half| half == Half::Reg(register))
+                .flatten()
+                .any(|home| home.register == register && home.covers(at))
+            || halves
+                .into_iter()
+                .any(|half| self.register_of(half) == Some(register))
     }
 
     /// Picks a free register, spilling the oldest operand when none is left.
@@ -414,11 +448,11 @@ impl Compiler<'_> {
                     .stack
                     .iter()
                     .position(|value| value.halves().any(|half| matches!(half, Half::Reg(_))))
-                    .ok_or("an operation needs too many registers")?;
+                    .ok_or(TOO_MANY)?;
                 self.spill(index);
                 POOL.into_iter()
                     .find(|&register| !self.live(register))
-                    .ok_or("an operation needs too many registers")?
+                    .ok_or(TOO_MANY)?
             }
         };
         self.held.push(register);
@@ -444,7 +478,7 @@ impl Compiler<'_> {
 
     /// Moves the registers of a stack entry to the frame.
     fn spill(&mut self, index: usize) {
-        for part in 0..2 {
+        for part in 0..4 {
             let half = self.stack[index].halves().nth(part);
             if let Some(Half::Reg(register)) = half {
                 let slot = self.free_slot();
@@ -459,15 +493,33 @@ impl Compiler<'_> {
     /// Gives every operand a place that inner blocks leave alone.
     fn settle_for_block(&mut self) -> Result<(), String> {
         for index in 0..self.stack.len() {
-            let mut value = self.stack[index];
-            for half in value.halves_mut() {
-                if matches!(half, Half::Local(_)) {
-                    *half = Half::Reg(self.register(*half)?);
-                }
-            }
-            self.stack[index] = value;
+            self.move_parts(index, |_, half| matches!(half, Half::Local(_)))?;
             self.spill(index);
             self.release();
+        }
+        Ok(())
+    }
+
+    /// Moves the chosen parts of a stack entry to registers of their own. Making
+    /// room for one may move another part of the same entry.
+    fn move_parts(
+        &mut self,
+        index: usize,
+        is_chosen: impl Fn(&Self, Half) -> bool,
+    ) -> Result<(), String> {
+        for part in 0..4 {
+            let at = |stack: &[Value]| stack[index].halves().nth(part);
+            if !at(&self.stack).is_some_and(|half| is_chosen(self, half)) {
+                continue;
+            }
+            let register = self.allocate()?;
+            let Some(half) = at(&self.stack) else {
+                continue;
+            };
+            self.load_into(register, half);
+            if let Some(half) = self.stack[index].halves_mut().nth(part) {
+                *half = Half::Reg(register);
+            }
         }
         Ok(())
     }
@@ -475,15 +527,7 @@ impl Compiler<'_> {
     /// Turns a pending comparison below the top `kept` operands into a number.
     fn settle_truth(&mut self, kept: usize) -> Result<(), String> {
         for index in 0..self.stack.len().saturating_sub(kept) {
-            let mut value = self.stack[index];
-            for half in value.halves_mut() {
-                if let Half::Truth(cond) = *half {
-                    let register = self.allocate()?;
-                    self.code.truth(register, cond);
-                    *half = Half::Reg(register);
-                }
-            }
-            self.stack[index] = value;
+            self.move_parts(index, |_, half| matches!(half, Half::Truth(_)))?;
         }
         Ok(())
     }
@@ -499,11 +543,10 @@ impl Compiler<'_> {
     fn pop(&mut self) -> Result<Value, String> {
         let value = self.stack.pop().ok_or("an operand is missing")?;
         for half in value.halves() {
-            match half {
-                Half::Reg(register) => self.held.push(register),
-                Half::Slot(slot) => self.held_slots.push(slot),
-                _ => {}
+            if let Half::Slot(slot) = half {
+                self.held_slots.push(slot);
             }
+            self.held.extend(self.register_of(half));
         }
         Ok(value)
     }
@@ -511,14 +554,21 @@ impl Compiler<'_> {
     fn pop_one(&mut self) -> Result<Half, String> {
         match self.pop()? {
             Value::One(half) => Ok(half),
-            Value::Two(..) => Err("expected a 32-bit operand".to_string()),
+            _ => Err("expected a 32-bit operand".to_string()),
         }
     }
 
     fn pop_two(&mut self) -> Result<(Half, Half), String> {
         match self.pop()? {
             Value::Two(low, high) => Ok((low, high)),
-            Value::One(_) => Err("expected a 64-bit operand".to_string()),
+            _ => Err("expected a 64-bit operand".to_string()),
+        }
+    }
+
+    fn pop_four(&mut self) -> Result<[Half; 4], String> {
+        match self.pop()? {
+            Value::Four(parts) => Ok(parts),
+            _ => Err("expected a vector".to_string()),
         }
     }
 
@@ -538,11 +588,13 @@ impl Compiler<'_> {
             Half::Slot(slot) => {
                 self.stack_access(false, target, self.spill_base + 4 * slot);
             }
-            Half::Local(word) => {
-                self.stack_access(false, target, self.local_base + 4 * word);
-            }
+            Half::Local(word) => match self.register_of(half) {
+                Some(register) => self.code.mov(target, register),
+                None => self.stack_access(false, target, self.local_place(word)),
+            },
             Half::Frame(offset) => self.stack_address(target, self.frame_base + offset),
             Half::Global(offset) => self.code.address(target, format!("{GLOBALS}+{offset}")),
+            Half::Constant(offset) => self.code.address(target, format!("{CONSTANTS}+{offset}")),
             Half::Truth(cond) => self.code.truth(target, cond),
         }
     }
@@ -553,14 +605,82 @@ impl Compiler<'_> {
             return Ok(register);
         }
         let register = self.allocate()?;
-        match half {
-            Half::Const(value) if value < 256 => self.code.constant_any(register, value),
-            _ => self.load_into(register, half),
-        }
+        self.fill(register, half);
         Ok(register)
     }
 
+    /// Puts a part into a register, which may change the flags if nothing waits
+    /// for them.
+    fn fill(&mut self, target: Reg, half: Half) {
+        let mut waiting = self.stack.iter().flat_map(|value| value.halves());
+        let waits = waiting.any(|half| matches!(half, Half::Truth(_)));
+        match half {
+            Half::Const(value) if value < 256 && !waits => self.code.constant_any(target, value),
+            _ => self.load_into(target, half),
+        }
+    }
+
+    /// Gives a register that holds a part, which the operation leaves alone.
+    fn read(&mut self, half: Half) -> Result<Reg, String> {
+        match self.register_of(half) {
+            Some(register) => Ok(register),
+            None => self.register(half),
+        }
+    }
+
+    /// The registers of the local that the next operation sets, if the parts can go
+    /// there at once. Each part is written before `later` ones are read.
+    fn destination<const N: usize>(&mut self, later: [&[Half]; N]) -> Option<[Reg; N]> {
+        let next = self.operations.get(self.at)?;
+        let (Operation::Set(local) | Operation::Tee(local)) = next else {
+            return None;
+        };
+        let (home, kind) = self.homes[*local as usize];
+        if words(kind) as usize != N {
+            return None;
+        }
+        let mut targets = [R0; N];
+        for (part, target) in targets.iter_mut().enumerate() {
+            *target = self.registers[home as usize + part]?.register;
+            let halves = self.stack.iter().flat_map(|value| value.halves());
+            let mut others = halves.chain(later[part].iter().copied());
+            if others.any(|half| self.register_of(half) == Some(*target)) {
+                return None;
+            }
+        }
+        self.held.extend(targets);
+        Some(targets)
+    }
+
+    /// A register for the result of an instruction that reads `sources`.
+    fn target(&mut self, sources: &[Half]) -> Result<Reg, String> {
+        if let Some([register]) = self.destination([&[]]) {
+            return Ok(register);
+        }
+        self.reused(sources)
+    }
+
+    /// The same without looking at what comes next.
+    fn reused(&mut self, sources: &[Half]) -> Result<Reg, String> {
+        let own = sources.iter().find_map(|half| match half {
+            Half::Reg(register) => Some(*register),
+            _ => None,
+        });
+        own.map_or_else(|| self.allocate(), Ok)
+    }
+
     fn binary(&mut self, op: Op, left: Half, right: Half) -> Result<Half, String> {
+        let target = self.destination([&[]]).map(|[target]| target);
+        self.binary_into(op, left, right, target)
+    }
+
+    fn binary_into(
+        &mut self,
+        op: Op,
+        left: Half,
+        right: Half,
+        target: Option<Reg>,
+    ) -> Result<Half, String> {
         if let (Half::Const(left), Half::Const(right)) = (left, right) {
             return Ok(Half::Const(match op {
                 Op::And => left & right,
@@ -575,6 +695,9 @@ impl Compiler<'_> {
             (Op::Add, Half::Frame(offset), Half::Const(more)) => {
                 return Ok(Half::Frame(offset.wrapping_add(more)))
             }
+            (Op::Add, Half::Constant(offset), Half::Const(more)) => {
+                return Ok(Half::Constant(offset.wrapping_add(more)))
+            }
             (Op::Add, Half::Global(offset), Half::Const(more)) => {
                 return Ok(Half::Global(offset.wrapping_add(more)))
             }
@@ -587,21 +710,30 @@ impl Compiler<'_> {
             }
             _ => {}
         }
+        let place = |this: &mut Self, sources: &[Half]| match target {
+            Some(target) => Ok(target),
+            None => this.reused(sources),
+        };
         if let Half::Const(value) = left {
-            let target = self.register(right)?;
             let op = if op == Op::Sub { Op::Rsb } else { op };
-            if self.code.op_constant(op, false, target, target, value) {
+            if Code::holds(op, value) {
+                let source = self.read(right)?;
+                let target = place(self, &[right])?;
+                self.code.op_constant(op, false, target, source, value);
                 return Ok(Half::Reg(target));
             }
         }
-        let target = self.register(left)?;
+        let first = self.read(left)?;
         if let Half::Const(value) = right {
-            if self.code.op_constant(op, false, target, target, value) {
+            if Code::holds(op, value) {
+                let target = place(self, &[left])?;
+                self.code.op_constant(op, false, target, first, value);
                 return Ok(Half::Reg(target));
             }
         }
-        let right = self.register(right)?;
-        self.code.op(op, target, target, right);
+        let second = self.read(right)?;
+        let target = place(self, &[left, right])?;
+        self.code.op(op, target, first, second);
         Ok(Half::Reg(target))
     }
 
@@ -612,39 +744,40 @@ impl Compiler<'_> {
         if add && matches!(left.0, Half::Const(_)) {
             std::mem::swap(&mut left, &mut right);
         }
-        let ((left_low, left_high), (right_low, right_high)) = (left, right);
         let (first, second) = if add {
             (Op::Add, Op::Adc)
         } else {
             (Op::Sub, Op::Sbc)
         };
-        let low = self.register(left_low)?;
-        let high = self.register(left_high)?;
         let small = |half: Half| match half {
             Half::Const(value) if expandable(value).is_some() => Some(value),
             _ => None,
         };
-        let low_value = small(right_low);
-        let high_value = small(right_high);
-        let low_register = match low_value {
-            Some(_) => R12,
-            None => self.register(right_low)?,
-        };
-        let high_register = match high_value {
-            Some(_) => R12,
-            None => self.register(right_high)?,
-        };
-        match low_value {
-            Some(value) => {
-                self.code.op_constant(first, true, low, low, value);
-            }
-            None => self.code.op_flags(first, low, low, low_register),
+        let one = (self.read(left.0)?, self.read(left.1)?);
+        let values = (small(right.0), small(right.1));
+        let mut other = (R12, R12);
+        if values.0.is_none() {
+            other.0 = self.read(right.0)?;
         }
-        match high_value {
+        if values.1.is_none() {
+            other.1 = self.read(right.1)?;
+        }
+        let targets = self.destination([&[left.1, right.1], &[]]);
+        let [low, high] = match targets {
+            Some(targets) if targets[0] != one.1 && targets[0] != other.1 => targets,
+            _ => [self.reused(&[left.0])?, self.reused(&[left.1])?],
+        };
+        match values.0 {
             Some(value) => {
-                self.code.op_constant(second, false, high, high, value);
+                self.code.op_constant(first, true, low, one.0, value);
             }
-            None => self.code.op_flags(second, high, high, high_register),
+            None => self.code.op_flags(first, low, one.0, other.0),
+        }
+        match values.1 {
+            Some(value) => {
+                self.code.op_constant(second, false, high, one.1, value);
+            }
+            None => self.code.op_flags(second, high, one.1, other.1),
         }
         self.two(Half::Reg(low), Half::Reg(high));
         Ok(())
@@ -653,16 +786,27 @@ impl Compiler<'_> {
     fn long_product(&mut self) -> Result<(), String> {
         let right = self.pop_two()?;
         let left = self.pop_two()?;
-        let first = self.register(left.0)?;
-        let second = self.register(right.0)?;
-        let low = self.allocate()?;
-        let high = self.allocate()?;
-        self.code.multiply_long(low, high, first, second);
+        let first = self.read(left.0)?;
+        let second = self.read(right.0)?;
+        let mut added = Vec::new();
         for (factor, part) in [(first, right.1), (second, left.1)] {
             if part != Half::Const(0) {
-                let part = self.register(part)?;
-                self.code.multiply_add(high, factor, part, high);
+                added.push((factor, self.read(part)?));
             }
+        }
+        let is_used = |register: Reg| {
+            added
+                .iter()
+                .any(|&(one, two)| one == register || two == register)
+        };
+        let targets = self.destination([&[], &[]]);
+        let [low, high] = match targets {
+            Some([low, high]) if !is_used(low) && !is_used(high) => [low, high],
+            _ => [self.allocate()?, self.allocate()?],
+        };
+        self.code.multiply_long(low, high, first, second);
+        for (factor, part) in added {
+            self.code.multiply_add(high, factor, part, high);
         }
         self.two(Half::Reg(low), Half::Reg(high));
         Ok(())
@@ -672,13 +816,13 @@ impl Compiler<'_> {
         if let (Half::Const(value), false) = (left, matches!(right, Half::Const(_))) {
             return self.compare_word(exchanged(cond), right, Half::Const(value));
         }
-        let left = self.register(left)?;
+        let left = self.read(left)?;
         if let Half::Const(value) = right {
             if self.code.compare_constant(left, value) {
                 return Ok(Half::Truth(cond));
             }
         }
-        let right = self.register(right)?;
+        let right = self.read(right)?;
         self.code.compare(left, right);
         Ok(Half::Truth(cond))
     }
@@ -702,38 +846,52 @@ impl Compiler<'_> {
         }
         if equality {
             if right == (Half::Const(0), Half::Const(0)) {
-                let low = self.register(left.0)?;
-                let high = self.register(left.1)?;
-                self.code.op_flags(Op::Orr, low, low, high);
+                let low = self.read(left.0)?;
+                let high = self.read(left.1)?;
+                self.code.op_flags(Op::Orr, R12, low, high);
                 return Ok(Half::Truth(cond));
             }
-            let sides = [left.0, left.1, right.0, right.1];
-            let mut registers = [0; 4];
-            for (register, side) in registers.iter_mut().zip(sides) {
-                *register = self.register(side)?;
+            let sides = [(left.0, right.0), (left.1, right.1)];
+            let mut others = [None; 2];
+            let mut firsts = [R0; 2];
+            for (at, (one, other)) in sides.into_iter().enumerate() {
+                firsts[at] = self.read(one)?;
+                others[at] = match other {
+                    Half::Const(value) if expandable(value).is_some() => None,
+                    _ => Some(self.read(other)?),
+                };
             }
-            self.code.compare(registers[0], registers[2]);
-            self.code.when(Cond::Eq);
-            self.code.compare(registers[1], registers[3]);
+            for (at, (_, other)) in sides.into_iter().enumerate() {
+                if at == 1 {
+                    self.code.when(Cond::Eq);
+                }
+                match (others[at], other) {
+                    (Some(other), _) => self.code.compare(firsts[at], other),
+                    (None, Half::Const(value)) => {
+                        self.code.compare_constant(firsts[at], value);
+                    }
+                    _ => {}
+                }
+            }
             return Ok(Half::Truth(cond));
         }
         let (cond, left, right) = match cond {
             Cond::Gt | Cond::Le | Cond::Hi | Cond::Ls => (exchanged(cond), right, left),
             _ => (cond, left, right),
         };
-        let low = self.register(left.0)?;
-        let high = self.register(left.1)?;
+        let low = self.read(left.0)?;
+        let high = self.read(left.1)?;
         let small = |half: Half| match half {
             Half::Const(value) if expandable(value).is_some() => Some(value),
             _ => None,
         };
         let right_low = match small(right.0) {
             Some(_) => R12,
-            None => self.register(right.0)?,
+            None => self.read(right.0)?,
         };
         let right_high = match small(right.1) {
             Some(_) => R12,
-            None => self.register(right.1)?,
+            None => self.read(right.1)?,
         };
         match small(right.0) {
             Some(value) => {
@@ -759,15 +917,17 @@ impl Compiler<'_> {
                 self.one(Half::Const(value << amount));
                 return Ok(());
             }
-            let target = self.register(value)?;
-            self.code.shift(kind, target, target, amount);
+            let source = self.read(value)?;
+            let target = self.target(&[value])?;
+            self.code.shift(kind, target, source, amount);
             self.one(Half::Reg(target));
             return Ok(());
         }
-        let target = self.register(value)?;
-        let amount = self.register(amount)?;
-        self.code.op_constant(Op::And, false, amount, amount, 31);
-        self.code.shift_by(kind, target, target, amount);
+        let source = self.read(value)?;
+        let by = self.read(amount)?;
+        self.code.op_constant(Op::And, false, R12, by, 31);
+        let target = self.target(&[value, amount])?;
+        self.code.shift_by(kind, target, source, R12);
         self.one(Half::Reg(target));
         Ok(())
     }
@@ -830,42 +990,57 @@ impl Compiler<'_> {
             self.two(low, high);
             return Ok(());
         }
-        let (near, far) = if kind == Shift::Lsl {
-            (low, high)
-        } else {
-            (high, low)
+        let is_left = kind == Shift::Lsl;
+        let (near, far) = if is_left { (low, high) } else { (high, low) };
+        let source = self.read(near)?;
+        let targets = self.destination([&[], &[]]);
+        let (near_to, far_to) = match targets {
+            Some([low, high]) if is_left => (Some(low), Some(high)),
+            Some([low, high]) => (Some(high), Some(low)),
+            None => (None, None),
         };
-        let back = if kind == Shift::Lsl {
-            Shift::Lsr
-        } else {
-            Shift::Lsl
-        };
-        let near = self.register(near)?;
+        // The far part is written while the near one is still needed.
+        let far_to = far_to.filter(|&register| register != source);
+        let near_to = near_to.filter(|_| far_to.is_some());
         let (near, far) = if amount >= 32 {
-            let far = near;
+            let far = match far_to {
+                Some(register) => register,
+                None => self.allocate()?,
+            };
+            self.code.shift(kind, far, source, amount - 32);
             let rest = if kind == Shift::Asr {
-                let rest = self.allocate()?;
-                self.code.shift(Shift::Asr, rest, near, 31);
+                let rest = match near_to {
+                    Some(register) => register,
+                    None => self.reused(&[near])?,
+                };
+                self.code.shift(Shift::Asr, rest, source, 31);
                 Half::Reg(rest)
             } else {
                 Half::Const(0)
             };
-            self.code.shift(kind, far, near, amount - 32);
             (rest, Half::Reg(far))
         } else {
-            let far = self.register(far)?;
-            let inner = if kind == Shift::Lsl {
-                Shift::Lsl
+            let (inner, back) = if is_left {
+                (Shift::Lsl, Shift::Lsr)
             } else {
-                Shift::Lsr
+                (Shift::Lsr, Shift::Lsl)
             };
-            self.code.shift(inner, far, far, amount);
+            let from = self.read(far)?;
+            let far = match far_to {
+                Some(register) => register,
+                None => self.reused(&[far])?,
+            };
+            self.code.shift(inner, far, from, amount);
             self.code
-                .op_shifted(Op::Orr, false, far, far, near, (back, 32 - amount));
-            self.code.shift(kind, near, near, amount);
-            (Half::Reg(near), Half::Reg(far))
+                .op_shifted(Op::Orr, false, far, far, source, (back, 32 - amount));
+            let to = match near_to {
+                Some(register) => register,
+                None => self.reused(&[near])?,
+            };
+            self.code.shift(kind, to, source, amount);
+            (Half::Reg(to), Half::Reg(far))
         };
-        if kind == Shift::Lsl {
+        if is_left {
             self.two(near, far);
         } else {
             self.two(far, near);
@@ -927,8 +1102,8 @@ impl Compiler<'_> {
     fn call(
         &mut self,
         target: Option<&str>,
-        params: &[ValType],
-        result: Option<ValType>,
+        params: &[Type],
+        results: &[Type],
     ) -> Result<(), String> {
         self.calls = true;
         if target.is_none() {
@@ -956,9 +1131,9 @@ impl Compiler<'_> {
                     moves.push((word as Reg, half));
                     continue;
                 }
-                let register = match half {
-                    Half::Reg(register) => register,
-                    _ => {
+                let register = match self.register_of(half) {
+                    Some(register) => register,
+                    None => {
                         self.load_into(R12, half);
                         R12
                     }
@@ -972,11 +1147,59 @@ impl Compiler<'_> {
             None => self.code.call_register(LR),
         }
         self.release();
-        match result.map(words) {
-            Some(1) => self.one(Half::Reg(R0)),
-            Some(_) => self.two(Half::Reg(R0), Half::Reg(R1)),
-            None => {}
+        let (places, _) = argument_words(results);
+        let given: Vec<(u32, usize)> = places
+            .into_iter()
+            .zip(results.iter().map(|&kind| words(kind) as usize))
+            .collect();
+        let taken = given
+            .iter()
+            .flat_map(|&(place, count)| place..place + count as u32);
+        self.held = taken
+            .filter(|&word| word < 4)
+            .map(|word| word as Reg)
+            .collect();
+        let mut values = Vec::new();
+        for (place, count) in given {
+            let mut parts = Vec::new();
+            for word in place..place + count as u32 {
+                if word < 4 {
+                    parts.push(Half::Reg(word as Reg));
+                    continue;
+                }
+                let register = self.allocate()?;
+                self.code.load(Access::Word, register, SP, 4 * (word - 4));
+                parts.push(Half::Reg(register));
+            }
+            values.push(Value::of(&parts));
         }
+        self.stack.extend(values);
+        self.release();
+        Ok(())
+    }
+
+    /// Puts the results of the function where its caller expects them.
+    fn give_back(&mut self, results: &[Type]) -> Result<(), String> {
+        let first = self.stack.len().checked_sub(results.len());
+        let values = self.stack.split_off(first.ok_or("a result is missing")?);
+        let mut moves = Vec::new();
+        for (value, place) in values.iter().zip(argument_words(results).0) {
+            for (word, half) in (place..).zip(value.halves()) {
+                if word < 4 {
+                    moves.push((word as Reg, half));
+                    continue;
+                }
+                let register = match self.register_of(half) {
+                    Some(register) => register,
+                    None => {
+                        self.load_into(R12, half);
+                        R12
+                    }
+                };
+                self.stack_access(true, register, self.above + 4 * (word - 4));
+            }
+        }
+        self.move_all(moves);
         Ok(())
     }
 
@@ -990,6 +1213,11 @@ impl Compiler<'_> {
 
     /// Does a set of register loads at once, breaking cycles through r12.
     fn move_all(&mut self, mut moves: Vec<(Reg, Half)>) {
+        for (_, half) in &mut moves {
+            if let Some(register) = self.register_of(*half) {
+                *half = Half::Reg(register);
+            }
+        }
         let (registers, others): (Vec<_>, Vec<_>) = moves
             .drain(..)
             .partition(|(_, half)| matches!(half, Half::Reg(_)));
@@ -1014,21 +1242,17 @@ impl Compiler<'_> {
             }
         }
         for (target, half) in others {
-            self.load_into(target, half);
+            self.fill(target, half);
         }
     }
 
     /// Calls a support function that takes and returns 64-bit values.
     fn support(&mut self, name: &str, count: usize) -> Result<(), String> {
-        self.call(Some(name), &vec![ValType::I64; count], Some(ValType::I64))
+        self.call(Some(name), &vec![Type::I64; count], &[Type::I64])
     }
 
     /// Copies or clears a short, fixed number of bytes in place.
-    fn small_move(&mut self, index: u32) -> Result<bool, String> {
-        let copy = index == self.environment.copy;
-        if !copy && index != self.environment.clear {
-            return Ok(false);
-        }
+    fn small_copy(&mut self, copy: bool) -> Result<bool, String> {
         let Some(Value::One(Half::Const(size))) = self.stack.last().copied() else {
             return Ok(false);
         };
@@ -1072,18 +1296,18 @@ impl Compiler<'_> {
                 return Ok((SP, offset));
             }
         }
-        Ok((self.register(address)?, 0))
+        Ok((self.read(address)?, 0))
     }
 
     /// The register and offset of a memory operation.
     fn place(&mut self, address: Half, offset: u32, size: u32) -> Result<(Reg, u32), String> {
         let address = match address {
-            Half::Frame(_) | Half::Global(_) | Half::Const(_) => {
+            Half::Frame(_) | Half::Global(_) | Half::Constant(_) | Half::Const(_) => {
                 self.binary(Op::Add, address, Half::Const(offset))?
             }
             other => {
                 if offset + size < 4096 {
-                    return Ok((self.register(other)?, offset));
+                    return Ok((self.read(other)?, offset));
                 }
                 self.binary(Op::Add, other, Half::Const(offset))?
             }
@@ -1097,32 +1321,19 @@ impl Compiler<'_> {
             .ok_or_else(|| "a branch leaves the function".to_string())
     }
 
-    /// Branches out of blocks, carrying the target's result.
+    /// Branches out of blocks.
     fn branch(&mut self, depth: u32) -> Result<(), String> {
-        let index = self.depth(depth)?;
-        let control = &mut self.controls[index];
-        let (target, carries) = match control.start {
-            Some(start) => (start, false),
-            None => {
-                control.reached = true;
-                (control.end, control.result.is_some())
-            }
-        };
-        if carries {
-            let value = *self.stack.last().ok_or("a block result is missing")?;
-            self.deliver(value);
-        }
+        let target = self.way(depth)?;
         self.code.branch(target);
         Ok(())
     }
 
-    fn deliver(&mut self, value: Value) {
-        let moves = value
-            .halves()
-            .enumerate()
-            .map(|(index, half)| (index as Reg, half))
-            .collect();
-        self.move_all(moves);
+    /// The label that a branch out of blocks goes to.
+    fn way(&mut self, depth: u32) -> Result<Label, String> {
+        let index = self.depth(depth)?;
+        let control = &mut self.controls[index];
+        control.reached |= control.start.is_none();
+        Ok(control.start.unwrap_or(control.end))
     }
 
     /// Skips what follows a jump, up to the end of its block.
@@ -1130,7 +1341,7 @@ impl Compiler<'_> {
         let mut depth = 0;
         while let Some(operation) = self.operations.get(self.at) {
             match operation {
-                Operation::Block(_) | Operation::Loop | Operation::If(_) => depth += 1,
+                Operation::Block | Operation::Loop | Operation::If => depth += 1,
                 Operation::Else if depth == 0 => {
                     self.at += 1;
                     self.otherwise();
@@ -1157,124 +1368,40 @@ impl Compiler<'_> {
         }
     }
 
-    /// Closes a block. Its result is in r0 and r1 afterwards.
+    /// Closes a block.
     fn end(&mut self, falls_through: bool) {
         let Some(control) = self.controls.pop() else {
             return;
         };
-        if falls_through && control.result.is_some() {
-            if let Some(&value) = self.stack.last() {
-                self.deliver(value);
-            }
-        }
         let open_if = control.otherwise.is_some();
         if let Some(label) = control.otherwise {
             self.code.place(label);
         }
         self.code.place(control.end);
         self.stack.truncate(control.height);
-        match control.result.map(words) {
-            Some(1) => self.one(Half::Reg(R0)),
-            Some(_) => self.two(Half::Reg(R0), Half::Reg(R1)),
-            None => {}
-        }
         if !falls_through && !control.reached && !open_if && !self.controls.is_empty() {
             self.skip_unreachable();
         }
     }
 
-    fn open(&mut self, result: Option<ValType>) -> Result<Control, String> {
+    fn open(&mut self) -> Result<Control, String> {
         self.settle_for_block()?;
         Ok(Control {
             end: self.code.fresh(),
             start: None,
             otherwise: None,
             height: self.stack.len(),
-            result,
             reached: false,
-            cases: Vec::new(),
         })
     }
 
-    /// Opens a loop. A dispatch loop starts at its first case, and its cases
-    /// are reached by direct branches.
     fn open_loop(&mut self) -> Result<(), String> {
-        let mut control = self.open(None)?;
-        let blocks = self.operations[self.at..]
-            .iter()
-            .take_while(|operation| matches!(operation, Operation::Block(None)))
-            .count();
-        let table = self.at + blocks;
-        let targets = match self.operations.get(table..table + 2) {
-            Some([Operation::Get(local), Operation::BranchTable(targets)])
-                if Some(*local) == self.dispatch =>
-            {
-                targets.clone()
-            }
-            _ => {
-                let start = self.code.fresh();
-                self.code.place(start);
-                control.start = Some(start);
-                self.controls.push(control);
-                return Ok(());
-            }
-        };
-        let labels: Vec<Label> = (0..blocks).map(|_| self.code.fresh()).collect();
-        control.cases = targets
-            .iter()
-            .map(|&depth| {
-                (blocks - 1)
-                    .checked_sub(depth as usize)
-                    .map(|index| labels[index])
-                    .ok_or_else(|| "a dispatch case is outside its loop".to_string())
-            })
-            .collect::<Result<_, _>>()?;
-        control.start = Some(Label(0));
-        let entry = self
-            .entry_case
-            .take()
-            .and_then(|case| control.cases.get(case as usize))
-            .copied()
-            .ok_or("a dispatch loop has no first case")?;
+        let mut control = self.open()?;
+        let start = self.code.fresh();
+        self.code.place(start);
+        control.start = Some(start);
         self.controls.push(control);
-        for label in labels {
-            let mut inner = self.open(None)?;
-            inner.end = label;
-            inner.reached = true;
-            self.controls.push(inner);
-        }
-        self.at = table + 2;
-        self.code.branch(entry);
-        self.skip_unreachable();
         Ok(())
-    }
-
-    /// Handles the store that chooses the next case of the dispatch loop.
-    fn choose_case(&mut self) -> Result<(), String> {
-        let value = self.pop_one()?;
-        let Some(Operation::Branch(depth)) = self.operations.get(self.at).cloned() else {
-            let Half::Const(case) = value else {
-                return Err("a dispatch loop has no fixed first case".to_string());
-            };
-            self.entry_case = Some(case);
-            return Ok(());
-        };
-        let Half::Const(case) = value else {
-            return Err("a dispatch case is not fixed".to_string());
-        };
-        self.at += 1;
-        let label = self.case(depth, case)?;
-        self.code.branch(label);
-        self.skip_unreachable();
-        Ok(())
-    }
-
-    fn case(&self, depth: u32, case: u32) -> Result<Label, String> {
-        self.controls[self.depth(depth)?]
-            .cases
-            .get(case as usize)
-            .copied()
-            .ok_or_else(|| "a dispatch case is missing".to_string())
     }
 
     /// Branches on the operand on top of the stack being true.
@@ -1282,7 +1409,7 @@ impl Compiler<'_> {
         let cond = match self.pop_one()? {
             Half::Truth(cond) => cond,
             half => {
-                let register = self.register(half)?;
+                let register = self.read(half)?;
                 self.code.compare_constant(register, 0);
                 Cond::Ne
             }
@@ -1293,101 +1420,116 @@ impl Compiler<'_> {
     }
 
     fn select(&mut self) -> Result<(), String> {
-        let next = self.operations.get(self.at..self.at + 2);
-        let threaded = match (next, self.stack.as_slice()) {
-            (
-                Some([Operation::Set(local), Operation::Branch(depth)]),
-                [.., Value::One(Half::Const(first)), Value::One(Half::Const(second)), _],
-            ) if Some(*local) == self.dispatch => Some((*depth, *first, *second)),
-            _ => None,
-        };
-        if let Some((depth, first, second)) = threaded {
-            let first = self.case(depth, first)?;
-            let second = self.case(depth, second)?;
-            self.branch_when(true, first)?;
-            self.pop()?;
-            self.pop()?;
-            self.code.branch(second);
-            self.at += 2;
-            self.skip_unreachable();
-            return Ok(());
-        }
         let cond = match self.pop_one()? {
             Half::Truth(cond) => cond,
             half => {
-                let register = self.register(half)?;
+                let register = self.read(half)?;
                 self.code.compare_constant(register, 0);
                 Cond::Ne
             }
         };
         let second = self.pop()?;
         let first = self.pop()?;
+        let others: Vec<Half> = second.halves().collect();
+        let all: Vec<Half> = first.halves().chain(second.halves()).collect();
+        let targets: Vec<Reg> = match others.len() {
+            1 => self.destination([&all[1..]]).map(Vec::from),
+            2 => self
+                .destination([&[all[1], all[2], all[3]], &all[2..]])
+                .map(Vec::from),
+            _ => None,
+        }
+        .unwrap_or_default();
         let mut chosen = Vec::new();
-        for (kept, other) in first.halves().zip(second.halves()) {
-            let target = match kept {
-                Half::Reg(register) => register,
-                _ => {
-                    let register = self.allocate()?;
-                    self.load_into(register, kept);
-                    register
-                }
-            };
-            let other = match other {
-                Half::Reg(register) => register,
-                _ => {
+        for (part, (kept, other)) in first.halves().zip(others).enumerate() {
+            if kept == other {
+                chosen.push(kept);
+                continue;
+            }
+            let other = match self.register_of(other) {
+                Some(register) => register,
+                None => {
                     let register = self.allocate()?;
                     self.load_into(register, other);
                     register
                 }
             };
+            let used = |register: Reg| {
+                chosen
+                    .iter()
+                    .any(|&one| self.register_of(one) == Some(register))
+            };
+            let wanted = targets.get(part).filter(|&&target| !used(target));
+            let target = match (wanted, kept) {
+                (Some(&target), _) => target,
+                (None, Half::Reg(register)) => register,
+                _ => self.allocate()?,
+            };
+            if Half::Reg(target) != kept {
+                self.load_into(target, kept);
+            }
             self.code.when(cond.inverted());
             self.code.mov(target, other);
             chosen.push(Half::Reg(target));
         }
-        match chosen[..] {
-            [half] => self.one(half),
-            [low, high] => self.two(low, high),
-            _ => {}
-        }
+        self.stack.push(Value::of(&chosen));
         Ok(())
     }
 
     fn set_local(&mut self, local: u32, keep: bool) -> Result<(), String> {
-        if Some(local) == self.frame_local {
-            self.pop()?;
-            return Ok(());
-        }
-        if Some(local) == self.dispatch && !keep {
-            return self.choose_case();
-        }
-        let (home, _) = self.homes[local as usize];
-        let mut value = self.pop()?;
+        let (home, kind) = self.homes[local as usize];
+        let own = home..home + words(kind);
+        let registers: Vec<Option<Reg>> = own
+            .clone()
+            .map(|word| self.registers[word as usize].map(|home| home.register))
+            .collect();
+        let value = self.pop()?;
         for index in 0..self.stack.len() {
-            let mut entry = self.stack[index];
-            for half in entry.halves_mut() {
-                if matches!(half, Half::Local(word) if *word == home || *word == home + 1) {
-                    *half = Half::Reg(self.register(*half)?);
+            self.move_parts(index, |this, half| {
+                let held = this.register_of(half);
+                let is_own = matches!(half, Half::Local(word) if own.contains(&word));
+                is_own || (held.is_some() && registers.contains(&held))
+            })?;
+        }
+        let mut kept = Vec::new();
+        let mut moves = Vec::new();
+        for ((word, register), half) in own.zip(registers).zip(value.halves()) {
+            match register {
+                Some(register) => {
+                    moves.push((register, half));
+                    kept.push(match half {
+                        Half::Const(_) | Half::Frame(_) => half,
+                        _ => Half::Local(word),
+                    });
+                }
+                None => {
+                    let register = self.read(half)?;
+                    self.stack_access(true, register, self.local_place(word));
+                    kept.push(match half {
+                        Half::Const(_) | Half::Frame(_) => half,
+                        _ if self.register_of(half) == Some(register) => half,
+                        _ => Half::Reg(register),
+                    });
                 }
             }
-            self.stack[index] = entry;
         }
-        for (part, half) in value.halves_mut().enumerate() {
-            let register = self.register(*half)?;
-            self.stack_access(true, register, self.local_base + 4 * (home + part as u32));
-            if !matches!(half, Half::Const(_) | Half::Frame(_)) {
-                *half = Half::Reg(register);
-            }
-        }
+        self.move_all(moves);
         if keep {
-            self.stack.push(value);
+            self.stack.push(Value::of(&kept));
         }
         Ok(())
     }
 
     fn operation(&mut self, operation: Operation) -> Result<(), String> {
         let kept = match operation {
-            Operation::Narrow(_) | Operation::Wide(_) => usize::MAX,
-            Operation::If(_)
+            Operation::Narrow(_)
+            | Operation::Wide(_)
+            | Operation::Quad(_)
+            | Operation::Place(..)
+            | Operation::Get(_)
+            | Operation::Set(_)
+            | Operation::Tee(_) => usize::MAX,
+            Operation::If
             | Operation::BranchIf(_)
             | Operation::Select
             | Operation::Drop
@@ -1401,22 +1543,22 @@ impl Compiler<'_> {
                 self.code.trap();
                 self.skip_unreachable();
             }
-            Operation::Block(result) => {
-                let control = self.open(result)?;
+            Operation::Block => {
+                let control = self.open()?;
                 self.controls.push(control);
             }
             Operation::Loop => self.open_loop()?,
-            Operation::If(result) => {
+            Operation::If => {
                 let condition = match self.pop_one()? {
                     half @ (Half::Truth(_) | Half::Const(_)) => half,
                     half => {
-                        let register = self.register(half)?;
+                        let register = self.read(half)?;
                         self.code.compare_constant(register, 0);
                         Half::Truth(Cond::Ne)
                     }
                 };
                 self.release();
-                let mut control = self.open(result)?;
+                let mut control = self.open()?;
                 let otherwise = self.code.fresh();
                 control.otherwise = Some(otherwise);
                 self.controls.push(control);
@@ -1424,11 +1566,6 @@ impl Compiler<'_> {
                 self.branch_when(false, otherwise)?;
             }
             Operation::Else => {
-                let control = self.controls.last().ok_or("else without if")?;
-                if control.result.is_some() {
-                    let value = *self.stack.last().ok_or("a block result is missing")?;
-                    self.deliver(value);
-                }
                 let control = self.controls.last_mut().ok_or("else without if")?;
                 control.reached = true;
                 let end = control.end;
@@ -1441,63 +1578,190 @@ impl Compiler<'_> {
                 self.skip_unreachable();
             }
             Operation::BranchIf(depth) => {
-                let index = self.depth(depth)?;
-                let control = &self.controls[index];
-                if control.result.is_some() && control.start.is_none() {
-                    let past = self.code.fresh();
-                    self.branch_when(false, past)?;
-                    self.branch(depth)?;
-                    self.code.place(past);
-                } else {
-                    let target = control.start.unwrap_or(control.end);
-                    self.controls[index].reached |= control.start.is_none();
-                    self.branch_when(true, target)?;
-                }
+                let target = self.way(depth)?;
+                self.branch_when(true, target)?;
             }
-            Operation::BranchTable(_) => {
-                return Err("a branch table is outside a dispatch loop".to_string())
+            Operation::BranchTable(depths) => {
+                let number = self.pop_one()?;
+                let number = self.read(number)?;
+                let (last, others) = depths.split_last().ok_or("a table without ways")?;
+                for (value, &depth) in (0..).zip(others) {
+                    let target = self.way(depth)?;
+                    if !self.code.compare_constant(number, value) {
+                        let value = self.read(Half::Const(value))?;
+                        self.code.compare(number, value);
+                    }
+                    self.code.branch_if(Cond::Eq, target);
+                }
+                self.branch(*last)?;
+                self.skip_unreachable();
             }
             Operation::Return => {
+                let results = self.results.clone();
+                self.give_back(&results)?;
                 self.branch(self.controls.len() as u32 - 1)?;
                 self.skip_unreachable();
             }
             Operation::Call(index) => {
-                if !self.small_move(index)? {
-                    let environment = self.environment;
-                    let (name, kind) = &environment.functions[index as usize];
-                    let kind = &environment.types[*kind as usize];
-                    self.call(Some(name), &kind.params, kind.results.first().copied())?;
-                }
+                let environment = self.environment;
+                let (name, kind) = &environment.functions[index as usize];
+                let kind = &environment.types[*kind as usize];
+                self.call(Some(name), &kind.params, &kind.results)?;
             }
             Operation::CallIndirect(kind) => {
                 let environment = self.environment;
                 let kind = &environment.types[kind as usize];
-                self.call(None, &kind.params, kind.results.first().copied())?;
+                self.call(None, &kind.params, &kind.results)?;
             }
             Operation::Drop => {
                 self.pop()?;
             }
             Operation::Select => self.select()?,
-            Operation::Get(local) if Some(local) == self.frame_local => {
-                self.one(Half::Frame(0));
-            }
             Operation::Get(local) => {
                 let (home, kind) = self.homes[local as usize];
                 match words(kind) {
                     1 => self.one(Half::Local(home)),
-                    _ => self.two(Half::Local(home), Half::Local(home + 1)),
+                    2 => self.two(Half::Local(home), Half::Local(home + 1)),
+                    _ => {
+                        let parts = std::array::from_fn(|part| Half::Local(home + part as u32));
+                        self.stack.push(Value::Four(parts));
+                    }
                 }
             }
             Operation::Set(local) => self.set_local(local, false)?,
             Operation::Tee(local) => self.set_local(local, true)?,
-            Operation::GlobalGet(_) => {
-                return Err("a WebAssembly global is not available".to_string())
+            Operation::Place(space, offset) => self.one(match space {
+                Space::Constants => Half::Constant(offset as u32),
+                Space::Data => Half::Global(offset as u32),
+                Space::Code => return Err("a function has no place".to_string()),
+                Space::Frame => Half::Frame((offset - self.frame_start) as u32),
+            }),
+            Operation::Copy | Operation::Fill => {
+                let is_copy = operation == Operation::Copy;
+                let environment = self.environment;
+                let index = if is_copy {
+                    environment.copy
+                } else {
+                    environment.fill
+                };
+                let size = self.stack.pop().ok_or("a size is missing")?;
+                let value = if is_copy { None } else { self.stack.pop() };
+                self.stack.push(size);
+                let is_plain = value.is_none_or(|value| value == Value::One(Half::Const(0)));
+                if !is_plain || !self.small_copy(is_copy)? {
+                    self.stack.pop();
+                    self.stack.extend(value.into_iter().chain([size]));
+                    let (name, _) = &environment.functions[index as usize];
+                    self.call(Some(name), &[Type::I32; 3], &[])?;
+                }
             }
-            Operation::GlobalSet(_) => {
-                self.pop()?;
+            Operation::Whole { from_wide, wide } => {
+                if !from_wide {
+                    self.numeric(0xbb)?;
+                }
+                self.support("__fol_f64_to_int", 1)?;
+                if !wide {
+                    self.numeric(0xa7)?;
+                }
             }
-            Operation::Reserve(_) => self.one(Half::Frame(0)),
-            Operation::Address(offset) => self.one(Half::Global(offset)),
+            Operation::LoadQuad(offset) => {
+                let address = self.pop_one()?;
+                let (base, offset) = self.place(address, offset, 16)?;
+                let mut parts = [Half::Const(0); 4];
+                for (at, part) in (0..).zip(&mut parts) {
+                    let register = self.allocate()?;
+                    self.code
+                        .load(Access::Word, register, base, offset + 4 * at);
+                    *part = Half::Reg(register);
+                }
+                self.stack.push(Value::Four(parts));
+            }
+            Operation::StoreQuad(offset) => {
+                let value = self.pop()?;
+                let address = self.pop_one()?;
+                let (base, offset) = self.place(address, offset, 16)?;
+                for (at, half) in (0..).zip(value.halves()) {
+                    let register = self.read(half)?;
+                    self.code
+                        .store(Access::Word, register, base, offset + 4 * at);
+                }
+            }
+            Operation::Quad(value) => {
+                let parts = std::array::from_fn(|at| Half::Const((value >> (32 * at)) as u32));
+                self.stack.push(Value::Four(parts));
+            }
+            Operation::Lane { wide, lane } => {
+                let parts = self.pop_four()?;
+                let lane = usize::from(lane);
+                if wide {
+                    self.two(parts[2 * lane], parts[2 * lane + 1]);
+                } else {
+                    self.one(parts[lane]);
+                }
+            }
+            Operation::Replace { wide, lane } => {
+                let value = self.pop()?;
+                let mut parts = self.pop_four()?;
+                let first = usize::from(lane) * if wide { 2 } else { 1 };
+                for (part, half) in parts[first..].iter_mut().zip(value.halves()) {
+                    *part = half;
+                }
+                self.stack.push(Value::Four(parts));
+            }
+            Operation::Splat { wide } => {
+                let value = self.pop()?;
+                let halves: Vec<Half> = value.halves().collect();
+                let mut parts = [Half::Const(0); 4];
+                let filled = if wide { 2 } else { 1 };
+                for (at, part) in parts.iter_mut().enumerate() {
+                    let half = halves[at % filled];
+                    *part = match half {
+                        Half::Reg(register) if at >= filled => {
+                            let other = self.allocate()?;
+                            self.code.mov(other, register);
+                            Half::Reg(other)
+                        }
+                        _ => half,
+                    };
+                }
+                self.stack.push(Value::Four(parts));
+            }
+            Operation::Shuffle(lanes) => {
+                let right = self.pop_four()?;
+                let left = self.pop_four()?;
+                let from = [left, right].concat();
+                let mut parts = [Half::Const(0); 4];
+                for (part, lanes) in parts.iter_mut().zip(lanes.chunks(4)) {
+                    *part = self.pick_bytes(&from, lanes)?;
+                }
+                self.stack.push(Value::Four(parts));
+            }
+            Operation::Bits(number) => {
+                let right = self.pop_four()?;
+                let left = self.pop_four()?;
+                let mut parts = [Half::Const(0); 4];
+                for (at, part) in parts.iter_mut().enumerate() {
+                    let op = match number {
+                        78 => Op::And,
+                        79 => Op::Bic,
+                        80 => Op::Orr,
+                        _ => Op::Eor,
+                    };
+                    *part = match (op, right[at]) {
+                        (Op::Bic, Half::Const(value)) => {
+                            self.binary(Op::And, left[at], Half::Const(!value))?
+                        }
+                        (Op::Bic, other) => {
+                            let target = self.register(left[at])?;
+                            let other = self.register(other)?;
+                            self.code.op_wide(Op::Bic, target, target, other);
+                            Half::Reg(target)
+                        }
+                        (_, other) => self.binary(op, left[at], other)?,
+                    };
+                }
+                self.stack.push(Value::Four(parts));
+            }
             Operation::Function(index) => {
                 let register = self.allocate()?;
                 let (name, _) = &self.environment.functions[index as usize];
@@ -1513,19 +1777,23 @@ impl Compiler<'_> {
                 let size = if wide && whole { 8 } else { 4 };
                 let address = self.pop_one()?;
                 let (base, offset) = self.place(address, offset, size)?;
-                let low = self.allocate()?;
-                self.code.load(access, low, base, offset);
-                if !wide {
-                    self.one(Half::Reg(low));
-                } else if whole {
-                    let high = self.allocate()?;
+                if wide && whole {
+                    let [low, high] = match self.destination([&[], &[]]) {
+                        Some([low, high]) if low != base => [low, high],
+                        _ => [self.allocate()?, self.allocate()?],
+                    };
+                    self.code.load(access, low, base, offset);
                     self.code.load(Access::Word, high, base, offset + 4);
                     self.two(Half::Reg(low), Half::Reg(high));
+                    return Ok(());
+                }
+                let low = self.target(&[])?;
+                self.code.load(access, low, base, offset);
+                if wide {
+                    let is_signed = matches!(access, Access::SignedByte | Access::SignedHalf);
+                    self.extend(Half::Reg(low), is_signed)?;
                 } else {
-                    self.extend(
-                        low,
-                        matches!(access, Access::SignedByte | Access::SignedHalf),
-                    )?;
+                    self.one(Half::Reg(low));
                 }
             }
             Operation::Store {
@@ -1537,7 +1805,7 @@ impl Compiler<'_> {
                 let address = self.pop_one()?;
                 let (base, offset) = self.place(address, offset, if wide { 8 } else { 4 })?;
                 for (part, half) in value.halves().enumerate() {
-                    let register = self.register(half)?;
+                    let register = self.read(half)?;
                     self.code
                         .store(access, register, base, offset + 4 * part as u32);
                 }
@@ -1551,16 +1819,59 @@ impl Compiler<'_> {
         Ok(())
     }
 
+    /// A word of four bytes of others, which stay as they are.
+    fn pick_bytes(&mut self, from: &[Half], lanes: &[u8]) -> Result<Half, String> {
+        let source = from[usize::from(lanes[0] / 4)];
+        let first = lanes[0] & !3;
+        let is_run =
+            |step: fn(u8) -> u8| (0..4).all(|at| lanes[usize::from(at)] == first + step(at));
+        if is_run(|at| at) && !matches!(source, Half::Reg(_)) {
+            return Ok(source);
+        }
+        if let Half::Const(value) = source {
+            if lanes
+                .iter()
+                .all(|lane| from[usize::from(lane / 4)] == source)
+            {
+                let bytes = value.to_le_bytes();
+                let bytes = std::array::from_fn(|at| bytes[usize::from(lanes[at] & 3)]);
+                return Ok(Half::Const(u32::from_le_bytes(bytes)));
+            }
+        }
+        let target = self.allocate()?;
+        if is_run(|at| at) {
+            self.load_into(target, source);
+        } else if is_run(|at| 3 - at) {
+            let source = self.read(source)?;
+            self.code.reverse_bytes(target, source);
+        } else {
+            self.code.constant(target, 0);
+            for (at, lane) in (0..).zip(lanes) {
+                let source = self.read(from[usize::from(lane / 4)])?;
+                self.code
+                    .shift(Shift::Lsr, R12, source, u32::from(lane & 3) * 8);
+                self.code.op_constant(Op::And, false, R12, R12, 255);
+                self.code
+                    .op_shifted(Op::Orr, false, target, target, R12, (Shift::Lsl, at * 8));
+            }
+        }
+        Ok(Half::Reg(target))
+    }
+
     /// Pushes a word widened to 64 bits.
-    fn extend(&mut self, low: Reg, signed: bool) -> Result<(), String> {
+    fn extend(&mut self, low: Half, signed: bool) -> Result<(), String> {
         let high = if signed {
-            let high = self.allocate()?;
-            self.code.shift(Shift::Asr, high, low, 31);
+            let source = self.read(low)?;
+            let high = match self.destination([&[], &[low]]) {
+                Some([_, high]) if high != source => high,
+                _ => self.allocate()?,
+            };
+            self.code.shift(Shift::Asr, high, source, 31);
             Half::Reg(high)
         } else {
             Half::Const(0)
         };
-        self.two(Half::Reg(low), high);
+        self.two(low, high);
         Ok(())
     }
 
@@ -1638,14 +1949,93 @@ impl Compiler<'_> {
                     self.one(Half::Const(left.wrapping_mul(right)));
                     return Ok(());
                 }
-                let right = self.register(right)?;
-                let left = self.register(left)?;
+                let sources = [left, right];
+                let first = self.read(left)?;
+                let second = self.read(right)?;
+                let target = self.target(&sources)?;
                 if code == 0x6c {
-                    self.code.multiply(left, left, right);
+                    self.code.multiply(target, first, second);
                 } else {
-                    self.code.divide(left, left, right);
+                    self.code.divide(target, first, second);
                 }
-                self.one(Half::Reg(left));
+                self.one(Half::Reg(target));
+            }
+            0x67 | 0x68 | 0xc0 | 0xc1 => {
+                let half = self.pop_one()?;
+                let source = self.read(half)?;
+                let target = self.target(&[half])?;
+                match code {
+                    0x67 => self.code.leading_zeros(target, source),
+                    0x68 => {
+                        self.code.reverse_bits(target, source);
+                        self.code.leading_zeros(target, target);
+                    }
+                    _ => self.code.extend_sign(target, source, code == 0xc0),
+                }
+                self.one(Half::Reg(target));
+            }
+            0x69 => {
+                self.numeric(0xad)?;
+                self.numeric(0x7b)?;
+                self.numeric(0xa7)?;
+            }
+            0x6d | 0x6f | 0x70 => {
+                let right = self.pop_one()?;
+                let left = self.pop_one()?;
+                let right = self.read(right)?;
+                let left = self.read(left)?;
+                if code == 0x70 {
+                    self.code.divide(R12, left, right);
+                } else {
+                    self.code.divide_signed(R12, left, right);
+                }
+                let target = self.target(&[])?;
+                if code == 0x6d {
+                    self.code.mov(target, R12);
+                } else {
+                    self.code.multiply_subtract(target, R12, right, left);
+                }
+                self.one(Half::Reg(target));
+            }
+            0x77 | 0x78 => {
+                let amount = self.pop_one()?;
+                let value = self.pop_one()?;
+                let source = self.read(value)?;
+                let amount = match amount {
+                    Half::Const(value) => {
+                        let value = if code == 0x77 {
+                            value.wrapping_neg()
+                        } else {
+                            value
+                        };
+                        self.register(Half::Const(value & 31))?
+                    }
+                    half => {
+                        let amount = self.register(half)?;
+                        if code == 0x77 {
+                            self.code.op_constant(Op::Rsb, false, amount, amount, 0);
+                        }
+                        amount
+                    }
+                };
+                let target = self.target(&[value])?;
+                self.code.rotate_right(target, source, amount);
+                self.one(Half::Reg(target));
+            }
+            0x8b => {
+                let value = self.pop_one()?;
+                let value = self.binary(Op::And, value, Half::Const(!(1 << 31)))?;
+                self.one(value);
+            }
+            0x91 => {
+                self.numeric(0xbb)?;
+                self.numeric(0x9f)?;
+                self.demote()?;
+            }
+            0x9f => self.support("__fol_f64_sqrt", 1)?,
+            0xb2 | 0xb7 => {
+                self.numeric(0xac)?;
+                self.numeric(code + 2)?;
             }
             0x74 => self.shift_word(Shift::Lsl)?,
             0x75 => self.shift_word(Shift::Asr)?,
@@ -1664,8 +2054,14 @@ impl Compiler<'_> {
                 let op = [Op::And, Op::Orr, Op::Eor][usize::from(code - 0x83)];
                 let right = self.pop_two()?;
                 let left = self.pop_two()?;
-                let low = self.binary(op, left.0, right.0)?;
-                let high = self.binary(op, left.1, right.1)?;
+                let targets = self.destination([&[left.1, right.1], &[]]);
+                let low = self.binary_into(op, left.0, right.0, targets.map(|[low, _]| low))?;
+                // A part that needs no work stays where it is.
+                let kept = self.register_of(low);
+                let high_to = targets
+                    .map(|[_, high]| high)
+                    .filter(|&high| Some(high) != kept);
+                let high = self.binary_into(op, left.1, right.1, high_to)?;
                 self.two(low, high);
             }
             0x86 => self.shift_long(Shift::Lsl)?,
@@ -1704,8 +2100,7 @@ impl Compiler<'_> {
                         self.two(half, Half::Const(((value as i32) >> 31) as u32));
                     }
                     _ => {
-                        let low = self.register(half)?;
-                        self.extend(low, true)?;
+                        self.extend(half, true)?;
                     }
                 }
             }

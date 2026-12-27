@@ -63,7 +63,7 @@ impl Unfinished {
                 return std::mem::take(&mut function.items);
             }
         }
-        wrap_body(&self.name, self.items, self.frame_size)
+        wrap_body(&self.name, self.items, self.frame_size, aim == Aim::Small)
     }
 }
 
@@ -169,6 +169,7 @@ pub fn finish_routines(ctx: &mut ModuleContext<'_>) {
     let aim = match ctx.plan.arch {
         _ if boundary.is_some() => Aim::Processor,
         fol_types::TargetArch::Wasm => Aim::Module,
+        fol_types::TargetArch::ThumbV7em => Aim::Small,
         _ => Aim::Machine,
     };
     let run = || {

@@ -16220,12 +16220,17 @@ int main(void) {
 mod wasm32_direct_tests {
     use super::*;
     use crate::direct::eligibility::check_reference_eligibility;
-    use crate::direct::{thumb::tests::agrees_with_webassembly, wasm32::emit_reference_module};
+    use crate::direct::x86_64::emit_reference_module;
+    use crate::direct::{thumb::tests::agrees_with_webassembly, thumb::wasm_reference};
     use crate::testing::lowered_workspace_with_narrow_pointers;
 
     /// The module of a program, after Cortex-M code of it did the same in both
     /// builds.
     fn compile_wasm32_module(name: &str, source: &str) -> Vec<u8> {
+        compile_module(name, source, true)
+    }
+
+    fn compile_module(name: &str, source: &str, compares: bool) -> Vec<u8> {
         let src_fixture = fol_testkit::TempFixture::new(&format!("{name}_wasm_src"));
         fs::create_dir_all(src_fixture.path()).expect("src dir");
         let entry = src_fixture.path().join("main.fol");
@@ -16240,8 +16245,13 @@ mod wasm32_direct_tests {
                 ..BackendConfig::default()
             };
             let bytes = emit_reference_module(&session, &config, &plan)
+                .map(|module| {
+                    wasm_reference(module).unwrap_or_else(|error| panic!("{name}: {error}"))
+                })
                 .unwrap_or_else(|e| panic!("emission failed for '{name}': {e}"));
-            agrees_with_webassembly(&session, &config, &plan, &bytes);
+            if compares {
+                agrees_with_webassembly(&session, &config, &plan, &bytes);
+            }
             bytes
         });
         let [bytes, better] = modules;
@@ -16249,7 +16259,9 @@ mod wasm32_direct_tests {
             build_profile: BackendBuildProfile::Release,
             ..BackendConfig::default()
         };
-        agrees_with_webassembly(&session, &config, &plan, &bytes);
+        if compares {
+            agrees_with_webassembly(&session, &config, &plan, &bytes);
+        }
         drop(better);
         bytes
     }
@@ -16270,7 +16282,7 @@ const mod = new WebAssembly.Module(bytes);
 const imports = WebAssembly.Module.imports(mod);
 if (imports.length !== 0) throw new Error("expected 0 imports, got " + imports.length);
 const exportsList = WebAssembly.Module.exports(mod).map(e => e.name + ":" + e.kind).sort();
-if (exportsList.join(",") !== "fol_dispatch:function") {{
+if (exportsList.join(",") !== "fol_dispatch:function,memory:memory") {{
   throw new Error("unexpected exports: " + exportsList.join(","));
 }}
 const inst = new WebAssembly.Instance(mod, {{}});
@@ -17474,7 +17486,8 @@ assertEq(call(1, 27n), 42n, "globals read after OOB traps");
         let sess = BackendSession::new(ws);
         let cfg = BackendConfig::default();
         let plan = check_reference_eligibility(&sess).expect("cmp plan");
-        let bytes = emit_reference_module(&sess, &cfg, &plan).expect("cmp wasm");
+        let bytes = wasm_reference(emit_reference_module(&sess, &cfg, &plan).expect("cmp wasm"))
+            .expect("cmp wasm");
         agrees_with_webassembly(&sess, &cfg, &plan, &bytes);
         run_wasm_js(
             "wasm_agg_cmp",
@@ -17627,7 +17640,8 @@ assertEq(call(1, 27n), 42n, "mutable global COUNTER += 27");
         let sess = BackendSession::new(ws);
         let cfg = BackendConfig::default();
         let plan = check_reference_eligibility(&sess).expect("eligible");
-        let bytes = emit_reference_module(&sess, &cfg, &plan).expect("emit wasm");
+        let bytes = wasm_reference(emit_reference_module(&sess, &cfg, &plan).expect("emit wasm"))
+            .expect("emit wasm");
         agrees_with_webassembly(&sess, &cfg, &plan, &bytes);
         run_wasm_js(
             "wasm_null_indirect",
@@ -17970,7 +17984,8 @@ assertEq(call(0), 77n, "recovers after CallIndirect trap");
         let sess = BackendSession::new(ws);
         let cfg = BackendConfig::default();
         let plan = check_reference_eligibility(&sess).expect("zst eligible");
-        let bytes = emit_reference_module(&sess, &cfg, &plan).expect("zst wasm");
+        let bytes = wasm_reference(emit_reference_module(&sess, &cfg, &plan).expect("zst wasm"))
+            .expect("zst wasm");
         agrees_with_webassembly(&sess, &cfg, &plan, &bytes);
         run_wasm_js(
             "wasm_zst",
@@ -18006,25 +18021,17 @@ assertEq(call(0, 10n), 55n, "depth 10 succeeds cleanly after shadow stack overfl
 "#,
         );
 
-        // Single frame > STACK_BYTES - 16 must fail emission with BackendError (not wrap u32).
-        let huge_src = r#"
+        let huge = r#"
 pro[] main(op, a, b, c: int): int = {
     var buf: arr[int, 20000];
-    return buf[0];
+    return buf[a];
 };
 "#;
-        let huge_dir = fol_testkit::TempFixture::new("wasm_huge_frame");
-        fs::create_dir_all(huge_dir.path()).unwrap();
-        let huge_entry = huge_dir.path().join("main.fol");
-        fs::write(&huge_entry, huge_src).unwrap();
-        let huge_ws = lowered_workspace_with_narrow_pointers(&huge_entry);
-        let huge_sess = BackendSession::new(huge_ws);
-        let cfg = BackendConfig::default();
-        let plan = check_reference_eligibility(&huge_sess).expect("eligible");
-        let err = emit_reference_module(&huge_sess, &cfg, &plan).unwrap_err();
-        assert!(
-            err.message().contains("needs a frame of"),
-            "unexpected error: {err}"
+        let bytes = compile_module("wasm_huge_frame", huge, false);
+        run_wasm_js(
+            "wasm_huge_frame",
+            &bytes,
+            r#"expectTrap(() => call(0, 3n), "a frame above the size of the stack");"#,
         );
     }
 }

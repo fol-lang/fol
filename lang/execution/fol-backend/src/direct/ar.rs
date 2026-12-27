@@ -206,6 +206,7 @@ mod tests {
             routines: code(".fol.routines", Vec::new()),
             static_bytes: 0,
             constants: Vec::new(),
+            initial: Vec::new(),
             roots: vec![function.to_string()],
         })
         .unwrap();

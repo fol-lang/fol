@@ -1,5 +1,11 @@
 //! The binary form of WebAssembly modules.
 
+use super::graph::Space;
+
+/// An operation that WebAssembly does not have: gives the address of a place.
+pub const PLACE: u8 = 0xf1;
+pub const FUNCTION: u8 = 0xf2;
+
 /// The type of a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Type {
@@ -206,6 +212,17 @@ impl Code {
         }
     }
 
+    /// The address of a place, for code that becomes that of a processor.
+    pub fn address_of(&mut self, space: Space, offset: i64) {
+        self.0.extend([PLACE, space as u8]);
+        signed(offset, &mut self.0);
+    }
+
+    /// The address of a function, for the same.
+    pub fn function(&mut self, function: u32) {
+        self.indexed(FUNCTION, function);
+    }
+
     pub fn vector(&mut self, value: u128) {
         self.0.extend([0xfd, 12]);
         self.0.extend(value.to_le_bytes());
@@ -308,6 +325,10 @@ impl Code {
         self.0.extend([4, 0x40]);
     }
 
+    pub fn else_(&mut self) {
+        self.0.push(5);
+    }
+
     pub fn end(&mut self) {
         self.0.push(0x0b);
     }
@@ -344,9 +365,12 @@ impl Code {
 }
 
 /// The code of a function with its locals after the parameters.
+#[derive(Default)]
 pub struct Body {
     pub locals: Vec<Type>,
     pub code: Code,
+    /// Where the used part of its frame starts and ends.
+    pub frame: std::ops::Range<i64>,
 }
 
 /// A function that the host provides.
@@ -379,6 +403,8 @@ pub struct Module {
     pub throws: bool,
     pub pages: (u64, u64),
     pub data: Vec<(u64, Vec<u8>)>,
+    /// Where the data that never changes ends, and where all of it does.
+    pub ends: (u64, u64),
 }
 
 fn section(id: u8, content: &[u8], out: &mut Vec<u8>) {

@@ -679,7 +679,11 @@ pub fn is_supported_runtime_hook(name: &str) -> bool {
 
 /// Whether programs of a target run without a system and the runtime over it.
 fn is_pure_fol(arch: TargetArch, os: fol_types::TargetOs) -> bool {
-    arch == TargetArch::Riscv64Gc && os != fol_types::TargetOs::Linux
+    match arch {
+        TargetArch::ThumbV7em => true,
+        TargetArch::Riscv64Gc => os != fol_types::TargetOs::Linux,
+        _ => false,
+    }
 }
 
 /// Whether a step of a place path checks something that may fail.

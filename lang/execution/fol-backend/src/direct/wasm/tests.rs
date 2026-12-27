@@ -68,6 +68,9 @@ fn match_the_processor(width: Width, write: &dyn Fn(usize, &mut Random) -> Strin
                 gives: Vec::new(),
             }],
             places: vec!["fol_states"],
+            entries: Vec::new(),
+            public: Default::default(),
+            is_native: false,
         };
         let bytes = link(input).unwrap();
         std::fs::write(fixture.path().join("cases.wasm"), &bytes).unwrap();
@@ -166,7 +169,7 @@ await WebAssembly.compile(readFileSync(new URL('all.wasm', import.meta.url)));
 
 /// A case whose jumps go anywhere, into the middle of loops too. It ends when it
 /// has run through a number of blocks.
-fn write_jumps(index: usize, random: &mut Random) -> String {
+pub fn write_jumps(index: usize, random: &mut Random) -> String {
     const REGISTERS: [&str; 6] = ["rax", "rcx", "rdx", "rsi", "r8", "r9"];
     let mut text = format!(
         "fn case_{index}() {{\n    mov r11d, {}\n",

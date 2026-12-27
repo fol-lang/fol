@@ -77,12 +77,13 @@ const HOST_FUNCTIONS: &[HostFunction] = host! {
 
 /// The functions that are not translated.
 fn fixed() -> Vec<Fixed> {
-    let one = |name, work, takes: Vec<(Var, Kind)>, gives| Fixed {
-        name,
+    let one = |name: &'static str, work, takes: Vec<(Var, Kind)>, gives| Fixed {
+        name: name.into(),
         work,
         takes,
         gives,
         calls_addresses: work == Work::Attempt,
+        shape: None,
     };
     let host = HOST_FUNCTIONS.iter().map(|(name, plain, kinds)| {
         let takes = ARGUMENTS.into_iter().zip(kinds.iter().copied()).collect();
@@ -158,6 +159,9 @@ pub fn with_runtime(
         pages: if width.is_wide { WIDE_PAGES } else { PAGES },
         exports,
         places: Vec::new(),
+        entries: Vec::new(),
+        public: Default::default(),
+        is_native: false,
     })
 }
 

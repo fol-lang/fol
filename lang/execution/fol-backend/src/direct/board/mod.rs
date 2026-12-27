@@ -36,8 +36,8 @@ pub(crate) fn emit_board_image(
             session, config, &eligible,
         )?)?,
         TargetBoard::Mps2An386 => {
-            let module = super::wasm32::emit_native_module(session, config, &eligible)?;
-            mps2_an386::link(super::thumb::compile_program(module, true).map_err(reject)?)?
+            let program = super::x86_64::emit_board_module(session, config, &eligible)?;
+            mps2_an386::link(super::thumb::compile_graphs(program).map_err(reject)?)?
         }
     };
     let image = executable.write();

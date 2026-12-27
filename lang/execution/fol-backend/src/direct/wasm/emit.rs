@@ -2,7 +2,8 @@
 
 use super::encode::{Access, Body, Code, Op, Signature, Type};
 use super::graph::{
-    is_small, is_vector, Action, Block, Callee, End, Id, Need, Node, Var, ABOVE, REGISTERS, RSP,
+    is_small, is_vector, Action, Block, Callee, End, Id, Need, Node, Space, Var, ABOVE, REGISTERS,
+    RSP,
 };
 use super::lift::Lift;
 use super::needs::{after, within, BlockNeeds, Calls, Needs, Registers, Surface};
@@ -57,6 +58,12 @@ pub struct Program<'a> {
     pub numbers: &'a [u32],
     pub indirect: &'a Signature,
     pub width: Width,
+    /// Whether the code becomes that of a processor, with frames on its stack.
+    pub is_native: bool,
+    /// The numbers of the functions that C calls.
+    pub entries: &'a [u32],
+    /// How many of the functions are not translated.
+    pub fixed: usize,
 }
 
 pub struct Known<'a>(pub &'a Needs);
@@ -84,6 +91,18 @@ pub fn wide_registers(blocks: &[Vec<Need>]) -> Vec<bool> {
     wide
 }
 
+/// The operation on one number that an operation on pairs does for each.
+fn single(op: Op) -> Option<Op> {
+    Some(match op {
+        Op::F64X2_ADD => Op::F64_ADD,
+        Op::F64X2_SUB => Op::F64_SUB,
+        Op::F64X2_MUL => Op::F64_MUL,
+        Op::F64X2_DIV => Op::F64_DIV,
+        Op::F64X2_SQRT => Op::F64_SQRT,
+        _ => return None,
+    })
+}
+
 enum Label {
     Block(usize),
     Loop(usize),
@@ -106,6 +125,8 @@ struct Writer<'a> {
     /// The state of the block at hand.
     number: usize,
     needs: BlockNeeds,
+    /// The lowest place of the frame that the code names.
+    lowest: Option<i64>,
     counts: Vec<u32>,
     places: Vec<Option<u32>>,
     used: Vec<(Type, u32)>,
@@ -140,6 +161,7 @@ pub fn function(program: &Program<'_>, lift: &Lift, index: usize) -> Body {
         counts: Vec::new(),
         places: Vec::new(),
         used: Vec::new(),
+        lowest: None,
     };
     for (var, need) in registers(&program.needs.surfaces[index].takes) {
         let ty = writer.var_type(var, need);
@@ -147,7 +169,11 @@ pub fn function(program: &Program<'_>, lift: &Lift, index: usize) -> Body {
         writer.params += 1;
     }
     let need = blocks[0][usize::from(RSP)];
-    if let Some(frame) = lift.frame.filter(|&frame| frame > 0 && need != 0) {
+    let has_stack = !program.is_native;
+    if let Some(frame) = lift
+        .frame
+        .filter(|&frame| has_stack && frame > 0 && need != 0)
+    {
         let ty = writer.var_type(RSP, need);
         let local = writer.local(RSP, ty);
         writer.code.get(local);
@@ -161,9 +187,12 @@ pub fn function(program: &Program<'_>, lift: &Lift, index: usize) -> Body {
     }
     writer.tree(0);
     writer.code.unreachable();
+    let end = lift.frame.unwrap_or(0);
+    let start = writer.lowest.map_or(end, |lowest| lowest & !7);
     Body {
         locals: writer.locals,
         code: writer.code,
+        frame: start..end.max(start),
     }
 }
 
@@ -274,8 +303,14 @@ impl Writer<'_> {
                 self.go(*to)
             }
             End::Branch(test, yes, no) => {
-                self.value(*test, Type::I32);
-                self.leave(block);
+                if self.program.is_native && self.is_apart(block, *test) {
+                    self.set_variables(block);
+                    self.value(*test, Type::I32);
+                    self.release();
+                } else {
+                    self.value(*test, Type::I32);
+                    self.leave(block);
+                }
                 let (one, two) = (self.way(*yes), self.way(*no));
                 match (one, two) {
                     (Some(depth), _) => {
@@ -343,8 +378,38 @@ impl Writer<'_> {
         }
     }
 
+    /// Whether a value stays what it is when the block has set its variables.
+    fn is_apart(&self, block: &Block, value: Id) -> bool {
+        let graph = &self.lift.graph;
+        let mut pending = vec![value];
+        while let Some(id) = pending.pop() {
+            if self.places[(id - self.needs.first) as usize].is_some() {
+                continue;
+            }
+            match graph.node(id) {
+                Node::Get(var) if block.state.iter().any(|(one, _)| *one == var) => return false,
+                Node::Loaded(at, _) => {
+                    if let Action::Load { base, .. } = &block.actions[at as usize] {
+                        pending.push(*base);
+                    }
+                }
+                _ => graph.uses(id, self.needs.of(id), |used, need| {
+                    if need != 0 {
+                        pending.push(used);
+                    }
+                }),
+            }
+        }
+        true
+    }
+
     /// Puts the values that later blocks need into the locals of their variables.
     fn leave(&mut self, block: &Block) {
+        self.set_variables(block);
+        self.release();
+    }
+
+    fn set_variables(&mut self, block: &Block) {
         let blocks = &self.program.needs.blocks[self.index];
         let mut targets: Vec<(u32, Type)> = Vec::new();
         for to in block.successors() {
@@ -373,7 +438,6 @@ impl Writer<'_> {
         for (local, _) in targets.into_iter().rev() {
             self.code.set(local);
         }
-        self.release();
     }
 
     /// Writes what a block does, but for how it ends.
@@ -619,8 +683,12 @@ impl Writer<'_> {
             Node::Undefined(_, var) if var >= super::graph::VECTORS => {
                 type_of(super::graph::VECTORS, need)
             }
-            Node::Undefined(..) | Node::Int64(_) | Node::Insert(..) => narrow,
+            Node::Undefined(..) | Node::Int64(_) | Node::Insert(..) | Node::Place(..) => narrow,
             Node::Select(..) | Node::Loaded(..) if own == Type::I64 => narrow,
+            // The upper number of a pair may count for nothing.
+            Node::Un(op, _) | Node::Bin(op, ..) if need & 4 == 0 && single(op).is_some() => {
+                Type::F64
+            }
             Node::Un(Op::EXTEND_U | Op::EXTEND_S, _) => narrow,
             Node::Bin(
                 Op::ADD64 | Op::SUB64 | Op::MUL64 | Op::AND64 | Op::OR64 | Op::XOR64,
@@ -701,6 +769,16 @@ impl Writer<'_> {
             Node::Undefined(..) => zero(&mut self.code, ty),
             Node::Int32(value) => self.code.int(Type::I32, i64::from(value)),
             Node::Int64(value) => self.code.int(ty, value),
+            Node::Place(space, offset) => {
+                if space == Space::Frame {
+                    self.lowest = Some(self.lowest.map_or(offset, |least| least.min(offset)));
+                }
+                match space {
+                    Space::Code => self.code.function(self.program.entries[offset as usize]),
+                    _ => self.code.address_of(space, offset),
+                }
+                self.convert(Type::I32, ty);
+            }
             Node::Vector(value) => match ty {
                 Type::V128 => self.code.vector(value),
                 _ => {
@@ -710,6 +788,15 @@ impl Writer<'_> {
             },
             Node::Un(Op::WRAP, a) => self.value(a, Type::I32),
             Node::Un(Op::EXTEND_U | Op::EXTEND_S, a) if ty == Type::I32 => self.value(a, ty),
+            Node::Un(op, a) if ty == Type::F64 && single(op).is_some() => {
+                self.value(a, ty);
+                self.code.op(single(op).unwrap_or(op));
+            }
+            Node::Bin(op, a, b) if ty == Type::F64 && single(op).is_some() => {
+                self.value(a, ty);
+                self.value(b, ty);
+                self.code.op(single(op).unwrap_or(op));
+            }
             Node::Un(op, a) => {
                 self.value(a, op.operand());
                 self.code.op(op);
@@ -879,7 +966,11 @@ pub fn bridge(program: &Program<'_>, index: usize) -> Body {
             },
         }
     }
-    Body { locals, code }
+    Body {
+        locals,
+        code,
+        ..Body::default()
+    }
 }
 
 /// Puts a zero of a type on the stack.

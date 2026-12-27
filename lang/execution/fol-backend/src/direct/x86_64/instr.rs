@@ -1220,14 +1220,21 @@ pub fn emit_routine_with_name(
         ctx.unfinished.push(unfinished);
         return Ok(make_asma_function(fn_name, false, Vec::new()));
     }
-    let items = wrap_body(&fn_name, em.b.items, em.frame.frame_size);
+    let is_small = ctx.plan.arch == fol_types::TargetArch::ThumbV7em;
+    let items = wrap_body(&fn_name, em.b.items, em.frame.frame_size, is_small);
     Ok(make_asma_function(fn_name, false, items))
 }
 
 /// Puts a body into a frame, or into a lean one if it does not use RBP.
-pub fn wrap_body(name: &str, mut items: Vec<FunctionItem>, frame_size: u64) -> Vec<FunctionItem> {
+pub fn wrap_body(
+    name: &str,
+    mut items: Vec<FunctionItem>,
+    frame_size: u64,
+    is_small: bool,
+) -> Vec<FunctionItem> {
     let usage = scan_body_usage(&items);
     let mut final_b = FnBuilder::new(name);
+    final_b.is_small = is_small;
     if !usage.uses_rbp {
         let mut push_regs = Vec::with_capacity(5);
         for (reg, used) in [
@@ -3714,6 +3721,16 @@ fn emit_instruction(
                 }
             };
             let (env_size, env_align, field_offsets) = ctx.env_struct_layout(&env_types)?;
+            const MOST_CAPTURED: u64 = 40;
+            if ctx.is_small() && env_size > MOST_CAPTURED {
+                return Err(BackendError::new(
+                    BackendErrorKind::Unsupported,
+                    format!(
+                        "a routine captures {} bytes and has room for 32",
+                        env_size - 8
+                    ),
+                ));
+            }
             emit_drop_local_slot(ctx, em, res_id)?;
             if env_types.is_empty() {
                 em.b.mov_ri(RAX, 0);
@@ -4195,8 +4212,8 @@ fn emit_panic_terminator(
     em: &mut RoutineEmitter<'_>,
     value: Option<LoweredLocalId>,
 ) -> BackendResult<()> {
-    if ctx.abi_trap_containment {
-        em.b.call_sym(super::abi_export::ABI_TRAP_OR_ABORT_SYM);
+    if ctx.abi_trap_containment || ctx.is_small() {
+        em.b.call_sym(ctx.trap_symbol("abort"));
         em.b.emit0("ud2");
         return Ok(());
     }

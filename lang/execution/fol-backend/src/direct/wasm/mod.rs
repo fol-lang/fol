@@ -4,6 +4,7 @@
 //! graphs, narrowed to the bits that are needed, and written as structured code.
 //! Registers become locals, and functions get parameters and results of their own.
 
+pub mod crossing;
 pub mod emit;
 pub mod encode;
 pub mod exports;
@@ -16,11 +17,14 @@ pub mod product;
 pub mod shape;
 
 #[cfg(test)]
-mod tests;
+pub mod tests;
 
+use crate::direct::translate::boundary::CShape;
 use encode::Type;
 use graph::{Need, Var, ALL, LOW, RAX};
 use needs::Surface;
+use std::borrow::Cow;
+use std::sync::Arc;
 
 /// Whether addresses have 64 bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,9 +83,14 @@ pub enum Work {
     Import(&'static str, &'static str),
     /// Calls the function at rdi with rsi and tells whether it came back.
     Attempt,
+    /// Ends the program.
+    #[cfg(test)]
+    Stop,
     /// Leaves the last attempt.
     Leave,
     MemorySize,
+    /// The function of C with its name does it.
+    C,
     /// Adds pages to the memory and returns their number before, or -1.
     MemoryGrow,
 }
@@ -89,16 +98,26 @@ pub enum Work {
 /// A function that is not translated, by the registers that it takes.
 #[derive(Debug, Clone)]
 pub struct Fixed {
-    pub name: &'static str,
+    pub name: Cow<'static, str>,
     pub work: Work,
     pub takes: Vec<(Var, Kind)>,
     /// What it leaves in rax.
     pub gives: Option<Kind>,
     pub calls_addresses: bool,
+    /// What C passes to it, if it is a function of C.
+    pub shape: Option<Arc<CShape>>,
 }
 
 impl Fixed {
+    /// Whether the function itself comes from elsewhere.
+    pub fn is_outside(&self) -> bool {
+        matches!(self.work, Work::Import(..) | Work::C)
+    }
+
     pub fn surface(&self, width: Width) -> Surface {
+        if let Some(shape) = &self.shape {
+            return crossing::surface(shape);
+        }
         let mut surface = Surface::default();
         for (var, kind) in &self.takes {
             surface.takes[usize::from(*var)] = kind.need(width);

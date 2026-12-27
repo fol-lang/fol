@@ -2,8 +2,8 @@
 
 use super::encode::{Access, Op, Type};
 use super::graph::{
-    Action, Block, Callee, End, Graph, Id, Node, Var, FLAGS, PLACES, RAX, RBP, RBX, RCX, RDI, RDX,
-    REGISTERS, RSI, RSP, VECTORS,
+    Action, Block, Callee, End, Graph, Id, Node, Space, Var, FLAGS, PLACES, RAX, RBP, RBX, RCX,
+    RDI, RDX, REGISTERS, RSI, RSP, VECTORS,
 };
 use crate::direct::translate::depth::{frames, Depths};
 use crate::direct::translate::flags::{condition, Flags, CF, OF, PF, SF, ZF};
@@ -25,6 +25,11 @@ const KEPT: [Var; 6] = [RBX, RBP, 12, 13, 14, 15];
 pub struct Names {
     pub data: HashMap<String, u64>,
     pub functions: HashMap<String, usize>,
+    /// Where the data that never changes ends, for a processor whose addresses are
+    /// known only later.
+    pub constants: Option<u64>,
+    /// The functions that C calls, by their order.
+    pub entries: HashMap<String, i64>,
     /// The addresses of the functions that have one.
     pub addresses: HashMap<usize, u32>,
     /// Those of the runtime.
@@ -687,6 +692,9 @@ impl Lifter<'_> {
             .iter()
             .any(|item| matches!(item, FunctionItem::Inst(inst) if inst.mnemonic == "push"));
         let frame = is_known.then(|| deepest.unwrap_or(0) + if has_push { 8 } else { 0 });
+        if frame.is_none() && self.names.constants.is_some() {
+            return Err(format!("{}: a frame without a fixed size", function.name));
+        }
         let places = Places::of(items, &at, self, frame.is_some());
 
         let switches = cfg.join_entries();
@@ -757,9 +765,13 @@ impl Lifting<'_> {
         if let (Some(frame), Some(start)) = (self.frame, start) {
             for (var, depth) in [(RSP, start.rsp), (RBP, start.rbp)] {
                 if let Some(depth) = depth {
-                    let base = self.graph.get(RSP);
-                    let up = self.graph.int64(frame - depth);
-                    let value = self.graph.bin(Op::ADD64, base, up);
+                    let value = if self.lifter.names.constants.is_some() {
+                        self.graph.add(Node::Place(Space::Frame, frame - depth))
+                    } else {
+                        let base = self.graph.get(RSP);
+                        let up = self.graph.int64(frame - depth);
+                        self.graph.bin(Op::ADD64, base, up)
+                    };
                     self.state[usize::from(var)] = Some(value);
                 }
             }
@@ -884,7 +896,8 @@ impl Lifting<'_> {
         let mut sum = match &mem.symbol {
             Some(symbol) => {
                 let at = self.symbol(&symbol.name)?;
-                self.graph.int64(at.wrapping_add(symbol.addend))
+                let addend = self.graph.int64(symbol.addend);
+                self.graph.bin(Op::ADD64, at, addend)
             }
             None => self.graph.int64(0),
         };
@@ -900,18 +913,40 @@ impl Lifting<'_> {
             sum = self.graph.bin(Op::ADD64, index, sum);
         }
         let disp = self.graph.int64(mem.disp);
-        Ok(self.graph.bin(Op::ADD64, sum, disp))
+        let sum = self.graph.bin(Op::ADD64, sum, disp);
+        Ok(self.outer(sum))
     }
 
-    fn symbol(&self, name: &str) -> Lifted<i64> {
+    fn symbol(&mut self, name: &str) -> Lifted<Id> {
         let names = self.lifter.names;
+        if let Some(&number) = names.entries.get(name) {
+            return Ok(self.graph.add(Node::Place(Space::Code, number)));
+        }
         if let Some(&at) = names.data.get(name) {
-            return Ok(at as i64);
+            let at = at as i64;
+            let place = match names.constants.map(|end| end as i64) {
+                None => return Ok(self.graph.int64(at)),
+                Some(end) if at < end => Node::Place(Space::Constants, at),
+                Some(end) => Node::Place(Space::Data, at - end),
+            };
+            return Ok(self.graph.add(place));
         }
         let function = names.functions.get(name);
         let address = function.and_then(|index| names.addresses.get(index));
         let address = address.ok_or_else(|| format!("symbol {name} is unknown"))?;
-        Ok(i64::from(*address))
+        Ok(self.graph.int64(i64::from(*address)))
+    }
+
+    /// The same address, from the caller's frame if it is above that of the function.
+    fn outer(&mut self, address: Id) -> Id {
+        match (self.graph.node(address), self.frame) {
+            (Node::Place(Space::Frame, at), Some(frame)) if at >= frame => {
+                let base = self.graph.get(RSP);
+                let up = self.graph.int64(at - frame);
+                self.graph.bin(Op::ADD64, base, up)
+            }
+            _ => address,
+        }
     }
 
     /// The place of a memory operand: a variable, or an address with an offset.
@@ -941,8 +976,12 @@ impl Lifting<'_> {
     fn frame_var(&self, address: Id) -> Option<Var> {
         let frame = self.frame?;
         let up = match self.graph.node(address) {
-            Node::Get(RSP) => 0,
-            Node::Bin(Op::ADD64, base, by) if self.graph.node(base) == Node::Get(RSP) => {
+            Node::Place(Space::Frame, up) => up,
+            Node::Get(RSP) if self.lifter.names.constants.is_none() => 0,
+            Node::Bin(Op::ADD64, base, by)
+                if self.graph.node(base) == Node::Get(RSP)
+                    && self.lifter.names.constants.is_none() =>
+            {
                 self.graph.constant(by)?
             }
             _ => return None,
@@ -1297,7 +1336,8 @@ impl Lifting<'_> {
         let mut state: Vec<Id> = (0..REGISTERS as Var).map(|var| self.var(var)).collect();
         let down = self.graph.int64(if is_last { 0 } else { -8 });
         let rsp = usize::from(RSP);
-        state[rsp] = self.graph.bin(Op::ADD64, state[rsp], down);
+        let top = self.graph.bin(Op::ADD64, state[rsp], down);
+        state[rsp] = self.outer(top);
         let number = self.actions.len() as u32;
         self.actions.push(Action::Call {
             callee,

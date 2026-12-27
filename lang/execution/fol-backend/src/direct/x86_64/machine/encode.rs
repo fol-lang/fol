@@ -728,7 +728,8 @@ impl<'a> Encoder<'a> {
 
     fn enter(&mut self) {
         self.save();
-        let pages = self.frame / PAGE;
+        let is_small = self.code.aim == Aim::Small;
+        let pages = if is_small { 0 } else { self.frame / PAGE };
         if pages > 0 {
             self.probe(pages as i64);
         }

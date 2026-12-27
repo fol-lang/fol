@@ -1,7 +1,7 @@
 //! Writes a compiled library as an ELF32 file for a linker.
 
 use super::encode::{far_bits, half_move, put_word, Assembled, RelocationKind};
-use super::{Program, GLOBALS};
+use super::{Program, CONSTANTS, GLOBALS};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const PROGBITS: u32 = 1;
@@ -18,7 +18,7 @@ const INFO_LINK: u32 = 0x40;
 
 /// The largest distance from a symbol that a `movw` can hold is 32 KiB, so
 /// static data has a symbol at each multiple of this.
-const DATA_STEP: u32 = 0x4000;
+const DATA_STEP: i32 = 0x4000;
 
 const HEADER_BYTES: u32 = 52;
 const SECTION_BYTES: u32 = 40;
@@ -97,7 +97,7 @@ fn set_addend(bytes: &mut [u8], kind: RelocationKind, addend: u32) {
     let register = bytes[3] & 15;
     let word = match kind {
         RelocationKind::Call => 0xf000_d000 | far_bits(-4),
-        kind => half_move(register, addend, kind == RelocationKind::MoveHigh),
+        kind => half_move(register, addend & 0xffff, kind == RelocationKind::MoveHigh),
     };
     let mut filled = Vec::new();
     put_word(&mut filled, word);
@@ -106,8 +106,11 @@ fn set_addend(bytes: &mut [u8], kind: RelocationKind, addend: u32) {
 
 /// Gives the object file of a library that exports `program.roots`.
 pub(crate) fn write_object(program: Program) -> Result<Vec<u8>, String> {
+    if !program.initial.is_empty() {
+        return Err("static data starts with a value".to_string());
+    }
     let constants = program.constants;
-    let zeroes = program.static_bytes.saturating_sub(constants.len() as u32);
+    let zeroes = program.static_bytes;
     let mut pieces: Vec<(Assembled, bool)> = program
         .functions
         .into_iter()
@@ -189,24 +192,20 @@ pub(crate) fn write_object(program: Program) -> Result<Vec<u8>, String> {
     });
 
     // Static data gets one symbol for each step that something refers to.
-    let split_at = constants.len() as u32;
-    let data_symbol = |distance: u32| {
-        let (section, within) = if distance < split_at {
-            (constant_section, distance)
+    let data_symbol = |name: &str, distance: u32| {
+        let (section, kind) = if name == CONSTANTS {
+            (constant_section, "constants")
         } else {
-            (zero_section, distance - split_at)
+            (zero_section, "state")
         };
-        let start = within / DATA_STEP * DATA_STEP;
-        let kind = if section == constant_section {
-            "constants"
-        } else {
-            "state"
-        };
+        // Addresses may start before the data that they lead to.
+        let distance = distance as i32;
+        let start = (distance.div_euclid(DATA_STEP) * DATA_STEP).max(0);
         (
             format!("fol.{kind}.{start}"),
             section,
-            start,
-            within - start,
+            start as u32,
+            (distance - start) as u32,
         )
     };
     let mut data = BTreeMap::new();
@@ -221,8 +220,8 @@ pub(crate) fn write_object(program: Program) -> Result<Vec<u8>, String> {
     for (piece, _) in &pieces {
         for relocation in &piece.relocations {
             let (name, distance) = split(&relocation.symbol)?;
-            if name == GLOBALS {
-                let (name, section, start, _) = data_symbol(distance);
+            if name == GLOBALS || name == CONSTANTS {
+                let (name, section, start, _) = data_symbol(name, distance);
                 data.insert(name, (section, start));
             } else if distance != 0 {
                 return Err(format!("'{}' is not static data", relocation.symbol));
@@ -283,8 +282,8 @@ pub(crate) fn write_object(program: Program) -> Result<Vec<u8>, String> {
         let mut entries = Vec::new();
         for relocation in &piece.relocations {
             let (name, distance) = split(&relocation.symbol)?;
-            let (name, addend) = if name == GLOBALS {
-                let (name, _, _, addend) = data_symbol(distance);
+            let (name, addend) = if name == GLOBALS || name == CONSTANTS {
+                let (name, _, _, addend) = data_symbol(name, distance);
                 (name, addend)
             } else {
                 (name.to_string(), 0)
@@ -423,6 +422,7 @@ fn write_sections(mut sections: Vec<Section>) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::super::encode::{Assembled, Relocation, RelocationKind};
+    use super::super::CONSTANTS;
     use super::super::{Program, GLOBALS};
     use super::write_object;
 
@@ -451,6 +451,7 @@ mod tests {
             routines: function(".fol.routines", &[]),
             static_bytes: 0x1_2000,
             constants: vec![9; 0x5000],
+            initial: Vec::new(),
             roots: vec!["fol_api".to_string()],
         }
     }
@@ -487,9 +488,9 @@ mod tests {
         let object = write_object(program(&[
             (RelocationKind::Call, "fol.1.helper".to_string()),
             (RelocationKind::Call, "device_open".to_string()),
-            (RelocationKind::MoveLow, format!("{GLOBALS}+{}", 0x4010)),
-            (RelocationKind::MoveHigh, format!("{GLOBALS}+{}", 0x4010)),
-            (RelocationKind::Word, format!("{GLOBALS}+{}", 0xd008)),
+            (RelocationKind::MoveLow, format!("{CONSTANTS}+{}", 0x4010)),
+            (RelocationKind::MoveHigh, format!("{CONSTANTS}+{}", 0x4010)),
+            (RelocationKind::Word, format!("{GLOBALS}+{}", 0x8008)),
         ]))
         .unwrap();
         let sections = sections(&object);
@@ -502,7 +503,7 @@ mod tests {
         let (_, list) = find(".rel.text.fol_api");
         assert_eq!((list[6], list[7]), (symbols_index, code_index));
         assert_eq!(symbols[6], find(".strtab").0);
-        assert_eq!(find(".bss.fol").1[5], 0x1_2000 - 0x5000);
+        assert_eq!(find(".bss.fol").1[5], 0x1_2000);
         find(".note.GNU-stack");
 
         let found: Vec<(String, u32, u32, u32, u32)> = (0..list[5] / 8)

@@ -2,13 +2,22 @@
 //! the host.
 
 use super::encode::{Access, Code, Cond, Op, Reg, R0, R1, R2, R3, SP};
-use super::{compile_program, NativeModule, Program};
+use super::graphs::{compile_cases, compile_reference};
+use super::postfix::{write_body, Support};
+use super::{compile_module, Program};
 use crate::direct::board::elf::{Contents, Executable, Part, Segment, EXECUTE, READ, WRITE};
 use crate::direct::eligibility::DirectEligibilityPlan;
-use crate::direct::postfix::{write_body, Support};
-use crate::direct::wasm32::encode::{BlockType, FuncType, ValType, WasmBody};
-use crate::direct::wasm32::{emit_native_module, NativeFunction};
+use crate::direct::translate::tests::{
+    cases_module, compare, object, run as run_native, write_case, write_state, Random, STATE,
+    X86_64_MAIN,
+};
+use crate::direct::wasm::encode::{
+    Body, Code as Words, Export, Module, Op as Word, Signature, Type,
+};
+use crate::direct::wasm::tests::write_jumps;
+use crate::direct::x86_64::emit_reference_module;
 use crate::{BackendConfig, BackendSession};
+use asma::target::TargetSpec;
 use std::collections::HashMap;
 use std::process::{Command, Output};
 
@@ -16,8 +25,8 @@ const TEXT: u32 = 0x0001_0000;
 const DATA: u32 = 0x0100_0000;
 
 /// The operand and result types of a numeric operation.
-fn types(op: u8) -> (ValType, usize, ValType) {
-    use ValType::{F32, F64, I32, I64};
+fn types(op: u8) -> (Type, usize, Type) {
+    use Type::{F32, F64, I32, I64};
     match op {
         0x45 => (I32, 1, I32),
         0x46..=0x4f => (I32, 2, I32),
@@ -165,70 +174,70 @@ enum Shape {
     Branched,
 }
 
-fn push(b: &mut WasmBody, kind: ValType, local: u32) {
-    b.local_get(local);
-    if matches!(kind, ValType::I32 | ValType::F32) {
-        b.i32_wrap_i64();
+fn push(code: &mut Words, kind: Type, local: u32) {
+    code.get(local);
+    if matches!(kind, Type::I32 | Type::F32) {
+        code.op(Word::WRAP);
     }
 }
 
-fn push_constant(b: &mut WasmBody, kind: ValType, value: u64) {
+fn push_constant(code: &mut Words, kind: Type, value: u64) {
     match kind {
-        ValType::I32 => b.i32_const(value as i32),
-        ValType::F32 => b.f32_const_bits(value as u32),
-        ValType::I64 => b.i64_const(value as i64),
-        ValType::F64 => b.f64_const_bits(value),
+        Type::I32 | Type::F32 => code.int(Type::I32, value as i64),
+        _ => code.int(Type::I64, value as i64),
     }
 }
 
 /// A function from two 64-bit values to one that applies `op`.
-fn function(op: u8, shape: Shape) -> Vec<u8> {
+fn function(op: u8, shape: Shape) -> Body {
     let (operand, count, result) = types(op);
-    let mut b = WasmBody::new(2);
-    let kept = b.add_local(ValType::I64);
+    let mut code = Words::default();
+    let kept = 2;
     let pressure = if shape == Shape::Pressed { 7 } else { 0 };
     for index in 0..pressure {
-        b.local_get(index % 2);
-        b.i64_const(i64::from(index) * 0x1_0000_0001);
-        b.i64_add();
+        code.get(index % 2);
+        code.int(Type::I64, i64::from(index) * 0x1_0000_0001);
+        code.op(Word::ADD64);
     }
     match shape {
-        Shape::FirstConstant(value) => push_constant(&mut b, operand, value),
-        _ => push(&mut b, operand, 0),
+        Shape::FirstConstant(value) => push_constant(&mut code, operand, value),
+        _ => push(&mut code, operand, 0),
     }
     if count == 2 {
         match shape {
-            Shape::Constant(value) => push_constant(&mut b, operand, value),
-            _ => push(&mut b, operand, 1),
+            Shape::Constant(value) => push_constant(&mut code, operand, value),
+            _ => push(&mut code, operand, 1),
         }
     }
-    b.numeric(op);
+    code.op(Word(u16::from(op)));
     if shape == Shape::Branched {
-        if result != ValType::I32 {
-            b.i32_const(1);
-        }
-        b.if_block(BlockType::Val(ValType::I64));
-        b.i64_const(1);
-        b.else_block();
-        b.i64_const(0);
-        b.end();
-        if result != ValType::I32 {
-            b.local_set(kept);
-        }
-    } else if matches!(result, ValType::I32 | ValType::F32) {
-        b.i64_extend_i32_u();
+        code.if_();
+        code.int(Type::I64, 1);
+        code.set(kept);
+        code.else_();
+        code.int(Type::I64, 0);
+        code.set(kept);
+        code.end();
+        code.get(kept);
+    } else if matches!(result, Type::I32 | Type::F32) {
+        code.op(Word::EXTEND_U);
     }
     if pressure > 0 {
-        b.local_set(kept);
-        b.i64_const(0);
-        b.local_set(1);
+        code.set(kept);
+        code.int(Type::I64, 0);
+        code.set(1);
         for _ in 1..pressure {
-            b.i64_xor();
+            code.op(Word::XOR64);
         }
-        b.local_get(kept);
-        b.i64_add();
+        code.get(kept);
+        code.op(Word::ADD64);
     }
-    b.finish()
+    code.return_();
+    Body {
+        locals: vec![Type::I64],
+        code,
+        ..Body::default()
+    }
 }
 
 /// The sum that `Shape::Pressed` adds to the result.
@@ -309,37 +318,30 @@ fn samples() -> Vec<(u64, u64)> {
 }
 
 /// Runs each function on every pair and gives the results in order.
-fn run(name: &str, functions: Vec<Vec<u8>>, pairs: &[(u64, u64)]) -> Option<Vec<u64>> {
-    let kind = FuncType {
-        params: vec![ValType::I64; 2],
-        results: vec![ValType::I64],
+fn run(name: &str, functions: Vec<Body>, pairs: &[(u64, u64)]) -> Option<Vec<u64>> {
+    let kind = Signature {
+        params: vec![Type::I64; 2],
+        results: vec![Type::I64],
     };
     let count = functions.len();
-    let mut all: Vec<NativeFunction> = functions
-        .into_iter()
-        .enumerate()
-        .map(|(index, body)| NativeFunction {
-            name: format!("case{index}"),
-            kind: 0,
-            body: Some(body),
-        })
-        .collect();
-    for name in ["__fol_copy", "__fol_clear"] {
-        all.push(NativeFunction {
-            name: name.to_string(),
-            kind: 0,
-            body: None,
-        });
-    }
-    let module = NativeModule {
-        types: vec![kind],
-        functions: all,
+    let module = Module {
+        is_wide: false,
+        imports: Vec::new(),
+        names: (0..count).map(|index| format!("case{index}")).collect(),
+        functions: functions
+            .into_iter()
+            .map(|body| (kind.clone(), body))
+            .collect(),
+        signatures: Vec::new(),
+        exports: vec![("case0".to_string(), Export::Function(0))],
         table: (0..count as u32).collect(),
-        static_bytes: 0,
-        constants: Vec::new(),
-        roots: vec![0],
+        first_address: 1,
+        throws: false,
+        pages: (0, 0),
+        data: Vec::new(),
+        ends: (0, 0),
     };
-    let mut program = compile_program(module, false).expect("the module compiles");
+    let mut program = compile_module(module, false).expect("the module compiles");
     program.functions.push(
         driver(count, pairs.len())
             .assemble("start")
@@ -388,11 +390,10 @@ pub(in crate::direct) fn agrees_with_webassembly(
     plan: &DirectEligibilityPlan,
     wasm: &[u8],
 ) {
-    let module = || emit_native_module(session, config, plan).expect("native module");
-    let entry = module().functions[module().roots[0] as usize].kind;
-    let count = module().types[entry as usize].params.len();
+    let module = || emit_reference_module(session, config, plan).expect("native module");
+    let count = 4;
     let mut calls: Vec<Vec<u64>> = Vec::new();
-    for op in 0..if count == 0 { 1 } else { 40u64 } {
+    for op in 0..40u64 {
         for rest in [
             [7, 3, 5],
             [-9i64 as u64, 4, 2],
@@ -449,7 +450,7 @@ pub(in crate::direct) fn agrees_with_webassembly(
     let mut results = Vec::new();
     while results.len() < calls.len() {
         let rest = &calls[results.len()..];
-        let mut program = compile_program(module(), false).expect("the program compiles");
+        let mut program = compile_reference(module()).expect("the program compiles");
         let start = caller(&program.roots[0], count as u32, rest.len() as u32);
         program
             .functions
@@ -464,6 +465,12 @@ pub(in crate::direct) fn agrees_with_webassembly(
         }
     }
     for ((call, wanted), result) in calls.iter().zip(wanted).zip(results) {
+        // Processors choose the sign of a float that is no number.
+        let plain = |value: Option<u64>| {
+            let is_nan = |bits: u64| f64::from_bits(bits).is_nan();
+            value.map(|bits| if is_nan(bits) { u64::MAX } else { bits })
+        };
+        let (result, wanted) = (plain(result), plain(wanted));
         assert_eq!(result, wanted, "{call:?}");
     }
 }
@@ -481,7 +488,6 @@ fn caller(entry: &str, params: u32, calls: u32) -> Code {
     code.constant(NEXT, DATA);
     code.constant(LEFT, calls);
     code.place(again);
-    code.call(super::INIT_GLOBALS);
     for word in 4..params * 2 {
         code.load(Access::Word, R0, NEXT, word * 4);
         code.store(Access::Word, R0, SP, (word - 4) * 4);
@@ -569,15 +575,27 @@ fn driver(functions: usize, pairs: usize) -> Code {
 fn link(program: Program, data: &[u64], room: usize) -> Vec<u8> {
     let mut pieces = program.functions;
     pieces.push(program.routines);
-    let data: Vec<u8> = data.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let constants = !program.constants.is_empty();
+    pieces.extend(constants.then(|| super::Assembled {
+        name: super::CONSTANTS.to_string(),
+        bytes: program.constants,
+        relocations: Vec::new(),
+    }));
+    let mut data: Vec<u8> = data.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let has_values = !program.initial.is_empty();
+    data.extend(&program.initial);
     let results = DATA + data.len() as u32;
-    let globals = (results + room as u32).next_multiple_of(16);
+    let globals = match has_values {
+        true => DATA,
+        false => (results + room as u32).next_multiple_of(16),
+    };
     let mut addresses = HashMap::from([(super::GLOBALS.to_string(), globals)]);
     let mut end = TEXT + 0x1000;
     for piece in &pieces {
-        let function = u32::from(piece.name != super::ROUTINES);
+        let is_data = [super::ROUTINES, super::CONSTANTS].contains(&piece.name.as_str());
+        let function = u32::from(!is_data);
         addresses.insert(piece.name.clone(), end | function);
-        end = (end + piece.bytes.len() as u32).next_multiple_of(4);
+        end = (end + piece.bytes.len() as u32).next_multiple_of(16);
     }
     let mut text = Vec::new();
     for piece in &mut pieces {
@@ -585,7 +603,7 @@ fn link(program: Program, data: &[u64], room: usize) -> Vec<u8> {
         piece
             .relocate(address, |symbol| {
                 let (name, more) = symbol.split_once('+').unwrap_or((symbol, "0"));
-                Some(addresses.get(name)? + more.parse::<u32>().ok()?)
+                Some(addresses.get(name)?.wrapping_add(more.parse::<u32>().ok()?))
             })
             .expect("every symbol is defined");
         text.resize((address - TEXT - 0x1000) as usize, 0);
@@ -616,7 +634,9 @@ fn link(program: Program, data: &[u64], room: usize) -> Vec<u8> {
                     part(
                         ".bss",
                         results,
-                        Contents::Zero(u64::from(globals + program.static_bytes + 16 - results)),
+                        Contents::Zero(u64::from(
+                            (globals + program.static_bytes + 16).max(results + 16) - results,
+                        )),
                     ),
                 ],
             },
@@ -744,7 +764,7 @@ fn constant_operands_agree_with_the_host() {
     }
 }
 
-fn postfix(params: &'static str, locals: &'static str, body: String) -> Vec<u8> {
+fn postfix(params: &'static str, locals: &'static str, body: String) -> Body {
     let support = Support {
         name: "case",
         params,
@@ -775,35 +795,62 @@ fn locals_start_at_zero_when_a_branch_leaves_them_unset() {
     assert_eq!(results[2..], [u64::MAX, 0, u64::MAX, 0, 3, 9]);
 }
 
-#[test]
-fn wide_division_matches_the_host() {
-    let whole = crate::direct::wide::support("__fol_wide_div").expect("division");
-    let steps = whole.body.split("@dst").next().unwrap_or_default();
-    let mut functions = Vec::new();
-    for mode in 0..4 {
-        for half in ["q", "p"] {
-            let body = format!("a 3 >>s =ah b 9 >>s =bh {mode} =mode {steps} {half}");
-            functions.push(postfix("a b", "ah bh mode s t n q p r", body));
-        }
-    }
-    let count = functions.len();
-    let wide = |low: u64, shift: u32| i128::from(low as i64 >> shift) << 64 | i128::from(low);
-    let pairs: Vec<(u64, u64)> = samples().into_iter().filter(|&(_, b)| b != 0).collect();
-    let Some(results) = run("fol_thumb_wide", functions, &pairs) else {
+/// Runs random x86-64 code on the host and, after its way through graphs, on the
+/// emulated processor.
+fn match_the_processor(name: &str, write: &dyn Fn(usize, &mut Random) -> String) {
+    let rounds = std::env::var("FOL_TRANSLATE_ROUNDS").ok();
+    let rounds: u64 = rounds.and_then(|value| value.parse().ok()).unwrap_or(1);
+    let Some(host) = fol_testkit::interop_gcc() else {
+        fol_testkit::skip("no C compiler");
         return;
     };
-    for index in 0..count {
-        for (at, &(a, b)) in pairs.iter().enumerate() {
-            let (x, y) = (wide(a, 3), wide(b, 9));
-            let (u, v) = (x as u128, y as u128);
-            let result = match index / 2 {
-                0 => u / v,
-                1 => u % v,
-                2 => x.wrapping_div(y) as u128,
-                _ => x.wrapping_rem(y) as u128,
-            };
-            let half = (result >> (index % 2 * 64)) as u64;
-            assert_eq!(results[index * pairs.len() + at], half, "{index}: {x} {y}");
-        }
+    let fixture = fol_testkit::TempFixture::new(name);
+    std::fs::create_dir_all(fixture.path()).unwrap();
+    for round in 0..rounds {
+        let mut random = Random(0x9e37_79b9_7f4a_7c15 ^ (round << 32 | round));
+        let cases: Vec<String> = (0..1500).map(|index| write(index, &mut random)).collect();
+        let states: Vec<Vec<u8>> = cases.iter().map(|_| write_state(&mut random)).collect();
+        let module = cases_module(&cases, &states);
+        let length = cases.len() * STATE;
+        let start = X86_64_MAIN.replace("LENGTH", &length.to_string());
+        let start = asma::syntax::parse_module(&start).unwrap();
+        let spec = TargetSpec::X86_64_LINUX_ELF;
+        let objects = [object(&module, spec), object(&start, spec)];
+        let expected = run_native(fixture.path(), "native", &host, None, &objects);
+
+        let mut program = compile_cases(module).expect("the cases compile");
+        let mut code = Code::default();
+        code.call(program.roots[0].clone());
+        code.constant(7, 4);
+        code.constant(R0, 1);
+        code.constant(R1, DATA);
+        code.constant(R2, length as u32);
+        code.narrow(SYSTEM_CALL);
+        code.constant(7, 1);
+        code.constant(R0, 0);
+        code.narrow(SYSTEM_CALL);
+        let start = code.assemble("start").expect("driver");
+        program.functions.push(start);
+        let Some(output) = emulate(name, &link(program, &[], 0)) else {
+            return;
+        };
+        assert!(output.status.success(), "{:?}", output.status);
+        assert_eq!(output.stdout.len(), length);
+        compare(&cases, &expected, &output.stdout, round);
     }
+}
+
+#[test]
+fn instructions_match_the_host() {
+    match_the_processor("thumb_instructions", &|index, random| loop {
+        let case = write_case(index, random, 16);
+        if !case.contains("xmm") {
+            return case;
+        }
+    });
+}
+
+#[test]
+fn jumps_into_loops_match_the_host() {
+    match_the_processor("thumb_jumps", &write_jumps);
 }

@@ -201,7 +201,11 @@ pub fn optimize(
     }
     const MOST_THREADED: usize = 16;
     const MOST_AHEAD: usize = 2;
-    for round in 0..MOST_THREADED {
+    let most_threaded = match code.aim {
+        Aim::Small => MOST_AHEAD,
+        _ => MOST_THREADED,
+    };
+    for round in 0..most_threaded {
         let which = match round < MOST_AHEAD {
             true => shape::Copies::All,
             false => shape::Copies::Inside,
@@ -301,13 +305,13 @@ pub fn optimize(
     passes::sweep(&mut code);
     select::join_sets(&mut code);
     select::share_constants(&mut code);
-    if code.aim != Aim::Processor {
+    if matches!(code.aim, Aim::Machine | Aim::Module) {
         shape::search(&mut code);
     }
-    if pack::pack(&mut code) {
+    if code.aim != Aim::Small && pack::pack(&mut code) {
         passes::hoist(&mut code);
     }
-    if twins::join(&mut code) {
+    if code.aim != Aim::Small && twins::join(&mut code) {
         passes::hoist(&mut code);
     }
     frame::drop_stores(&mut code);

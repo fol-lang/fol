@@ -6,7 +6,7 @@ use super::reject;
 use crate::direct::thumb::encode::{
     Access, Assembled, Code, Cond, Op, LR, R0, R1, R12, R2, R3, SP,
 };
-use crate::direct::thumb::{Program, GLOBALS, INIT_GLOBALS, STACK_LIMIT};
+use crate::direct::thumb::{Program, CONSTANTS, GLOBALS, STACK_LIMIT};
 use crate::BackendResult;
 use std::collections::HashMap;
 
@@ -42,6 +42,9 @@ pub(super) fn link(mut program: Program) -> BackendResult<Executable> {
     program.functions.extend(support(&entry).map_err(reject)?);
     program.keep_reachable(&[RESET, FAULT, TICK]);
     let vectors = vectors().map_err(reject)?;
+    if !program.initial.is_empty() {
+        return Err(reject("has data that starts with a value"));
+    }
 
     let mut symbols = Vec::new();
     let mut define = |name: &str, address: u32, size: u32, is_function: bool| {
@@ -55,18 +58,25 @@ pub(super) fn link(mut program: Program) -> BackendResult<Executable> {
     let mut code = vec![vectors];
     code.extend(program.functions);
     code.push(program.routines);
+    code.push(Assembled {
+        name: CONSTANTS.to_string(),
+        bytes: program.constants,
+        relocations: Vec::new(),
+    });
+    // The addresses of functions and the constants come last.
+    const DATA_PIECES: usize = 2;
     let mut starts = Vec::new();
     let mut end = 0u32;
     let mut code_end = 0;
     for (index, piece) in code.iter().enumerate() {
         let size = piece.bytes.len() as u32;
-        let is_function = index != 0 && index + 1 != code.len();
+        let is_function = index != 0 && index + DATA_PIECES < code.len();
         starts.push(end);
         if size > 0 {
             define(&piece.name, end | u32::from(is_function), size, is_function);
         }
-        end = (end + size).next_multiple_of(4);
-        if index + 1 != code.len() {
+        end = (end + size).next_multiple_of(8);
+        if index + DATA_PIECES < code.len() {
             code_end = end;
         }
     }
@@ -212,7 +222,7 @@ fn reset(entry: &str) -> Code {
     code.constant_any(R1, 7);
     code.store(Access::Word, R1, R0, 0);
     code.narrow(ENABLE_INTERRUPTS);
-    code.call(INIT_GLOBALS);
+
     code.call(entry);
     code.call(HALT);
     code

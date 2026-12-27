@@ -1,5 +1,6 @@
 //! Puts the modules of a program together.
 
+use super::crossing::{self, Entry};
 use super::emit::{self, bridge, function, registers, signature, wide_registers, Program};
 use super::encode::{Body, Code, Export, Import, Module as Output, Op, Signature, Type};
 use super::graph::{Action, Callee, Need, Node, Var, RAX, RCX, RDI, RDX, RSI, RSP};
@@ -32,6 +33,12 @@ pub struct Input<'a> {
     /// The most pages that the memory may have.
     pub pages: u64,
     pub exports: Vec<Public>,
+    /// The translated functions that C calls, by name or by address.
+    pub entries: Vec<Entry>,
+    /// The names of those that C calls by name.
+    pub public: BTreeSet<String>,
+    /// Whether the code becomes that of a processor instead of WebAssembly.
+    pub is_native: bool,
     /// Names of data whose places are exported as functions without parameters.
     pub places: Vec<&'a str>,
 }
@@ -165,15 +172,17 @@ fn write_item(item: &DataItem, at: u64, out: &mut Vec<u8>) {
     }
 }
 
-/// The bytes of data by their places, the places of symbols, and the end of all.
-type Placed = (Vec<(u64, Vec<u8>)>, HashMap<String, u64>, u64);
+/// The bytes of data by their places, the places of symbols, and the ends of what
+/// never changes and of all.
+type Placed = (Vec<(u64, Vec<u8>)>, HashMap<String, u64>, u64, u64);
 
-/// Places the data of modules and returns its bytes, its symbols and its end.
+/// Places the data of modules and returns its bytes, its symbols and its ends.
 fn place_data(modules: &[&Module], used: &HashSet<(usize, usize)>, start: u64) -> Placed {
     let mut at = start;
     let mut parts: Vec<(u64, Vec<u8>)> = Vec::new();
     let mut places = HashMap::new();
     let order = [SectionKind::Rodata, SectionKind::Data, SectionKind::Bss];
+    let mut constants = start;
     for kind in order {
         for (number, module) in modules.iter().enumerate() {
             for (part, section) in module.sections.iter().enumerate() {
@@ -207,8 +216,12 @@ fn place_data(modules: &[&Module], used: &HashSet<(usize, usize)>, start: u64) -
                 }
             }
         }
+        if kind == SectionKind::Rodata {
+            at = at.next_multiple_of(16);
+            constants = at;
+        }
     }
-    (parts, places, at)
+    (parts, places, constants, at)
 }
 
 /// The modules of a program and what they define.
@@ -254,8 +267,13 @@ impl<'a> Known<'a> {
     }
 }
 
+/// Makes the file of a program.
+pub fn link(input: Input<'_>) -> Result<Vec<u8>, String> {
+    Ok(build(input)?.write())
+}
+
 /// Makes the module of a program.
-pub fn link(mut input: Input<'_>) -> Result<Vec<u8>, String> {
+pub fn build(mut input: Input<'_>) -> Result<Output, String> {
     let width = input.width;
     for (name, module) in &mut input.modules {
         qualify(name, module);
@@ -269,7 +287,7 @@ pub fn link(mut input: Input<'_>) -> Result<Vec<u8>, String> {
         .fixed
         .iter()
         .enumerate()
-        .map(|(index, one)| (one.name, index))
+        .map(|(index, one)| (&*one.name, index))
         .collect();
 
     // What the exports reach.
@@ -281,6 +299,15 @@ pub fn link(mut input: Input<'_>) -> Result<Vec<u8>, String> {
     let mut pending: Vec<&str> = Vec::new();
     for public in &input.exports {
         pending.push(&public.symbol);
+    }
+    let entry_names: HashMap<&str, usize> = (0..)
+        .zip(&input.entries)
+        .map(|(index, one)| (one.name.as_str(), index))
+        .collect();
+    let mut used_entries: BTreeSet<usize> = BTreeSet::new();
+    for name in &input.public {
+        pending.push(name);
+        used_entries.extend(entry_names.get(name.as_str()));
     }
     for place in &input.places {
         used_sections.extend(known.sections.get(place));
@@ -301,6 +328,11 @@ pub fn link(mut input: Input<'_>) -> Result<Vec<u8>, String> {
         let (called, named) = symbols_of(function);
         pending.extend(called);
         for name in named {
+            if let Some(&index) = entry_names.get(name) {
+                used_entries.insert(index);
+                pending.push(name);
+                continue;
+            }
             known.require(library, name)?;
             match known.sections.get(name) {
                 Some(&section) => {
@@ -320,8 +352,11 @@ pub fn link(mut input: Input<'_>) -> Result<Vec<u8>, String> {
         return Err(format!("nothing defines {}", list.join(", ")));
     }
 
-    let start = LOWEST + input.stack;
-    let (data, places, end) =
+    let start = match input.is_native {
+        true => 0,
+        false => LOWEST + input.stack,
+    };
+    let (data, places, constants, end) =
         place_data(&known.modules, &used_sections, start.next_multiple_of(16));
     let texts: Vec<Text<'_>> = found
         .iter()
@@ -336,15 +371,24 @@ pub fn link(mut input: Input<'_>) -> Result<Vec<u8>, String> {
             .map(|&index| input.fixed[index].clone())
             .collect();
         // The functions of the host come first in a module.
-        kept.sort_by_key(|one| !matches!(one.work, Work::Import(..)));
+        kept.sort_by_key(|one| !one.is_outside());
         kept
     };
     let mut names = Names {
         data: places,
+        constants: input.is_native.then_some(constants),
         ..Names::default()
     };
+    for (number, &index) in used_entries.iter().enumerate() {
+        names
+            .entries
+            .insert(input.entries[index].name.clone(), number as i64);
+    }
     let defined = texts.iter().map(|text| text.name);
-    for (index, name) in defined.chain(fixed.iter().map(|one| one.name)).enumerate() {
+    for (index, name) in defined
+        .chain(fixed.iter().map(|one| &*one.name))
+        .enumerate()
+    {
         names.functions.insert(name.to_string(), index);
     }
     let addressed: Vec<usize> = with_address
@@ -389,7 +433,7 @@ pub fn link(mut input: Input<'_>) -> Result<Vec<u8>, String> {
     if !wrong.is_empty() {
         return Err(wrong.join("; "));
     }
-    let roots: Vec<(usize, Surface)> = input
+    let mut roots: Vec<(usize, Surface)> = input
         .exports
         .iter()
         .map(|public| {
@@ -400,6 +444,10 @@ pub fn link(mut input: Input<'_>) -> Result<Vec<u8>, String> {
             (names.functions[&public.symbol], surface)
         })
         .collect();
+    roots.extend(used_entries.iter().map(|&index| {
+        let entry = &input.entries[index];
+        (names.functions[&entry.name], crossing::asked(&entry.shape))
+    }));
     let needs = Needs::of(&lifts, &fixed, &callers, &addressed, width, &roots);
 
     let mut signatures = Vec::new();
@@ -418,21 +466,31 @@ pub fn link(mut input: Input<'_>) -> Result<Vec<u8>, String> {
         signatures.push(signature(surface, &types));
     }
     let indirect = signature(&needs.indirect, &emit::type_of);
-    let imports = fixed
-        .iter()
-        .filter(|one| matches!(one.work, Work::Import(..)))
-        .count();
+    let imports = fixed.iter().filter(|one| one.is_outside()).count();
     let count = texts.len();
     let all = count + fixed.len();
-    let numbers: Vec<u32> = (imports..imports + all)
+    let mut numbers: Vec<u32> = (imports..imports + all)
         .map(|number| number as u32)
         .collect();
+    let entry_numbers: Vec<u32> = (0..used_entries.len())
+        .map(|number| (imports + all + number) as u32)
+        .collect();
+    // A processor calls what comes from outside without a step between.
+    for (index, one) in fixed.iter().enumerate() {
+        let is_plain = one.takes.len() <= 1 && matches!(one.work, Work::Import(..));
+        if input.is_native && is_plain {
+            numbers[count + index] = index as u32;
+        }
+    }
     let program = Program {
         needs: &needs,
         signatures: &signatures,
         numbers: &numbers,
         indirect: &indirect,
         width,
+        is_native: input.is_native,
+        fixed: fixed.len(),
+        entries: &entry_numbers,
     };
 
     let mut output = Output {
@@ -446,15 +504,25 @@ pub fn link(mut input: Input<'_>) -> Result<Vec<u8>, String> {
         first_address: 1,
         throws: false,
         pages: (end.div_ceil(PAGE), input.pages),
+        ends: (constants, end),
         data,
     };
     for (index, text) in texts.iter().enumerate() {
         let body = function(&program, &lifts[index], index);
         output.functions.push((signatures[index].clone(), body));
-        output.names.push(text.name.to_string());
+        let is_entry = names.entries.contains_key(text.name);
+        let suffix = if is_entry { " inside" } else { "" };
+        output.names.push(format!("{}{suffix}", text.name));
     }
     for (index, one) in fixed.iter().enumerate() {
         let signature = signatures[count + index].clone();
+        if let Some(shape) = &one.shape {
+            output.imports.push(Import {
+                module: String::new(),
+                name: one.name.to_string(),
+                signature: crossing::signature(shape),
+            });
+        }
         if let Work::Import(module, name) = one.work {
             output.imports.push(Import {
                 module: module.to_string(),
@@ -468,7 +536,27 @@ pub fn link(mut input: Input<'_>) -> Result<Vec<u8>, String> {
         output.throws |= matches!(one.work, Work::Attempt | Work::Leave);
         let body = native(one, &program, index as u32);
         output.functions.push((signature, body));
-        output.names.push(one.name.to_string());
+        let suffix = if input.is_native { " from outside" } else { "" };
+        output.names.push(format!("{}{suffix}", one.name));
+    }
+    for (&index, &number) in used_entries.iter().zip(&entry_numbers) {
+        let entry = &input.entries[index];
+        let own = names.functions[&entry.name];
+        let of = |needs, types: &[Type]| -> Vec<(Var, Type)> {
+            let vars = registers(needs).map(|(var, _)| var);
+            vars.zip(types.iter().copied()).collect()
+        };
+        let takes = of(&needs.surfaces[own].takes, &signatures[own].params);
+        let gives = of(&needs.surfaces[own].gives, &signatures[own].results);
+        let body = crossing::enter(entry, &takes, &gives, numbers[own]);
+        output
+            .functions
+            .push((crossing::signature(&entry.shape), body));
+        output.names.push(entry.name.clone());
+        if input.public.contains(&entry.name) {
+            let export = Export::Function(number);
+            output.exports.push((entry.name.clone(), export));
+        }
     }
     for &index in &addressed {
         if signatures[index] == indirect {
@@ -507,8 +595,8 @@ pub fn link(mut input: Input<'_>) -> Result<Vec<u8>, String> {
             results: vec![width.address()],
         };
         let body = Body {
-            locals: Vec::new(),
             code,
+            ..Body::default()
         };
         output.functions.push((signature, body));
         output.names.push((*name).to_string());
@@ -517,7 +605,7 @@ pub fn link(mut input: Input<'_>) -> Result<Vec<u8>, String> {
             .push(((*name).to_string(), Export::Function(number)));
     }
     output.exports.push(("memory".to_string(), Export::Memory));
-    Ok(output.write())
+    Ok(output)
 }
 
 /// The registers of whole numbers that functions take, in order.
@@ -610,10 +698,17 @@ fn all_effects(
         }
     }
     for one in fixed {
-        effects.push(Effects {
+        let mut own = Effects {
             changes: u32::from(one.gives.is_some()) << RAX,
             ..Effects::default()
-        });
+        };
+        if let Some(shape) = &one.shape {
+            let gives = crossing::surface(shape).gives;
+            let gives = (0..gives.len()).filter(|&var| gives[var] != 0);
+            own.changes = gives.fold(0, |all, var| all | 1 << var);
+            own.stacked = crossing::stacked(shape);
+        }
+        effects.push(own);
     }
     for name in HELPER_NAMES {
         if let Some(&index) = names.functions.get(name) {
@@ -691,7 +786,11 @@ fn enter(public: &Public, program: &Program<'_>, index: usize, stack: u64) -> Bo
             emit::zero(&mut code, *to);
         }
     }
-    Body { locals, code }
+    Body {
+        locals,
+        code,
+        ..Body::default()
+    }
 }
 
 /// The code of a function that is not translated.
@@ -710,7 +809,22 @@ fn native(one: &Fixed, program: &Program<'_>, import: u32) -> Body {
             }
             code.call(import);
         }
+        Work::C => {
+            let index = program.numbers.len() - program.fixed + import as usize;
+            let surface = &program.needs.surfaces[index];
+            let of = |needs, types: &[Type]| -> Vec<(Var, Type)> {
+                let vars = registers(needs).map(|(var, _)| var);
+                vars.zip(types.iter().copied()).collect()
+            };
+            let signature = &program.signatures[index];
+            let takes = of(&surface.takes, &signature.params);
+            let gives = of(&surface.gives, &signature.results);
+            let shape = one.shape.as_deref().cloned().unwrap_or_default();
+            return crossing::leave(&shape, &takes, &gives, import);
+        }
         Work::Leave => code.throw(),
+        #[cfg(test)]
+        Work::Stop => code.unreachable(),
         Work::MemorySize => {
             code.memory_size();
             emit::convert(&mut code, width.address(), Type::I64);
@@ -753,8 +867,8 @@ fn native(one: &Fixed, program: &Program<'_>, import: u32) -> Body {
         }
     }
     Body {
-        locals: Vec::new(),
         code,
+        ..Body::default()
     }
 }
 

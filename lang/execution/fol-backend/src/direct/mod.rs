@@ -9,7 +9,6 @@ pub mod layout;
 pub mod link;
 pub mod opt;
 pub(crate) mod portable;
-mod postfix;
 pub mod regalloc;
 mod relations;
 pub mod riscv64;
@@ -21,8 +20,6 @@ pub mod translate;
 mod unset;
 mod values;
 pub mod wasm;
-pub(crate) mod wasm32;
-mod wide;
 pub mod x86_64;
 
 #[cfg(test)]

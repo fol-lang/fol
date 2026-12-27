@@ -121,6 +121,9 @@ pub fn emit_abi_exports(
 }
 
 fn emit_abi_containment_runtime(ctx: &mut ModuleContext<'_>) {
+    if ctx.is_small() {
+        return;
+    }
     ctx.bss.data.push(DataItem::Align(8));
     ctx.bss.data.push(DataItem::Label {
         name: ABI_TLS_ONCE_SYM.to_string(),
@@ -569,7 +572,7 @@ impl SysVArgAllocator {
     }
 
     pub(super) fn alloc_ptr(&mut self) -> CParamLoc {
-        self.shape.params.push(CValue::int());
+        self.shape.params.push(CValue::address());
         if self.next_gpr < 6 {
             let r = self.next_gpr;
             self.next_gpr += 1;
@@ -1214,15 +1217,22 @@ fn emit_export_wrapper_pair(
     }
 
     // 4. Execute the FOL routine (and lazy global init) under panic containment.
-    b.lea_sym(RDI, thunk_sym);
-    b.lea_rbp(RSI, call_ctx_rbp_off);
     let attempt_sym = if ctx.abi_trap_containment {
         ABI_ATTEMPT_SYM
     } else {
         "fol_rt_logic_attempt"
     };
-    b.call_sym(attempt_sym);
-    if active_loans.is_empty() {
+    if ctx.is_small() {
+        b.lea_rbp(RDI, call_ctx_rbp_off);
+        b.call_sym(thunk_sym);
+    } else {
+        b.lea_sym(RDI, thunk_sym);
+        b.lea_rbp(RSI, call_ctx_rbp_off);
+        b.call_sym(attempt_sym);
+    }
+    if ctx.is_small() {
+        // A fault stops the processor, so the call came back whole.
+    } else if active_loans.is_empty() {
         b.emit2("test", Operand::Reg(reg8(RAX)), Operand::Reg(reg8(RAX)));
         b.jcc_label("jz", panic_lbl.clone());
     } else {

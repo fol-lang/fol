@@ -34,6 +34,8 @@ pub struct CValue {
     /// The alignment of its most aligned member.
     pub member_align: u64,
     pub aggregate: bool,
+    /// Whether it is an address, which some processors keep in fewer bytes.
+    pub address: bool,
     pub parts: Vec<CPart>,
 }
 
@@ -53,6 +55,7 @@ impl CValue {
             align: bytes,
             member_align: bytes,
             aggregate: false,
+            address: false,
             parts,
         }
     }
@@ -63,7 +66,15 @@ impl CValue {
             align,
             member_align: align,
             aggregate: true,
+            address: false,
             parts,
+        }
+    }
+
+    pub fn address() -> Self {
+        Self {
+            address: true,
+            ..Self::int()
         }
     }
 
@@ -115,6 +126,9 @@ pub struct CBoundary {
     /// The shapes of the calls of each part.
     calls: BTreeMap<usize, Vec<CShape>>,
     entries: BTreeMap<String, CEntry>,
+    /// The shapes of C functions that are called by name, for processors whose code
+    /// comes from graphs.
+    imports: BTreeMap<String, CShape>,
 }
 
 /// The start of the label before a call to a C function.
@@ -133,6 +147,7 @@ impl CBoundary {
     pub fn join(&mut self, part: Self) {
         self.calls.extend(part.calls);
         self.entries.extend(part.entries);
+        self.imports.extend(part.imports);
     }
 
     /// Returns the label that goes right before a call of this shape.
@@ -145,6 +160,14 @@ impl CBoundary {
 
     pub fn add_entry(&mut self, name: impl Into<String>, shape: CShape, export: bool) {
         self.entries.insert(name.into(), CEntry { shape, export });
+    }
+
+    pub fn add_import(&mut self, name: impl Into<String>, shape: CShape) {
+        self.imports.insert(name.into(), shape);
+    }
+
+    pub fn imports(&self) -> &BTreeMap<String, CShape> {
+        &self.imports
     }
 
     pub fn entries(&self) -> &BTreeMap<String, CEntry> {
@@ -167,7 +190,7 @@ impl CBoundary {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Place {
+pub enum Place {
     General(u8),
     Vector(u8),
     Stack(u64),
@@ -175,27 +198,27 @@ pub(super) enum Place {
 
 /// Where the bytes of a value from an offset on are passed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Piece {
-    pub(super) place: Place,
-    pub(super) offset: u64,
-    pub(super) bytes: u64,
+pub struct Piece {
+    pub place: Place,
+    pub offset: u64,
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Passing {
+pub enum Passing {
     Pieces(Vec<Piece>),
     /// The address of the value.
     Pointer(Place),
 }
 
-pub(super) struct Convention {
-    pub(super) params: Vec<Passing>,
+pub struct Convention {
+    pub params: Vec<Passing>,
     /// The result's registers; `None` when it goes to memory the caller names.
-    pub(super) result: Option<Vec<Piece>>,
-    pub(super) stack: u64,
+    pub result: Option<Vec<Piece>>,
+    pub stack: u64,
 }
 
-pub(super) struct Allocator {
+pub struct Allocator {
     pub(super) general: u8,
     pub(super) general_limit: u8,
     pub(super) vector: u8,
@@ -247,7 +270,7 @@ fn sysv_classes(value: &CValue) -> Vec<Option<bool>> {
     classes
 }
 
-pub(super) fn sysv(shape: &CShape) -> Convention {
+pub fn sysv(shape: &CShape) -> Convention {
     let result = match &shape.result {
         Some(value) if value.size > 16 => None,
         Some(value) => {
