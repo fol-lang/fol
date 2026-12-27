@@ -1859,7 +1859,7 @@ fn compile_member_source_scope_for_model(
         target.pointer_width(),
         Some(&target),
         None,
-        Purpose::Whole,
+        Purpose::Build,
     )
     .map(|(lowered, _)| lowered)
 }
@@ -1885,7 +1885,7 @@ pub(crate) fn compile_member_source_scope_with_proofs(
         .and_then(|name| name.to_str())
         .unwrap_or("package");
     let purpose = match config.proof_fuzz_samples {
-        Some(_) => Purpose::Whole,
+        Some(_) => Purpose::Build,
         None => purpose,
     };
     let c_imports = member_c_imports(
@@ -1901,9 +1901,8 @@ pub(crate) fn compile_member_source_scope_with_proofs(
         source_scope.display(),
         resolver_config(workspace, config),
     );
-    let directory = workspace.build_root.join("checked");
-    let entry = member_display_name(package_root);
-    let verdicts = Verdicts::read(&directory, pkg_label, entry, &context, purpose);
+    let directory = workspace.cache_root.join("checked");
+    let verdicts = Verdicts::read(&directory, pkg_label, &context, purpose);
     let compile = |plan: &std::sync::Arc<fol_parser::outline::BodyPlan>| {
         front_end_planned(
             workspace,
@@ -2911,7 +2910,7 @@ fn compile_member_workspace_targeted(
         config,
         selection,
         false,
-        Purpose::Whole,
+        Purpose::Build,
     )
     .map(|(lowered, _)| lowered)
 }

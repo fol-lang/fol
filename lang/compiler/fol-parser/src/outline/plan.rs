@@ -70,6 +70,11 @@ impl BodyPlan {
         self.sources.get(key).filter(|plan| plan.text == text)
     }
 
+    /// Whether every body is parsed.
+    pub fn is_empty(&self) -> bool {
+        self.sources.is_empty()
+    }
+
     pub(crate) fn note(&self, source: SeenSource) {
         self.seen.lock().expect("the list of sources").push(source);
     }

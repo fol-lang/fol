@@ -17,14 +17,16 @@ fn source(package: &str, name: &str, text: &str) -> SeenSource {
     }
 }
 
-/// Which of the sources need another check after `after` took the place of
-/// `before`.
+/// The sources of the routines that need another check after `after` took the
+/// place of `before`.
 fn stale(before: &[SeenSource], after: &[SeenSource], imports: &Imports) -> Vec<String> {
     let standing = |sources: &[SeenSource]| Names::new(sources, imports).unwrap().stand_for(7);
-    let changed = standing(before).into_iter().zip(standing(after)).zip(after);
-    changed
-        .filter(|((before, after), _)| before != after)
-        .map(|(_, source)| source.key.path.clone())
+    let known: Vec<u128> = standing(before).into_iter().map(|(_, sum)| sum).collect();
+    let stale = standing(after)
+        .into_iter()
+        .filter(|(_, sum)| !known.contains(sum));
+    stale
+        .map(|((source, _), _)| after[source].key.path.clone())
         .collect()
 }
 
@@ -44,15 +46,25 @@ fn shapes(texts: [&str; 6]) -> Vec<SeenSource> {
 }
 
 #[test]
-fn an_edit_in_a_body_reaches_no_other_source() {
+fn an_edit_in_a_body_reaches_no_other_routine() {
     let before = shapes([SHAPE, LENGTH, AREA, SCALE, MAIN, OTHER]);
     let scale = "fun[] scale(x: int): int = { var y: int = x + x; return y; };";
     let after = shapes([SHAPE, LENGTH, AREA, scale, MAIN, OTHER]);
     assert_eq!(
         stale(&before, &after, &Imports::new()),
         ["/app/scale.fol"],
-        "only the edited source is checked again"
+        "only the edited routine is checked again"
     );
+
+    let joined = |scale: &str| {
+        [source(
+            "app",
+            "all",
+            &format!("{SHAPE}{LENGTH}{scale}{MAIN}{AREA}"),
+        )]
+    };
+    let stale = stale(&joined(SCALE), &joined(scale), &Imports::new());
+    assert_eq!(stale, ["/app/all.fol"], "the same holds inside of a source");
 }
 
 #[test]
@@ -61,12 +73,7 @@ fn an_edit_of_a_surface_reaches_all_who_can_see_it() {
     let wider = shapes([SHAPE, "ali Length: i32;", AREA, SCALE, MAIN, OTHER]);
     assert_eq!(
         stale(&before, &wider, &Imports::new()),
-        [
-            "/app/shape.fol",
-            "/app/length.fol",
-            "/app/area.fol",
-            "/app/main.fol"
-        ],
+        ["/app/area.fol", "/app/main.fol"],
         "a type is reached through the types that name it"
     );
     let scale = "fun[] scale(x: str): int = { return 2; };";
@@ -86,7 +93,7 @@ fn a_generic_body_belongs_to_the_surface() {
     let before = [source("app", "twice", twice), source("app", "user", user)];
     let after = [source("app", "twice", once), source("app", "user", user)];
     let stale = stale(&before, &after, &Imports::new());
-    assert_eq!(stale, ["/app/twice.fol", "/app/user.fol"]);
+    assert_eq!(stale, ["/app/user.fol"]);
 }
 
 #[test]
@@ -150,7 +157,7 @@ impl Package {
                 .map_err(|error| format!("{error:?} {:?}", error.diagnostics()))
         };
         let kept = run();
-        fs::remove_dir_all(self.root.join(".fol/build/checked")).ok();
+        fs::remove_dir_all(self.root.join(".fol/cache/checked")).ok();
         assert_eq!(kept, run());
         kept
     }
@@ -216,7 +223,7 @@ fn damaged_verdicts_are_ignored() {
     let package = Package::new("fol_frontend_verdict_damage");
     package.write("main.fol", "fun[] main(): int = { return 0; };\n");
     check_workspace(&package.workspace).expect("the file is right");
-    let kept = fs::read_dir(package.root.join(".fol/build/checked")).unwrap();
+    let kept = fs::read_dir(package.root.join(".fol/cache/checked")).unwrap();
     let kept: Vec<_> = kept.map(|entry| entry.unwrap().path()).collect();
     assert_eq!(kept.len(), 1);
     let whole = fs::read_to_string(&kept[0]).unwrap();
