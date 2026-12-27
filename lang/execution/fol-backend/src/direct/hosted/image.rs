@@ -1,18 +1,16 @@
 //! Lays out a position-independent program and writes its file.
 
 use super::library::Import;
+use super::machine::{Machine, X86_64};
 use super::object::{Fix, Object, Place, Refusal, Symbol};
 use super::{Program, HEADER};
 use std::collections::HashMap;
 
-const PAGE: u64 = 4096;
 const FILE_HEADER: u64 = 64;
 const PROGRAM_HEADER: u64 = 56;
 const PROGRAM_HEADERS: u64 = 10;
 const SYMBOL: u64 = 24;
 const RELOCATION: u64 = 24;
-/// A jump to an imported function, through its address in the table.
-const JUMP: u64 = 8;
 
 const ALLOCATED: u64 = 2;
 const WRITABLE: u64 = 1;
@@ -64,7 +62,7 @@ const PARTS: [(Part, Shape); 16] = [
     (Part::FrameIndex, (".eh_frame_hdr", PROGBITS, 0, 4, 0)),
     (Part::Frames, (".eh_frame", PROGBITS, 0, 8, 0)),
     (Part::Constants, (".rodata", PROGBITS, 0, 1, 0)),
-    (Part::Jumps, (".plt", PROGBITS, EXECUTABLE, 16, JUMP)),
+    (Part::Jumps, (".plt", PROGBITS, EXECUTABLE, 16, 0)),
     (Part::Code, (".text", PROGBITS, EXECUTABLE, 16, 0)),
     (Part::Dynamic, (".dynamic", DYNAMIC, WRITABLE, 8, 16)),
     (Part::Table, (".got", PROGBITS, WRITABLE, 8, 8)),
@@ -125,6 +123,7 @@ struct Span {
 
 pub struct Image<'a> {
     program: &'a Program<'a>,
+    machine: &'a Machine,
     imports: &'a [(&'a str, Import)],
     numbers: HashMap<&'a str, usize>,
     loader: &'a str,
@@ -147,6 +146,7 @@ impl<'a> Image<'a> {
         let names = imports.iter().enumerate();
         let mut image = Self {
             program,
+            machine: program.machine,
             imports,
             numbers: names.map(|(at, (name, _))| (*name, at)).collect(),
             loader,
@@ -254,7 +254,7 @@ impl<'a> Image<'a> {
         set(Part::Bindings, RELOCATION * imports);
         let entries = self.frame_count() as u64;
         set(Part::FrameIndex, 12 + 8 * entries);
-        set(Part::Jumps, JUMP * imports);
+        set(Part::Jumps, self.machine.jump * imports);
         set(Part::Dynamic, self.dynamic().0.len() as u64);
         set(Part::Table, 8 * imports);
         // A zero length ends the frames.
@@ -264,7 +264,7 @@ impl<'a> Image<'a> {
         let mut address = offset;
         for (at, (part, (_, kind, ..))) in PARTS.iter().enumerate() {
             if at > 0 && SEGMENTS.contains(part) {
-                address = address.next_multiple_of(PAGE) + offset % PAGE;
+                address = address.next_multiple_of(self.machine.page) + offset % self.machine.page;
             }
             let start = address.next_multiple_of(aligns[at]);
             offset += start - address;
@@ -303,7 +303,7 @@ impl<'a> Image<'a> {
             return Some(0);
         }
         let number = *self.numbers.get(name)? as u64;
-        Some(self.span(Part::Jumps).address + JUMP * number)
+        Some(self.span(Part::Jumps).address + self.machine.jump * number)
     }
 
     fn dynamic(&self) -> Fields {
@@ -364,9 +364,11 @@ impl<'a> Image<'a> {
     }
 
     fn write_sections(&self, file: &mut [u8]) -> Result<(), Refusal> {
-        const NOP: u8 = 0x90;
         let code = self.span(Part::Code);
-        file[code.offset as usize..][..code.size as usize].fill(NOP);
+        if self.machine.number == X86_64.number {
+            const NOP: u8 = 0x90;
+            file[code.offset as usize..][..code.size as usize].fill(NOP);
+        }
         for (number, object) in self.program.objects.iter().enumerate() {
             for (section, &within) in object.sections.iter().zip(&self.offsets[number]) {
                 let part = self.span(part_of(section.place));
@@ -410,7 +412,6 @@ impl<'a> Image<'a> {
 
     /// Writes what the loader reads, and the jumps to imported functions.
     fn write_tables(&self, file: &mut [u8]) {
-        const BIND: u64 = 6;
         self.put(file, Part::Loader, self.loader.as_bytes());
         self.put(file, Part::Symbols, &self.symbols.0);
         self.put(file, Part::Names, &self.names.0);
@@ -430,10 +431,12 @@ impl<'a> Image<'a> {
         let mut code = Fields::default();
         for number in 0..self.imports.len() as u64 {
             let slot = table.address + 8 * number;
-            bindings.wide(slot).wide((number + 1) << 32 | BIND).wide(0);
-            // jmp [rip + slot]; int3; int3
-            let next = jumps.address + JUMP * number + 6;
-            code.half(0x25ff).word((slot - next) as u32).half(0xcccc);
+            bindings
+                .wide(slot)
+                .wide((number + 1) << 32 | self.machine.bind)
+                .wide(0);
+            let address = jumps.address + self.machine.jump * number;
+            code.0.extend(self.machine.jump_to(address, slot));
         }
         self.put(file, Part::Bindings, &bindings.0);
         self.put(file, Part::Jumps, &code.0);
@@ -543,7 +546,7 @@ impl<'a> Image<'a> {
 
     fn write_headers(&self, file: &mut Vec<u8>, sections: Vec<Fields>) -> Result<(), Refusal> {
         const SHARED: u16 = 3;
-        const X86_64: u16 = 62;
+
         file.resize(file.len().next_multiple_of(8), 0);
         let table = file.len() as u64;
         let count = sections.len() as u16;
@@ -554,8 +557,9 @@ impl<'a> Image<'a> {
             .ok_or("the program has no start")?;
         let mut fields = Fields(b"\x7fELF\x02\x01\x01".to_vec());
         fields.0.resize(16, 0);
-        fields.half(SHARED).half(X86_64).word(1);
-        fields.wide(entry).wide(FILE_HEADER).wide(table).word(0);
+        fields.half(SHARED).half(self.machine.number).word(1);
+        fields.wide(entry).wide(FILE_HEADER).wide(table);
+        fields.word(self.machine.flags);
         fields.half(FILE_HEADER as u16).half(PROGRAM_HEADER as u16);
         fields.half(PROGRAM_HEADERS as u16).half(64);
         fields.half(count).half(count - 1);
@@ -581,7 +585,7 @@ impl<'a> Image<'a> {
 
         let table = self.span(Part::Table);
         // The loader protects whole pages of what it has bound.
-        let bound = (table.address + table.size).next_multiple_of(PAGE);
+        let bound = (table.address + table.size).next_multiple_of(self.machine.page);
         let starts = SEGMENTS.map(|part| part as usize);
         for (at, flags) in [READ, READ | EXECUTE, READ | WRITE, READ | WRITE]
             .into_iter()
@@ -601,7 +605,7 @@ impl<'a> Image<'a> {
                 Part::Zeroed => last.offset,
                 _ => last.offset + last.size,
             } - span.offset;
-            span.align = PAGE;
+            span.align = self.machine.page;
             segment(1, flags, span, memory);
         }
         let (dynamic, size) = whole(Part::Dynamic);

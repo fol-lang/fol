@@ -11,7 +11,7 @@ FOL source
 ```
 
 `folc` generates the machine code and encodes the object itself. It also links
-programs for the x86-64 Linux machine it runs on, Windows programs, board images,
+programs for glibc Linux on x86-64, ARM64 and RISC-V, Windows programs, board images,
 the Cortex-M static library, and browser modules, without an outside linker. Other programs
 for Linux are linked with the target's C compiler driver. No Rust toolchain
 takes part in either case.
@@ -117,7 +117,7 @@ Unknown spellings are rejected before the backend tries to build.
 
 A program needs a C compiler driver to link when it
 
-- is for another target than the x86-64 glibc Linux machine that builds it
+- is for a target with musl, or for x86-64 Linux when another system builds it
 - links C libraries or imports from C
 - is a shared library, or has a sanitizer
 

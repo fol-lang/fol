@@ -22,6 +22,16 @@ const LOADER: &str = "/lib64/ld-linux-x86-64.so.2";
 /// order in which they are searched.
 const LIBRARIES: [&str; 4] = ["libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2"];
 
+impl Import {
+    /// A function of the C library in any version.
+    pub fn usual() -> Self {
+        Self {
+            library: LIBRARIES[0],
+            version: None,
+        }
+    }
+}
+
 impl Host {
     /// The loader of the C compiler in a Nix shell, the usual one, or that of a
     /// program that every system has.

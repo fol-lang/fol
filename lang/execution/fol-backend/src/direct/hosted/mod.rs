@@ -1,4 +1,5 @@
-//! Links programs for the computer that builds them, without a C compiler.
+//! Links programs without a C compiler: those for the computer that builds them,
+//! for the glibc of another processor, and for Windows.
 //!
 //! A program is made of its own object, its assembly files, and the members of
 //! the runtime that they use. All else comes from the C library, which the
@@ -6,19 +7,18 @@
 
 mod image;
 mod library;
+pub mod machine;
 mod object;
 mod publish;
 mod windows;
 
-use super::ar;
+use super::{ar, translate};
 use image::Image;
-use library::Host;
+use library::{Host, Import};
+use machine::Machine;
 use object::{Object, Refusal};
 pub use publish::write_program;
 use std::collections::{BTreeSet, HashMap};
-
-const START: &str = include_str!("start.asm");
-const AT_FORK: &str = include_str!("atfork.asm");
 
 /// The name of the first header of the program.
 const HEADER: &str = "__ehdr_start";
@@ -28,6 +28,7 @@ type Definition = (usize, usize);
 
 /// The objects of a program and the global symbols that they define.
 struct Program<'a> {
+    machine: &'a Machine,
     objects: Vec<Object<'a>>,
     known: HashMap<&'a str, Definition>,
 }
@@ -56,47 +57,75 @@ impl<'a> Program<'a> {
     }
 }
 
-/// Links objects and the members of an archive that they need into a program.
-pub fn link(objects: &[Vec<u8>], archive: Option<&[u8]>) -> Result<Vec<u8>, Refusal> {
-    let host = Host::find().ok_or("no C library was found on this computer")?;
+/// Links objects and the members of an archive that they need into a program for
+/// Linux.
+pub fn link(
+    objects: &[Vec<u8>],
+    archive: Option<&[u8]>,
+    machine: &Machine,
+) -> Result<Vec<u8>, Refusal> {
+    let is_own = machine.number == machine::X86_64.number;
+    let host = Host::find();
+    if is_own && host.is_none() {
+        return Err("no C library was found on this computer".to_string());
+    }
     let own = |source| {
-        asma::assemble_source_to_object(source, asma::target::TargetSpec::X86_64_LINUX_ELF)
-            .map_err(|error| error.to_string())
+        let mut module = asma::syntax::parse_module(source).map_err(|error| error.to_string())?;
+        translate::prepare(&mut module);
+        let assembled = asma::assemble_module(&module);
+        let mut assembled = assembled.map_err(|error| error.to_string())?;
+        translate::emit(&mut assembled, machine.spec).map_err(|error| error.to_string())
     };
-    let (start, at_fork) = (own(START)?, own(AT_FORK)?);
+    let (start, at_fork) = (own(machine.start)?, own(machine.at_fork)?);
 
     let members = archive.map_or(Ok(Vec::new()), ar::read)?;
     let mut program = Program {
+        machine,
         objects: Vec::new(),
         known: HashMap::new(),
     };
     for file in objects.iter().chain([&start]) {
-        program.add(Object::read(file)?)?;
+        program.add(Object::read(file, machine)?)?;
     }
     let files = members.iter().map(|member| member.bytes.as_slice());
     let files = files.chain([at_fork.as_slice()]);
-    add_needed(
-        &mut program,
-        files.map(Object::read).collect::<Result<_, _>>()?,
-        &[],
-    )?;
+    let files = files.map(|file| Object::read(file, machine));
+    add_needed(&mut program, files.collect::<Result<_, _>>()?, &[])?;
 
-    let imports = host.imports(program.missing())?;
-    Image::new(&program, &host.loader, &imports).write()
+    // The functions are the same everywhere, so this computer's C library tells
+    // whether one exists. Only its own programs ask for its versions.
+    let names = program.missing();
+    let imports = match &host {
+        Some(host) => host.imports(names)?,
+        None => names
+            .into_iter()
+            .map(|name| (name, Import::usual()))
+            .collect(),
+    };
+    if let (true, Some(host)) = (is_own, &host) {
+        return Image::new(&program, &host.loader, &imports).write();
+    }
+    let imports = imports.into_iter().map(|(name, _)| (name, Import::usual()));
+    let imports: Vec<_> = imports.collect();
+    Image::new(&program, machine.loader, &imports).write()
 }
 
 /// Links objects and the members of the runtime that they need into a program
 /// for Windows, whose start is one of these members.
 pub fn link_for_windows(objects: &[Vec<u8>], runtime: &[u8]) -> Result<Vec<u8>, Refusal> {
     let members = ar::read(runtime)?;
+    let machine = &machine::X86_64;
     let mut program = Program {
+        machine,
         objects: Vec::new(),
         known: HashMap::new(),
     };
     for file in objects {
-        program.add(Object::read(file)?)?;
+        program.add(Object::read(file, machine)?)?;
     }
-    let members = members.iter().map(|member| Object::read(&member.bytes));
+    let members = members
+        .iter()
+        .map(|member| Object::read(&member.bytes, machine));
     add_needed(
         &mut program,
         members.collect::<Result<_, _>>()?,
@@ -140,7 +169,7 @@ fn add_needed<'a>(
 
 #[cfg(all(test, target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
 mod tests {
-    use super::{ar, link};
+    use super::{ar, link, machine::X86_64};
     use asma::target::TargetSpec;
     use std::process::Command;
 
@@ -210,8 +239,8 @@ text:
 }
 ";
         let runtime = archive(&[unused, LENGTH]);
-        let program = link(&[object(MAIN)], Some(&runtime)).unwrap();
-        assert!(program == link(&[object(MAIN)], Some(&runtime)).unwrap());
+        let program = link(&[object(MAIN)], Some(&runtime), &X86_64).unwrap();
+        assert!(program == link(&[object(MAIN)], Some(&runtime), &X86_64).unwrap());
 
         let fixture = fol_testkit::TempFixture::new("hosted_program");
         std::fs::create_dir_all(fixture.path()).unwrap();
@@ -223,7 +252,7 @@ text:
 
     #[test]
     fn what_cannot_be_linked_is_named() {
-        let refusal = |objects: &[Vec<u8>], runtime| link(objects, runtime).unwrap_err();
+        let refusal = |objects: &[Vec<u8>], runtime| link(objects, runtime, &X86_64).unwrap_err();
         let missing = refusal(&[object(MAIN)], None);
         assert!(missing.contains("'add_length'"), "{missing}");
         let twice = refusal(&[object(MAIN), object(MAIN)], None);

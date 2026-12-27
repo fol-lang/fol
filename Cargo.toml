@@ -130,6 +130,11 @@ path = "test/native_recursive_types.rs"
 name = "native_threads"
 path = "test/native_threads.rs"
 
+# Programs for other processors under Linux, linked without a C compiler.
+[[test]]
+name = "native_linux_targets"
+path = "test/native_linux_targets.rs"
+
 # Programs for Windows, which run where Wine is installed.
 [[test]]
 name = "native_windows"

@@ -1,6 +1,7 @@
 //! Reads the objects that a program is linked from, alone or in archives, and
 //! what shared libraries offer.
 
+use super::machine::{Form, Machine};
 use std::collections::HashMap;
 
 /// Why a file cannot be linked here.
@@ -10,7 +11,6 @@ const HEADER: usize = 64;
 const SECTION_HEADER: usize = 64;
 const SYMBOL: usize = 24;
 const RELOCATION: usize = 24;
-const X86_64: u16 = 62;
 
 const PROGBITS: u32 = 1;
 const SYMTAB: u32 = 2;
@@ -72,14 +72,14 @@ struct Header<'a> {
     align: u64,
 }
 
-fn headers(file: &[u8], kind: u16) -> Result<Vec<Header<'_>>, Refusal> {
+fn headers(file: &[u8], kind: u16, machine: u16) -> Result<Vec<Header<'_>>, Refusal> {
     let bytes = Bytes(file);
     let is_ours = file.starts_with(b"\x7fELF\x02\x01")
         && file.len() >= HEADER
         && bytes.half(16) == kind
-        && bytes.half(18) == X86_64;
+        && bytes.half(18) == machine;
     if !is_ours {
-        return Err("a file is not an x86-64 ELF file of the expected kind".to_string());
+        return Err("a file is not an ELF file of the expected kind and processor".to_string());
     }
     let broken = || "a file has broken section headers".to_string();
     let table = bytes.wide(40) as usize;
@@ -125,23 +125,20 @@ pub struct Section<'a> {
     pub fixes: Vec<Fix>,
 }
 
-/// A distance of four bytes to a symbol, by the symbol's number in its object.
+/// A place that depends on a symbol, by the number of that in its object.
 pub struct Fix {
     pub offset: u64,
     pub symbol: usize,
     pub addend: i64,
+    pub form: Form,
 }
 
 impl Fix {
-    /// Writes the distance to a target into the bytes of a section.
+    /// Writes a target into the bytes of a section that lies at an address.
     pub fn write(&self, bytes: &mut [u8], address: u64, target: u64) -> Result<(), Refusal> {
-        let distance = target as i64 + self.addend - (address + self.offset) as i64;
-        let distance = i32::try_from(distance).map_err(|_| "the program is too large")?;
-        let at = self.offset as usize;
-        let field = bytes.get_mut(at..at + 4);
-        let field = field.ok_or("a relocation lies outside its section")?;
-        field.copy_from_slice(&distance.to_le_bytes());
-        Ok(())
+        let place = address + self.offset;
+        let target = target.wrapping_add_signed(self.addend);
+        self.form.write(bytes, self.offset as usize, place, target)
     }
 }
 
@@ -163,9 +160,9 @@ pub struct Object<'a> {
 }
 
 impl<'a> Object<'a> {
-    pub fn read(file: &'a [u8]) -> Result<Self, Refusal> {
+    pub fn read(file: &'a [u8], machine: &Machine) -> Result<Self, Refusal> {
         const RELOCATABLE: u16 = 1;
-        let headers = headers(file, RELOCATABLE)?;
+        let headers = headers(file, RELOCATABLE, machine.number)?;
         let mut sections: Vec<Section<'a>> = Vec::new();
         let mut numbers = vec![None; headers.len()];
         for (number, header) in numbers.iter_mut().zip(&headers) {
@@ -183,7 +180,7 @@ impl<'a> Object<'a> {
         }
         for header in headers.iter().filter(|header| header.kind == RELA) {
             if let Some(&Some(section)) = numbers.get(header.info) {
-                sections[section].fixes = fixes(header)?;
+                sections[section].fixes = fixes(header, machine)?;
             }
         }
         let mut symbols = Vec::new();
@@ -192,6 +189,9 @@ impl<'a> Object<'a> {
             for entry in table.bytes.chunks_exact(SYMBOL) {
                 symbols.push(symbol(Bytes(entry), Bytes(names), &numbers, &headers)?);
             }
+        }
+        for section in &mut sections {
+            join_pairs(section, &symbols)?;
         }
         Ok(Self { sections, symbols })
     }
@@ -222,20 +222,38 @@ fn place(header: &Header<'_>) -> Result<Place, Refusal> {
     })
 }
 
-fn fixes(header: &Header<'_>) -> Result<Vec<Fix>, Refusal> {
-    const DISTANCE: u32 = 2;
-    const CALL: u32 = 4;
+fn fixes(header: &Header<'_>, machine: &Machine) -> Result<Vec<Fix>, Refusal> {
     let entries = header.bytes.chunks_exact(RELOCATION).map(Bytes);
-    entries
-        .map(|entry| match entry.word(8) {
-            DISTANCE | CALL => Ok(Fix {
-                offset: entry.wide(0),
-                symbol: entry.word(12) as usize,
-                addend: entry.wide(16) as i64,
-            }),
-            kind => Err(format!("relocation {kind} needs a full linker")),
+    let fixes = entries.map(|entry| {
+        let kind = entry.word(8);
+        let form = machine.form(kind);
+        Ok(Fix {
+            offset: entry.wide(0),
+            symbol: entry.word(12) as usize,
+            addend: entry.wide(16) as i64,
+            form: form.ok_or_else(|| format!("relocation {kind} needs a full linker"))?,
         })
-        .collect()
+    });
+    fixes.collect()
+}
+
+/// Gives the second instruction of each pair the target of the first, which its
+/// own symbol names.
+fn join_pairs(section: &mut Section<'_>, symbols: &[Symbol<'_>]) -> Result<(), Refusal> {
+    let firsts = section.fixes.iter().filter(|fix| fix.form == Form::High);
+    let firsts: HashMap<u64, (usize, i64)> = firsts
+        .map(|fix| (fix.offset, (fix.symbol, fix.addend)))
+        .collect();
+    for fix in &mut section.fixes {
+        if let Form::Low(_) = fix.form {
+            let first = symbols.get(fix.symbol).map(|symbol| symbol.offset);
+            let first = first.and_then(|at| Some((at, firsts.get(&at)?)));
+            let (at, (symbol, addend)) = first.ok_or("half of an address stands alone")?;
+            (fix.symbol, fix.addend) = (*symbol, *addend);
+            fix.form = Form::Low(fix.offset - at);
+        }
+    }
+    Ok(())
 }
 
 fn symbol<'a>(
@@ -277,7 +295,7 @@ pub fn offers(file: &[u8]) -> Result<HashMap<&str, Option<&str>>, Refusal> {
     const SHARED: u16 = 3;
     const HIDDEN: u16 = 0x8000;
     const FUNCTIONS: [u8; 2] = [2, 10];
-    let headers = headers(file, SHARED)?;
+    let headers = headers(file, SHARED, super::machine::X86_64.number)?;
     let find = |kind: u32| headers.iter().find(|header| header.kind == kind);
     let names = |header: &Header<'_>| {
         let names = headers.get(header.link);

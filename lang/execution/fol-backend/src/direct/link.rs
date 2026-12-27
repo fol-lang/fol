@@ -515,7 +515,7 @@ fn link_direct_dev_binary_inner(
             &asm_objects,
             runtime_archive.as_deref(),
             &staged_binary,
-            is_windows,
+            &config.machine_target,
         ),
     };
     if let Err(reason) = linked {
@@ -564,9 +564,14 @@ fn needs_driver(config: &BackendConfig) -> Option<&'static str> {
         .native_link_plan
         .as_ref()
         .is_some_and(|plan| !plan.atoms.is_empty());
-    let is_own = target.runs_on_host().unwrap_or(false)
-        && target.rust_target_triple() == "x86_64-unknown-linux-gnu"
-        || target.os() == fol_types::TargetOs::Windows;
+    // Programs for the glibc of another processor need nothing of that system here.
+    let triple = target.rust_target_triple();
+    let is_own = target.os() == fol_types::TargetOs::Windows
+        || match triple {
+            "x86_64-unknown-linux-gnu" => target.runs_on_host().unwrap_or(false),
+            "aarch64-unknown-linux-gnu" | "riscv64gc-unknown-linux-gnu" => true,
+            _ => false,
+        };
     if config.product_kind() == BackendProductKind::SharedLibrary {
         Some("it is a shared library")
     } else if has_libraries || config.linked_imports.is_some() {
@@ -581,13 +586,26 @@ fn needs_driver(config: &BackendConfig) -> Option<&'static str> {
     }
 }
 
+/// What the linker knows about the processor of a target.
+fn machine_of(
+    target: &fol_types::ResolvedTarget,
+) -> Result<&'static super::hosted::machine::Machine, String> {
+    use super::hosted::machine::{AARCH64, RISCV64, X86_64};
+    match target.arch() {
+        fol_types::TargetArch::X86_64 => Ok(&X86_64),
+        fol_types::TargetArch::Aarch64 => Ok(&AARCH64),
+        fol_types::TargetArch::Riscv64Gc => Ok(&RISCV64),
+        other => Err(format!("{other:?} programs need another linker")),
+    }
+}
+
 /// Links a program here. The reason of a failure is one for a full linker.
 fn link_program(
     object: &Path,
     assembly: &[PathBuf],
     runtime: Option<&Path>,
     output: &Path,
-    is_windows: bool,
+    target: &fol_types::ResolvedTarget,
 ) -> Result<(), String> {
     let read = |path: &Path| {
         fs::read(path).map_err(|error| format!("'{}' cannot be read: {error}", path.display()))
@@ -597,8 +615,10 @@ fn link_program(
     let runtime = runtime.map(read).transpose()?;
     let objects = objects.collect::<Result<Vec<_>, _>>()?;
     let program = match runtime.as_deref() {
-        Some(runtime) if is_windows => super::hosted::link_for_windows(&objects, runtime)?,
-        runtime => super::hosted::link(&objects, runtime)?,
+        Some(runtime) if target.os() == fol_types::TargetOs::Windows => {
+            super::hosted::link_for_windows(&objects, runtime)?
+        }
+        runtime => super::hosted::link(&objects, runtime, machine_of(target)?)?,
     };
     super::hosted::write_program(output, &program)
         .map_err(|error| format!("'{}' cannot be written: {error}", output.display()))
