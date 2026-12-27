@@ -244,13 +244,16 @@ pub fn optimize(
         passes::merge(&mut code);
         settle(&mut code, false);
     }
+    if passes::hoist(&mut code) {
+        tidy(&mut code);
+    }
     if rounds::pair(&mut code)? {
         tidy(&mut code);
         passes::merge(&mut code);
         settle(&mut code, false);
-    }
-    if passes::hoist(&mut code) {
-        tidy(&mut code);
+        if passes::hoist(&mut code) {
+            tidy(&mut code);
+        }
     }
     const MOST_TESTS: usize = 6;
     for _ in 0..MOST_TESTS {
@@ -300,7 +303,9 @@ pub fn optimize(
     if !code.is_translated {
         shape::search(&mut code);
     }
-    pack::pack(&mut code);
+    if pack::pack(&mut code) {
+        passes::hoist(&mut code);
+    }
     if twins::join(&mut code) {
         passes::hoist(&mut code);
     }

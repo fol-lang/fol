@@ -25,6 +25,11 @@ const LOOPS: &[(&str, &str, &str)] = &[
     ("0", "i < size - 2", "ys[i + 2] = ys[i] - 1.0;"),
     ("0", "i < .len(ys)", "ys[i] = ys[0] + ys[i] * 2.0;"),
     ("0", "i < .len(ys)", "sum = sum + ys[i]; ys[i] = sum * 0.5;"),
+    ("0", "i < size - 1", "ys[i] = xs[i] + xs[i + 1];"),
+    ("1", "i < size", "ys[i] = xs[i] - xs[i - 1] * 0.5;"),
+    ("0", "i < size - 1", "ys[i + 1] = ys[i] * xs[i];"),
+    ("0", "i < size", "xs[i] = xs[i] * 2.0; ys[i] = xs[i] + 1.0;"),
+    ("0", "i < size", "ys[i] = xs[0] * ys[i];"),
 ];
 
 fn program() -> String {

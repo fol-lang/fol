@@ -17,10 +17,17 @@ struct Line {
     /// Whether the tests stand at the end of a round and look at the counter of
     /// the next one, which the loop is only entered for.
     looks_ahead: bool,
+    /// Whether the tests of the second round can wait until no two rounds are
+    /// left.
+    tests_last: bool,
+    /// The stored places and read places that have to lie apart so that both
+    /// rounds can read before either stores, if the loop allows that.
+    apart: Option<Vec<(Mem, Mem)>>,
 }
 
 /// A comparison of the counter with something the loop does not change.
 struct Test {
+    block: u32,
     compare: Ins,
     cond: Cond,
     /// Whether the loop goes on when the condition holds.
@@ -110,6 +117,11 @@ fn find(code: &mut Code, header: u32) -> Option<Line> {
     let mut inside = vec![false; code.values()];
     body().for_each(|ins| ins.each_def(|val| inside[val as usize] = true));
     let (counter, next) = counter(code, header, latch)?;
+    let first_way = blocks.iter().position(|&block| block == ways[0].0)?;
+    let stores_late = blocks[first_way + 1..].iter().any(|&block| {
+        let ins = &code.blocks[block as usize].ins;
+        ins.iter().any(Ins::writes_memory)
+    });
     let tests = ways.into_iter().map(|(block, cond, goes_on)| {
         let ins = &code.blocks[block as usize].ins;
         let compare = ins.iter().rev().find(|ins| ins.sets_flags())?;
@@ -120,6 +132,7 @@ fn find(code: &mut Code, header: u32) -> Option<Line> {
         };
         let is_test = compare.op == Op::Cmp && compare.bits == 64 && is_fixed;
         is_test.then(|| Test {
+            block,
             compare: compare.clone(),
             cond,
             goes_on,
@@ -134,6 +147,24 @@ fn find(code: &mut Code, header: u32) -> Option<Line> {
     if !looks_ahead && !all_test(counter) {
         return None;
     }
+    // A way out behind the reads may not lose what the first round stores.
+    let apart = (!looks_ahead || !stores_late)
+        .then(|| reads_first(code, body(), &inside, counter))
+        .flatten();
+    // What follows the loop may only read values that the next round keeps.
+    let head = code.blocks[header as usize].ins.iter();
+    let carried: Vec<Val> = head
+        .take_while(|ins| ins.is_phi())
+        .map(|ins| ins.def)
+        .collect();
+    let outside = (0u32..).zip(&code.blocks);
+    let mut outside = outside.filter(|(at, _)| !blocks.contains(at));
+    let reads_carried = outside.any(|(_, block)| {
+        let mut found = false;
+        let ins = block.ins.iter();
+        ins.for_each(|ins| ins.each_use(|val| found |= carried.contains(&val)));
+        found
+    });
     Some(Line {
         header,
         before,
@@ -142,8 +173,57 @@ fn find(code: &mut Code, header: u32) -> Option<Line> {
         counter,
         blocks,
         looks_ahead,
+        tests_last: looks_ahead && !stores_late && !reads_carried,
+        apart,
     })
 }
+
+/// The places of a loop that both of its rounds may read before either stores,
+/// if a store and a read of different rows are apart. `None` if they never may.
+fn reads_first<'a>(
+    code: &Code,
+    body: impl Iterator<Item = &'a Ins>,
+    inside: &[bool],
+    counter: Val,
+) -> Option<Vec<(Mem, Mem)>> {
+    const MOST_PAIRS: usize = 4;
+    let is_row = |mem: &Mem| {
+        let is_fixed = matches!(mem.base, Base::Val(base) if !inside[base as usize]);
+        is_fixed && mem.index == counter && i64::from(mem.scale) == WORD
+    };
+    let (mut reads, mut stores): (Vec<Mem>, Vec<Mem>) = (Vec::new(), Vec::new());
+    for ins in body.filter(|ins| ins.op != Op::Lea) {
+        let Some(mem) = ins.args.iter().find_map(|arg| match arg {
+            Arg::Mem(mem) => Some(*mem),
+            _ => None,
+        }) else {
+            continue;
+        };
+        if !is_row(&mem) || i64::from(ins.memory_bits()) != 8 * WORD {
+            return None;
+        }
+        match (ins.op, ins.args[1]) {
+            (Op::Store, Arg::Val(val)) if code.class(val) == Class::Xmm => stores.push(mem),
+            _ if ins.writes_memory() || !stores.is_empty() => return None,
+            _ => reads.push(mem),
+        }
+    }
+    let mut apart = Vec::new();
+    for store in &stores {
+        for read in &reads {
+            if store.base != read.base {
+                apart.push((*store, *read));
+            } else if (read.disp + WORD - store.disp).abs() < WORD {
+                return None;
+            }
+        }
+    }
+    apart.dedup();
+    (apart.len() <= MOST_PAIRS).then_some(apart)
+}
+
+/// The bytes from one number of a row to the next.
+const WORD: i64 = 8;
 
 /// Whether an instruction stores a number of 64 bits that the loop worked out.
 fn stores_result<'a>(code: &Code, mut body: impl Iterator<Item = &'a Ins>, store: &Ins) -> bool {
@@ -208,38 +288,28 @@ fn write(code: &mut Code, line: &Line) -> Result<(), String> {
     }
     vars.extend(first.iter().map(|&(def, _)| def));
 
+    let depth = code.blocks[line.header as usize].depth;
+    let checks = code.blocks.len() as u32;
+    let mut last = line.before;
+    for (store, read) in line.apart.iter().flatten() {
+        let at = code.blocks.len() as u32;
+        let check = check_apart(code, store, read, [at + 1, line.header], last);
+        code.blocks.push(check);
+        code.blocks[line.header as usize].preds.push(at);
+        last = at;
+    }
     let guards = code.blocks.len() as u32;
     let ahead_of = if line.looks_ahead { 1..2i64 } else { 0..2 };
     let count = (ahead_of.end - ahead_of.start) as u32 * line.tests.len() as u32;
     let copies = guards + count;
-    let depth = code.blocks[line.header as usize].depth;
-    let mut last = line.before;
     for ahead in ahead_of {
         for test in &line.tests {
             let at = code.blocks.len() as u32;
-            let mut compare = test.compare.clone();
-            let mut ins = Vec::new();
-            if ahead > 0 {
-                let next = code.fresh(Class::Gpr);
-                let mem = Mem {
-                    base: Base::Val(line.counter),
-                    index: NO_VAL,
-                    scale: 1,
-                    disp: ahead,
-                };
-                ins.push(Ins::new(
-                    Op::Lea,
-                    64,
-                    next,
-                    [Arg::Mem(mem), Arg::None, Arg::None],
-                ));
-                compare.args[0] = Arg::Val(next);
-            }
-            ins.push(compare);
             let (then, other) = match test.goes_on {
                 true => (at + 1, line.header),
                 false => (line.header, at + 1),
             };
+            let ins = compare_ahead(code, line, test, ahead);
             code.blocks.push(Block {
                 ins,
                 term: Term::Branch(test.cond, then, other),
@@ -255,18 +325,34 @@ fn write(code: &mut Code, line: &Line) -> Result<(), String> {
         let place = line.blocks.iter().position(|&one| one == block);
         place.map_or(block, |place| copies + round * size + place as u32)
     };
+    // Where the second round goes on.
+    let again = if line.tests_last {
+        copies + 2 * size
+    } else {
+        guards
+    };
+    let mut held = Vec::new();
     for round in 0..2 {
         for (place, &block) in line.blocks.iter().enumerate() {
             let mut copy = code.blocks[block as usize].clone();
+            if line.apart.is_some() {
+                if round == 0 {
+                    copy.ins = hold_stores(code, copy.ins, line.counter, &mut held);
+                } else if let Some(at) = copy.ins.iter().position(|ins| ins.op == Op::Store) {
+                    copy.ins.splice(at..at, held.drain(..));
+                }
+            }
             let next = match line.blocks.get(place + 1) {
                 Some(&next) => copy_of(next, round),
                 None if round == 0 => copy_of(line.header, 1),
-                None => guards,
+                None => again,
             };
             // The tests in front stand for all but those of the second round
             // that look at the round after it.
             copy.term = match copy.term {
-                Term::Branch(cond, then, other) if line.looks_ahead && round == 1 => {
+                Term::Branch(cond, then, other)
+                    if line.looks_ahead && !line.tests_last && round == 1 =>
+                {
                     let goes_on = line.blocks.contains(&then);
                     let leaves = if goes_on { other } else { then };
                     let at = code.blocks.len() as u32;
@@ -286,15 +372,141 @@ fn write(code: &mut Code, line: &Line) -> Result<(), String> {
             code.blocks.push(copy);
         }
     }
-    code.blocks[guards as usize]
-        .preds
-        .push(copy_of(line.latch, 1));
+    let end = copy_of(line.latch, 1);
+    match line.tests_last {
+        true => test_last(code, line, copies, end),
+        false => code.blocks[guards as usize].preds.push(end),
+    }
     let preds = &mut code.blocks[line.header as usize].preds;
     preds.retain(|&pred| pred != line.before);
-    code.blocks[line.before as usize].term = Term::Jump(guards);
+    code.blocks[line.before as usize].term = Term::Jump(checks);
 
     prune(code);
     vars.sort_unstable();
     vars.dedup();
     rename(code, &vars)
+}
+
+/// The comparison of a test for some rounds ahead.
+fn compare_ahead(code: &mut Code, line: &Line, test: &Test, ahead: i64) -> Vec<Ins> {
+    let mut compare = test.compare.clone();
+    compare.args[0] = Arg::Val(line.counter);
+    if ahead == 0 {
+        return vec![compare];
+    }
+    let next = code.fresh(Class::Gpr);
+    let mem = Mem {
+        base: Base::Val(line.counter),
+        index: NO_VAL,
+        scale: 1,
+        disp: ahead,
+    };
+    compare.args[0] = Arg::Val(next);
+    let args = [Arg::Mem(mem), Arg::None, Arg::None];
+    vec![Ins::new(Op::Lea, 64, next, args), compare]
+}
+
+/// Goes from the end of two rounds back to `rounds` while two more are left, and
+/// then on to a single one or out of the loop.
+fn test_last(code: &mut Code, line: &Line, rounds: u32, end: u32) {
+    let depth = code.blocks[line.header as usize].depth;
+    let first = code.blocks.len() as u32;
+    let count = line.tests.len() as u32;
+    let single = first + count;
+    let mut last = end;
+    for (number, test) in (0..).zip(&line.tests) {
+        let at = first + number;
+        let next = if number + 1 == count { rounds } else { at + 1 };
+        let ins = compare_ahead(code, line, test, 1);
+        let (then, other) = if test.goes_on {
+            (next, single)
+        } else {
+            (single, next)
+        };
+        code.blocks.push(Block {
+            ins,
+            term: Term::Branch(test.cond, then, other),
+            preds: vec![last],
+            depth,
+        });
+        last = at;
+    }
+    code.blocks[rounds as usize].preds.push(last);
+    let mut before: Vec<u32> = (first..single).collect();
+    for (number, test) in (0..).zip(&line.tests) {
+        let at = single + number;
+        let next = if number + 1 == count {
+            line.header
+        } else {
+            at + 1
+        };
+        let Term::Branch(_, then, other) = code.blocks[test.block as usize].term else {
+            continue;
+        };
+        let leaves = if test.goes_on { other } else { then };
+        let ins = compare_ahead(code, line, test, 0);
+        let (then, other) = if test.goes_on {
+            (next, leaves)
+        } else {
+            (leaves, next)
+        };
+        code.blocks.push(Block {
+            ins,
+            term: Term::Branch(test.cond, then, other),
+            preds: std::mem::replace(&mut before, vec![at]),
+            depth: 0,
+        });
+        add_input(&mut code.blocks[leaves as usize], test.block, at);
+    }
+    code.blocks[line.header as usize].preds.append(&mut before);
+}
+
+/// A block that goes on to the first way if what one round stores lies apart
+/// from what the next one reads.
+fn check_apart(code: &mut Code, store: &Mem, read: &Mem, ways: [u32; 2], before: u32) -> Block {
+    const ABOVE: Cond = Cond(7);
+    let base = |mem: &Mem| match mem.base {
+        Base::Val(val) => Arg::Val(val),
+        _ => Arg::None,
+    };
+    let [distance, moved] = [Class::Gpr; 2].map(|class| code.fresh(class));
+    let from_start = Mem {
+        base: Base::Val(distance),
+        index: NO_VAL,
+        scale: 1,
+        disp: store.disp - read.disp - WORD + (WORD - 1),
+    };
+    let ins = [
+        (Op::Alu(Alu::Sub), distance, [base(store), base(read)]),
+        (Op::Lea, moved, [Arg::Mem(from_start), Arg::None]),
+        (Op::Cmp, NO_VAL, [Arg::Val(moved), Arg::Imm(2 * (WORD - 1))]),
+    ];
+    Block {
+        ins: ins
+            .map(|(op, def, [one, two])| Ins::new(op, 64, def, [one, two, Arg::None]))
+            .into(),
+        term: Term::Branch(ABOVE, ways[0], ways[1]),
+        preds: vec![before],
+        depth: 0,
+    }
+}
+
+/// Takes the stores out of a round and keeps what they need for later.
+fn hold_stores(code: &mut Code, body: Vec<Ins>, counter: Val, held: &mut Vec<Ins>) -> Vec<Ins> {
+    let mut left = Vec::with_capacity(body.len());
+    for mut ins in body {
+        let (Op::Store, [Arg::Mem(mut mem), Arg::Val(val), _]) = (ins.op, ins.args) else {
+            left.push(ins);
+            continue;
+        };
+        let (index, kept) = (code.fresh(Class::Gpr), code.fresh(Class::Xmm));
+        for (bits, def, from) in [(64, index, counter), (128, kept, val)] {
+            let args = [Arg::Val(from), Arg::None, Arg::None];
+            left.push(Ins::new(Op::Mov, bits, def, args));
+        }
+        mem.index = index;
+        ins.args = [Arg::Mem(mem), Arg::Val(kept), Arg::None];
+        held.push(ins);
+    }
+    left
 }
