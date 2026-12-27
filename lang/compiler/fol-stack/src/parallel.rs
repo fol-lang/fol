@@ -71,9 +71,63 @@ pub fn map_parallel_with<T: Send, S, R: Send>(
         .collect()
 }
 
+/// Splits items into at most `most` runs of about the same weight, of at least
+/// `least` each where there is enough. The split depends on the weights alone.
+pub fn split_shares<T>(
+    items: Vec<T>,
+    most: usize,
+    least: usize,
+    weight: impl Fn(&T) -> usize,
+) -> Vec<Vec<T>> {
+    let total: usize = items.iter().map(&weight).sum();
+    let target = total.div_ceil(most).max(least);
+    let mut shares = Vec::new();
+    let mut filled = target;
+    for item in items {
+        if filled >= target {
+            shares.push(Vec::new());
+            filled = 0;
+        }
+        filled += weight(&item);
+        shares.last_mut().expect("a share is open").push(item);
+    }
+    shares
+}
+
+/// Applies `work` to every item, on other threads if the items weigh more than
+/// `least` together. A thread takes many light items at once.
+pub fn map_weighed<T: Send, R: Send>(
+    items: Vec<T>,
+    least: usize,
+    weight: impl Fn(&T) -> usize,
+    work: impl Fn(T) -> R + Sync,
+) -> Vec<R> {
+    const SHARES: usize = 128;
+    let shares = split_shares(items, SHARES, least, weight);
+    let done = map_parallel(shares, |share| {
+        share.into_iter().map(&work).collect::<Vec<R>>()
+    });
+    done.into_iter().flatten().collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{map_parallel, map_parallel_with};
+    use super::{map_parallel, map_parallel_with, map_weighed, split_shares};
+
+    #[test]
+    fn shares_weigh_about_the_same() {
+        let shares = split_shares((0..1_000usize).collect(), 8, 10, |_| 1);
+        assert_eq!(shares.len(), 8);
+        assert!(shares.iter().all(|share| share.len() == 125));
+        assert_eq!(split_shares(vec![1usize, 2, 3], 8, 10, |&w| w).len(), 1);
+        assert!(split_shares(Vec::<u8>::new(), 8, 10, |_| 1).is_empty());
+    }
+
+    #[test]
+    fn weighed_results_keep_their_order() {
+        let doubled = map_weighed((0..5_000usize).collect(), 7, |_| 1, |item| item * 2);
+        assert!(doubled.iter().enumerate().all(|(at, &item)| item == at * 2));
+    }
 
     #[test]
     fn results_keep_the_order_of_the_items() {

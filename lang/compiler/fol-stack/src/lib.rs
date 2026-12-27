@@ -19,7 +19,7 @@ mod imp;
 
 mod parallel;
 
-pub use parallel::{map_parallel, map_parallel_with, workers_for};
+pub use parallel::{map_parallel, map_parallel_with, map_weighed, split_shares, workers_for};
 
 /// Runs `callback`, on a new stack of at least `stack_size` bytes when fewer
 /// than `red_zone` bytes of the current stack remain.
