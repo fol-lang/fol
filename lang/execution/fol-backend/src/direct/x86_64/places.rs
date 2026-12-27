@@ -103,7 +103,7 @@ fn marked(label: &str) -> Option<u32> {
 }
 
 /// A place in one word, zero if it does not fit.
-fn packed(line: u32, file: usize) -> u32 {
+pub fn packed(line: u32, file: usize) -> u32 {
     match u32::try_from(file) {
         Ok(file) if file < 1 << FILE_BITS && line < 1 << LINE_BITS => file << LINE_BITS | line,
         _ => 0,

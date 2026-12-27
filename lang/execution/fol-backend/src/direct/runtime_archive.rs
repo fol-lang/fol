@@ -164,6 +164,40 @@ const C_ENTRIES: &[&str] = &[
     "memory_fault",
 ];
 
+/// What stands in for the kernel and the C library under WebAssembly, and what has
+/// a form of its own there.
+const WASM_MODULES: &[(&str, &str)] = runtime_modules![
+    "wasm/start",
+    "wasm/memory",
+    "wasm/system",
+    "wasm/files",
+    "wasm/programs",
+    "wasm/library",
+    "wasm/environment",
+    "wasm/attempt",
+    "wasm/place",
+];
+
+/// The modules that those take the places of.
+const NOT_IN_WASM: [&str; 8] = [
+    "attempt",
+    "place",
+    "stack",
+    "image",
+    "unwind",
+    "posix_trace",
+    "posix_start",
+    "x86_64/sha",
+];
+
+/// The modules of the runtime for WebAssembly with their sources.
+pub fn wasm_modules() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let shared = LINUX_MODULES
+        .iter()
+        .filter(|(name, _)| !NOT_IN_WASM.contains(name));
+    shared.chain([&PLAIN_SHA]).chain(WASM_MODULES).copied()
+}
+
 /// The modules of the runtime with their sources.
 pub fn runtime_sources() -> &'static [(&'static str, &'static str)] {
     LINUX_MODULES

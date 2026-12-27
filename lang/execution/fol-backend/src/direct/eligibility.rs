@@ -1406,7 +1406,7 @@ fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectInelig
     }
     if !matches!(
         config.machine_target.arch(),
-        TargetArch::X86_64 | TargetArch::Aarch64 | TargetArch::Riscv64Gc
+        TargetArch::X86_64 | TargetArch::Aarch64 | TargetArch::Riscv64Gc | TargetArch::Wasm
     ) {
         return Err(DirectIneligibleReason::new(
             "target-arch",
@@ -1419,7 +1419,10 @@ fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectInelig
     let is_windows_program = config.machine_target.object_format() == ObjectFormat::Pe
         && config.machine_target.arch() == TargetArch::X86_64
         && config.product_kind() == BackendProductKind::Executable;
-    if config.machine_target.object_format() != ObjectFormat::Elf && !is_windows_program {
+    let is_wasm_program = config.machine_target.arch() == TargetArch::Wasm
+        && config.product_kind() == BackendProductKind::Executable;
+    let is_program = is_windows_program || is_wasm_program;
+    if config.machine_target.object_format() != ObjectFormat::Elf && !is_program {
         return Err(DirectIneligibleReason::new(
             "target-format",
             format!(
@@ -2282,9 +2285,12 @@ impl<'a> EligibilityChecker<'a> {
         if self.arch == TargetArch::Riscv64Gc {
             return self.validate_riscv64_asm_spec(routine, spec);
         }
-        if self.arch == TargetArch::Wasm32 {
+        if matches!(self.arch, TargetArch::Wasm32 | TargetArch::Wasm) {
+            if self.arch == TargetArch::Wasm && spec.has_fallback && spec.external_file.is_none() {
+                return Ok(false);
+            }
             return Err(DirectIneligibleReason::new(
-                "asm-unsupported-wasm32",
+                "asm-unsupported-wasm",
                 format!(
                     "asm routine '{}' is unsupported on this target",
                     routine.name

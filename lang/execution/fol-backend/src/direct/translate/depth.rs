@@ -9,9 +9,9 @@ const RBP: u8 = 5;
 
 /// Bytes below the return address of rsp and, while it points to the stack, rbp.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Depths {
-    rsp: Option<i64>,
-    rbp: Option<i64>,
+pub struct Depths {
+    pub rsp: Option<i64>,
+    pub rbp: Option<i64>,
 }
 
 fn is_reg(operand: &Operand, id: u8) -> bool {
@@ -68,7 +68,7 @@ fn after(inst: &Instruction, before: Depths) -> Depths {
 
 /// The bytes between rsp and the return address before each item, where they are
 /// the same on every way there.
-pub fn depths(items: &[FunctionItem]) -> Vec<Option<i64>> {
+pub fn frames(items: &[FunctionItem]) -> Vec<Option<Depths>> {
     let labels: HashMap<&str, usize> = items
         .iter()
         .enumerate()
@@ -111,7 +111,10 @@ pub fn depths(items: &[FunctionItem]) -> Vec<Option<i64>> {
     }
     known.truncate(items.len());
     known
-        .into_iter()
-        .map(|depths| depths.and_then(|depths| depths.rsp))
-        .collect()
+}
+
+/// The same for rsp alone.
+pub fn depths(items: &[FunctionItem]) -> Vec<Option<i64>> {
+    let frames = frames(items).into_iter();
+    frames.map(|depths| depths?.rsp).collect()
 }

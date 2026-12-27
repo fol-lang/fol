@@ -1,14 +1,14 @@
 //! Translation of assembled x86-64 modules for other processors.
 
-mod aarch64;
+pub mod aarch64;
 pub mod boundary;
-mod depth;
+pub mod depth;
 pub mod flags;
 mod lp64d;
 pub mod riscv64;
 
 #[cfg(test)]
-mod tests;
+pub mod tests;
 
 use asma::diag::AsmaError;
 use asma::ir::{AssembledModule, Function, Module, SectionKind};

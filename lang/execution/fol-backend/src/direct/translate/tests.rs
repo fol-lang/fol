@@ -65,7 +65,7 @@ const VECTORS: usize = GENERAL + 16 * 16;
 /// Where the scratch memory and the recorded conditions of a case start.
 const MEMORY: usize = VECTORS;
 const CONDITIONS: usize = MEMORY + 128;
-const STATE: usize = CONDITIONS + 256;
+pub const STATE: usize = CONDITIONS + 256;
 
 const COMPARED: &[&str] = &[
     "b", "ae", "e", "ne", "be", "a", "s", "ns", "l", "ge", "le", "g", "o", "no",
@@ -75,7 +75,7 @@ const LOGICAL: &[&str] = &[
 ];
 const RESULT: &[&str] = &["e", "ne", "s", "ns"];
 
-struct Random(u64);
+pub struct Random(pub u64);
 
 impl Random {
     fn next(&mut self) -> u64 {
@@ -563,7 +563,7 @@ impl Case<'_> {
 }
 
 /// A case that loads its state, runs random instructions and stores it again.
-fn write_case(index: usize, random: &mut Random, wide: usize) -> String {
+pub fn write_case(index: usize, random: &mut Random, wide: usize) -> String {
     let steps = 1 + random.below(5);
     let vectors = random.below(3) == 0;
     let mut case = Case {
@@ -612,7 +612,7 @@ fn write_case(index: usize, random: &mut Random, wide: usize) -> String {
     case.text
 }
 
-fn write_state(random: &mut Random) -> Vec<u8> {
+pub fn write_state(random: &mut Random) -> Vec<u8> {
     let mut state = Vec::new();
     for _ in 0..14 {
         state.extend(random.word().to_le_bytes());
@@ -629,7 +629,7 @@ fn write_state(random: &mut Random) -> Vec<u8> {
 }
 
 /// The cases, and a function that runs each on its state.
-fn cases_module(cases: &[String], states: &[Vec<u8>]) -> Module {
+pub fn cases_module(cases: &[String], states: &[Vec<u8>]) -> Module {
     let mut source = String::from(".arch x86_64\n.abi naked\n.section .text, align=16\n");
     for case in cases {
         source.push_str(case);
@@ -656,12 +656,12 @@ fn cases_module(cases: &[String], states: &[Vec<u8>]) -> Module {
     asma::syntax::parse_module(&source).unwrap()
 }
 
-fn object(module: &Module, target: TargetSpec) -> Vec<u8> {
+pub fn object(module: &Module, target: TargetSpec) -> Vec<u8> {
     let mut module = asma::assemble_module(module).unwrap();
     super::emit(&mut module, target).unwrap()
 }
 
-const X86_64_MAIN: &str = "
+pub const X86_64_MAIN: &str = "
 .arch x86_64
 .abi naked
 .section .text, align=16
@@ -736,7 +736,13 @@ fn aarch64_start(length: usize) -> Module {
 }
 
 /// Links objects into a static program and returns what it prints.
-fn run(dir: &Path, name: &str, linker: &str, runner: Option<&str>, objects: &[Vec<u8>]) -> Vec<u8> {
+pub fn run(
+    dir: &Path,
+    name: &str,
+    linker: &str,
+    runner: Option<&str>,
+    objects: &[Vec<u8>],
+) -> Vec<u8> {
     let program = dir.join(name);
     let mut link = Command::new(linker);
     link.args(["-static", "-nostdlib", "-o"]).arg(&program);
@@ -891,38 +897,43 @@ fn match_the_processor(
         );
         assert_eq!(expected.len(), length);
         assert_eq!(found.len(), length);
-        let mut wrong = Vec::new();
-        for (index, case) in cases.iter().enumerate() {
-            let body = case
-                .split_once("mov r15, [rbp + 104]\n")
-                .and_then(|(_, rest)| rest.split_once("    mov [rbp + 0], rax"))
-                .map_or(case.as_str(), |(body, _)| body);
-            let range = index * STATE..(index + 1) * STATE;
-            let words = |bytes: &[u8]| -> Vec<u64> {
-                bytes[range.clone()]
-                    .chunks(8)
-                    .map(|word| u64::from_le_bytes(word.try_into().unwrap()))
-                    .collect()
-            };
-            let (left, right) = (words(&expected), words(&found));
-            for (at, (left, right)) in left.iter().zip(&right).enumerate() {
-                if !same_word(*left, *right) {
-                    wrong.push(format!(
-                        "round {round}, word {at}: {left:#x} became {right:#x}\n{body}"
-                    ));
-                    break;
-                }
+        compare(&cases, &expected, &found, round);
+    }
+}
+
+/// Compares the states that cases left on two processors.
+pub fn compare(cases: &[String], expected: &[u8], found: &[u8], round: u64) {
+    let mut wrong = Vec::new();
+    for (index, case) in cases.iter().enumerate() {
+        let body = case
+            .split_once("mov r15, [rbp + 104]\n")
+            .and_then(|(_, rest)| rest.split_once("    mov [rbp + 0], rax"))
+            .map_or(case.as_str(), |(body, _)| body);
+        let range = index * STATE..(index + 1) * STATE;
+        let words = |bytes: &[u8]| -> Vec<u64> {
+            bytes[range.clone()]
+                .chunks(8)
+                .map(|word| u64::from_le_bytes(word.try_into().unwrap()))
+                .collect()
+        };
+        let (left, right) = (words(expected), words(found));
+        for (at, (left, right)) in left.iter().zip(&right).enumerate() {
+            if !same_word(*left, *right) {
+                wrong.push(format!(
+                    "round {round}, word {at}: {left:#x} became {right:#x}\n{body}"
+                ));
+                break;
             }
         }
-        // The shortest cases tell the most.
-        wrong.sort_by_key(String::len);
-        assert!(
-            wrong.is_empty(),
-            "{} cases differ; the first are\n{}",
-            wrong.len(),
-            wrong[..wrong.len().min(14)].join("\n")
-        );
     }
+    // The shortest cases tell the most.
+    wrong.sort_by_key(String::len);
+    assert!(
+        wrong.is_empty(),
+        "{} cases differ; the first are\n{}",
+        wrong.len(),
+        wrong[..wrong.len().min(14)].join("\n")
+    );
 }
 
 /// Every function of the runtime has a form for RISC-V, and the assembler takes

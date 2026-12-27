@@ -20,6 +20,7 @@ pub(crate) mod thumb;
 pub mod translate;
 mod unset;
 mod values;
+pub mod wasm;
 pub mod wasm32;
 mod wide;
 pub mod x86_64;
@@ -97,6 +98,9 @@ pub fn emit_direct_dev_binary_with_plan(
     plan: &DirectEligibilityPlan,
 ) -> BackendResult<BackendArtifact> {
     crate::progress::notify(crate::BackendProgressEvent::Codegen);
+    if config.machine_target.arch() == fol_types::TargetArch::Wasm {
+        return wasm::product::emit(session, config, output_root, plan);
+    }
     let obj_bytes = match config.machine_target.arch() {
         _ if !plan.is_pure => emit_native_object(session, config, plan)?,
         fol_types::TargetArch::Riscv64Gc => emit_riscv64_object(session, config, plan)?,

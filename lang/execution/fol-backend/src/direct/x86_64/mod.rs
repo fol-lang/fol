@@ -69,20 +69,49 @@ pub fn emit_board_module(
     let Emitted {
         mut module, names, ..
     } = emit_module(session, config, plan)?;
+    name_constants(&mut module, &names);
+    Ok(module)
+}
+
+/// Emits the module of a program for WebAssembly, with the source files that its
+/// calls come from.
+pub fn emit_wasm_module(
+    session: &BackendSession,
+    config: &BackendConfig,
+    plan: &DirectEligibilityPlan,
+) -> BackendResult<(Module, Vec<String>)> {
+    let Emitted {
+        mut module,
+        names,
+        files,
+        ..
+    } = emit_module(session, config, plan)?;
+    name_constants(&mut module, &names);
+    Ok((module, files.unwrap_or_default()))
+}
+
+/// Names constants as the section that holds them does.
+fn name_constants(module: &mut Module, names: &HashMap<String, String>) {
     let functions = module.sections.iter_mut();
     let functions = functions.flat_map(|section| &mut section.functions);
     for item in functions.flat_map(|function| &mut function.items) {
-        if let asma::ir::FunctionItem::Inst(inst) = item {
-            for operand in &mut inst.operands {
-                if let Operand::Symbol(symbol) = operand {
-                    if let Some(name) = names.get(&symbol.name) {
-                        symbol.name.clone_from(name);
-                    }
-                }
+        let asma::ir::FunctionItem::Inst(inst) = item else {
+            continue;
+        };
+        for operand in &mut inst.operands {
+            let symbol = match operand {
+                Operand::Symbol(symbol) => symbol,
+                Operand::Mem(mem) => match &mut mem.symbol {
+                    Some(symbol) => symbol,
+                    None => continue,
+                },
+                _ => continue,
+            };
+            if let Some(name) = names.get(&symbol.name) {
+                symbol.name.clone_from(name);
             }
         }
     }
-    Ok(module)
 }
 
 /// Emits the object of a workspace for x86-64, or for another processor by
