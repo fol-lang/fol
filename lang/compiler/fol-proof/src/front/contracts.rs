@@ -15,7 +15,7 @@ use super::obligations::{explain, Unproved, INDUCTION, MEASURED};
 use super::run::{locate, ProofOutcome, Verdict};
 use super::states::{name_states, new_name, old_name, Clause};
 use crate::cache::VerdictCache;
-use crate::engine::{kernel_limits, Engine, DEFAULT_FUEL};
+use crate::engine::{kernel_limits, Engine, GlobalKind, DEFAULT_FUEL};
 use crate::error::{LawFault, LawUnproven, ProofError, ProofErrorKind};
 use crate::names::is_loop_segment;
 use crate::pre::{Span, Term};
@@ -1560,6 +1560,65 @@ fn prove_loop_step(
     proof.ok_or_else(|| explain(e, &g, span))
 }
 
+/// Opens the routines that a goal passes on as values, and those they are passed
+/// to unless these have a contract. What a small routine does is its contract.
+fn open_routine_values(e: &mut Engine, mut goal: Goal, span: Span) -> Goal {
+    const MOST_OPENED: usize = 8;
+    let mut opened = BTreeSet::new();
+    for _ in 0..MOST_OPENED {
+        let target = e.instantiate(goal.target);
+        let mut found: Vec<NameId> = Vec::new();
+        let mut calls = Vec::new();
+        e.k.store.find_expr(target, &mut |store, x| {
+            if matches!(store.kind(x), ExprKind::App(..)) {
+                calls.push(x);
+            }
+            false
+        });
+        for call in calls {
+            let (function, args) = e.k.store.app_args(call);
+            let Some(callee) = e.k.store.const_name(function) else {
+                continue;
+            };
+            for arg in args {
+                let head = e.k.store.app_fn(arg);
+                let Some(value) = e.k.store.const_name(head).filter(|&n| is_open(e, n)) else {
+                    continue;
+                };
+                if e.k.store.has_loose_bvars(arg) || !is_routine_value(e, arg) {
+                    continue;
+                }
+                let is_known = e.globals.specs.contains_key(&callee);
+                found.extend((is_open(e, callee) && !is_known).then_some(callee));
+                found.push(value);
+            }
+        }
+        found.extend(opened.iter().copied());
+        let before = goal.target;
+        for name in found {
+            opened.insert(name);
+            if let Ok(next) = e.unfold_in_goal(goal.clone(), name, span) {
+                goal = next;
+            }
+        }
+        if goal.target == before {
+            break;
+        }
+    }
+    goal
+}
+
+/// Whether a name is that of a reflected routine without recursion.
+fn is_open(e: &Engine, name: NameId) -> bool {
+    let info = e.globals.info.get(&name);
+    matches!(info, Some(GlobalKind::Fun { recursive: false, eqns }) if !eqns.is_empty())
+}
+
+fn is_routine_value(e: &mut Engine, x: ExprId) -> bool {
+    let ty = e.infer(x).and_then(|ty| e.whnf_pi(ty));
+    ty.is_ok_and(|ty| matches!(e.k.store.kind(ty), ExprKind::Pi(..)))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn auto_prove_spec(
     e: &mut Engine,
@@ -1605,6 +1664,7 @@ pub(super) fn auto_prove_spec(
         Ok(g2) => g2,
         Err(_) => g0.clone(),
     };
+    g = open_routine_values(e, g, span);
     let mut inv_names = Vec::new();
     let gt = e.instantiate(g.target);
     e.k.store.find_expr(gt, &mut |s, x| {

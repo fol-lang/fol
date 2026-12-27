@@ -740,7 +740,10 @@ fn reflect_routine(
     for ins in routine.instructions.iter() {
         let maybe_callee = match &ins.kind {
             LoweredInstrKind::Call { callee, .. } => Some(*callee),
-            LoweredInstrKind::RoutineRef { routine: callee } => Some(*callee),
+            LoweredInstrKind::RoutineRef { routine: callee }
+            | LoweredInstrKind::ClosureRef {
+                routine: callee, ..
+            } => Some(*callee),
             _ => None,
         };
         if let Some(callee) = maybe_callee {

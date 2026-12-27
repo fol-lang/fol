@@ -1514,7 +1514,7 @@ impl Tx<'_> {
                         depth,
                     );
                 }
-                K::RoutineRef { routine } => {
+                K::RoutineRef { routine } | K::ClosureRef { routine, .. } => {
                     let rf = self
                         .st
                         .fns
@@ -1531,7 +1531,22 @@ impl Tx<'_> {
                         }
                         None => self.e.cnst(rf.kernel, &[]),
                     };
-                    Some(fc)
+                    // The captures are the first parameters.
+                    let captures = match &ins.kind {
+                        K::ClosureRef { env: captures, .. } => captures.as_slice(),
+                        _ => &[],
+                    };
+                    if rf.mut_borrow_params.iter().any(|&at| at < captures.len()) {
+                        return Err(self.err(
+                            "routine value",
+                            "a routine that changes what it captures has no proof model",
+                        ));
+                    }
+                    let captured: Vec<ExprId> = captures
+                        .iter()
+                        .map(|&x| self.get(env, x))
+                        .collect::<R<_>>()?;
+                    Some(self.app(fc, &captured))
                 }
                 K::CallIndirect {
                     callee,

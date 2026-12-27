@@ -38,6 +38,7 @@ pub fn explain(e: &mut Engine, goal: &Goal, span: Span) -> Unproved {
         span,
         steps: 0,
         failed: Vec::new(),
+        after: Vec::new(),
     };
     let target = e.instantiate(goal.target);
     if let Some(claim) = Claim::read(e, target) {
@@ -89,6 +90,8 @@ struct Walk {
     span: Span,
     steps: usize,
     failed: Vec<Obligation>,
+    /// What the outcome is passed on to, the next one last.
+    after: Vec<ExprId>,
 }
 
 /// The name of the constant that a term applies, and its arguments.
@@ -182,9 +185,20 @@ impl Walk {
         let member = name.rsplit('.').next().unwrap_or_default();
         match (name.as_str(), member, &args[..]) {
             ("out.ret", _, &[_, _, value]) => {
+                if let Some(then) = self.after.pop() {
+                    let next = e.app(then, &[value]);
+                    self.outcome(e, scope, claim.of(next));
+                    self.after.push(then);
+                    return;
+                }
                 let applied = e.app(claim.post, &[value]);
                 let said = e.head_beta(applied);
                 self.conjuncts(e, scope, said);
+            }
+            ("out.then", _, &[_, _, _, _, first, then]) => {
+                self.after.push(then);
+                self.outcome(e, scope, claim.of(first));
+                self.after.pop();
             }
             ("out.rpt", ..) => {
                 let target = claim.of(outcome).statement(e);
@@ -219,7 +233,9 @@ impl Walk {
             }
             _ => {
                 let role = match name.rsplit_once('.') {
-                    Some((_, last)) if crate::names::is_loop_segment(last) => {
+                    Some((_, last))
+                        if crate::names::is_loop_segment(last) && self.after.is_empty() =>
+                    {
                         last.replacen('_', "-", 1)
                     }
                     _ => return,

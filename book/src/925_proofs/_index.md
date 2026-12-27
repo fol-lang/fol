@@ -371,6 +371,23 @@ hit_all(c[mut, bor]: Counter, n: int): non = {
 };
 ```
 
+A function that is written where it is passed on needs no contract: what its
+body does is its contract, and the values it captures are known. The routine it
+is passed to is opened as well, unless it has a contract of its own. A function
+that changes what it captures has no proof model, and a `req` that speaks of a
+function argument is not proved at a call yet, so such a call is refused.
+
+```fol
+fun[exp] apply_two(step: {fun (value: int): int}, x: int): int = {
+    return step(step(x));
+};
+
+fun[req = 0 <= x and x <= 1000 and 0 <= by and by <= 9, ens = res == x + 2 * by]
+add_twice(x: int, by: int): int = {
+    return apply_two(fun(value: int)[by[mov]]: int = { return value + by; }, x);
+};
+```
+
 When a contract is not proved, the message names the part that is missing by its
 role and what it is about, and shows the goal of that part alone. The name stays
 the same when other lines change:

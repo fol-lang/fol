@@ -525,3 +525,64 @@ hit_all(c[mut, bor]: Counter, n: int): non = {
         }
     }
 }
+
+const TWICE: &str = "
+fun[exp] twice(step: {fun (value: int): int}, x: int): int = {
+    return step(step(x));
+};
+";
+
+#[test]
+fn an_inline_function_needs_no_contract() {
+    assert_ok(
+        "inline_functions",
+        &format!(
+            "{TWICE}
+fun[req = 0 <= x and x <= 1000, ens = res == x + 2] plain(x: int): int = {{
+    return twice(fun(value: int): int = {{ return value + 1; }}, x);
+}};
+
+fun[req = 0 <= x and x <= 1000 and 0 <= by and by <= 9, ens = res == x + 2 * by]
+captured(x: int, by: int): int = {{
+    return twice(fun(value: int)[by[mov]]: int = {{ return value + by; }}, x);
+}};
+
+fun[exp] bump(value: int): int = {{ return value + 1; }};
+
+fun[req = 0 <= x and x <= 1000, ens = res == x + 2] named(x: int): int = {{
+    return twice(bump, x);
+}};
+
+thm captured_value: captured(3, 4) == 11 = prf {{ evl; }};
+"
+        ),
+    );
+}
+
+#[test]
+fn what_an_inline_function_does_wrong_is_found() {
+    for (name, contract, part) in [
+        (
+            "inline_result",
+            "req = 0 <= x and x <= 9, ens = res == x + 3",
+            "`returns-x`",
+        ),
+        (
+            "inline_overflow",
+            "req = 0 <= x, ens = true",
+            "`overflow-x`",
+        ),
+    ] {
+        let source = format!(
+            "{TWICE}
+fun[{contract}] wrong(x: int): int = {{
+    return twice(fun(value: int): int = {{ return value + 1; }}, x);
+}};
+"
+        );
+        let out = check_source(name, &source);
+        let texts = out.diagnostics.iter().map(|d| d.error.to_string());
+        let text = texts.collect::<Vec<_>>().join("\n");
+        assert!(text.contains(part), "{name}: {part} in\n{text}");
+    }
+}

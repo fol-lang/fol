@@ -99,6 +99,7 @@ pub fn uses_defs(
         K::IntrinsicCall { args, .. } | K::RuntimeHook { args, .. } | K::Call { args, .. } => {
             args.clone()
         }
+        K::ClosureRef { env, .. } => env.clone(),
         K::CallIndirect { callee, args, .. } => {
             let mut v = Vec::with_capacity(args.len() + 1);
             v.push(*callee);
