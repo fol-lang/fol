@@ -13,7 +13,7 @@ pub mod helpers;
 pub mod hooks;
 pub mod instr;
 pub mod logic;
-mod machine;
+pub mod machine;
 mod owned;
 pub mod places;
 pub mod rows;

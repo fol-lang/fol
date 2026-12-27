@@ -113,8 +113,8 @@ pub enum Action {
 pub enum End {
     Jump(usize),
     Branch(Id, usize, usize),
-    /// Goes to the block that a variable numbers.
-    Switch(Var, Vec<usize>),
+    /// Goes to the block that a value numbers.
+    Switch(Id, Vec<usize>),
     Return,
     Stop,
 }
@@ -212,24 +212,37 @@ impl Graph {
 
     /// The greatest value that a number of 32 bits may have, without a sign.
     fn limit(&self, id: Id) -> u32 {
+        // How many operations deep the estimate looks.
+        const DEPTH: usize = 6;
+        self.limit_within(id, DEPTH)
+    }
+
+    fn limit_within(&self, id: Id, depth: usize) -> u32 {
+        if depth == 0 {
+            return u32::MAX;
+        }
         match self.node(id) {
             Node::Int32(value) => value as u32,
             Node::Un(op, _) | Node::Bin(op, ..) if (0x45..=0x66).contains(&op.0) => 1,
             Node::Un(op, a) if op == Op::WRAP => match self.node(a) {
-                Node::Un(op, a) if op == Op::EXTEND_U => self.limit(a),
+                Node::Un(op, a) if op == Op::EXTEND_U => self.limit_within(a, depth - 1),
                 Node::Loaded(_, Access::Int(size @ 1..=2)) => (1 << (8 * size)) - 1,
                 _ => u32::MAX,
             },
-            Node::Bin(op, a, b) if op == Op::AND32 => self.limit(a).min(self.limit(b)),
+            Node::Bin(op, a, b) if op == Op::AND32 => self
+                .limit_within(a, depth - 1)
+                .min(self.limit_within(b, depth - 1)),
             Node::Bin(op, a, b) if op == Op::OR32 || op == Op::XOR32 => {
-                let both = self.limit(a) | self.limit(b);
+                let both = self.limit_within(a, depth - 1) | self.limit_within(b, depth - 1);
                 u32::MAX.checked_shr(both.leading_zeros()).unwrap_or(0)
             }
             Node::Bin(op, a, b) if op == Op::SHR_U32 => match self.node(b) {
-                Node::Int32(by) => self.limit(a) >> (by & 31),
+                Node::Int32(by) => self.limit_within(a, depth - 1) >> (by & 31),
                 _ => u32::MAX,
             },
-            Node::Select(_, a, b) => self.limit(a).max(self.limit(b)),
+            Node::Select(_, a, b) => self
+                .limit_within(a, depth - 1)
+                .max(self.limit_within(b, depth - 1)),
             _ => u32::MAX,
         }
     }

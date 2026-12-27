@@ -450,9 +450,18 @@ pub struct Code {
     /// The bodies of the routines that calls write out, by symbol.
     pub inlines: HashMap<u32, InlineBody>,
     pub classes: Vec<Class>,
-    /// Whether the code is translated for another processor, for which places
-    /// and distances in x86-64 code mean nothing.
-    pub is_translated: bool,
+    pub aim: Aim,
+}
+
+/// What the code is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Aim {
+    Machine,
+    /// Translation for another processor, for which places and distances in x86-64
+    /// code mean nothing.
+    Processor,
+    /// The same for WebAssembly, which has jumps by a table of its own.
+    Module,
 }
 
 impl Code {
@@ -561,7 +570,7 @@ pub struct Frame<'a> {
     /// Whether `rdi` holds the address for the result at the start.
     pub returns_into: bool,
     pub epilogue: &'a str,
-    pub is_translated: bool,
+    pub aim: Aim,
 }
 
 /// An allocation on the stack that is in force.
@@ -601,7 +610,7 @@ pub fn decode(items: &[FunctionItem], frame: &Frame<'_>) -> Result<Code, String>
             symbols: Vec::new(),
             inlines: HashMap::new(),
             classes: Vec::new(),
-            is_translated: frame.is_translated,
+            aim: frame.aim,
         },
         symbols: HashMap::new(),
         scopes: vec![Scope {

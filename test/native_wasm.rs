@@ -197,7 +197,7 @@ fn javascript_calls_routines() {
     let expected = std::fs::read_to_string(sources.join("routines.txt")).unwrap();
     let fixture = TempFixture::new("native_wasm_routines");
     let plain = [
-        "add", "greet", "total", "words", "pick", "halve", "move", "find", "show",
+        "add", "greet", "total", "words", "pick", "halve", "move", "find", "show", "arms",
     ];
     let mut routines: Vec<(&str, &str)> = plain.map(|name| (name, "")).to_vec();
     let makes = ", handle = \"Store\", handle_role = \"produces\", destroy = \"drop_store\"";

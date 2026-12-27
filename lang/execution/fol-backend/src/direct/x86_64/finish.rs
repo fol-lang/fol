@@ -3,7 +3,9 @@
 use super::super::translate::{boundary::CBoundary, fits};
 use super::emit::RSP;
 use super::instr::wrap_body;
-use super::machine::{known_shape, optimize, CallNote, CallShape, Frame, InlineBody, Kind, Reach};
+use super::machine::{
+    known_shape, optimize, Aim, CallNote, CallShape, Frame, InlineBody, Kind, Reach,
+};
 use super::{make_asma_function, ModuleContext};
 use asma::ir::{Function, FunctionItem, Operand};
 use std::collections::HashMap;
@@ -35,6 +37,7 @@ impl Unfinished {
         inlines: &HashMap<String, InlineBody>,
         arch: asma::target::Arch,
         boundary: Option<&CBoundary>,
+        aim: Aim,
     ) -> Vec<FunctionItem> {
         let frame = Frame {
             locals: self.locals,
@@ -49,7 +52,7 @@ impl Unfinished {
             reaches: self.reaches,
             returns_into: self.returns_into,
             epilogue: &self.epilogue,
-            is_translated: boundary.is_some(),
+            aim,
         };
         if let Ok(items) = optimize(&self.name, &self.items, &frame) {
             let Some(boundary) = boundary else {
@@ -163,6 +166,11 @@ pub fn finish_routines(ctx: &mut ModuleContext<'_>) {
     let next = AtomicUsize::new(0);
     let inlines = &ctx.inlines;
     let boundary = (ctx.arch != asma::target::Arch::X86_64).then_some(&ctx.c_boundary);
+    let aim = match ctx.plan.arch {
+        _ if boundary.is_some() => Aim::Processor,
+        fol_types::TargetArch::Wasm => Aim::Module,
+        _ => Aim::Machine,
+    };
     let run = || {
         let mut done = Vec::new();
         while let Some(slot) = work.get(next.fetch_add(1, Ordering::Relaxed)) {
@@ -170,7 +178,7 @@ pub fn finish_routines(ctx: &mut ModuleContext<'_>) {
             if let Some(routine) = routine {
                 done.push((
                     routine.name.clone(),
-                    routine.finish(inlines, ctx.arch, boundary),
+                    routine.finish(inlines, ctx.arch, boundary, aim),
                 ));
             }
         }

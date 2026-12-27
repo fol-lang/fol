@@ -1153,7 +1153,7 @@ pub fn implies(known: Cond, asked: Cond) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::{implies, lesser_of, refine, settled, Range};
-    use crate::direct::x86_64::machine::code::{Arg, Block, Class, Code, Cond, Ins, Op, Term};
+    use crate::direct::x86_64::machine::code::{Aim, Arg, Block, Class, Code, Cond, Ins, Op, Term};
     use crate::direct::x86_64::machine::code::{FIRST_VALUE, NO_VAL};
     use crate::direct::x86_64::machine::passes::decide;
 
@@ -1217,7 +1217,7 @@ mod tests {
                     symbols: Vec::new(),
                     inlines: std::collections::HashMap::new(),
                     classes: vec![Class::Gpr; 3],
-                    is_translated: false,
+                    aim: Aim::Machine,
                 };
                 let pairs = (-3..=3).flat_map(|x| (-3..=3).map(move |y| (x, y)));
                 let always = pairs.into_iter().all(|(x, y): (i64, i64)| {

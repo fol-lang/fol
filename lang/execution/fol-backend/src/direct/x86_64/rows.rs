@@ -137,7 +137,7 @@ fn rows(items: &[FunctionItem]) -> Option<Vec<Option<Row>>> {
         let (row, target, falls) = match item {
             FunctionItem::Inst(inst) => {
                 let (label, falls) = successors(inst);
-                let target = label.and_then(|name| labels.get(name).copied());
+                let target = label.first().and_then(|name| labels.get(*name).copied());
                 (after(inst, before), target, falls)
             }
             _ => (before, None, true),

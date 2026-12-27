@@ -47,7 +47,8 @@ use super::super::layout::{ParamLoc, ReturnLoc, RoutineAbi};
 use super::super::runtime_archive::runtime_sources;
 use asma::ir::FunctionItem;
 use code::decode;
-pub use code::{CallShape, Class, Frame, Reach};
+pub use code::{Aim, CallShape, Class, Frame, Reach};
+pub use encode::JUMP_TABLE;
 pub use inline::InlineBody;
 pub use place::{fill_borders, keep_borders};
 pub use region::{Kind, Region, Shape};
@@ -300,7 +301,7 @@ pub fn optimize(
     passes::sweep(&mut code);
     select::join_sets(&mut code);
     select::share_constants(&mut code);
-    if !code.is_translated {
+    if code.aim != Aim::Processor {
         shape::search(&mut code);
     }
     if pack::pack(&mut code) {

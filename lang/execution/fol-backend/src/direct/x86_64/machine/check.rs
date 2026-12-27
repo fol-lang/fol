@@ -108,7 +108,7 @@ pub fn keeps_values(code: &Code, homes: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::code::{Alu, Block, Class, Term};
+    use super::super::code::{Aim, Alu, Block, Class, Term};
     use super::*;
     use std::collections::HashMap;
 
@@ -136,7 +136,7 @@ mod tests {
             symbols: Vec::new(),
             inlines: HashMap::new(),
             classes: vec![Class::Gpr; 3],
-            is_translated: false,
+            aim: Aim::Machine,
         };
         let homes = |last: [u8; 3]| -> Vec<u8> { (0..FIRST_VALUE as u8).chain(last).collect() };
         assert!(keeps_values(&code, &homes([1, 2, 1])));

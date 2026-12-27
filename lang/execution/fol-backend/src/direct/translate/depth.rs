@@ -87,15 +87,15 @@ pub fn frames(items: &[FunctionItem]) -> Vec<Option<Depths>> {
         let (Some(item), Some(before)) = (items.get(index), known[index]) else {
             continue;
         };
-        let (after, target, falls) = match item {
+        let (after, ways, falls) = match item {
             FunctionItem::Inst(inst) => {
-                let (label, falls) = successors(inst);
-                let target = label.and_then(|name| labels.get(name).copied());
-                (after(inst, before), target, falls)
+                let (ways, falls) = successors(inst);
+                let ways = ways.iter().filter_map(|name| labels.get(name).copied());
+                (after(inst, before), ways.collect(), falls)
             }
-            _ => (before, None, true),
+            _ => (before, Vec::new(), true),
         };
-        for next in target.into_iter().chain(falls.then_some(index + 1)) {
+        for next in ways.into_iter().chain(falls.then_some(index + 1)) {
             let joined = match known[next] {
                 None => after,
                 Some(other) => Depths {

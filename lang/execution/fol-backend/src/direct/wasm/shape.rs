@@ -105,7 +105,8 @@ pub struct Shape {
 }
 
 impl Shape {
-    pub fn of(next: &[Vec<usize>]) -> Self {
+    /// The shape of a function. Blocks in `labeled` get a label in any case.
+    pub fn of(next: &[Vec<usize>], labeled: &[usize]) -> Self {
         const NONE: usize = usize::MAX;
         let order = order(next, 0);
         let mut places = vec![NONE; next.len()];
@@ -158,7 +159,7 @@ impl Shape {
             let ways = before[block].iter();
             let forward = ways.filter(|&&from| places[from] < place).count();
             is_loop[block] = forward < before[block].len();
-            is_join[block] = forward > 1;
+            is_join[block] = forward > 1 || (forward > 0 && labeled.contains(&block));
         }
         for (place, &block) in order.iter().enumerate().skip(1).rev() {
             if is_join[block] {

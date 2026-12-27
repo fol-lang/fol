@@ -77,6 +77,63 @@ fun[exp] drop_store(state: Store): non = {
     return;
 };
 
+fun[] arm(value: int): int = {
+    when (value) {
+        is(0) { return 0; }
+        is(1) { return 919; }
+        is(2) { return 838; }
+        is(3) { return 757; }
+        is(4) { return 676; }
+        is(5) { return 595; }
+        is(6) { return 514; }
+        is(7) { return 433; }
+        is(8) { return 352; }
+        is(9) { return 271; }
+        is(10) { return 190; }
+        is(11) { return 109; }
+        is(12) { return 28; }
+        is(13) { return 947; }
+        is(14) { return 866; }
+        is(15) { return 785; }
+        is(16) { return 704; }
+        is(17) { return 623; }
+        is(18) { return 542; }
+        is(19) { return 461; }
+        is(20) { return 380; }
+        is(21) { return 299; }
+        is(22) { return 218; }
+        is(23) { return 137; }
+        is(24) { return 56; }
+        is(25) { return 975; }
+        is(26) { return 894; }
+        is(27) { return 813; }
+        is(28) { return 732; }
+        is(29) { return 651; }
+        is(30) { return 570; }
+        is(31) { return 489; }
+        is(32) { return 408; }
+        is(33) { return 327; }
+        is(34) { return 246; }
+        is(35) { return 165; }
+        is(36) { return 84; }
+        is(37) { return 3; }
+        is(38) { return 922; }
+        is(39) { return 841; }
+        is(40) { return 760; }
+        * { return -1; }
+    };
+};
+
+fun[exp] arms(count: int): int = {
+    var[mut] sum: int = 0;
+    var[mut] at_arm: int = -3;
+    loop (at_arm < count) {
+        sum = sum * 3 % 1000003 + arm(at_arm);
+        at_arm = at_arm + 1;
+    };
+    return sum;
+};
+
 pro[] main(): int = {
     std::io::write(greet("main") + "\n");
     return 7;

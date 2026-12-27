@@ -1,7 +1,7 @@
 //! Checks what may happen ahead of a test and be kept in registers.
 
 use super::arms::choose;
-use super::code::{Alu, Arg, Base, Block, Class, Code, Cond, Fixed, Ins, Mem, Object, Op};
+use super::code::{Aim, Alu, Arg, Base, Block, Class, Code, Cond, Fixed, Ins, Mem, Object, Op};
 use super::code::{Reach, Term, Val, FIRST_VALUE, NO_VAL};
 use super::keep::keep;
 use super::passes::{join_sums, may_alias, Places};
@@ -72,7 +72,7 @@ fn routine(steady: bool, mut blocks: Vec<Block>) -> Code {
         symbols: Vec::new(),
         inlines: HashMap::new(),
         classes: vec![Class::Gpr; VALUES],
-        is_translated: false,
+        aim: Aim::Machine,
     }
 }
 

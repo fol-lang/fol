@@ -1,6 +1,6 @@
 //! Checks that an address is followed in either register of a place.
 
-use super::code::{Arg, Base, Block, Class, Code, Fixed, Ins, Mem, Object, Op, Term, Val};
+use super::code::{Aim, Arg, Base, Block, Class, Code, Fixed, Ins, Mem, Object, Op, Term, Val};
 use super::code::{Cond, FIRST_VALUE, NO_VAL};
 use super::passes::{hoist, may_alias, reuse, Places};
 use std::collections::HashMap;
@@ -66,7 +66,7 @@ fn routine(lent: u32, body: Vec<Ins>) -> Code {
         symbols: Vec::new(),
         inlines: HashMap::new(),
         classes: vec![Class::Gpr; VALUES],
-        is_translated: false,
+        aim: Aim::Machine,
     }
 }
 

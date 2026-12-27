@@ -7,6 +7,7 @@ use super::graph::{
 };
 use crate::direct::translate::depth::{frames, Depths};
 use crate::direct::translate::flags::{condition, Flags, CF, OF, PF, SF, ZF};
+use crate::direct::x86_64::machine::JUMP_TABLE;
 use crate::direct::x86_64::places::{packed, place_of};
 use asma::ir::{DataItem, Function, FunctionItem, Instruction, MemAddr, Operand, RegClass};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -75,6 +76,8 @@ enum RawEnd {
     /// Notes the number of an entry for a numbered switch and goes to it.
     Enter(usize, usize, usize),
     Switch,
+    /// Goes to a way of a numbered table.
+    Table(usize),
     Return,
     Stop,
 }
@@ -245,6 +248,7 @@ pub fn effects_of(function: &Function) -> (Effects, u32) {
 }
 
 struct Cfg {
+    tables: Vec<Vec<usize>>,
     blocks: Vec<Raw>,
 }
 
@@ -262,9 +266,10 @@ impl Cfg {
             };
             if is_jump(inst) || matches!(inst.mnemonic.as_str(), "ret" | "ud2") {
                 starts.insert(index + 1);
-                if let Some(Operand::Label(label)) = inst.operands.first() {
-                    targets.insert(label);
-                }
+                targets.extend(inst.operands.iter().filter_map(|operand| match operand {
+                    Operand::Label(label) => Some(label.as_str()),
+                    _ => None,
+                }));
             }
         }
         let mut labels: HashMap<&str, usize> = HashMap::new();
@@ -281,6 +286,7 @@ impl Cfg {
         let number = |item: usize| starts.binary_search(&item).ok();
         let mut blocks: Vec<Raw> = Vec::new();
         let mut tails = Vec::new();
+        let mut tables: Vec<Vec<usize>> = Vec::new();
         for (at, &start) in starts.iter().enumerate() {
             let end = starts.get(at + 1).copied().unwrap_or(items.len());
             let next = (end < items.len()).then_some(at + 1);
@@ -300,6 +306,14 @@ impl Cfg {
                     Operand::Label(label) => RawEnd::Jump(find(label)?),
                     _ => RawEnd::Return,
                 },
+                Some(inst) if inst.mnemonic == JUMP_TABLE => {
+                    let ways = inst.operands[1..].iter().map(|operand| match operand {
+                        Operand::Label(label) => find(label),
+                        _ => Err("a way without a name".to_string()),
+                    });
+                    tables.push(ways.collect::<Lifted<_>>()?);
+                    RawEnd::Table(tables.len() - 1)
+                }
                 Some(inst) if is_jump(inst) => {
                     let to = match &inst.operands[0] {
                         Operand::Label(label) => find(label)?,
@@ -325,13 +339,14 @@ impl Cfg {
                 end: RawEnd::Return,
             });
         }
-        Ok(Self { blocks })
+        Ok(Self { blocks, tables })
     }
 
     fn successors(&self, block: usize, entries: &[Vec<usize>]) -> Vec<usize> {
         match self.blocks[block].end {
             RawEnd::Jump(to) | RawEnd::Enter(_, _, to) => vec![to],
             RawEnd::Branch(yes, no) => vec![yes, no],
+            RawEnd::Table(number) => self.tables[number].clone(),
             RawEnd::Switch => {
                 let all = entries.iter().find(|one| one[0] == block);
                 all.map_or(Vec::new(), |one| one[1..].to_vec())
@@ -346,7 +361,7 @@ impl Cfg {
         const LONGEST: usize = 400;
         let ends_well = |&block: &usize| {
             let end = self.blocks[block].end;
-            !matches!(end, RawEnd::Switch | RawEnd::Enter(..))
+            !matches!(end, RawEnd::Switch | RawEnd::Table(_) | RawEnd::Enter(..))
         };
         let length: usize = members
             .iter()
@@ -396,6 +411,11 @@ impl Cfg {
         for (number, block) in self.blocks.iter_mut().enumerate() {
             if !is_inside.contains(&number) {
                 block.end = turned(block.end);
+                if let RawEnd::Table(number) = block.end {
+                    for way in &mut self.tables[number] {
+                        *way = copies.get(way).copied().unwrap_or(*way);
+                    }
+                }
             }
         }
         self.blocks.extend(added);
@@ -431,6 +451,9 @@ impl Cfg {
                     };
                     match &mut self.blocks[block].end {
                         RawEnd::Jump(to) | RawEnd::Enter(_, _, to) => turn(to),
+                        RawEnd::Table(number) => {
+                            self.tables[*number].iter_mut().for_each(&mut turn);
+                        }
                         RawEnd::Branch(yes, no) => {
                             turn(yes);
                             turn(no);
@@ -782,10 +805,16 @@ impl Lifting<'_> {
                     None => End::Branch(test, yes, no),
                 }
             }
+            RawEnd::Table(_) => {
+                let register = jump.map(|inst| self.general(&inst.operands[0]));
+                let value = self.var(register.ok_or("a table without a number")??);
+                End::Switch(value, cfg.successors(number, switches))
+            }
             RawEnd::Switch => {
                 let one = switches.iter().position(|one| one[0] == number);
                 let selector = self.selectors + one.unwrap_or(0);
-                End::Switch(selector as Var, cfg.successors(number, switches))
+                let selector = self.graph.get(selector as Var);
+                End::Switch(selector, cfg.successors(number, switches))
             }
             RawEnd::Return => {
                 if let Some(inst) = jump {
@@ -1340,6 +1369,9 @@ impl Lifting<'_> {
                 _ => break,
             }
             count += 1;
+        }
+        if count == 0 {
+            return Err("data between instructions".to_string());
         }
         let mut rest = bytes.as_slice();
         while !rest.is_empty() {

@@ -4,7 +4,7 @@ use super::super::emit::{
     call_from, inst0, inst1, inst2, inst3, label_item, reg16, reg32, reg64, reg8, reg_xmm, RSP,
 };
 use super::alloc::{kept, NO_REG};
-use super::code::{Alu, Arg, Base, Class, Code, Ins, Mem, Op, Term, Val, NO_VAL, RCX, RDX};
+use super::code::{Aim, Alu, Arg, Base, Class, Code, Ins, Mem, Op, Term, Val, NO_VAL, RCX, RDX};
 use super::early::{self, Early};
 use super::inline::InlineBody;
 use super::passes::flags_needed;
@@ -272,6 +272,9 @@ fn is_entry(code: &Code, block: u32) -> bool {
     matches!(code.blocks[block as usize].term, Term::Entry(..)) && !is_pick(code, block)
 }
 
+/// Goes to the way that a register numbers, for code that becomes WebAssembly.
+pub const JUMP_TABLE: &str = "jump_table";
+
 struct Encoder<'a> {
     code: &'a Code,
     homes: &'a [u8],
@@ -358,7 +361,7 @@ pub fn encode(
     let mut ranges = Vec::new();
     for (at, &block) in order.iter().enumerate() {
         let next = order.get(at + 1).copied();
-        if hot[block as usize] == place::Hot::Start && !code.is_translated {
+        if hot[block as usize] == place::Hot::Start && code.aim == Aim::Machine {
             encoder.out.push(place::border());
         }
         let first = encoder.out.len();
@@ -390,7 +393,7 @@ pub fn encode(
     let Encoder {
         out, mut tables, ..
     } = encoder;
-    if code.is_translated {
+    if code.aim != Aim::Machine {
         return Ok(out);
     }
     let (out, moved) = place::spread_jumps(out, &ranges)?;
@@ -805,10 +808,17 @@ impl<'a> Encoder<'a> {
                 self.jump(format!("j{}", cond.name()), then, None);
                 self.jump("jmp".to_string(), other, next);
             }
+            Term::Entry(..) if is_pick(self.code, block) && self.code.aim == Aim::Module => {}
             Term::Entry(_, then, _) if is_pick(self.code, block) => {
                 let start = self.label(then);
                 self.out.push(label_item(start.clone()));
                 self.tables.push((start, self.out.len(), Vec::new()));
+            }
+            Term::Entry(_, then, _) if self.code.aim == Aim::Module => {
+                let to = Operand::Label(self.label(then));
+                if let Some(FunctionItem::Inst(jump)) = self.out.last_mut() {
+                    jump.operands.push(to);
+                }
             }
             Term::Entry(_, then, _) => {
                 let to = self.label(then);
@@ -914,8 +924,8 @@ impl<'a> Encoder<'a> {
 
     fn two(&mut self, name: &str, one: Operand, two: Operand) {
         self.out.push(match name {
-            "divpd" if !self.code.is_translated => packed(0x5e, one, two),
-            "sqrtpd" if !self.code.is_translated => packed(0x51, one, two),
+            "divpd" if self.code.aim == Aim::Machine => packed(0x5e, one, two),
+            "sqrtpd" if self.code.aim == Aim::Machine => packed(0x51, one, two),
             _ => inst2(name, one, two),
         });
     }
@@ -1074,6 +1084,12 @@ impl<'a> Encoder<'a> {
                     return;
                 };
                 let (table, number) = (self.home(table), self.home(number));
+                if self.code.aim == Aim::Module {
+                    // The ways follow as operands.
+                    let number = Operand::Reg(reg64(number));
+                    self.out.push(inst1(JUMP_TABLE, number));
+                    return;
+                }
                 let to = || Operand::Reg(reg64(table));
                 // The table stands right after the jump.
                 let short = if table & 7 == 5 { 5 } else { 4 };

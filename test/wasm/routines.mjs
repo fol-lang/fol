@@ -21,6 +21,7 @@ say(app.find([..."hällo"], "l"), app.find([..."hello"], "z"));
 app.show("x");
 say(app.run(), app.add(1, 1));
 
+say(app.arms(60));
 const one = app.store("one");
 const two = app.store("two");
 say(app.keep(one, 5), app.keep(one, 7), app.keep(two, 1), app.sum_of(one, 1), app.sum_of(two, 1));

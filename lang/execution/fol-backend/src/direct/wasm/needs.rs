@@ -81,7 +81,7 @@ pub fn within(
             }
         }
     }
-    if let End::Branch(test, ..) = block.end {
+    if let End::Branch(test, ..) | End::Switch(test, _) = block.end {
         add(&mut nodes, test, LOW);
     }
     let address = width.address_need();
@@ -288,9 +288,6 @@ impl Needs {
                     };
                     let found = within(lift, number, &out, &gives, width, &mut calls);
                     let block = &lift.blocks[number];
-                    if let End::Switch(selector, _) = block.end {
-                        out[usize::from(selector)] |= LOW;
-                    }
                     if matches!(block.end, End::Return) {
                         for var in 0..REGISTERS {
                             if lift.changes >> var & 1 != 0 {

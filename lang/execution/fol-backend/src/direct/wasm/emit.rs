@@ -2,8 +2,7 @@
 
 use super::encode::{Access, Body, Code, Op, Signature, Type};
 use super::graph::{
-    is_small, is_vector, Action, Block, Callee, End, Id, Need, Node, Var, ABOVE, LOW, REGISTERS,
-    RSP,
+    is_small, is_vector, Action, Block, Callee, End, Id, Need, Node, Var, ABOVE, REGISTERS, RSP,
 };
 use super::lift::Lift;
 use super::needs::{after, within, BlockNeeds, Calls, Needs, Registers, Surface};
@@ -115,13 +114,18 @@ struct Writer<'a> {
 /// Writes the code of a function.
 pub fn function(program: &Program<'_>, lift: &Lift, index: usize) -> Body {
     let next: Vec<Vec<usize>> = lift.blocks.iter().map(Block::successors).collect();
+    let switches = lift
+        .blocks
+        .iter()
+        .filter(|block| matches!(block.end, End::Switch(..)));
+    let switched: Vec<usize> = switches.flat_map(Block::successors).collect();
     let blocks = &program.needs.blocks[index];
     let mut writer = Writer {
         program,
         lift,
         index,
         wide: wide_registers(blocks),
-        shape: Shape::of(&next),
+        shape: Shape::of(&next, &switched),
         code: Code::default(),
         locals: Vec::new(),
         params: 0,
@@ -295,27 +299,13 @@ impl Writer<'_> {
                 }
             }
             End::Switch(selector, targets) => {
+                self.value(*selector, Type::I32);
                 self.leave(block);
-                let ty = self.var_type(*selector, LOW);
-                let selector = self.local(*selector, ty);
-                let (last, rest) = targets.split_last()?;
-                for (entry, &to) in rest.iter().enumerate() {
-                    self.code.get(selector);
-                    convert(&mut self.code, ty, Type::I32);
-                    self.code.int(Type::I32, entry as i64);
-                    self.code.op(Op::EQ32);
-                    if let Some(depth) = self.way(to) {
-                        self.code.br_if(depth);
-                    } else {
-                        self.code.if_();
-                        self.labels.push(Label::If);
-                        self.tree(to);
-                        self.number = number;
-                        self.labels.pop();
-                        self.code.end();
-                    }
-                }
-                self.go(*last)
+                // Every target has a label, for the shape takes them for joins.
+                let ways = targets.iter().filter_map(|&to| self.way(to));
+                let ways: Vec<usize> = ways.collect();
+                self.code.br_table(&ways);
+                None
             }
             End::Return => {
                 let gives = self.program.needs.surfaces[self.index].gives;
@@ -421,7 +411,7 @@ impl Writer<'_> {
                     root(value, last);
                 }
             }
-            if let End::Branch(test, ..) = block.end {
+            if let End::Branch(test, ..) | End::Switch(test, _) = block.end {
                 root(test, last);
             }
             for (place, action) in block.actions.iter().enumerate() {
