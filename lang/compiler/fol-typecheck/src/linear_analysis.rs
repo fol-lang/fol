@@ -43,11 +43,11 @@ struct Slot {
 type State = BTreeMap<SymbolId, Slot>;
 
 /// A routine body to analyse.
-struct RoutineScope {
+struct RoutineScope<'a> {
     name: String,
     source_unit: SourceUnitId,
     scope: ScopeId,
-    body: Vec<AstNode>,
+    body: &'a [AstNode],
     params: Vec<(SymbolId, String, Option<SyntaxOrigin>)>,
 }
 
@@ -168,10 +168,11 @@ pub(crate) fn validate_linear_resources(typed: &TypedProgram) -> Result<(), Type
     let syntax = resolved.syntax();
     let index = SymbolIndex::build(resolved);
 
-    for (source_index, unit) in syntax.source_units.iter().enumerate() {
-        if unit.kind == ParsedSourceUnitKind::Build {
-            continue;
-        }
+    let units = syntax.source_units.iter().enumerate();
+    let units = units
+        .filter(|(_, unit)| unit.kind != ParsedSourceUnitKind::Build)
+        .collect();
+    let checked = fol_stack::map_parallel(units, |(source_index, unit)| {
         let source_unit = SourceUnitId(source_index);
         let mut routines = Vec::new();
         for item in unit
@@ -181,19 +182,19 @@ pub(crate) fn validate_linear_resources(typed: &TypedProgram) -> Result<(), Type
         {
             collect_routines(resolved, &index, source_unit, &item.node, &mut routines);
         }
-        for routine in &routines {
-            analyze_routine(typed, resolved, &index, routine)?;
-        }
-    }
-    Ok(())
+        routines
+            .iter()
+            .try_for_each(|routine| analyze_routine(typed, resolved, &index, routine))
+    });
+    checked.into_iter().collect()
 }
 
-fn collect_routines(
+fn collect_routines<'a>(
     resolved: &ResolvedProgram,
     index: &SymbolIndex,
     source_unit: SourceUnitId,
-    node: &AstNode,
-    routines: &mut Vec<RoutineScope>,
+    node: &'a AstNode,
+    routines: &mut Vec<RoutineScope<'a>>,
 ) {
     let node = strip_comments(node);
     match node {
@@ -224,7 +225,7 @@ fn collect_routines(
                     name: name.clone(),
                     source_unit,
                     scope,
-                    body: body.clone(),
+                    body,
                     params,
                 });
             }
@@ -257,7 +258,7 @@ fn collect_routines(
                     name: "<anonymous>".to_string(),
                     source_unit,
                     scope,
-                    body: body.clone(),
+                    body,
                     params,
                 });
             }
@@ -301,7 +302,7 @@ fn analyze_routine(
         index,
         routine,
         &context,
-        &routine.body,
+        routine.body,
         state,
         false,
         None,

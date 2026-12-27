@@ -329,10 +329,8 @@ type ReachCache = RefCell<BTreeMap<(Kind, CheckedTypeId), Rc<Reach>>>;
 type CarryCache = RefCell<BTreeMap<CheckedTypeId, (bool, bool)>>;
 
 /// What routines keep of the borrows that they are given.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 struct Stores {
-    /// The parameters of each routine whose stores are all recorded.
-    known: BTreeMap<SymbolId, Vec<String>>,
     /// A routine, the parameter that keeps a loan, and the one it comes from.
     kept: BTreeSet<(SymbolId, String, String)>,
     /// A routine and the parameter of a generic type that it lends its own
@@ -341,8 +339,12 @@ struct Stores {
 }
 
 impl Stores {
-    fn len(&self) -> usize {
-        self.kept.len() + self.lent.len()
+    /// Adds what `found` has, and tells whether that was anything new.
+    fn learn(&mut self, found: Stores) -> bool {
+        let before = self.kept.len() + self.lent.len();
+        self.kept.extend(found.kept);
+        self.lent.extend(found.lent);
+        before != self.kept.len() + self.lent.len()
     }
 }
 
@@ -364,7 +366,12 @@ struct Analysis<'a> {
     bindings: &'a BindingIndex<'a>,
     reached: &'a ReachCache,
     carried: &'a CarryCache,
-    stores: &'a RefCell<Stores>,
+    /// The parameters of each routine whose stores are all recorded.
+    known: &'a BTreeMap<SymbolId, Vec<String>>,
+    /// What the routines were found to keep in the round before.
+    told: &'a Stores,
+    /// What this round finds.
+    found: RefCell<Stores>,
     /// The declared routine that is walked.
     current: Option<SymbolId>,
     frames: Vec<Frame<'a>>,
@@ -406,8 +413,6 @@ pub(crate) fn validate_loans(typed: &TypedProgram) -> Vec<TypecheckError> {
             declared.insert(binding_key(origin, &symbol.name), id);
         }
     }
-    let reached = ReachCache::default();
-    let carried = CarryCache::default();
     let mut routines = Vec::new();
     for unit in &resolved.syntax().source_units {
         if unit.kind != ParsedSourceUnitKind::Build {
@@ -420,26 +425,24 @@ pub(crate) fn validate_loans(typed: &TypedProgram) -> Vec<TypecheckError> {
         .into_iter()
         .map(|node| (node, declared_routine(resolved, &declared, node)))
         .collect();
-    let stores = RefCell::new(Stores {
-        known: routines
-            .iter()
-            .filter_map(|&(node, symbol)| Some((symbol?, plain_parameters(node)?)))
-            .collect(),
-        kept: BTreeSet::new(),
-        lent: BTreeSet::new(),
-    });
+    let known: BTreeMap<_, _> = routines
+        .iter()
+        .filter_map(|&(node, symbol)| Some((symbol?, plain_parameters(node)?)))
+        .collect();
+    let mut told = Stores::default();
     // What a routine keeps can depend on the routines that it calls.
     loop {
-        let known = stores.borrow().len();
-        let mut errors = Vec::new();
-        for &(node, symbol) in &routines {
+        let caches = || (ReachCache::default(), CarryCache::default());
+        let walk = |(reached, carried): &mut (ReachCache, CarryCache), (node, symbol)| {
             let mut analysis = Analysis {
                 typed,
                 resolved,
                 bindings: &bindings,
-                reached: &reached,
-                carried: &carried,
-                stores: &stores,
+                reached,
+                carried,
+                known: &known,
+                told: &told,
+                found: RefCell::default(),
                 current: symbol,
                 frames: Vec::new(),
                 temporaries: Vec::new(),
@@ -450,11 +453,17 @@ pub(crate) fn validate_loans(typed: &TypedProgram) -> Vec<TypecheckError> {
                 error_type: None,
                 statement: None,
             };
-            if let Err(error) = analysis.routine(node) {
-                errors.push(error);
-            }
+            let error = analysis.routine(node).err();
+            (error, analysis.found.into_inner())
+        };
+        let walked = fol_stack::map_parallel_with(routines.clone(), caches, walk);
+        let mut errors = Vec::new();
+        let mut learned = false;
+        for (error, found) in walked {
+            errors.extend(error);
+            learned |= told.learn(found);
         }
-        if stores.borrow().len() == known {
+        if !learned {
             return errors;
         }
     }
@@ -2071,7 +2080,7 @@ impl<'a> Analysis<'a> {
                 .is_none_or(|owner| loan.span == Span::Owner && !self.symbol_is_borrowed(owner))
         };
         let lends = lends || given.iter().any(local);
-        let mut stores = self.stores.borrow_mut();
+        let mut stores = self.found.borrow_mut();
         for open in self.open_parameters() {
             for owner in given.iter().filter_map(|loan| loan.owner) {
                 if self.frame_of(owner) == Some(0) && self.name(owner) != open {
@@ -2091,13 +2100,8 @@ impl<'a> Analysis<'a> {
         let (Some(callee), Some(param), Some(slot)) = (callee, &sink.param, sink.slot) else {
             return Ok(());
         };
-        let (known, lent) = {
-            let stores = self.stores.borrow();
-            (
-                stores.known.contains_key(&callee),
-                stores.lent.contains(&(callee, param.clone())),
-            )
-        };
+        let known = self.known.contains_key(&callee);
+        let lent = self.told.lent.contains(&(callee, param.clone()));
         let constrained = || {
             self.typed
                 .typed_symbol(callee)
@@ -2138,7 +2142,7 @@ impl<'a> Analysis<'a> {
         for owner in stored.filter_map(|loan| loan.owner) {
             if self.frame_of(owner) == Some(0) {
                 let pair = (self.name(holder).to_string(), self.name(owner).to_string());
-                self.stores
+                self.found
                     .borrow_mut()
                     .kept
                     .insert((routine, pair.0, pair.1));
@@ -2162,9 +2166,9 @@ impl<'a> Analysis<'a> {
         let apart = callee
             .zip(sink.param.as_ref())
             .is_some_and(|(callee, param)| {
-                let stores = self.stores.borrow();
-                stores.known.contains_key(&callee)
-                    && !stores
+                self.known.contains_key(&callee)
+                    && !self
+                        .told
                         .kept
                         .contains(&(callee, param.clone(), param.clone()))
             });
@@ -2206,8 +2210,7 @@ impl<'a> Analysis<'a> {
         let (Some(callee), Some(into), Some(from)) = (callee, into, &given.param) else {
             return false;
         };
-        let stores = self.stores.borrow();
-        let is_known = stores
+        let is_known = self
             .known
             .get(&callee)
             .is_some_and(|params| params.contains(into) && params.contains(from));
@@ -2220,7 +2223,12 @@ impl<'a> Analysis<'a> {
             self.borrowed(slot).is_none()
                 || self.holds_no_borrow(slot) && given.loans.iter().all(plain)
         });
-        is_known && is_told && !stores.kept.contains(&(callee, into.clone(), from.clone()))
+        is_known
+            && is_told
+            && !self
+                .told
+                .kept
+                .contains(&(callee, into.clone(), from.clone()))
     }
 
     /// Drop loans whose owner has left scope, refusing one that is still used.

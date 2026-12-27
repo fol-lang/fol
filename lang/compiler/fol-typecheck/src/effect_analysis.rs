@@ -67,21 +67,23 @@ struct Walker<'a> {
 /// Check every `fun` and `log` body in the program, one error per offender.
 pub(crate) fn validate_routine_purity(typed: &TypedProgram) -> Vec<TypecheckError> {
     let resolved = typed.resolved();
-    let mut walker = Walker {
-        typed,
-        resolved,
-        frames: Vec::new(),
-        errors: Vec::new(),
-    };
-    for unit in &resolved.syntax().source_units {
-        if unit.kind == ParsedSourceUnitKind::Build {
-            continue;
-        }
+    let units = resolved.syntax().source_units.iter();
+    let units = units
+        .filter(|unit| unit.kind != ParsedSourceUnitKind::Build)
+        .collect();
+    let errors = fol_stack::map_parallel(units, |unit| {
+        let mut walker = Walker {
+            typed,
+            resolved,
+            frames: Vec::new(),
+            errors: Vec::new(),
+        };
         for item in &unit.items {
             walker.scan(&item.node, None);
         }
-    }
-    walker.errors
+        walker.errors
+    });
+    errors.into_iter().flatten().collect()
 }
 
 /// The syntax id that stands for an invoked callee: its own, or its first

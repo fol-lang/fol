@@ -163,10 +163,10 @@ pub(crate) fn validate_endpoint_lifecycles(typed: &TypedProgram) -> Result<(), T
             )?;
         }
     }
-    for info in &routines {
-        validate_endpoint_lifecycle(typed, resolved, info)?;
-    }
-    Ok(())
+    let checked = fol_stack::map_parallel(routines, |info| {
+        validate_endpoint_lifecycle(typed, resolved, &info)
+    });
+    checked.into_iter().collect()
 }
 
 fn collect_routines<'a>(
