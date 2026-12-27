@@ -15,6 +15,7 @@ pub mod opt;
 mod payloads;
 pub mod render;
 pub mod session;
+mod type_facts;
 pub mod types;
 mod verify;
 

@@ -1,7 +1,8 @@
 use crate::ids::LoweredTypeId;
+use crate::type_facts::{Fact, TypeFacts};
 use fol_resolver::{PackageIdentity, SymbolId};
 use fol_types::{FloatWidth, IntWidth};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet, HashMap};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LoweredBuiltinType {
@@ -174,6 +175,7 @@ pub struct LoweredTypeTable {
     linear: BTreeSet<String>,
     /// What the types that stand only for a declaration mean.
     named_targets: BTreeMap<LoweredTypeId, LoweredTypeId>,
+    facts: TypeFacts,
 }
 
 /// A field of a declared record, or a variant of a declared entry with its tag.
@@ -242,11 +244,13 @@ impl LoweredTypeTable {
     /// Notes that the type declared as `nominal` claims `lin`.
     pub fn note_linear(&mut self, nominal: &str) {
         self.linear.insert(nominal.to_string());
+        self.facts.forget();
     }
 
     /// Notes that a value of the foreign handle `alias::domain` has a release.
     pub fn note_linear_handle(&mut self, alias: &str, domain: &str) {
         self.linear.insert(format!("{alias}::{domain}"));
+        self.facts.forget();
     }
 
     /// Whether any type claims `lin`.
@@ -274,7 +278,10 @@ impl LoweredTypeTable {
 
     /// Records the type arguments of the generic record instance `type_id`.
     pub fn note_record_instance(&mut self, type_id: LoweredTypeId, args: Vec<LoweredTypeId>) {
-        self.record_instances.entry(type_id).or_insert(args);
+        if let Entry::Vacant(instance) = self.record_instances.entry(type_id) {
+            instance.insert(args);
+            self.facts.forget();
+        }
     }
 
     /// The type declared as `nominal` with the type arguments `args`, and
@@ -291,6 +298,7 @@ impl LoweredTypeTable {
             finalized: false,
             nominal: Some(nominal.to_string()),
         });
+        self.facts.grow(self.types.len());
         self.declared.insert(key, id);
         if !args.is_empty() {
             self.note_record_instance(id, args.to_vec());
@@ -302,6 +310,7 @@ impl LoweredTypeTable {
     pub fn define(&mut self, id: LoweredTypeId, ty: LoweredType) {
         self.canonical_ids.entry(ty.clone()).or_insert(id);
         self.types[id.0] = ty;
+        self.facts.forget();
     }
 
     /// The type arguments of a generic record instance, `[int]` for `Box[int]`.
@@ -528,6 +537,7 @@ impl LoweredTypeTable {
 
         let id = LoweredTypeId(self.types.len());
         self.types.push(ty.clone());
+        self.facts.grow(self.types.len());
         self.canonical_ids.insert(ty, id);
         id
     }
@@ -549,7 +559,9 @@ impl LoweredTypeTable {
     /// transitive: an aggregate containing an owned value, unique pointer,
     /// eventual, or receiver endpoint must move as a whole rather than clone.
     pub fn moves_on_transfer(&self, id: LoweredTypeId) -> bool {
-        self.any_part(id, |_, ty| self.moves_whole(ty))
+        self.facts.get(id, Fact::Moves, || {
+            self.any_part(id, |_, ty| self.moves_whole(ty))
+        })
     }
 
     /// For every type of the table, whether `moves_on_transfer` holds.
@@ -716,10 +728,12 @@ impl LoweredTypeTable {
     /// structure. Used both to select monomorphization templates and to detect
     /// generic parameters that leaked into concrete positions.
     pub(crate) fn contains_generic_parameter(&self, id: LoweredTypeId) -> bool {
-        self.any_part_or_argument(id, |_, ty| match ty {
-            LoweredType::GenericParameter { .. } => Some(true),
-            LoweredType::ForeignRecord { .. } => Some(false),
-            _ => None,
+        self.facts.get(id, Fact::Generic, || {
+            self.any_part_or_argument(id, |_, ty| match ty {
+                LoweredType::GenericParameter { .. } => Some(true),
+                LoweredType::ForeignRecord { .. } => Some(false),
+                _ => None,
+            })
         })
     }
 

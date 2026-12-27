@@ -12,6 +12,7 @@ use crate::{
     },
     ids::{LoweredBlockId, LoweredInstrId, LoweredLocalId, LoweredRoutineId, LoweredTypeId},
     payloads::{payload_origins, tested_origins, Origin},
+    type_facts::{Fact, TypeFacts},
     types::{LoweredBuiltinType, LoweredRoutineType, LoweredType, LoweredTypeTable},
     LoweredPackage, LoweredTypeDeclKind, LoweringError, LoweringErrorKind, LoweringResult,
 };
@@ -167,10 +168,12 @@ pub(crate) fn insert_finalizers(
         return Ok(());
     }
     let bool_type = table.intern_builtin(LoweredBuiltinType::Bool);
+    let facts = TypeFacts::for_types(table.len());
     let mut inserter = Inserter {
         table,
         origin_of,
         named: named_types(packages),
+        facts,
         finalizers: BTreeMap::new(),
         releasers: BTreeMap::new(),
         next_routine_index,
@@ -401,6 +404,7 @@ struct Inserter<'a> {
     /// Where the type with a `nominal` key is declared.
     origin_of: &'a dyn Fn(&str) -> Option<SyntaxOrigin>,
     named: NamedTypes,
+    facts: TypeFacts,
     finalizers: BTreeMap<LoweredTypeId, LoweredRoutineId>,
     releasers: BTreeMap<LoweredTypeId, LoweredRoutineId>,
     next_routine_index: &'a mut usize,
@@ -412,14 +416,20 @@ struct Inserter<'a> {
 pub(crate) struct Owners<'a> {
     table: &'a LoweredTypeTable,
     named: &'a NamedTypes,
+    facts: &'a TypeFacts,
     tracked: Tracked,
 }
 
 impl<'a> Owners<'a> {
-    pub(crate) fn linear(table: &'a LoweredTypeTable, named: &'a NamedTypes) -> Self {
+    pub(crate) fn linear(
+        table: &'a LoweredTypeTable,
+        named: &'a NamedTypes,
+        facts: &'a TypeFacts,
+    ) -> Self {
         Self {
             table,
             named,
+            facts,
             tracked: Tracked::Linear,
         }
     }
@@ -429,7 +439,13 @@ impl<'a> Owners<'a> {
     }
 
     pub(crate) fn owns(&self, id: LoweredTypeId) -> bool {
-        owns(self.table, &|id| self.resolve(id), id, self.tracked)
+        let fact = match self.tracked {
+            Tracked::Finalized => Fact::Finalized,
+            Tracked::Linear => Fact::Linear,
+        };
+        self.facts.get(id, fact, || {
+            owns(self.table, &|id| self.resolve(id), id, self.tracked)
+        })
     }
 
     /// The type of the messages with tracked values that the channel or the
@@ -553,6 +569,7 @@ impl Inserter<'_> {
         Owners {
             table: self.table,
             named: &self.named,
+            facts: &self.facts,
             tracked: Tracked::Finalized,
         }
     }
