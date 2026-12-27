@@ -275,7 +275,7 @@ pub(crate) fn lowered_workspace_from_entry_path_with_config(
         .expect("backend test fixture should lower")
 }
 
-pub(crate) fn lowered_workspace_from_browser_wasm_entry_path(path: &Path) -> LoweredWorkspace {
+pub(crate) fn lowered_workspace_with_narrow_pointers(path: &Path) -> LoweredWorkspace {
     let mut stream = if path.is_dir() {
         fol_stream::FileStream::from_folder(
             path.to_str()
@@ -303,13 +303,12 @@ pub(crate) fn lowered_workspace_from_browser_wasm_entry_path(path: &Path) -> Low
     )
     .expect("backend test fixture should resolve");
     let typed = Typechecker::new()
-        .with_browser_wasm(true)
         .with_pointer_width(32)
         .check_resolved_workspace(resolved)
-        .expect("backend browser-wasm fixture should typecheck");
+        .expect("backend fixture should typecheck");
     fol_lower::Lowerer::new()
         .lower_typed_workspace(typed)
-        .expect("backend browser-wasm fixture should lower")
+        .expect("backend fixture should lower")
 }
 
 fn routine(

@@ -514,7 +514,7 @@ pro[] main(): int = {
             "code",
             "build",
             "--target",
-            "wasm32-unknown-unknown",
+            "wasm32",
             "--package-store-root",
         ])
         .arg(store_root())

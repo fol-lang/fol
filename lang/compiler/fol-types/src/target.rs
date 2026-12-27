@@ -15,7 +15,6 @@ pub enum TargetArch {
     Aarch64,
     ThumbV7em,
     Riscv64Gc,
-    Wasm32,
     /// WebAssembly with a system behind it, for addresses of either width.
     Wasm,
 }
@@ -34,7 +33,6 @@ pub enum TargetOs {
     Windows,
     Darwin,
     BareMetal,
-    Browser,
     Wasi,
 }
 
@@ -53,13 +51,6 @@ pub enum TargetEnv {
 pub enum TargetExecution {
     Hosted,
     Freestanding,
-    BrowserWasm,
-}
-
-impl TargetExecution {
-    pub const fn is_portable(self) -> bool {
-        matches!(self, Self::Freestanding | Self::BrowserWasm)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -360,22 +351,6 @@ pub const TARGETS: &[TargetFacts] = &[
         },
     },
     TargetFacts {
-        rust_triple: "wasm32-unknown-unknown",
-        fol_spelling: "wasm32-unknown-unknown",
-        arch: TargetArch::Wasm32,
-        vendor: TargetVendor::Unknown,
-        os: TargetOs::Browser,
-        env: TargetEnv::None,
-        object_format: ObjectFormat::Wasm,
-        pointer_width: 32,
-        endianness: Endianness::Little,
-        tier: TargetTier::Candidate,
-        naming: TargetNaming {
-            executable_suffix: ".wasm",
-            ..ELF_NAMING
-        },
-    },
-    TargetFacts {
         rust_triple: "wasm32-unknown-wasi",
         fol_spelling: "wasm32",
         arch: TargetArch::Wasm,
@@ -612,7 +587,6 @@ impl ResolvedTarget {
     pub const fn execution(&self) -> TargetExecution {
         match self.facts.os {
             TargetOs::BareMetal => TargetExecution::Freestanding,
-            TargetOs::Browser => TargetExecution::BrowserWasm,
             TargetOs::Linux | TargetOs::Windows | TargetOs::Darwin | TargetOs::Wasi => {
                 TargetExecution::Hosted
             }
@@ -772,7 +746,6 @@ mod fact_tests {
                     TargetArch::Aarch64 => "aarch64",
                     TargetArch::ThumbV7em => "thumbv7em",
                     TargetArch::Riscv64Gc => "riscv64gc",
-                    TargetArch::Wasm32 => "wasm32",
                     TargetArch::Wasm => &arch[..6],
                 },
                 "{} disagrees with its arch field",
@@ -813,7 +786,7 @@ mod fact_tests {
                 TargetOs::Linux | TargetOs::BareMetal => ObjectFormat::Elf,
                 TargetOs::Windows => ObjectFormat::Pe,
                 TargetOs::Darwin => ObjectFormat::MachO,
-                TargetOs::Browser | TargetOs::Wasi => ObjectFormat::Wasm,
+                TargetOs::Wasi => ObjectFormat::Wasm,
             };
             assert_eq!(
                 facts.object_format, expected_format,
@@ -823,7 +796,7 @@ mod fact_tests {
 
             assert_eq!(
                 facts.pointer_width,
-                if matches!(facts.arch, TargetArch::ThumbV7em | TargetArch::Wasm32) {
+                if facts.arch == TargetArch::ThumbV7em {
                     32
                 } else {
                     64
@@ -833,10 +806,7 @@ mod fact_tests {
             );
             assert_eq!(facts.endianness, Endianness::Little);
             assert_eq!(
-                matches!(
-                    facts.os,
-                    TargetOs::Darwin | TargetOs::Browser | TargetOs::Wasi
-                ),
+                matches!(facts.os, TargetOs::Darwin | TargetOs::Wasi),
                 matches!(facts.env, TargetEnv::None),
                 "{} has inconsistent environment and OS fields",
                 facts.rust_triple

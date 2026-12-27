@@ -192,7 +192,7 @@ fn push_program(
     else {
         return Err(FrontendError::new(
             FrontendErrorKind::Internal,
-            "direct compilation cannot select a board or browser product",
+            "direct compilation cannot select a board",
         ));
     };
     if let Some(build_dir) = build_dir {

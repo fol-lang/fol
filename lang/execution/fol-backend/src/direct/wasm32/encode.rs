@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+#[cfg(test)]
 pub const WASM_MAGIC_HEADER: &[u8] = b"\0asm\x01\0\0\0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -308,10 +309,6 @@ impl WasmBody {
     pub fn i64_store32(&mut self, offset: u32) {
         self.memarg(0x3e, offset);
     }
-    pub fn memory_size(&mut self) {
-        self.op(0x3f);
-        self.code.push(0x00);
-    }
     pub fn memory_grow(&mut self) {
         self.op(0x40);
         self.code.push(0x00);
@@ -344,9 +341,6 @@ impl WasmBody {
     }
     pub fn i32_ne(&mut self) {
         self.op(0x47);
-    }
-    pub fn i32_lt_s(&mut self) {
-        self.op(0x48);
     }
     pub fn i32_lt_u(&mut self) {
         self.op(0x49);
@@ -451,15 +445,6 @@ impl WasmBody {
     }
     pub fn i32_mul(&mut self) {
         self.op(0x6c);
-    }
-    pub fn i32_xor(&mut self) {
-        self.op(0x73);
-    }
-    pub fn i32_shl(&mut self) {
-        self.op(0x74);
-    }
-    pub fn i32_shr_u(&mut self) {
-        self.op(0x76);
     }
 
     // i64 arithmetic
@@ -597,18 +582,21 @@ impl WasmBody {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub struct GlobalDef {
     pub ty: ValType,
     pub mutable: bool,
     pub init_i32: i32,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub struct ExportDef {
     pub name: String,
     pub kind: u8,
     pub index: u32,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub struct WasmModuleBuilder {
     types: Vec<FuncType>,
     type_index: HashMap<FuncType, u32>,
@@ -675,6 +663,7 @@ impl WasmModuleBuilder {
         idx
     }
 
+    #[cfg(test)]
     pub fn add_func_export(&mut self, name: impl Into<String>, func_idx: u32) {
         self.exports.push(ExportDef {
             name: name.into(),
@@ -689,6 +678,7 @@ impl WasmModuleBuilder {
         (self.types, self.funcs, self.table_funcs)
     }
 
+    #[cfg(test)]
     pub fn encode(self) -> Vec<u8> {
         let mut out = WASM_MAGIC_HEADER.to_vec();
 
@@ -790,6 +780,7 @@ impl WasmModuleBuilder {
     }
 }
 
+#[cfg(test)]
 fn write_section(out: &mut Vec<u8>, id: u8, payload: &[u8]) {
     out.push(id);
     uleb128_u32(payload.len() as u32, out);

@@ -431,7 +431,9 @@ class Host {
   }
 
   view() {
-    return new DataView(this.memory.buffer);
+    // Memory that grew lies elsewhere.
+    if (this.seen?.buffer !== this.memory.buffer) this.seen = new DataView(this.memory.buffer);
+    return this.seen;
   }
 
   bytes(at, count) {
@@ -790,6 +792,15 @@ class Values {
   constructor(host, functions) {
     this.host = host;
     this.functions = functions;
+    // What a routine prints as errors, which is the message if it faults.
+    this.errors = null;
+    const { write } = host.open[2];
+    this.print = write;
+    host.open[2].write = (bytes) => {
+      if (this.errors === null) return write(bytes);
+      this.errors.push(bytes.slice());
+      return bytes.length;
+    };
   }
 
   call(name, ...values) {
@@ -817,17 +828,23 @@ class Values {
     return BigInt.asUintN(bits, number);
   }
 
+  writeWhole(at, type, value) {
+    const view = this.host.view();
+    const number = this.whole(value, type);
+    for (let index = 0; index < type.size; index += 1) {
+      view.setUint8(at + index, Number((number >> BigInt(index * 8)) & 255n));
+    }
+  }
+
   write(at, type, value) {
     const { kind, size, of } = type;
     const view = this.host.view();
     switch (kind) {
-      case "int": {
-        const number = this.whole(value, type);
-        for (let index = 0; index < size; index += 1) {
-          view.setUint8(at + index, Number((number >> BigInt(index * 8)) & 255n));
+      case "int":
+        if (size === 8 && type.signed && Number.isSafeInteger(value)) {
+          return view.setBigInt64(at, BigInt(value), true);
         }
-        return;
-      }
+        return this.writeWhole(at, type, value);
       case "flt":
         if (typeof value !== "number") throw new TypeError(`${value} is not a number`);
         return size === 4 ? view.setFloat32(at, value, true) : view.setFloat64(at, value, true);
@@ -877,6 +894,11 @@ class Values {
   // Whole numbers that a JavaScript number cannot hold exactly come as a BigInt.
   readWhole(at, { size, signed }) {
     const view = this.host.view();
+    if (size === 8 && signed) {
+      const number = view.getBigInt64(at, true);
+      const plain = Number(number);
+      return Number.isSafeInteger(plain) ? plain : number;
+    }
     let number = 0n;
     for (let index = size - 1; index >= 0; index -= 1) {
       number = (number << 8n) | BigInt(view.getUint8(at + index));
@@ -917,22 +939,19 @@ class Values {
 
   // Runs a function that tells of a fault by zero and has printed it by then.
   attempt(name, frame) {
-    const errors = this.host.open[2];
-    const { write } = errors;
-    const parts = [];
-    errors.write = (bytes) => {
-      parts.push(bytes.slice());
-      return bytes.length;
-    };
+    const before = this.errors;
+    this.errors = [];
     let isDone = false;
+    let printed = [];
     try {
       isDone = (this.call(name, frame) & 255) !== 0;
     } finally {
-      errors.write = write;
+      printed = this.errors;
+      this.errors = before;
     }
-    if (isDone) return parts.forEach((bytes) => write(bytes));
+    if (isDone) return printed.length > 0 ? printed.forEach((bytes) => this.print(bytes)) : undefined;
     const decoder = new TextDecoder();
-    throw new FolFault(parts.map((bytes) => decoder.decode(bytes, { stream: true })).join("").trimEnd());
+    throw new FolFault(printed.map((bytes) => decoder.decode(bytes, { stream: true })).join("").trimEnd());
   }
 }
 
@@ -940,13 +959,16 @@ function routines(host, functions) {
   const values = new Values(host, functions);
   let isReady = false;
   return Object.fromEntries(ROUTINES.map(({ name, size, takes, gives, fails, drops }) => {
+    let idle = 0;
     const routine = (...args) => {
       if (args.length !== takes.length) {
         throw new TypeError(`${name} takes ${takes.length} values, not ${args.length}`);
       }
       if (!isReady) values.attempt("init", 0);
       isReady = true;
-      const frame = values.call("alloc", size, 16);
+      // A routine that is called again before it ends gets another frame.
+      const frame = idle || values.call("alloc", size, 16);
+      idle = 0;
       try {
         takes.forEach(({ at, of }, index) => values.write(frame + at, of, args[index]));
         values.attempt(`call:${name}`, frame);
@@ -957,7 +979,8 @@ function routines(host, functions) {
         if (isFailed) throw new FolError(result);
         return result;
       } finally {
-        values.call("free", frame, size, 16);
+        if (idle === 0) idle = frame;
+        else values.call("free", frame, size, 16);
       }
     };
     return [name, routine];

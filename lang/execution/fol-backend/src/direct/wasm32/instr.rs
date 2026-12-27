@@ -2,8 +2,7 @@
 
 use super::encode::{BlockType, ValType, WasmBody};
 use super::{
-    BrowserHelperKind, WasmModuleContext, WasmParamInfo, WasmRoutineSig, FUNC_MEMCPY, FUNC_MEMZERO,
-    GLOBAL_SP,
+    WasmModuleContext, WasmParamInfo, WasmRoutineSig, FUNC_MEMCPY, FUNC_MEMZERO, GLOBAL_SP,
 };
 use crate::direct::layout::{align_up, RecoverLayout, TypeLayout, ValueClass, CAPTURE_BYTES};
 use crate::direct::slots::SharedSlots;
@@ -204,7 +203,7 @@ fn build_wasm_frame(
 
     let frame_size = u32::try_from(align_up(cursor, 16))
         .map_err(|_| BackendError::new(BackendErrorKind::InvalidInput, "frame size overflow"))?;
-    let max_frame = (super::module::STACK_BYTES as u32) - 16;
+    let max_frame = (super::STACK_BYTES as u32) - 16;
     if frame_size > max_frame {
         return Err(BackendError::new(
             BackendErrorKind::InvalidInput,
@@ -2809,75 +2808,6 @@ fn emit_runtime_hook(
     }
 
     match name {
-        "browser_resize" => {
-            let fidx = ctx.ensure_browser_helper(BrowserHelperKind::Resize);
-            emit_push_i64_peeled(ctx, em, args[0])?;
-            em.b.call(fidx);
-            if let Some(res_id) = res {
-                let res_off = em.local_off(res_id)?;
-                em.b.local_set(em.p0);
-                em.b.local_get(em.sp());
-                em.b.local_get(em.p0);
-                em.b.i32_store8(res_off);
-            } else {
-                em.b.drop_val();
-            }
-            Ok(())
-        }
-        "browser_len" => {
-            let fidx = ctx.ensure_browser_helper(BrowserHelperKind::Len);
-            em.b.call(fidx);
-            if let Some(res_id) = res {
-                let res_off = em.local_off(res_id)?;
-                em.b.local_set(em.v0);
-                emit_store_i64_to_slot(em, res_off, em.v0, 8);
-            } else {
-                em.b.drop_val();
-            }
-            Ok(())
-        }
-        "browser_pages" => {
-            let fidx = ctx.ensure_browser_helper(BrowserHelperKind::Pages);
-            em.b.call(fidx);
-            if let Some(res_id) = res {
-                let res_off = em.local_off(res_id)?;
-                em.b.local_set(em.v0);
-                emit_store_i64_to_slot(em, res_off, em.v0, 8);
-            } else {
-                em.b.drop_val();
-            }
-            Ok(())
-        }
-        "browser_get" => {
-            let fidx = ctx.ensure_browser_helper(BrowserHelperKind::Get);
-            emit_push_i64_peeled(ctx, em, args[0])?;
-            emit_push_i64_peeled(ctx, em, args[1])?;
-            em.b.call(fidx);
-            if let Some(res_id) = res {
-                let res_off = em.local_off(res_id)?;
-                em.b.local_set(em.v0);
-                emit_store_i64_to_slot(em, res_off, em.v0, 8);
-            } else {
-                em.b.drop_val();
-            }
-            Ok(())
-        }
-        "browser_put" => {
-            let fidx = ctx.ensure_browser_helper(BrowserHelperKind::Put);
-            emit_push_i64_peeled(ctx, em, args[0])?;
-            emit_push_i64_peeled(ctx, em, args[1])?;
-            em.b.call(fidx);
-            if let Some(res_id) = res {
-                let res_off = em.local_off(res_id)?;
-                em.b.local_set(em.p0);
-                em.b.local_get(em.sp());
-                em.b.local_get(em.p0);
-                em.b.i32_store8(res_off);
-            } else {
-                em.b.drop_val();
-            }
-            Ok(())
-        }
         "assert" => {
             emit_push_i64_peeled(ctx, em, args[0])?;
             em.b.i64_eqz();

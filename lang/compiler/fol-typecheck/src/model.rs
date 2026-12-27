@@ -411,7 +411,6 @@ pub(crate) type RoutineExitTypes = (Option<CheckedTypeId>, Option<CheckedTypeId>
 pub struct TypedProgram {
     capability_model: TypecheckCapabilityModel,
     pub(crate) target_board: Option<fol_types::TargetBoard>,
-    pub(crate) browser_wasm: bool,
     pub(crate) pointer_width: u16,
     resolved: std::sync::Arc<fol_resolver::ResolvedProgram>,
     type_table: TypeTable,
@@ -1594,7 +1593,6 @@ impl TypedProgram {
         Self {
             capability_model,
             target_board: None,
-            browser_wasm: false,
             pointer_width: fol_types::IntWidth::DEFAULT_POINTER_WIDTH,
             resolved,
             type_table,

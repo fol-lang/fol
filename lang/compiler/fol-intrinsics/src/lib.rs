@@ -14,9 +14,8 @@ pub const CRATE_NAME: &str = "fol-intrinsics";
 pub use catalog::{
     all_intrinsics, backend_role_for_intrinsic, implemented_intrinsics_for_backend_role,
     intrinsic_by_alias, intrinsic_by_canonical_name, intrinsic_by_id, intrinsic_registry,
-    intrinsics_for_lowering_mode, intrinsics_for_surface, is_browser_device,
-    is_reserved_intrinsic_name_for_surface, is_rv64_user_device, lowering_mode_for_intrinsic,
-    reserved_intrinsic_for_surface,
+    intrinsics_for_lowering_mode, intrinsics_for_surface, is_reserved_intrinsic_name_for_surface,
+    is_rv64_user_device, lowering_mode_for_intrinsic, reserved_intrinsic_for_surface,
 };
 pub use diagnostics::{
     unknown_intrinsic_message, unsupported_intrinsic_message, wrong_arity_message,

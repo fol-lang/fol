@@ -2226,31 +2226,6 @@ const INTRINSICS: &[IntrinsicEntry] = &[
         IntrinsicLoweringMode::RuntimeHook, "unmap and scrub an RV64 task's frames",
     ),
     IntrinsicEntry::new(
-        IntrinsicId::new(256), "browser_resize", &[], IntrinsicCategory::Device,
-        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
-        IntrinsicLoweringMode::RuntimeHook, "resize the private bounded Wasm word arena",
-    ),
-    IntrinsicEntry::new(
-        IntrinsicId::new(257), "browser_len", &[], IntrinsicCategory::Device,
-        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(0),
-        IntrinsicLoweringMode::RuntimeHook, "read the private Wasm arena length in words",
-    ),
-    IntrinsicEntry::new(
-        IntrinsicId::new(258), "browser_pages", &[], IntrinsicCategory::Device,
-        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(0),
-        IntrinsicLoweringMode::RuntimeHook, "read the Wasm linear memory size in pages",
-    ),
-    IntrinsicEntry::new(
-        IntrinsicId::new(259), "browser_get", &[], IntrinsicCategory::Device,
-        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
-        IntrinsicLoweringMode::RuntimeHook, "read an arena word or return the supplied fallback",
-    ),
-    IntrinsicEntry::new(
-        IntrinsicId::new(260), "browser_put", &[], IntrinsicCategory::Device,
-        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
-        IntrinsicLoweringMode::RuntimeHook, "write an arena word, rejecting an invalid index",
-    ),
-    IntrinsicEntry::new(
         IntrinsicId::new(261), "tcp_try_write_bytes", &[], IntrinsicCategory::Host,
         IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
         IntrinsicLoweringMode::RuntimeHook, "write a TCP byte suffix without waiting",
@@ -2776,10 +2751,6 @@ const INTRINSICS: &[IntrinsicEntry] = &[
         IntrinsicLoweringMode::RuntimeHook, "return the raw OS file descriptor behind a runtime fd handle",
     ),
 ];
-
-pub fn is_browser_device(entry: &IntrinsicEntry) -> bool {
-    entry.category == IntrinsicCategory::Device && entry.name.starts_with("browser_")
-}
 
 pub fn is_rv64_user_device(entry: &IntrinsicEntry) -> bool {
     entry.category == IntrinsicCategory::Device && entry.name.starts_with("board_user_")

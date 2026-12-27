@@ -11,8 +11,8 @@ FOL source
 ```
 
 `folc` generates the machine code and encodes the object itself. It also links
-programs for glibc Linux on x86-64, ARM64 and RISC-V, Windows and WebAssembly programs, board images,
-the Cortex-M static library, and browser modules, without an outside linker. Other programs
+programs for glibc Linux on x86-64, ARM64 and RISC-V, Windows and WebAssembly programs, board images
+and the Cortex-M static library, all without an outside linker. Other programs
 for Linux are linked with the target's C compiler driver. No Rust toolchain
 takes part in either case.
 
@@ -60,7 +60,6 @@ Target precedence is:
 | `wasm32`, `wasm64` | [WebAssembly programs](#webassembly-programs) |
 | `thumbv7em-none-eabi` | an `mps2-an386` [board image](./800_runtime_models.md#cortex-m-board-images), or a `core` [static library](./200_graph_api.md#graphadd_static_lib) with C exports |
 | `riscv64gc-unknown-none-elf` | a `qemu-virt-rv64` [board image](./800_runtime_models.md#risc-v-supervisor-images) |
-| `wasm32-unknown-unknown` | a [browser module](./800_runtime_models.md#browser-wasm-modules) |
 
 The macOS targets and the `msvc` ones of Windows can be named but not built:
 `fol code build` refuses them and says why. Importing a C library is certified for a shorter list,

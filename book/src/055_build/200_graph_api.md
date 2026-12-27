@@ -132,8 +132,8 @@ Current implementation note:
   language and runtime-contract level
 - hosted `core` artifacts go through the same native backend as `memo` ones and
   run without bundled `std`
-- `core` is also the model of the board images, the `thumbv7em-none-eabi` static
-  library, and the browser module, each of which accepts a narrower set of
+- `core` is also the model of the board images and the `thumbv7em-none-eabi`
+  static library, which accept a narrower set of
   operations than a hosted `core` program
 
 Mixed-model example:

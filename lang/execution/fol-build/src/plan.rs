@@ -64,8 +64,6 @@ pub enum OutputRole {
     DebugSymbols,
     FirmwareImage,
     LinkMap,
-    WasmModule,
-    WasmAbi,
 }
 
 impl OutputRole {
@@ -82,8 +80,6 @@ impl OutputRole {
             Self::DebugSymbols => "debug-symbols",
             Self::FirmwareImage => "firmware-image",
             Self::LinkMap => "link-map",
-            Self::WasmModule => "wasm-module",
-            Self::WasmAbi => "wasm-abi",
         }
     }
 }
@@ -198,12 +194,6 @@ impl ResolvedArtifactPlan {
     pub const fn primary_output_role(&self) -> OutputRole {
         if self.board.is_some() {
             return OutputRole::FirmwareImage;
-        }
-        if matches!(
-            self.target.execution(),
-            fol_types::TargetExecution::BrowserWasm
-        ) {
-            return OutputRole::WasmModule;
         }
         match self.kind {
             ResolvedArtifactKind::Executable => OutputRole::Executable,
@@ -816,11 +806,6 @@ pub fn resolve_graph_artifacts(
                     role: OutputRole::LinkMap,
                     relative_path: format!("{}.map", plan.name),
                 });
-            } else if plan.target.execution() == fol_types::TargetExecution::BrowserWasm {
-                plan.outputs.push(ResolvedOutput {
-                    role: OutputRole::WasmAbi,
-                    relative_path: format!("{}.wasmabi.json", plan.name),
-                });
             }
             plan.installs = graph
                 .installs()
@@ -871,9 +856,7 @@ pub fn install_destination_for_role(
         | OutputRole::NativeLinkInterface
         | OutputRole::DebugSymbols
         | OutputRole::FirmwareImage
-        | OutputRole::LinkMap
-        | OutputRole::WasmModule
-        | OutputRole::WasmAbi => return None,
+        | OutputRole::LinkMap => return None,
     })
 }
 

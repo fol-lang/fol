@@ -209,7 +209,8 @@ fn publish(
 ) -> BackendResult<BackendArtifact> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let paths = crate::BackendBuildPaths::prepare(output_root)?;
-    let name = &session.workspace_identity().artifact_name;
+    let artifact = config.artifact_plan.as_ref().map(|plan| &plan.name);
+    let name = artifact.unwrap_or(&session.workspace_identity().artifact_name);
     let name = config
         .product_kind()
         .output_file_name(name, &config.machine_target);

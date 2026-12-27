@@ -111,14 +111,12 @@ pub(crate) struct DeclaredArtifactCapability {
     pub root_module: String,
     pub model: fol_backend::BackendFolModel,
     pub board: Option<fol_types::TargetBoard>,
-    pub browser_wasm: bool,
     pub pointer_width: u16,
 }
 
 pub(crate) struct MemberCheckScope {
     pub root: std::path::PathBuf,
     pub board: Option<fol_types::TargetBoard>,
-    pub browser_wasm: bool,
     pub pointer_width: u16,
     pub target: fol_types::ResolvedTarget,
     pub c_imports: Vec<fol_package::BuildCImportAttachment>,
@@ -289,7 +287,6 @@ fn evaluated_package_capability_contract(
         .map(|artifact| DeclaredArtifactCapability {
             root_module: artifact.root_module.clone(),
             board: artifact.board,
-            browser_wasm: artifact.target.execution() == fol_types::TargetExecution::BrowserWasm,
             pointer_width: artifact.target.pointer_width(),
             model: match artifact.fol_model {
                 fol_package::build_artifact::BuildArtifactFolModel::Core => {
@@ -700,7 +697,6 @@ pub fn check_workspace_with_config(
                     &source_scope.root,
                     fol_model,
                     source_scope.board,
-                    source_scope.browser_wasm,
                     source_scope.pointer_width,
                     Some(&source_scope.target),
                     Some(&source_scope.c_imports),
@@ -761,7 +757,6 @@ pub(crate) fn member_check_scopes(
             vec![MemberCheckScope {
                 root: member_root.to_path_buf(),
                 board: None,
-                browser_wasm: false,
                 pointer_width: target.pointer_width(),
                 target,
                 c_imports: Vec::new(),
@@ -799,7 +794,6 @@ pub(crate) fn member_check_scopes(
         scopes.push(MemberCheckScope {
             root: source_scope,
             board: artifact.board,
-            browser_wasm: artifact.browser_wasm,
             pointer_width: artifact.pointer_width,
             target,
             c_imports,
@@ -1148,23 +1142,6 @@ fn build_selected_artifacts_inner(
                 ));
                 continue;
             }
-            if let fol_backend::BackendArtifact::BrowserModule {
-                module_path,
-                abi_path,
-            } = artifact
-            {
-                for (kind, path) in [
-                    (FrontendArtifactKind::WasmModule, module_path),
-                    (FrontendArtifactKind::WasmAbi, abi_path),
-                ] {
-                    result.artifacts.push(FrontendArtifactSummary::new(
-                        kind,
-                        selection.label.clone(),
-                        Some(path.into()),
-                    ));
-                }
-                continue;
-            }
             let fol_backend::BackendArtifact::CompiledBinary {
                 build_dir,
                 binary_path,
@@ -1185,16 +1162,19 @@ fn build_selected_artifacts_inner(
                     Some(std::path::PathBuf::from(build_dir)),
                 ));
             }
+            let is_wasm = selection.target.arch() == fol_types::TargetArch::Wasm;
             // Report the product's real role. Everything used to be `Binary`, so a
             // static library and an executable were indistinguishable to any
             // consumer of the frontend summary or its JSON.
             result.artifacts.push(FrontendArtifactSummary::new(
-                frontend_role_for_product(selected_backend_config.product_kind()),
+                match is_wasm {
+                    true => FrontendArtifactKind::WasmModule,
+                    false => frontend_role_for_product(selected_backend_config.product_kind()),
+                },
                 selection.label.clone(),
                 Some(std::path::PathBuf::from(binary_path.clone())),
             ));
             // The script that runs a WebAssembly program lies beside it.
-            let is_wasm = selection.target.arch() == fol_types::TargetArch::Wasm;
             let script = is_wasm.then(|| std::path::Path::new(&binary_path).with_extension("js"));
             if let Some(script) = &script {
                 result.artifacts.push(FrontendArtifactSummary::new(
@@ -1874,7 +1854,6 @@ fn compile_member_source_scope_for_model(
         source_scope,
         fol_model,
         None,
-        false,
         target.pointer_width(),
         Some(&target),
         None,
@@ -1893,7 +1872,6 @@ pub(crate) fn compile_member_source_scope_with_proofs(
     source_scope: &Path,
     fol_model: fol_backend::BackendFolModel,
     board: Option<fol_types::TargetBoard>,
-    browser_wasm: bool,
     pointer_width: u16,
     target: Option<&fol_types::ResolvedTarget>,
     artifact_c_imports: Option<&[fol_package::BuildCImportAttachment]>,
@@ -1923,7 +1901,6 @@ pub(crate) fn compile_member_source_scope_with_proofs(
             source_scope,
             fol_model,
             board,
-            browser_wasm,
             pointer_width,
             c_imports.clone(),
             plan,
@@ -1940,7 +1917,7 @@ pub(crate) fn compile_member_source_scope_with_proofs(
     }
 
     let context = format!(
-        "{fol_model:?}\n{board:?}\n{browser_wasm}\n{pointer_width}\n{target:?}\n{}\n{:?}\n{c_imports:?}",
+        "{fol_model:?}\n{board:?}\n{pointer_width}\n{target:?}\n{}\n{:?}\n{c_imports:?}",
         source_scope.display(),
         resolver_config(workspace, config),
     );
@@ -2002,7 +1979,6 @@ pub(crate) fn front_end_member(
     source_scope: &Path,
     fol_model: fol_backend::BackendFolModel,
     board: Option<fol_types::TargetBoard>,
-    browser_wasm: bool,
     pointer_width: u16,
     target: Option<&fol_types::ResolvedTarget>,
     artifact_c_imports: Option<&[fol_package::BuildCImportAttachment]>,
@@ -2022,7 +1998,6 @@ pub(crate) fn front_end_member(
         source_scope,
         fol_model,
         board,
-        browser_wasm,
         pointer_width,
         c_imports,
         None,
@@ -2040,7 +2015,6 @@ fn front_end_planned(
     source_scope: &Path,
     fol_model: fol_backend::BackendFolModel,
     board: Option<fol_types::TargetBoard>,
-    browser_wasm: bool,
     pointer_width: u16,
     c_imports: Vec<fol_abi::ImportedInterface>,
     plan: Option<&std::sync::Arc<fol_parser::outline::BodyPlan>>,
@@ -2089,12 +2063,6 @@ fn front_end_planned(
         syntax,
     );
 
-    if browser_wasm && !c_imports.is_empty() {
-        return Err(FrontendError::new(
-            FrontendErrorKind::InvalidInput,
-            "browser Wasm does not accept native C imports",
-        ));
-    }
     let mut resolver_config = resolver_config(workspace, config);
     resolver_config.c_imports = c_imports.clone();
     if std::env::var_os("FOL_FULL_STD").is_none() {
@@ -2140,7 +2108,6 @@ fn front_end_planned(
         capability_model: typecheck_capability_model(fol_model),
     })
     .with_target_board(board)
-    .with_browser_wasm(browser_wasm)
     .with_pointer_width(pointer_width)
     .with_c_imports(c_imports)
     .check_resolved_workspace(resolved)
@@ -2962,7 +2929,6 @@ fn compile_member_workspace_targeted_with_proofs(
             package_root,
             fol_model,
             None,
-            false,
             target.pointer_width(),
             Some(&target),
             None,
@@ -2981,9 +2947,6 @@ fn compile_member_workspace_targeted_with_proofs(
         .as_ref()
         .and_then(|binding| binding.graph.artifact(binding.artifact_id));
     let board = target_artifact.and_then(|artifact| artifact.board);
-    let browser_wasm = target_artifact.is_some_and(|artifact| {
-        artifact.target.execution() == fol_types::TargetExecution::BrowserWasm
-    });
     let (lowered, summary) = compile_member_source_scope_with_proofs(
         workspace,
         config,
@@ -2991,7 +2954,6 @@ fn compile_member_workspace_targeted_with_proofs(
         &source_scope,
         fol_model,
         board,
-        browser_wasm,
         selection.target.pointer_width(),
         Some(&selection.target),
         Some(&selection.c_imports),
@@ -3519,7 +3481,6 @@ fn test_workspace_selected_with_config(
             &member.root,
             contract.fol_model,
             None,
-            false,
             target.pointer_width(),
             Some(&target),
             None,

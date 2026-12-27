@@ -238,18 +238,16 @@ impl<'a> BuildApi<'a> {
                     target.as_str()
                 )));
             }
-        } else if target.execution() == fol_types::TargetExecution::BrowserWasm
-            && (kind != crate::graph::BuildArtifactKind::Executable
-                || fol_model != crate::artifact::BuildArtifactFolModel::Core
-                || !matches!(
-                    optimize,
-                    crate::option::BuildOptimizeMode::Debug
-                        | crate::option::BuildOptimizeMode::ReleaseSafe
-                ))
+        } else if target.arch() == fol_types::TargetArch::Wasm
+            && !matches!(
+                kind,
+                crate::graph::BuildArtifactKind::Executable | crate::graph::BuildArtifactKind::Test
+            )
         {
-            return Err(BuildApiError::InvalidArtifactConfig(
-                "browser Wasm requires an executable, fol_model = \"core\", and debug or release-safe".into(),
-            ));
+            return Err(BuildApiError::InvalidArtifactConfig(format!(
+                "target '{}' builds executables; export routines from one with add_abi_export",
+                target.as_str()
+            )));
         }
         let module_id = self
             .graph

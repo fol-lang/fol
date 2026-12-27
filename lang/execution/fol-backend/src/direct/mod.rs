@@ -21,7 +21,7 @@ pub mod translate;
 mod unset;
 mod values;
 pub mod wasm;
-pub mod wasm32;
+pub(crate) mod wasm32;
 mod wide;
 pub mod x86_64;
 
@@ -31,9 +31,8 @@ mod program_tests;
 mod tests;
 
 pub use eligibility::{
-    check_direct_eligibility, check_riscv64_object_entry_eligibility,
-    check_wasm32_direct_eligibility, is_supported_runtime_hook, DirectEligibilityPlan,
-    DirectIneligibleReason, SUPPORTED_RUNTIME_HOOKS,
+    check_direct_eligibility, check_riscv64_object_entry_eligibility, is_supported_runtime_hook,
+    DirectEligibilityPlan, DirectIneligibleReason, SUPPORTED_RUNTIME_HOOKS,
 };
 pub use layout::{
     align_up, checked_align_up, EntryLayout, EntryVariantLayout, FieldOffset, FrameLayout,
@@ -43,7 +42,7 @@ pub use layout::{
 pub use link::link_direct_dev_binary;
 pub use riscv64::emit_riscv64_object;
 pub use runtime_archive::{cached_runtime_archive, RUNTIME_ARCHIVE_NAME};
-pub use wasm32::{emit_direct_browser_wasm_module, emit_wasm32_module};
+
 pub use x86_64::emit_native_object;
 
 use crate::{
@@ -65,12 +64,6 @@ pub fn emit_backend_artifact(
     if let Some(board) = config.board() {
         crate::progress::notify(crate::BackendProgressEvent::Codegen);
         return board::emit_board_image(session, config, board, output_root);
-    }
-    if config.machine_target.execution() == fol_types::TargetExecution::BrowserWasm {
-        crate::progress::notify(crate::BackendProgressEvent::Codegen);
-        wasm32::module::validate_config(config)?;
-        let plan = check_wasm32_direct_eligibility(session, config).map_err(refusal)?;
-        return emit_direct_browser_wasm_module(session, config, output_root, &plan);
     }
     if config.machine_target.supports_freestanding_c_archive() {
         return c_archive::emit_c_archive(session, config, output_root);

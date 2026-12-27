@@ -11,7 +11,6 @@ impl TypedProgram {
         let TypedProgram {
             capability_model: _,
             target_board: _,
-            browser_wasm: _,
             pointer_width: _,
             resolved: _,
             type_table,

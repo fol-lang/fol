@@ -10,7 +10,6 @@ const TARGET: &str = "thumbv7em-none-eabi";
 const BOARD: &str = "mps2-an386";
 const RV64: &str = "riscv64gc-unknown-none-elf";
 const VIRT: &str = "qemu-virt-rv64";
-const BROWSER: &str = "wasm32-unknown-unknown";
 
 fn fixture(
     board: Option<&str>,
@@ -561,69 +560,6 @@ pro[] main(): non = {
 }
 
 #[test]
-fn public_browser_build_publishes_wasm_and_owned_contract() {
-    let (_temp, workspace) = fixture(
-        None,
-        Some(BROWSER),
-        r#"pro[] main(op, a, b, c: int): int = {
-            if (op == 0) { assert(.browser_resize(a)); return .browser_len(); };
-            if (op == 1) { assert(.browser_put(a, b)); return .browser_get(a, c); };
-            return .browser_pages();
-        };"#,
-    );
-    let result = checked_build(&workspace).unwrap();
-    let output = |kind| {
-        result
-            .artifacts
-            .iter()
-            .find(|artifact| artifact.kind == kind)
-            .unwrap()
-            .path
-            .as_ref()
-            .unwrap()
-    };
-    let wasm = output(FrontendArtifactKind::WasmModule);
-    let receipt = output(FrontendArtifactKind::WasmAbi);
-    assert_eq!(wasm.file_name().unwrap(), "boot.wasm");
-    assert_eq!(receipt.file_name().unwrap(), "boot.wasmabi.json");
-    assert_eq!(wasm.parent(), receipt.parent());
-    let module = fs::read(wasm).unwrap();
-    assert!(module.starts_with(b"\0asm\x01\0\0\0"));
-    let abi: fol_json::Value = fol_json::from_slice(&fs::read(receipt).unwrap()).unwrap();
-    assert_eq!(abi["imports"], fol_json::json!([]));
-    assert_eq!(abi["exports"]["fol_dispatch"], "(i64,i64,i64,i64)->i64");
-    assert_eq!(abi["memory"]["exported"], false);
-    assert_eq!(abi["memory"]["maximum_pages"], 512);
-    assert!(!result
-        .artifacts
-        .iter()
-        .any(|a| a.kind == FrontendArtifactKind::Binary));
-    assert!(!workspace.install_prefix.exists());
-}
-
-#[test]
-fn browser_hooks_reject_hosted_and_abi_mismatches_do_not_publish() {
-    let (_temp, workspace) = fixture(
-        None,
-        None,
-        "pro[] main(): int = { return .browser_len(); };",
-    );
-    let error = check_workspace_with_config(&workspace, &config()).unwrap_err();
-    assert!(
-        error.diagnostics().iter().any(|d| {
-            d.message
-                .contains("requires target = \"wasm32-unknown-unknown\"")
-        }),
-        "{error:?}"
-    );
-
-    let (_temp, workspace) = fixture(None, Some(BROWSER), "pro[] main(): non = { return; };");
-    let error = checked_build(&workspace).unwrap_err();
-    assert!(format!("{error:?}").contains("browser entry must take four int parameters"));
-    assert!(!workspace.build_root.join("debug/browser").exists());
-}
-
-#[test]
 fn arch_literals_and_proofs_follow_target_pointer_width() {
     let overflow_src = "fun[] value(): int = {\n\
                         var boundary: arch = 2147483648;\n\
@@ -652,16 +588,9 @@ fn arch_literals_and_proofs_follow_target_pointer_width() {
                          var boundary: arch = 2147483648;\n\
                          return .widen(boundary);\n\
                          };\n\
-                         pro[] main(op: int, a: int, b: int, c: int): int = { return value(); };\n";
-    let (_twasm, wswasm) = fixture(None, Some(BROWSER), overflow_wasm);
-    let err_wasm = check_workspace_with_config(&wswasm, &config()).unwrap_err();
-    assert!(
-        err_wasm
-            .diagnostics()
-            .iter()
-            .any(|d| d.message.contains("-2147483648 to 2147483647")),
-        "{err_wasm:?}"
-    );
+                         pro[] main(): int = { return value(); };\n";
+    let (_twasm, wswasm) = fixture(None, Some("wasm32"), overflow_wasm);
+    check_workspace_with_config(&wswasm, &config()).expect("arch has 64 bits on wasm32 too");
 
     let fit32_proof = "fun[] to_int(x: arch): int = { return .widen(x); };\n\
                        thm[] arch_fits_i32(x: arch): .ret(to_int(x)) and to_int(x) <= 2147483647 = prf {\n\

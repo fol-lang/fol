@@ -577,34 +577,6 @@ fn portable_backends_reject_attached_asm_sources() {
             .kind(),
         crate::BackendErrorKind::Unsupported
     );
-
-    let wasm_target = crate::ResolvedTarget::resolve("wasm32-unknown-unknown").unwrap();
-    let mut wasm_cfg = crate::BackendConfig {
-        machine_target: wasm_target.clone(),
-        fol_model: crate::BackendFolModel::Core,
-        build_profile: crate::BackendBuildProfile::Debug,
-        artifact_plan: Some(make_plan(
-            wasm_target.clone(),
-            fol_build::plan::ResolvedArtifactKind::Executable,
-            None,
-            Vec::new(),
-        )),
-        ..crate::BackendConfig::default()
-    };
-    assert!(crate::direct::wasm32::module::validate_config(&wasm_cfg).is_ok());
-    wasm_cfg
-        .artifact_plan
-        .as_mut()
-        .unwrap()
-        .native_attachments
-        .asm_sources
-        .push("extra.asm".to_string());
-    assert_eq!(
-        crate::direct::wasm32::module::validate_config(&wasm_cfg)
-            .unwrap_err()
-            .kind(),
-        crate::BackendErrorKind::Unsupported
-    );
 }
 
 #[test]

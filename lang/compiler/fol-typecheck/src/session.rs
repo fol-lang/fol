@@ -16,7 +16,6 @@ pub struct TypecheckSession {
     /// list of interfaces does not belong in it.
     c_imports: Vec<fol_abi::ImportedInterface>,
     target_board: Option<fol_types::TargetBoard>,
-    browser_wasm: bool,
     pointer_width: u16,
 }
 
@@ -36,7 +35,6 @@ impl TypecheckSession {
             config,
             c_imports: Vec::new(),
             target_board: None,
-            browser_wasm: false,
             pointer_width: fol_types::IntWidth::DEFAULT_POINTER_WIDTH,
         }
     }
@@ -56,11 +54,6 @@ impl TypecheckSession {
         self
     }
 
-    pub(crate) fn with_browser_wasm(mut self, enabled: bool) -> Self {
-        self.browser_wasm = enabled;
-        self
-    }
-
     pub(crate) fn with_pointer_width(mut self, pointer_width: u16) -> Self {
         self.pointer_width = pointer_width;
         self
@@ -75,7 +68,6 @@ impl TypecheckSession {
         let mut typed =
             TypedProgram::from_resolved_with_model(resolved, self.config.capability_model);
         typed.target_board = self.target_board;
-        typed.browser_wasm = self.browser_wasm;
         typed.pointer_width = self.pointer_width;
         crate::c_import::hydrate_c_import_symbol_types(&mut typed, &self.c_imports)?;
         decls::lower_declaration_signatures(&mut typed)?;
@@ -216,7 +208,6 @@ impl TypecheckSession {
                 self.config.capability_model,
             );
             typed.target_board = self.target_board;
-            typed.browser_wasm = self.browser_wasm;
             typed.pointer_width = self.pointer_width;
             let t_pkg_0 = std::time::Instant::now();
             if let Err(mut package_errors) =

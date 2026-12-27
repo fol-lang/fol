@@ -679,7 +679,7 @@ pub fn is_supported_runtime_hook(name: &str) -> bool {
 
 /// Whether programs of a target run without a system and the runtime over it.
 fn is_pure_fol(arch: TargetArch, os: fol_types::TargetOs) -> bool {
-    matches!(arch, TargetArch::Riscv64Gc | TargetArch::Wasm32) && os != fol_types::TargetOs::Linux
+    arch == TargetArch::Riscv64Gc && os != fol_types::TargetOs::Linux
 }
 
 /// Whether a step of a place path checks something that may fail.
@@ -689,13 +689,6 @@ fn can_fault(path: &[LoweredPlaceProj], proven_safe: bool) -> bool {
         LoweredPlaceProj::Index(_) => !proven_safe,
         LoweredPlaceProj::Key(_) | LoweredPlaceProj::Payload => true,
     })
-}
-
-fn is_browser_wasm_hook(name: &str) -> bool {
-    matches!(
-        name,
-        "browser_resize" | "browser_len" | "browser_pages" | "browser_get" | "browser_put"
-    )
 }
 
 fn is_pure_fol_inline_hook(name: &str) -> bool {
@@ -1183,35 +1176,27 @@ pub fn check_riscv64_object_entry_eligibility(
     check_pure_fol_object_entry_eligibility(session, config, TargetArch::Riscv64Gc)
 }
 
-/// Validates a core browser-Wasm workspace for direct `wasm32` binary emission.
-pub fn check_wasm32_direct_eligibility(
+/// Validates a program for the generator of Cortex-M code and the form of it that
+/// engines for WebAssembly run, which tests compare.
+#[cfg(test)]
+pub fn check_reference_eligibility(
     session: &BackendSession,
-    config: &BackendConfig,
 ) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
-    if config.machine_target.arch() != TargetArch::Wasm32
-        || config.machine_target.execution() != TargetExecution::BrowserWasm
-    {
+    let raw = session.workspace();
+    let monomorphized = has_remaining_generics_for_mode(raw, true)
+        .then(|| raw.monomorphize_all_generics().expect("no generics"));
+    let workspace = monomorphized.as_ref().unwrap_or(raw);
+    let entry = workspace.entry_candidates()[0].routine_id;
+    let checker = EligibilityChecker::new(workspace, TargetArch::ThumbV7em, false).with_pure(true);
+    let mut plan = checker.validate_entry_and_walk(entry, BTreeSet::new())?;
+    if plan.needs_runtime_archive {
         return Err(DirectIneligibleReason::new(
-            "wasm32-target",
-            format!(
-                "target '{}' is not a browser wasm32 target",
-                config.machine_target.as_str()
-            ),
+            "reference-needs-runtime",
+            "the program needs the hosted runtime",
         ));
     }
-    if config.fol_model != crate::BackendFolModel::Core {
-        return Err(DirectIneligibleReason::new(
-            "wasm32-fol-model",
-            "browser modules require the core FOL model",
-        ));
-    }
-    if config.board().is_some() || config.abi_exports.is_some() || !config.sanitizers.is_empty() {
-        return Err(DirectIneligibleReason::new(
-            "wasm32-config",
-            "browser modules reject boards, C ABI exports, and sanitizers",
-        ));
-    }
-    check_pure_fol_object_entry_eligibility(session, config, TargetArch::Wasm32)
+    plan.monomorphized_workspace = monomorphized;
+    Ok(plan)
 }
 
 /// Validates the program of a board image.
@@ -1355,13 +1340,9 @@ fn check_workspace_eligibility(
     };
 
     if is_pure && plan.needs_runtime_archive {
-        let (code, name) = match arch {
-            TargetArch::Riscv64Gc => ("riscv64-needs-runtime", "riscv64"),
-            _ => ("wasm32-needs-runtime", "wasm32"),
-        };
         return Err(DirectIneligibleReason::new(
-            code,
-            format!("{name} programs cannot use values or operations of the hosted runtime"),
+            "riscv64-needs-runtime",
+            "riscv64 programs cannot use values or operations of the hosted runtime",
         ));
     }
 
@@ -1750,7 +1731,7 @@ impl<'a> EligibilityChecker<'a> {
             uses_tasks: false,
             linked_imports: HashSet::new(),
             board: false,
-            is_pure: matches!(arch, TargetArch::Riscv64Gc | TargetArch::Wasm32),
+            is_pure: arch == TargetArch::Riscv64Gc,
             aarch64_asm_loans: false,
         }
     }
@@ -1825,32 +1806,10 @@ impl<'a> EligibilityChecker<'a> {
             if let Some(LoweredType::Routine(sig)) =
                 self.workspace.type_table().get(resolved_sig).cloned()
             {
-                if self.arch == TargetArch::Wasm32 {
-                    let is_i64 = |ty_id: LoweredTypeId| -> Result<bool, DirectIneligibleReason> {
-                        let resolved = self.resolve_type_id(ty_id)?;
-                        Ok(matches!(
-                            self.workspace.type_table().get(resolved),
-                            Some(LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::I64)))
-                        ))
-                    };
-                    let params_ok = sig.params.len() == 4
-                        && sig
-                            .params
-                            .iter()
-                            .copied()
-                            .try_fold(true, |acc, ty| Ok(acc && is_i64(ty)?))?;
-                    let ret_ok = match sig.return_type {
-                        Some(ret_ty) => is_i64(ret_ty)?,
-                        None => false,
-                    };
-                    if !params_ok || !ret_ok || sig.error_type.is_some() {
-                        return Err(DirectIneligibleReason::new(
-                            "wasm32-entry-signature",
-                            "browser entry must take four int parameters, return int, and not report errors",
-                        ));
-                    }
-                } else {
-                    if !entry_routine.params.is_empty() {
+                {
+                    // Tests call Cortex-M code with numbers.
+                    let is_reference = self.is_pure && self.arch == TargetArch::ThumbV7em;
+                    if !entry_routine.params.is_empty() && !is_reference {
                         self.needs_runtime_archive = true;
                         for &param_ty in &sig.params {
                             if !self.is_entry_cli_param_type(param_ty)? {
@@ -1869,11 +1828,6 @@ impl<'a> EligibilityChecker<'a> {
                     }
                 }
             }
-        } else if self.arch == TargetArch::Wasm32 {
-            return Err(DirectIneligibleReason::new(
-                "wasm32-entry-signature",
-                "browser entry must take four int parameters, return int, and not report errors",
-            ));
         }
 
         self.enqueue_routine(entry_routine_id);
@@ -2296,8 +2250,8 @@ impl<'a> EligibilityChecker<'a> {
         if self.arch == TargetArch::Riscv64Gc {
             return self.validate_riscv64_asm_spec(routine, spec);
         }
-        if matches!(self.arch, TargetArch::Wasm32 | TargetArch::Wasm) {
-            if self.arch == TargetArch::Wasm && spec.has_fallback && spec.external_file.is_none() {
+        if self.arch == TargetArch::Wasm {
+            if spec.has_fallback && spec.external_file.is_none() {
                 return Ok(false);
             }
             return Err(DirectIneligibleReason::new(
@@ -3185,9 +3139,7 @@ impl<'a> EligibilityChecker<'a> {
                         format!("unknown runtime hook intrinsic id {:?}", intrinsic),
                     )
                 })?;
-                let device_hook = (self.arch == TargetArch::Wasm32
-                    && is_browser_wasm_hook(entry.name))
-                    || (self.board && entry.name.starts_with("board_"));
+                let device_hook = self.board && entry.name.starts_with("board_");
                 if !device_hook && !is_supported_runtime_hook(entry.name) {
                     return Err(DirectIneligibleReason::new(
                         "runtime-hook-unsupported",

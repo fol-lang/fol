@@ -169,39 +169,6 @@ cannot resume after a fault or while its ecall requires a reply. A raw trap
 word in `.board_user_event` is returned as an `int` with the same bits;
 `-1` is not an out-of-band value for a valid register field.
 
-### Browser Wasm modules
-
-An executable whose build target is `wasm32-unknown-unknown` and whose
-model is `core` produces a browser module, not a hosted binary or a board
-image. The supported build modes are debug and release-safe. The public
-outputs are an atomically published `.wasm` and `.wasmabi.json`. The
-receipt binds the module SHA-256 and reports its ABI and memory contract.
-
-The entry is `pro[] main(op, a, b, c: int): int` with no recoverable
-error. The only public exports are `fol_abi_version() -> i32` (version
-1) and `fol_dispatch(i64,i64,i64,i64) -> i64`. Use JavaScript `BigInt`
-for those dispatch arguments and results. The module has no imports,
-no implicit start, and no exported memory. It uses one private,
-unshared wasm32 memory with four initial pages and a 512-page ceiling.
-The compiler validates the linked interface before publishing it.
-
-These browser-only intrinsics expose an indexed arena to FOL, not a
-raw pointer to the application or the browser:
-
-| Intrinsic | Result |
-| --- | --- |
-| `.browser_resize(words)` | Change the arena length; return false on an invalid length or failed growth. Shrunk words are cleared before reuse. |
-| `.browser_len()` | Current logical length in signed 64-bit words. |
-| `.browser_pages()` | Current physical linear-memory page count. |
-| `.browser_get(index, fallback)` | Read a word; return the supplied fallback when the index is invalid. |
-| `.browser_put(index, value)` | Write a word if the index is in bounds; return whether the write happened. |
-
-The arena holds at most 3,145,728 words. Shrinking does not reduce
-the Wasm memory page counter. A runtime assertion failure traps; the
-host must treat the instance as failed rather than continuing with
-partially updated state. Native linkage, install directives and the
-Linux C ABI are not part of the browser contract.
-
 ## Artifact source scopes
 
 An artifact's `root` selects both its entry file and its compilation scope.
@@ -549,7 +516,7 @@ A fault in any task of an ordinary program ends the whole program with exit
 status 101. Inside an exported C routine it becomes the routine's
 [panic status](../950_interop/_index.md#what-crosses) instead.
 
-Board images and browser modules do not link this library. They fault by
+Board images do not link this library. They fault by
 trapping, as described with each target above.
 
 ## Editor note

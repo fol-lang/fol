@@ -540,7 +540,7 @@ impl<'a> LayoutCache<'a> {
     }
 
     pub fn is_32bit_ptr(&self) -> bool {
-        matches!(self.arch, TargetArch::Wasm32 | TargetArch::ThumbV7em)
+        self.arch == TargetArch::ThumbV7em
     }
 
     pub fn pointer_size(&self) -> u64 {
@@ -2568,8 +2568,8 @@ mod tests {
         }));
 
         let ws = empty_workspace_with_table(table, BTreeMap::new());
-        let mut cache = LayoutCache::new_for_arch(&ws, fol_types::TargetArch::Wasm32);
-        assert_eq!(cache.arch(), fol_types::TargetArch::Wasm32);
+        let mut cache = LayoutCache::new_for_arch(&ws, fol_types::TargetArch::ThumbV7em);
+        assert_eq!(cache.arch(), fol_types::TargetArch::ThumbV7em);
         assert_eq!(
             cache.layout_of(t_i64).unwrap(),
             TypeLayout {
