@@ -204,7 +204,7 @@ impl<'a> Translator<'a> {
         let mut index = pushes;
         while index < func.items.len() {
             self.live = flags.live_after[index];
-            self.kind = flags.before[index];
+            self.kind = flags.before[index].map(Kind::without_carry);
             self.depth = depths[index];
             index += match &func.items[index] {
                 FunctionItem::Label { name, .. } => {

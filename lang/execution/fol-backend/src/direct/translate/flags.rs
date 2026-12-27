@@ -32,6 +32,9 @@ pub enum Carry {
 pub enum Kind {
     Sub,
     Add,
+    /// The same for operations that also took a carry.
+    SubCarry,
+    AddCarry,
     /// N and Z of a result, with neither carry nor overflow.
     Logic,
     /// A comparison of floats.
@@ -45,11 +48,21 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// The kind for a processor whose own flags tell the same with a carry and
+    /// without one.
+    pub fn without_carry(self) -> Self {
+        match self {
+            Self::SubCarry => Self::Sub,
+            Self::AddCarry => Self::Add,
+            other => other,
+        }
+    }
+
     /// Where the carry is; `None` when no single flag tells it.
     pub fn carry(self) -> Option<Carry> {
         Some(match self {
-            Self::Sub => Carry::Clear,
-            Self::Add => Carry::Set,
+            Self::Sub | Self::SubCarry => Carry::Clear,
+            Self::Add | Self::AddCarry => Carry::Set,
             Self::Logic => Carry::None,
             Self::Float => return None,
             Self::Product | Self::Bit => Carry::NotZero,
@@ -122,8 +135,10 @@ fn writes(inst: &Instruction) -> u8 {
 /// after it.
 fn leaves(inst: &Instruction, before: Option<Kind>, live: u8) -> Option<Kind> {
     match inst.mnemonic.as_str() {
-        "add" | "adc" | "xadd" => Some(Kind::Add),
-        "sub" | "sbb" | "cmp" | "neg" | "cmpxchg" => Some(Kind::Sub),
+        "adc" => Some(Kind::AddCarry),
+        "sbb" => Some(Kind::SubCarry),
+        "add" | "xadd" => Some(Kind::Add),
+        "sub" | "cmp" | "neg" | "cmpxchg" => Some(Kind::Sub),
         "inc" | "dec" if live & CF != 0 => Some(Kind::Result(before?.carry()?)),
         "inc" => Some(Kind::Add),
         "dec" => Some(Kind::Sub),

@@ -135,9 +135,12 @@ pub fn calls(items: &[FunctionItem]) -> Vec<Call> {
         match inst.mnemonic.as_str() {
             "call" => found.push(Call {
                 direct: is_named,
-                place: place_of(inst).map_or(0, |span| packed(span.line, span.offset)),
+                place: place_of(inst).map_or_else(
+                    || std::mem::take(&mut before),
+                    |span| packed(span.line, span.offset),
+                ),
             }),
-            name @ ("bl" | "blr") => found.push(Call {
+            name @ ("bl" | "blr" | "jalr") => found.push(Call {
                 direct: name == "bl",
                 place: std::mem::take(&mut before),
             }),
@@ -207,14 +210,20 @@ fn write_number(bytes: &mut Vec<u8>, mut number: u32) {
 /// The offsets after the calls to symbols in the code.
 fn returns(text: &AssembledSection) -> Vec<u64> {
     const CALL: u8 = 0xe8;
-    let is_call = |kind, offset: u64| match kind {
-        RelocKind::X86Plt32 => offset > 0 && text.bytes[offset as usize - 1] == CALL,
-        kind => kind == RelocKind::Aarch64Call26,
+    // How far behind its relocation a call returns, if it is a call.
+    let behind = |kind, offset: u64| {
+        let at = offset as usize;
+        match kind {
+            RelocKind::X86Plt32 => (at > 0 && text.bytes[at - 1] == CALL).then_some(4),
+            RelocKind::Aarch64Call26 => Some(4),
+            // The second of its instructions links ra, as a jump does not.
+            RelocKind::RiscvCallPlt => (text.bytes[at + 4] & 0x80 != 0).then_some(8),
+            _ => None,
+        }
     };
     let relocations = text.relocations.iter();
     relocations
-        .filter(|found| is_call(found.kind, found.offset))
-        .map(|found| found.offset + 4)
+        .filter_map(|found| Some(found.offset + behind(found.kind, found.offset)?))
         .collect()
 }
 

@@ -2,7 +2,7 @@
 
 use super::ar::{self, Member};
 use super::translate::boundary::{CBoundary, CShape};
-use super::translate::{translate_to_aarch64, Ordering};
+use super::translate::{self, Ordering};
 use super::x86_64::assemble::assemble as assemble_text;
 use crate::{BackendBuildPaths, BackendError, BackendErrorKind, BackendResult, ResolvedTarget};
 use asma::target::{Arch, TargetSpec};
@@ -100,14 +100,19 @@ const LINUX_MODULES: &[(&str, &str)] = runtime_modules![
 /// The heap over the C library's allocator, linked in place of `heap`.
 const C_HEAP: (&str, &str) = runtime_modules!["heap_libc"][0];
 
-/// The unwinder of translated code, linked in place of `unwind`.
-const AARCH64_UNWIND: (&str, &str) = runtime_modules!["aarch64/unwind"][0];
-
 /// The compression of translated code, linked in place of `x86_64/sha`.
-const AARCH64_SHA: (&str, &str) = runtime_modules!["aarch64/sha"][0];
+const PLAIN_SHA: (&str, &str) = runtime_modules!["aarch64/sha"][0];
 
-/// Support that the translated runtime calls.
-const AARCH64_NATIVE: (&str, &str) = runtime_modules!["aarch64/native"][0];
+/// What translated code needs besides: an unwinder in place of `unwind`, and
+/// support in the code of the processor.
+const AARCH64_MODULES: &[(&str, &str)] = runtime_modules!["aarch64/unwind", "aarch64/native"];
+const RISCV64_MODULES: &[(&str, &str)] =
+    runtime_modules!["riscv64/unwind", "riscv64/native", "riscv64/bits"];
+
+/// Whether a module is written in the code of the processor that it is for.
+fn is_native(name: &str) -> bool {
+    ["aarch64/native", "riscv64/native", "riscv64/bits"].contains(&name)
+}
 
 /// What stands in for the kernel and the C library on Windows. Of these, `stack`,
 /// `image` and `programs` take the places of `stack`, `image` and `posix_start`.
@@ -172,6 +177,8 @@ const TRANSLATOR: &str = concat!(
     include_str!("runtime_archive.rs"),
     include_str!("translate/mod.rs"),
     include_str!("translate/aarch64.rs"),
+    include_str!("translate/riscv64.rs"),
+    include_str!("translate/lp64d.rs"),
     include_str!("translate/boundary.rs"),
     include_str!("translate/depth.rs"),
     include_str!("translate/flags.rs"),
@@ -189,9 +196,13 @@ pub fn cached_runtime_archive(
 ) -> BackendResult<PathBuf> {
     let spec = runtime_target(machine_target)?;
     let mut modules = select_heap(LINUX_MODULES, c_heap);
-    if spec.arch == Arch::Aarch64 {
+    if spec.arch != Arch::X86_64 {
         modules.retain(|(name, _)| !["unwind", "x86_64/sha"].contains(name));
-        modules.extend([AARCH64_UNWIND, AARCH64_SHA, AARCH64_NATIVE]);
+        modules.push(PLAIN_SHA);
+        modules.extend(match spec.arch {
+            Arch::Riscv64 => RISCV64_MODULES,
+            _ => AARCH64_MODULES,
+        });
     }
     let is_windows = machine_target.os() == TargetOs::Windows;
     if is_windows {
@@ -267,6 +278,7 @@ fn runtime_target(machine_target: &ResolvedTarget) -> BackendResult<TargetSpec> 
             Ok(TargetSpec::X86_64_LINUX_ELF)
         }
         (TargetArch::Aarch64, TargetOs::Linux) => Ok(TargetSpec::AARCH64_LINUX_ELF),
+        (TargetArch::Riscv64Gc, TargetOs::Linux) => Ok(TargetSpec::RISCV64_ELF),
         _ => Err(BackendError::new(
             BackendErrorKind::Unsupported,
             format!(
@@ -284,10 +296,11 @@ fn assemble(
     spec: TargetSpec,
     is_windows: bool,
 ) -> Result<Vec<u8>, String> {
-    if name == AARCH64_NATIVE.0 {
-        return asma::assemble_source_to_object(source, spec).map_err(|error| error.to_string());
+    let mut module = asma::syntax::parse_module(source).map_err(|error| error.to_string())?;
+    if is_native(name) {
+        translate::prepare(&mut module);
+        return emit_translated(&module, spec);
     }
-    let module = asma::syntax::parse_module(source).map_err(|error| error.to_string())?;
     if spec.arch == Arch::X86_64 {
         let report = asma::analyze::analyze_module(&module);
         if report.has_errors() {
@@ -314,9 +327,14 @@ fn assemble(
             boundary.add_entry(&function.name, CShape::with_integers(3), false);
         }
     }
-    let translated = translate_to_aarch64(&module, ordering, &boundary)?;
-    let assembled = asma::assemble_module(&translated).map_err(|error| error.to_string())?;
-    asma::object::emit_object(&assembled, spec).map_err(|error| error.to_string())
+    let translated = translate::translate(&module, spec.arch, ordering, &boundary)?;
+    emit_translated(&translated, spec)
+}
+
+/// The object of a module in the code of its processor.
+fn emit_translated(module: &asma::ir::Module, spec: TargetSpec) -> Result<Vec<u8>, String> {
+    let mut assembled = asma::assemble_module(module).map_err(|error| error.to_string())?;
+    translate::emit(&mut assembled, spec).map_err(|error| error.to_string())
 }
 
 fn runtime_cache_key(target: &str, modules: &[(&str, &str)]) -> String {

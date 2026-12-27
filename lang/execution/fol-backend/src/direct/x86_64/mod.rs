@@ -25,7 +25,7 @@ use super::layout::{
     ValueClass,
 };
 use super::translate::boundary::{CBoundary, CShape, CValue};
-use super::translate::{translate_to_aarch64, Ordering};
+use super::translate::{emit, translate, Ordering};
 use crate::{BackendConfig, BackendError, BackendErrorKind, BackendResult, BackendSession};
 use asma::diag::AsmaError;
 use asma::ir::{AbiParam, AbiSignature, AbiType, DataItem, Function, Module, Operand, Section};
@@ -66,6 +66,9 @@ pub fn emit_native_object(
     ctx.optimizes = config.build_profile.is_release();
     if opt_plan.arch == TargetArch::Aarch64 {
         ctx.arch = Arch::Aarch64;
+    }
+    if opt_plan.arch == TargetArch::Riscv64Gc {
+        ctx.arch = Arch::Riscv64;
     }
     ctx.abi_trap_containment = has_abi_exports && !opt_plan.needs_runtime_archive;
     ctx.contained_cleanup = has_abi_exports && opt_plan.needs_runtime_archive;
@@ -154,13 +157,16 @@ pub fn emit_native_object(
     }
 
     let target = match ctx.arch {
-        Arch::Aarch64 => {
-            module = translate_to_aarch64(&module, Ordering::Symbols, &ctx.c_boundary)
+        arch @ (Arch::Aarch64 | Arch::Riscv64) => {
+            module = translate(&module, arch, Ordering::Symbols, &ctx.c_boundary)
                 .map_err(|error| emission_failure("translation", &error))?;
             if let Some(text) = module.sections.first_mut() {
                 text.functions.append(&mut ctx.native_text);
             }
-            TargetSpec::AARCH64_LINUX_ELF
+            match arch {
+                Arch::Riscv64 => TargetSpec::RISCV64_ELF,
+                _ => TargetSpec::AARCH64_LINUX_ELF,
+            }
         }
         _ => TargetSpec::X86_64_LINUX_ELF,
     };
@@ -171,8 +177,8 @@ pub fn emit_native_object(
     if opt_plan.entry_routine.is_some() && opt_plan.needs_runtime_archive {
         places::add_table(calls, &mut assembled, &files);
     }
-    let mut obj_bytes = asma::object::emit_object(&assembled, target)
-        .map_err(|error| emission_failure("ELF emission", &error))?;
+    let mut obj_bytes =
+        emit(&mut assembled, target).map_err(|error| emission_failure("ELF emission", &error))?;
     if !public_abi_symbols.is_empty() {
         super::link::patch_elf64_symbol_visibility(&mut obj_bytes, &public_abi_symbols)?;
     }
@@ -191,7 +197,7 @@ fn emit_reachable(
         let symbol = ctx.routine_symbol(rid)?;
         ctx.c_boundary.add_entry(symbol, shape, true);
     }
-    if ctx.arch == Arch::Aarch64 && emit_translated_asm(ctx, rid, export_fn)? {
+    if ctx.arch != Arch::X86_64 && emit_translated_asm(ctx, rid, export_fn)? {
         return Ok(());
     }
     match classify_native_asm(routine, ctx.plan.arch) {
@@ -320,7 +326,7 @@ fn emit_translated_asm(
     export: bool,
 ) -> BackendResult<bool> {
     let routine = ctx.routine(rid)?;
-    let spec = match classify_native_asm(routine, TargetArch::Aarch64) {
+    let spec = match classify_native_asm(routine, ctx.plan.arch) {
         Some(NativeAsmPlan::External(spec)) => spec,
         Some(NativeAsmPlan::BaselineOnly(spec, arm)) => {
             let function =
@@ -547,7 +553,7 @@ impl<'a> ModuleContext<'a> {
     pub fn routine_symbol(&self, id: LoweredRoutineId) -> BackendResult<String> {
         let routine = self.routine(id)?;
         if let Some(plan) = classify_native_asm(routine, self.plan.arch) {
-            if self.arch == Arch::Aarch64 || asm_routine_has_borrowed_vec_param(self, routine)? {
+            if self.arch != Arch::X86_64 || asm_routine_has_borrowed_vec_param(self, routine)? {
                 return Ok(Self::asm_bridge_symbol(id));
             }
             let spec = match plan {
@@ -1610,6 +1616,7 @@ fn build_native_asm_function(
     };
     let convention = match ctx.arch {
         Arch::Aarch64 => CallingConv::Aapcs64,
+        Arch::Riscv64 => CallingConv::Lp64d,
         _ => CallingConv::SysV64,
     };
     let asma_sig = AbiSignature::new(abi_params, abi_ret, convention);

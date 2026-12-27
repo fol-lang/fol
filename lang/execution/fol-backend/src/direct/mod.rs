@@ -98,9 +98,7 @@ pub fn emit_direct_dev_binary_with_plan(
 ) -> BackendResult<BackendArtifact> {
     crate::progress::notify(crate::BackendProgressEvent::Codegen);
     let obj_bytes = match config.machine_target.arch() {
-        fol_types::TargetArch::X86_64 | fol_types::TargetArch::Aarch64 => {
-            emit_native_object(session, config, plan)?
-        }
+        _ if !plan.is_pure => emit_native_object(session, config, plan)?,
         fol_types::TargetArch::Riscv64Gc => emit_riscv64_object(session, config, plan)?,
         other => {
             return Err(BackendError::new(

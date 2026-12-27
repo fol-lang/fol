@@ -73,7 +73,7 @@ impl CValue {
         self
     }
 
-    fn words(&self) -> u64 {
+    pub(super) fn words(&self) -> u64 {
         self.size.div_ceil(8)
     }
 
@@ -167,7 +167,7 @@ impl CBoundary {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Place {
+pub(super) enum Place {
     General(u8),
     Vector(u8),
     Stack(u64),
@@ -175,35 +175,45 @@ enum Place {
 
 /// Where the bytes of a value from an offset on are passed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Piece {
-    place: Place,
-    offset: u64,
-    bytes: u64,
+pub(super) struct Piece {
+    pub(super) place: Place,
+    pub(super) offset: u64,
+    pub(super) bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Passing {
+pub(super) enum Passing {
     Pieces(Vec<Piece>),
     /// The address of the value.
     Pointer(Place),
 }
 
-struct Convention {
-    params: Vec<Passing>,
+pub(super) struct Convention {
+    pub(super) params: Vec<Passing>,
     /// The result's registers; `None` when it goes to memory the caller names.
-    result: Option<Vec<Piece>>,
-    stack: u64,
+    pub(super) result: Option<Vec<Piece>>,
+    pub(super) stack: u64,
 }
 
-struct Allocator {
-    general: u8,
-    general_limit: u8,
-    vector: u8,
-    stack: u64,
+pub(super) struct Allocator {
+    pub(super) general: u8,
+    pub(super) general_limit: u8,
+    pub(super) vector: u8,
+    pub(super) stack: u64,
 }
 
 impl Allocator {
-    fn on_stack(&mut self, value: &CValue, align: u64) -> Vec<Piece> {
+    /// All registers free, with this many for integers.
+    pub(super) fn new(general_limit: u8) -> Self {
+        Self {
+            general: 0,
+            general_limit,
+            vector: 0,
+            stack: 0,
+        }
+    }
+
+    pub(super) fn on_stack(&mut self, value: &CValue, align: u64) -> Vec<Piece> {
         self.stack = align_up(self.stack, align.max(8));
         let start = self.stack;
         self.stack += value.words() * 8;
@@ -216,12 +226,12 @@ impl Allocator {
             .collect()
     }
 
-    fn next_general(&mut self) -> Place {
+    pub(super) fn next_general(&mut self) -> Place {
         self.general += 1;
         Place::General(self.general - 1)
     }
 
-    fn next_vector(&mut self) -> Place {
+    pub(super) fn next_vector(&mut self) -> Place {
         self.vector += 1;
         Place::Vector(self.vector - 1)
     }
@@ -237,7 +247,7 @@ fn sysv_classes(value: &CValue) -> Vec<Option<bool>> {
     classes
 }
 
-fn sysv(shape: &CShape) -> Convention {
+pub(super) fn sysv(shape: &CShape) -> Convention {
     let result = match &shape.result {
         Some(value) if value.size > 16 => None,
         Some(value) => {
@@ -423,13 +433,13 @@ impl CShape {
 }
 
 /// The memory of an adapter: outgoing arguments, then a copy of each value.
-struct Images {
-    params: Vec<u64>,
-    result: u64,
-    end: u64,
+pub(super) struct Images {
+    pub(super) params: Vec<u64>,
+    pub(super) result: u64,
+    pub(super) end: u64,
 }
 
-fn images(shape: &CShape, outgoing: u64) -> Images {
+pub(super) fn images(shape: &CShape, outgoing: u64) -> Images {
     let mut end = outgoing;
     let mut take = |size: u64| {
         let start = end;
@@ -543,7 +553,7 @@ fn copy(out: &mut String, from: &str, to: &str, at: u64, size: u64) {
 }
 
 /// Stacked pieces first, since moving them uses a register.
-fn stacked_first(passings: &[Passing], images: &[u64]) -> Vec<(Piece, u64)> {
+pub(super) fn stacked_first(passings: &[Passing], images: &[u64]) -> Vec<(Piece, u64)> {
     let mut pieces: Vec<(Piece, u64)> = passings
         .iter()
         .zip(images)
@@ -555,6 +565,11 @@ fn stacked_first(passings: &[Passing], images: &[u64]) -> Vec<(Piece, u64)> {
         .collect();
     pieces.sort_by_key(|(piece, _)| !matches!(piece.place, Place::Stack(_)));
     pieces
+}
+
+/// The home of rax or rdx on RISC-V, for the first or the second of a result.
+pub(super) fn sysv_result_register(id: u8) -> u8 {
+    [16, 12][usize::from(id)]
 }
 
 /// The registers of a System V result: rax and rdx, then vectors.

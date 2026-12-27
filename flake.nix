@@ -121,10 +121,11 @@
           aarch64-linux = "aarch64-unknown-linux-musl";
         }.${system} or (throw "no musl release target pinned for ${system}");
         muslCc = "${pkgs.pkgsMusl.stdenv.cc}/bin/cc";
-        # Tests build programs for AArch64 and firmware for Cortex-M and RV64,
+        # Tests build programs for AArch64 and RISC-V, and firmware for Cortex-M and RV64,
         # and run them under QEMU.
         crossTools = system == "x86_64-linux";
         aarch64Cc = pkgs.pkgsCross.aarch64-multiplatform.stdenv.cc;
+        riscv64Cc = pkgs.pkgsCross.riscv64.stdenv.cc;
         cortexMCc = pkgs.pkgsCross.arm-embedded.stdenv.cc;
         # Cargo spells its per-target overrides with an upper-snake triple.
         muslKey = builtins.replaceStrings [ "-" ] [ "_" ] (pkgs.lib.toUpper muslTarget);
@@ -268,6 +269,7 @@
             export CC_${builtins.replaceStrings [ "-" ] [ "_" ] muslTarget}="${muslCc}"
           '' + pkgs.lib.optionalString crossTools ''
             export CC_aarch64_unknown_linux_gnu="${aarch64Cc}/bin/aarch64-unknown-linux-gnu-gcc"
+            export CC_riscv64gc_unknown_linux_gnu="${riscv64Cc}/bin/riscv64-unknown-linux-gnu-gcc"
             export CC_thumbv7em_none_eabi="${cortexMCc}/bin/arm-none-eabi-gcc"
           '';
         };

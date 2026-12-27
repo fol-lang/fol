@@ -55,6 +55,7 @@ Target precedence is:
 |---|---|
 | `x86_64-unknown-linux-gnu`, `x86_64-unknown-linux-musl` | executables, static and shared libraries |
 | `aarch64-unknown-linux-gnu`, `aarch64-unknown-linux-musl` | executables, static and shared libraries |
+| `riscv64gc-unknown-linux-gnu` | executables, static and shared libraries |
 | `x86_64-pc-windows-gnu` | [executables](#windows-programs) |
 | `thumbv7em-none-eabi` | an `mps2-an386` [board image](./800_runtime_models.md#cortex-m-board-images), or a `core` [static library](./200_graph_api.md#graphadd_static_lib) with C exports |
 | `riscv64gc-unknown-none-elf` | a `qemu-virt-rv64` [board image](./800_runtime_models.md#risc-v-supervisor-images) |
@@ -103,6 +104,7 @@ Examples:
 - `x86_64-linux-musl` -> `x86_64-unknown-linux-musl`
 - `aarch64-linux-gnu` -> `aarch64-unknown-linux-gnu`
 - `aarch64-linux-musl` -> `aarch64-unknown-linux-musl`
+- `riscv64-linux-gnu` -> `riscv64gc-unknown-linux-gnu`
 - `x86_64-windows-gnu` -> `x86_64-pc-windows-gnu`
 - `x86_64-windows-msvc` -> `x86_64-pc-windows-msvc`
 - `aarch64-windows-msvc` -> `aarch64-pc-windows-msvc`

@@ -110,43 +110,67 @@ fn run_workspace_and_expected(
 
     let direct_out = run_binary(Path::new(&direct_bin), args);
     for profile in [BackendBuildProfile::Debug, BackendBuildProfile::Release] {
-        if let Some(aarch64_out) = run_on_aarch64(name, &session, args, profile) {
-            let on = format!("'{name}' differs on AArch64 in {profile:?}");
-            assert_eq!(direct_out, aarch64_out, "{on}");
+        for machine in &EMULATED {
+            if let Some(emulated_out) = run_emulated(machine, name, &session, args, profile) {
+                let on = format!("'{name}' differs on {} in {profile:?}", machine.triple);
+                assert_eq!(direct_out, emulated_out, "{on}");
+            }
         }
     }
     let expected = expected_output(name, &direct_out);
     (direct_out, expected)
 }
 
-/// Runs a program built for AArch64, unless it has assembly for x86-64 alone or
-/// no C compiler for AArch64 is installed.
-fn run_on_aarch64(
+/// A processor whose programs run in an emulator.
+struct Emulated {
+    triple: &'static str,
+    emulator: &'static str,
+    compiler: fn() -> Option<String>,
+}
+
+const EMULATED: [Emulated; 2] = [
+    Emulated {
+        triple: "aarch64-unknown-linux-gnu",
+        emulator: "qemu-aarch64",
+        compiler: fol_testkit::aarch64_c_compiler,
+    },
+    Emulated {
+        triple: "riscv64gc-unknown-linux-gnu",
+        emulator: "qemu-riscv64",
+        compiler: fol_testkit::riscv64_c_compiler,
+    },
+];
+
+/// Runs a program built for another processor, unless it has assembly for others
+/// alone or no C compiler for that one is installed.
+fn run_emulated(
+    machine: &Emulated,
     name: &str,
     session: &BackendSession,
     args: &[&str],
     build_profile: BackendBuildProfile,
 ) -> Option<RunOutput> {
-    if fol_testkit::aarch64_c_compiler().is_none() {
-        fol_testkit::skip("no C compiler for AArch64");
+    let triple = machine.triple;
+    if (machine.compiler)().is_none() {
+        fol_testkit::skip(&format!("no C compiler for {triple}"));
         return None;
     }
-    let fixture = fol_testkit::TempFixture::new(&format!("{name}_aarch64"));
+    let fixture = fol_testkit::TempFixture::new(&format!("{name}_{triple}"));
     let cfg = BackendConfig {
         build_profile,
-        machine_target: crate::ResolvedTarget::resolve("aarch64-unknown-linux-gnu").unwrap(),
+        machine_target: crate::ResolvedTarget::resolve(triple).unwrap(),
         ..BackendConfig::default()
     };
     let artifact = match emit_backend_artifact(session, &cfg, fixture.path()) {
-        Err(error) if error.message().contains("asm-missing-aarch64") => return None,
-        other => other.unwrap_or_else(|e| panic!("aarch64 build failed for '{name}': {e}")),
+        Err(error) if error.message().contains("asm-missing-") => return None,
+        other => other.unwrap_or_else(|e| panic!("{triple} build failed for '{name}': {e}")),
     };
     let BackendArtifact::CompiledBinary { binary_path, .. } = artifact else {
         panic!("expected CompiledBinary");
     };
     let mut emulated = vec![binary_path.as_str()];
     emulated.extend(args);
-    Some(run_binary(Path::new("qemu-aarch64"), &emulated))
+    Some(run_binary(Path::new(machine.emulator), &emulated))
 }
 
 #[test]
@@ -207,13 +231,11 @@ pro[] main(): int = {
             host[2].clone()
         ]
     );
-    if let Some(output) = run_on_aarch64(
-        "backtrace_frames",
-        &session,
-        &[],
-        BackendBuildProfile::Debug,
-    ) {
-        assert_eq!(frames(output)[..8], host);
+    for machine in &EMULATED {
+        let profile = BackendBuildProfile::Debug;
+        if let Some(output) = run_emulated(machine, "backtrace_frames", &session, &[], profile) {
+            assert_eq!(frames(output)[..8], host, "{}", machine.triple);
+        }
     }
 }
 
@@ -255,9 +277,11 @@ pro[] main(): int = {
     assert!(native.1.starts_with("Whole {"), "{}", native.1);
     let message = format!("fol runtime fault: {}  at main.fol:19\n", native.1);
     assert_eq!(native.2, message);
-    if let Some(aarch64) = run_on_aarch64("panic_values", &session, &[], BackendBuildProfile::Debug)
-    {
-        assert_eq!(native, aarch64);
+    for machine in &EMULATED {
+        let profile = BackendBuildProfile::Debug;
+        if let Some(emulated) = run_emulated(machine, "panic_values", &session, &[], profile) {
+            assert_eq!(native, emulated, "{}", machine.triple);
+        }
     }
 }
 

@@ -12,7 +12,7 @@ use fol_lower::{
     LoweredTypeDeclKind, LoweredTypeId, LoweredTypeTable, LoweredUnaryOp, LoweredWorkspace,
 };
 use fol_resolver::{PackageIdentity, SymbolId};
-use fol_types::{IntWidth, TargetArch};
+use fol_types::IntWidth;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 #[derive(Debug, Clone, Default)]
@@ -77,8 +77,7 @@ pub fn optimize_direct_workspace(
     }
 
     // The machine optimizer of x86-64 code finds these itself, with more to go by.
-    let computes_once =
-        profile.is_release() && !matches!(plan.arch, TargetArch::X86_64 | TargetArch::Aarch64);
+    let computes_once = profile.is_release() && plan.is_pure;
     let hints = each_routine(workspace, |package, rid, routine| {
         if !plan.reachable_routines.contains(&rid) || routine.blocks.is_empty() {
             return None;

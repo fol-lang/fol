@@ -1,6 +1,6 @@
 //! Optimizes routines after all of them were emitted, some at the same time.
 
-use super::super::translate::{boundary::CBoundary, fits_aarch64};
+use super::super::translate::{boundary::CBoundary, fits};
 use super::emit::RSP;
 use super::instr::wrap_body;
 use super::machine::{known_shape, optimize, CallNote, CallShape, Frame, InlineBody, Kind, Reach};
@@ -33,6 +33,7 @@ impl Unfinished {
     fn finish(
         self,
         inlines: &HashMap<String, InlineBody>,
+        arch: asma::target::Arch,
         boundary: Option<&CBoundary>,
     ) -> Vec<FunctionItem> {
         let frame = Frame {
@@ -55,7 +56,7 @@ impl Unfinished {
                 return items;
             };
             let mut function = make_asma_function(self.name.clone(), false, items);
-            if fits_aarch64(&function, boundary) {
+            if fits(arch, &function, boundary) {
                 return std::mem::take(&mut function.items);
             }
         }
@@ -167,7 +168,10 @@ pub fn finish_routines(ctx: &mut ModuleContext<'_>) {
         while let Some(slot) = work.get(next.fetch_add(1, Ordering::Relaxed)) {
             let routine = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
             if let Some(routine) = routine {
-                done.push((routine.name.clone(), routine.finish(inlines, boundary)));
+                done.push((
+                    routine.name.clone(),
+                    routine.finish(inlines, ctx.arch, boundary),
+                ));
             }
         }
         done

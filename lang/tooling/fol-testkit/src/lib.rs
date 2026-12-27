@@ -127,6 +127,15 @@ pub fn aarch64_c_compiler() -> Option<String> {
         .or_else(|| runnable_tool("aarch64-unknown-linux-gnu-gcc"))
 }
 
+/// Resolve a C compiler for 64-bit RISC-V Linux, whose programs `qemu-riscv64`
+/// runs.
+pub fn riscv64_c_compiler() -> Option<String> {
+    runnable_tool("qemu-riscv64")?;
+    non_empty_env("CC_riscv64gc_unknown_linux_gnu")
+        .or_else(|| runnable_tool("riscv64-linux-gnu-gcc"))
+        .or_else(|| runnable_tool("riscv64-unknown-linux-gnu-gcc"))
+}
+
 /// Resolve a C compiler for Cortex-M firmware, which `qemu-system-arm` runs.
 pub fn cortex_m_c_compiler() -> Option<String> {
     runnable_tool("qemu-system-arm")?;

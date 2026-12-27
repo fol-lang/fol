@@ -3,7 +3,7 @@
 //! which checks where they take their values from.
 
 use super::*;
-use crate::direct::translate::{translate_to_aarch64, Ordering};
+use crate::direct::translate::{translate, Ordering};
 use asma::target::TargetSpec;
 use std::process::Command;
 
@@ -320,11 +320,19 @@ fn write_functions(out: &mut String, index: usize, mark: &str, shape: &CShape) {
 
 #[test]
 fn random_signatures_cross_both_ways() {
-    let (Some(host), Some(target)) = (
-        fol_testkit::interop_gcc(),
-        fol_testkit::aarch64_c_compiler(),
-    ) else {
-        fol_testkit::skip("no C compilers for x86-64 and AArch64");
+    let spec = TargetSpec::AARCH64_LINUX_ELF;
+    cross_both_ways(spec, fol_testkit::aarch64_c_compiler(), "qemu-aarch64");
+}
+
+#[test]
+fn random_signatures_cross_both_ways_on_riscv64() {
+    let spec = TargetSpec::RISCV64_ELF;
+    cross_both_ways(spec, fol_testkit::riscv64_c_compiler(), "qemu-riscv64");
+}
+
+fn cross_both_ways(spec: TargetSpec, compiler: Option<String>, emulator: &str) {
+    let (Some(host), Some(target)) = (fol_testkit::interop_gcc(), compiler) else {
+        fol_testkit::skip("no C compilers for both processors");
         return;
     };
     let mut random = Random(20_261_223);
@@ -353,26 +361,21 @@ fn random_signatures_cross_both_ways() {
     }
     c.push_str("  return failures != 0;\n}\n");
 
-    let fixture = fol_testkit::TempFixture::new("translate_boundary");
+    let fixture = fol_testkit::TempFixture::new(&format!("boundary_{emulator}"));
     std::fs::create_dir_all(fixture.path()).unwrap();
     let source = fixture.path().join("cases.c");
     std::fs::write(&source, c).unwrap();
     let module = asma::syntax::parse_module(&assembly).unwrap();
-    let translated = translate_to_aarch64(&module, Ordering::Symbols, &boundary).unwrap();
+    let translated = translate(&module, spec.arch, Ordering::Symbols, &boundary).unwrap();
     for (compiler, module, spec, runner) in [
         (&host, &module, TargetSpec::X86_64_LINUX_ELF, None),
-        (
-            &target,
-            &translated,
-            TargetSpec::AARCH64_LINUX_ELF,
-            Some("qemu-aarch64"),
-        ),
+        (&target, &translated, spec, Some(emulator)),
     ] {
         let object = fixture.path().join("cases.o");
-        let assembled = asma::assemble_module(module).unwrap();
+        let mut assembled = asma::assemble_module(module).unwrap();
         std::fs::write(
             &object,
-            asma::object::emit_object(&assembled, spec).unwrap(),
+            crate::direct::translate::emit(&mut assembled, spec).unwrap(),
         )
         .unwrap();
         let program = fixture.path().join("cases");
