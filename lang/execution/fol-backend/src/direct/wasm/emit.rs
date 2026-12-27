@@ -60,7 +60,7 @@ pub struct Program<'a> {
     pub width: Width,
 }
 
-struct Known<'a>(&'a Needs);
+pub struct Known<'a>(pub &'a Needs);
 
 impl Calls for Known<'_> {
     fn takes(&self, callee: &Callee) -> &Registers {
@@ -624,7 +624,10 @@ impl Writer<'_> {
                 };
                 type_of(var, gives[usize::from(var)])
             }
-            Node::Int64(_) | Node::Insert(..) => narrow,
+            Node::Undefined(_, var) if var >= super::graph::VECTORS => {
+                type_of(super::graph::VECTORS, need)
+            }
+            Node::Undefined(..) | Node::Int64(_) | Node::Insert(..) => narrow,
             Node::Select(..) | Node::Loaded(..) if own == Type::I64 => narrow,
             Node::Un(Op::EXTEND_U | Op::EXTEND_S, _) => narrow,
             Node::Bin(
@@ -703,6 +706,7 @@ impl Writer<'_> {
                 let local = self.local(var, ty);
                 self.code.get(local);
             }
+            Node::Undefined(..) => zero(&mut self.code, ty),
             Node::Int32(value) => self.code.int(Type::I32, i64::from(value)),
             Node::Int64(value) => self.code.int(ty, value),
             Node::Vector(value) => match ty {

@@ -143,6 +143,24 @@ fn facts(width: Width, files: &[String]) -> Result<Module, String> {
     asma::syntax::parse_module(&text).map_err(|error| error.to_string())
 }
 
+/// The module of a program with what it needs of the runtime.
+pub fn with_runtime(
+    program: Module,
+    files: &[String],
+    width: Width,
+    exports: Vec<Public>,
+) -> Result<Vec<u8>, String> {
+    link(Input {
+        modules: vec![("program", program), ("facts", facts(width, files)?)],
+        fixed: fixed(),
+        width,
+        stack: STACK,
+        pages: if width.is_wide { WIDE_PAGES } else { PAGES },
+        exports,
+        places: Vec::new(),
+    })
+}
+
 /// Compiles a workspace into a module that runs from `_start`.
 pub fn emit(
     session: &BackendSession,
@@ -155,10 +173,6 @@ pub fn emit(
     };
     let failed = |error: String| emission_failure("WebAssembly", &error);
     let (program, files, routines) = emit_wasm_module(session, config, plan)?;
-    let modules = vec![
-        ("program", program),
-        ("facts", facts(width, &files).map_err(failed)?),
-    ];
     let mut exports = vec![Public {
         symbol: "__fol_wasm_start".to_string(),
         name: "_start".to_string(),
@@ -172,16 +186,7 @@ pub fn emit(
         takes: [RDI, RSI, RDX].map(|var| (var, width.address())).to_vec(),
         gives: vec![(RAX, width.address())],
     }));
-    let input = Input {
-        modules,
-        fixed: fixed(),
-        width,
-        stack: STACK,
-        pages: if width.is_wide { WIDE_PAGES } else { PAGES },
-        exports,
-        places: Vec::new(),
-    };
-    let bytes = link(input).map_err(failed)?;
+    let bytes = with_runtime(program, &files, width, exports).map_err(failed)?;
     let script = HOST_SCRIPT
         .replace("@WIDE@", if width.is_wide { "true" } else { "false" })
         .replace(

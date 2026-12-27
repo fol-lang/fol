@@ -4,7 +4,7 @@
 //! that it changes and some caller needs. Both follow from each other, so the needs
 //! of all functions grow together until nothing changes.
 
-use super::graph::{Action, Callee, End, Id, Need, Node, Var, LOW, REGISTERS, SELECTOR};
+use super::graph::{Action, Block, Callee, End, Id, Need, Node, Var, LOW, REGISTERS, SELECTOR};
 use super::lift::Lift;
 use super::{Fixed, Width};
 use std::collections::BTreeSet;
@@ -359,4 +359,56 @@ impl Needs {
             indirect,
         }
     }
+}
+
+/// Takes calls for ones without arguments.
+struct Silent(Registers);
+
+impl Calls for Silent {
+    fn takes(&self, _: &Callee) -> &Registers {
+        &self.0
+    }
+
+    fn give(&mut self, _: &Callee, _: Var, _: Need) {}
+}
+
+/// The registers that a function computes with although the call before promises
+/// nothing about them, with the functions called.
+pub fn undefined(lift: &Lift, width: Width) -> Vec<(Var, Callee)> {
+    let next: Vec<Vec<usize>> = lift.blocks.iter().map(Block::successors).collect();
+    let order = super::shape::order(&next, 0);
+    let mut blocks = vec![vec![0; lift.vars]; lift.blocks.len()];
+    let mut calls = Silent(Registers::default());
+    let gives = Registers::default();
+    let mut is_stable = false;
+    let mut found = Vec::new();
+    while !is_stable {
+        is_stable = true;
+        found.clear();
+        for &number in order.iter().rev() {
+            let block = &lift.blocks[number];
+            let mut out = after(lift, &blocks, number);
+            let nodes = within(lift, number, &out, &gives, width, &mut calls);
+            for (var, _) in &block.state {
+                out[usize::from(*var)] = 0;
+            }
+            for id in block.nodes.clone() {
+                let need = nodes.of(id);
+                match lift.graph.node(id) {
+                    Node::Get(var) => out[usize::from(var)] |= need,
+                    Node::Undefined(at, var) if need != 0 => {
+                        if let Action::Call { callee, .. } = &block.actions[at as usize] {
+                            found.push((var, callee.clone()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if blocks[number] != out {
+                blocks[number] = out;
+                is_stable = false;
+            }
+        }
+    }
+    found
 }

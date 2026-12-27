@@ -186,6 +186,12 @@ impl Library {
         self.places.get(name).copied()
     }
 
+    /// All parts with their names.
+    #[cfg(test)]
+    pub fn all(&self) -> impl Iterator<Item = (&str, Result<&Module, String>)> {
+        (0..self.parts.len()).map(|number| (self.parts[number].name.as_str(), self.load(number)))
+    }
+
     pub fn load(&self, number: usize) -> Result<&Module, String> {
         let part = &self.parts[number];
         let module = part.module.get_or_init(|| {

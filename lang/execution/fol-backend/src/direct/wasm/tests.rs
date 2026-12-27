@@ -105,11 +105,8 @@ fn wasm64_instructions_match_the_processor() {
 fn the_whole_runtime_becomes_wasm() {
     let mut refused = std::collections::BTreeMap::<String, Vec<String>>::new();
     let mut done = 0;
-    for (name, source) in crate::direct::runtime_archive::runtime_sources() {
-        if *name == "x86_64/sha" {
-            continue;
-        }
-        let module = asma::syntax::parse_module(source).unwrap();
+    for (name, module) in super::library::Library::get().all() {
+        let module = module.unwrap();
         for function in module.functions() {
             match super::link::try_lift(function) {
                 Ok(()) => done += 1,
@@ -131,4 +128,37 @@ fn the_whole_runtime_becomes_wasm() {
         ));
     }
     assert!(refused.is_empty(), "{text}");
+}
+
+/// Functions of the runtime read no register that a call before leaves open. This
+/// links all of them at once, which checks each.
+#[test]
+fn the_whole_runtime_keeps_the_convention() {
+    let mut exports = Vec::new();
+    for (_, module) in super::library::Library::get().all() {
+        for function in module.unwrap().functions().filter(|one| one.export) {
+            exports.push(Public {
+                symbol: function.name.clone(),
+                name: function.name.clone(),
+                takes: Vec::new(),
+                gives: Vec::new(),
+            });
+        }
+    }
+    let main =
+        ".arch x86_64\n.abi sysv64\n.section .text, align=16\n.export fn main() {\n    ret\n}\n";
+    let bytes = super::product::with_runtime(
+        asma::syntax::parse_module(main).unwrap(),
+        &["main.fol".to_string()],
+        Width { is_wide: false },
+        exports,
+    );
+    let bytes = bytes.unwrap();
+    let fixture = fol_testkit::TempFixture::new("wasm_runtime");
+    std::fs::create_dir_all(fixture.path()).unwrap();
+    std::fs::write(fixture.path().join("all.wasm"), bytes).unwrap();
+    let text = "import { readFileSync } from 'node:fs';
+await WebAssembly.compile(readFileSync(new URL('all.wasm', import.meta.url)));
+";
+    script(text, fixture.path());
 }

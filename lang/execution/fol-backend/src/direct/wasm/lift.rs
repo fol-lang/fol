@@ -30,6 +30,8 @@ pub struct Names {
     pub runtime: std::collections::HashSet<usize>,
     /// Where a program notes the place of its last call into the runtime.
     pub place: Option<u64>,
+    /// The module of each function, of which the first is the program.
+    pub owners: Vec<usize>,
     /// The place that tells threads apart.
     pub thread: u64,
 }
@@ -41,7 +43,21 @@ pub struct Effects {
     pub changes: u32,
     /// How far above its return address it reads the arguments of its caller.
     pub stacked: i64,
+    /// The registers that it puts on the stack, which it may give back.
+    pub pushed: u32,
     pub is_pure: bool,
+}
+
+/// The registers in which the convention lets a function give something.
+const GIVEN: u32 = 1 << RAX | 1 << RDX | 3 << VECTORS;
+
+/// The registers in which some functions of the runtime give more than that.
+fn given_besides(name: &str) -> u32 {
+    match name {
+        "__fol_tab_find" | "__fol_tab_lookup" | "__fol_rt_utf8_next" => 1 << RCX,
+        "__fol_rt_slice_len" => 1 << RDI,
+        _ => 0,
+    }
 }
 
 /// What a block starts from, in the numbers of a function's items.
@@ -152,11 +168,18 @@ fn written(inst: &Instruction) -> u32 {
 }
 
 /// The registers that code spelled as bytes writes.
-fn written_by_bytes(item: &DataItem) -> u32 {
+fn written_by_bytes(items: &[FunctionItem]) -> u32 {
+    let byte = |at: usize| match items.get(at) {
+        Some(FunctionItem::Data(DataItem::U8(byte))) => *byte,
+        _ => 0,
+    };
+    let Some(FunctionItem::Data(item)) = items.first() else {
+        return 0;
+    };
     match item {
         // The first byte tells the instruction, and all of them stand together.
         DataItem::U8(0xf3) => 1 << RSI | 1 << RDI | 1 << RCX,
-        DataItem::U8(0x64) => 1 << RAX | 1 << RCX | 1 << RDI | 1 << 8 | 1 << 13,
+        DataItem::U8(0x64) => 1 << (byte(3) >> 3 & 7 | (byte(1) & 4) << 1),
         DataItem::U8(0xc4) => 1 << VECTORS,
         DataItem::Bytes(bytes) if bytes.contains(&0x0f) && bytes.last() >= Some(&0xc0) => {
             0xffff << VECTORS
@@ -188,11 +211,11 @@ pub fn effects_of(function: &Function) -> (Effects, u32) {
     let at = frames(items);
     let mut effects = Effects::default();
     let mut saved = 0_u32;
-    for (item, at) in items.iter().zip(at) {
+    for (index, (item, at)) in items.iter().zip(at).enumerate() {
         let inst = match item {
             FunctionItem::Inst(inst) => inst,
-            FunctionItem::Data(data) => {
-                effects.changes |= written_by_bytes(data);
+            FunctionItem::Data(_) => {
+                effects.changes |= written_by_bytes(&items[index..]);
                 continue;
             }
             _ => continue,
@@ -200,6 +223,9 @@ pub fn effects_of(function: &Function) -> (Effects, u32) {
         effects.changes |= written(inst);
         let word = inst.mnemonic.as_str();
         if word == "push" {
+            if let Some(var) = var_of(&inst.operands[0]) {
+                effects.pushed |= 1 << var;
+            }
             if let Some(var) = var_of(&inst.operands[0]).filter(|&var| is_kept(var)) {
                 saved |= 1 << var;
             }
@@ -314,13 +340,79 @@ impl Cfg {
         }
     }
 
+    /// Gives a loop one entry by copying what the other ways into it run through
+    /// before they come to that entry. False when that is too much.
+    fn copy_ways(&mut self, members: &[usize], entries: &[usize], most: usize) -> bool {
+        const LONGEST: usize = 400;
+        let ends_well = |&block: &usize| {
+            let end = self.blocks[block].end;
+            !matches!(end, RawEnd::Switch | RawEnd::Enter(..))
+        };
+        let length: usize = members
+            .iter()
+            .map(|&one| self.blocks[one].items.len())
+            .sum();
+        if length > LONGEST || self.blocks.len() + members.len() > most {
+            return false;
+        }
+        if !members.iter().all(ends_well) {
+            return false;
+        }
+        // The entry that most of the loop goes back to stays, or the first block.
+        let ways = |entry: usize| {
+            let inside = members.iter().flat_map(|&one| self.successors(one, &[]));
+            inside.filter(|&to| to == entry).count()
+        };
+        let head = match entries.contains(&0) {
+            true => Some(0),
+            false => entries.iter().copied().max_by_key(|&entry| ways(entry)),
+        };
+        let Some(head) = head else {
+            return false;
+        };
+        let mut copies: HashMap<usize, usize> = HashMap::new();
+        for &member in members.iter().filter(|&&member| member != head) {
+            copies.insert(member, self.blocks.len() + copies.len());
+        }
+        let turned = |end: RawEnd| {
+            let to = |block: usize| copies.get(&block).copied().unwrap_or(block);
+            match end {
+                RawEnd::Jump(one) => RawEnd::Jump(to(one)),
+                RawEnd::Branch(yes, no) => RawEnd::Branch(to(yes), to(no)),
+                RawEnd::Enter(number, one) => RawEnd::Enter(number, to(one)),
+                other => other,
+            }
+        };
+        let mut added = Vec::new();
+        for &member in members.iter().filter(|&&member| member != head) {
+            let block = &self.blocks[member];
+            added.push(Raw {
+                items: block.items.clone(),
+                tail: block.tail.clone(),
+                end: turned(block.end),
+            });
+        }
+        let is_inside: BTreeSet<usize> = members.iter().copied().collect();
+        for (number, block) in self.blocks.iter_mut().enumerate() {
+            if !is_inside.contains(&number) {
+                block.end = turned(block.end);
+            }
+        }
+        self.blocks.extend(added);
+        true
+    }
+
     /// Gives every loop one entry. Those with more get a block before them, which
     /// goes on to the entry that the way there has noted. Returns these blocks, each
     /// with its entries.
     fn join_entries(&mut self) -> Vec<Vec<usize>> {
         let mut switches: Vec<Vec<usize>> = Vec::new();
+        let most = self.blocks.len() * 3 + 16;
         while let Some((members, entries)) = self.wild_loop(&switches) {
-            let _ = members;
+            // A switch may lead into the loop too, which copies do not turn.
+            if switches.is_empty() && self.copy_ways(&members, &entries, most) {
+                continue;
+            }
             let switch = self.blocks.len();
             self.blocks.push(Raw {
                 items: 0..0,
@@ -546,6 +638,8 @@ struct Lifting<'a> {
     places: Places,
     /// The source place that the block at hand has noted.
     noted: Option<u32>,
+    /// The module of the function.
+    owner: usize,
 }
 
 fn access_of(width: u16) -> Access {
@@ -557,12 +651,11 @@ fn flag_number(bit: u8) -> usize {
 }
 
 impl Lifter<'_> {
-    pub fn lift(&self, function: &Function) -> Lifted<Lift> {
+    pub fn lift(&self, function: &Function, owner: usize) -> Lifted<Lift> {
         let items = &function.items;
         let flags = Flags::of(items);
         let mut at = frames(items);
         let mut cfg = Cfg::of(items)?;
-        let count = cfg.blocks.len();
         let is_known = at.iter().flatten().all(|at| at.rsp.is_some());
         let deepest = at.iter().flatten().filter_map(|at| at.rsp).max();
         let has_push = items
@@ -582,6 +675,7 @@ impl Lifter<'_> {
             frame,
             places,
             noted: None,
+            owner,
         };
         // Blocks that take the place of an operand of a jump start as it does.
         let mut starts: Vec<Option<Depths>> = Vec::new();
@@ -589,7 +683,7 @@ impl Lifter<'_> {
             starts.push(at.get(raw.items.start).copied().flatten());
         }
         at.push(None);
-        for block in 0..count {
+        for block in 0..cfg.blocks.len() {
             if let RawEnd::Branch(yes, _) = cfg.blocks[block].end {
                 if cfg.blocks[yes].tail.is_some() {
                     starts[yes] = at[cfg.blocks[block].items.end - 1];
@@ -598,7 +692,7 @@ impl Lifter<'_> {
         }
         let mut blocks = Vec::new();
         for (number, raw) in cfg.blocks.iter().enumerate() {
-            let is_plain = number < count;
+            let is_plain = !matches!(raw.end, RawEnd::Switch | RawEnd::Enter(..));
             let start = starts[number].filter(|_| is_plain);
             let block = lifting
                 .block(items, raw, start, &flags, &cfg, &switches, number)
@@ -1161,7 +1255,7 @@ impl Lifting<'_> {
                 &self.lifter.indirect,
             ),
         };
-        let (changes, is_pure) = (effects.changes, effects.is_pure);
+        let (changes, pushed, is_pure) = (effects.changes, effects.pushed, effects.is_pure);
         let mut state: Vec<Id> = (0..REGISTERS as Var).map(|var| self.var(var)).collect();
         let down = self.graph.int64(if is_last { 0 } else { -8 });
         let rsp = usize::from(RSP);
@@ -1174,8 +1268,32 @@ impl Lifting<'_> {
         });
         let is_system = matches!(operand, Operand::Symbol(symbol) if is_system_call(&symbol.name));
         let changes = if is_system { 1 << RAX } else { changes };
+        // Functions of one module may agree on more than the convention says.
+        let owners = &self.lifter.names.owners;
+        let is_strict = match operand {
+            Operand::Symbol(symbol) => {
+                let index = self.lifter.names.functions.get(&symbol.name);
+                let owner = index.and_then(|&index| owners.get(index));
+                owner.is_none_or(|&owner| owner == 0 || owner != self.owner)
+            }
+            _ => true,
+        };
+        // The registers of the caller stay as they are, and most others are lost.
+        let kept: u32 = KEPT.iter().map(|var| 1 << var).sum();
+        let changes = if is_strict { changes & !kept } else { changes };
+        let extra = match operand {
+            Operand::Symbol(symbol) => given_besides(&symbol.name),
+            _ => 0,
+        };
+        let undefined = match is_strict {
+            true => changes & !(GIVEN | extra | pushed),
+            false => 0,
+        };
         for var in (0..REGISTERS as Var).filter(|var| changes >> var & 1 != 0) {
-            let value = self.graph.add(Node::Result(number, var));
+            let value = self.graph.add(match undefined >> var & 1 {
+                0 => Node::Result(number, var),
+                _ => Node::Undefined(number, var),
+            });
             self.set(var, value);
         }
         self.flags = [Flag::Unknown; 5];
@@ -2017,13 +2135,8 @@ impl Lifting<'_> {
             _ => {}
         }
         let zero = match word {
-            "bsf" | "bsr" => {
-                // A scan of zero leaves its target alone.
-                let old = self.read(&ops[0], width)?;
-                result = self.graph.select(is_zero, old, result);
-                is_zero
-            }
-            "popcnt" => is_zero,
+            // Code never relies on the target of a scan of zero.
+            "bsf" | "bsr" | "popcnt" => is_zero,
             _ => self.is_zero(result, width),
         };
         self.write(&ops[0], width, result)?;

@@ -2,12 +2,12 @@
 
 use super::emit::{self, bridge, function, registers, signature, wide_registers, Program};
 use super::encode::{Body, Code, Export, Import, Module as Output, Op, Signature, Type};
-use super::graph::{Need, Var, RAX, RDI, RSI, RSP};
+use super::graph::{Action, Callee, Need, Node, Var, RAX, RCX, RDI, RDX, RSI, RSP};
 use super::library::Library;
-use super::lift::{effects_of, is_system_call, Effects, Lifter, Names};
+use super::lift::{effects_of, is_system_call, Effects, Lift, Lifter, Names};
 use super::needs::{Needs, Surface};
 use super::{Fixed, Width, Work};
-use asma::ir::{DataItem, Function, FunctionItem, Module, Operand, SectionKind};
+use asma::ir::{AbiType, DataItem, Function, FunctionItem, Module, Operand, SectionKind};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 const PAGE: u64 = 65536;
@@ -219,6 +219,8 @@ struct Known<'a> {
     /// The module and the section of each piece of data.
     sections: HashMap<&'a str, (usize, usize)>,
     loaded: HashSet<usize>,
+    /// The module of each function.
+    owners: HashMap<&'a str, usize>,
 }
 
 impl<'a> Known<'a> {
@@ -227,6 +229,7 @@ impl<'a> Known<'a> {
         for (part, section) in module.sections.iter().enumerate() {
             for function in &section.functions {
                 self.texts.entry(&function.name).or_insert(function);
+                self.owners.entry(&function.name).or_insert(number);
             }
             for item in &section.data {
                 if let DataItem::Label { name, .. } = item {
@@ -351,6 +354,7 @@ pub fn link(mut input: Input<'_>) -> Result<Vec<u8>, String> {
     for (slot, &index) in addressed.iter().enumerate() {
         names.addresses.insert(index, slot as u32 + 1);
     }
+    names.owners = texts.iter().map(|text| known.owners[text.name]).collect();
     names.thread = names.data.get("__fol_wasm_thread").copied().unwrap_or(0);
     names.place = names.data.get("__fol_wasm_place").copied();
     let own: HashSet<&str> = known.modules[0]
@@ -371,12 +375,20 @@ pub fn link(mut input: Input<'_>) -> Result<Vec<u8>, String> {
         indirect,
     };
     let mut lifts = Vec::new();
+    let mut wrong: Vec<String> = Vec::new();
     for (index, text) in texts.iter().enumerate() {
-        let mut lift = lifter.lift(text.function)?;
+        let mut lift = lifter.lift(text.function, names.owners[index])?;
         lift.changes = effects[index].changes;
+        // The runtime has a test for this.
+        if cfg!(test) || names.owners[index] == 0 {
+            wrong.extend(check(&lift, text.name, &texts, width));
+        }
         lifts.push(lift);
     }
 
+    if !wrong.is_empty() {
+        return Err(wrong.join("; "));
+    }
     let roots: Vec<(usize, Surface)> = input
         .exports
         .iter()
@@ -508,6 +520,48 @@ pub fn link(mut input: Input<'_>) -> Result<Vec<u8>, String> {
     Ok(output.write())
 }
 
+/// The registers of whole numbers that functions take, in order.
+const PARAMETERS: [Var; 6] = [RDI, RSI, RDX, RCX, 8, 9];
+
+/// Tells where code relies on more than a call promises.
+fn check(lift: &Lift, name: &str, texts: &[Text<'_>], width: Width) -> Vec<String> {
+    let found = super::needs::undefined(lift, width).into_iter();
+    let told = found.map(|(var, callee)| {
+        let callee = match callee {
+            Callee::Function(index) => texts.get(index).map_or("the host", |text| text.name),
+            Callee::Address(_) => "an address",
+        };
+        format!("{name} reads register {var} after a call of {callee}")
+    });
+    let mut told: Vec<String> = told.collect();
+    for block in &lift.blocks {
+        for action in &block.actions {
+            let Action::Call {
+                callee: Callee::Function(callee),
+                state,
+                ..
+            } = action
+            else {
+                continue;
+            };
+            let Some(callee) = texts.get(*callee) else {
+                continue;
+            };
+            let params = callee.function.sig.params.iter();
+            let declared = params
+                .filter(|one| !matches!(one.ty, AbiType::F32 | AbiType::F64))
+                .count();
+            for var in PARAMETERS.into_iter().take(declared) {
+                if let Node::Undefined(..) = lift.graph.node(state[usize::from(var)]) {
+                    let to = callee.name;
+                    told.push(format!("{name} leaves register {var} open for {to}"));
+                }
+            }
+        }
+    }
+    told
+}
+
 /// The bits of a register that a type holds.
 fn needed(var: Var, ty: Type) -> Need {
     let _ = var;
@@ -569,6 +623,7 @@ fn all_effects(
     let mut indirect = Effects::default();
     for &index in addressed {
         indirect.stacked = indirect.stacked.max(effects[index].stacked);
+        indirect.pushed |= effects[index].pushed;
     }
     let mut pending: BTreeSet<usize> = (0..effects.len()).collect();
     while let Some(index) = pending.pop_last() {
@@ -719,5 +774,5 @@ pub fn try_lift(function: &Function) -> Result<(), String> {
         effects: &effects,
         indirect: Effects::default(),
     };
-    lifter.lift(function).map(|_| ())
+    lifter.lift(function, 0).map(|_| ())
 }

@@ -48,6 +48,9 @@ pub fn is_small(var: Var) -> bool {
 pub enum Node {
     /// What a variable holds when the block starts.
     Get(Var),
+    /// What a register holds after the numbered action, a call that promises nothing
+    /// about it.
+    Undefined(u32, Var),
     Int32(i32),
     Int64(i64),
     Vector(u128),
@@ -191,8 +194,9 @@ impl Graph {
 
     pub fn type_of(&self, id: Id) -> Type {
         match self.node(id) {
-            Node::Get(var) if is_vector(var) => Type::V128,
+            Node::Get(var) | Node::Undefined(_, var) if is_vector(var) => Type::V128,
             Node::Get(var) if is_small(var) => Type::I32,
+            Node::Undefined(..) => Type::I64,
             Node::Get(_) | Node::Int64(_) | Node::Insert(..) | Node::Upper(_) => Type::I64,
             Node::Int32(_) => Type::I32,
             Node::Vector(_) | Node::Alone(_) | Node::Replace(..) | Node::Shuffle(..) => Type::V128,
@@ -491,6 +495,7 @@ impl Graph {
         };
         match self.node(id) {
             Node::Get(_)
+            | Node::Undefined(..)
             | Node::Int32(_)
             | Node::Int64(_)
             | Node::Vector(_)
