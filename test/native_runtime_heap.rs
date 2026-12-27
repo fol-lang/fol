@@ -51,6 +51,24 @@ fn forked(step: impl FnOnce()) -> i32 {
     status
 }
 
+/// Runs a test in a process of its own. A child of a fork can start threads only
+/// if no other test started one at the moment of the fork.
+fn alone(name: &str, test: impl FnOnce()) {
+    const MARK: &str = "FOL_HEAP_TEST_ALONE";
+    if std::env::var_os(MARK).is_some() {
+        return test();
+    }
+    let program = std::env::current_exe().unwrap();
+    let output = std::process::Command::new(program)
+        .args([name, "--exact", "--test-threads=1"])
+        .env(MARK, "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("1 passed"), "{text}");
+}
+
 fn require(holds: bool) {
     if !holds {
         unsafe { _exit(1) };
@@ -82,29 +100,31 @@ fn churn(api: &Api, mark: u8) {
 
 #[test]
 fn locks_are_taken_only_beside_other_threads() {
-    let api = &sides()[1];
-    (api.watch)();
-    let status = forked(|| {
-        let word = AtomicU32::new(0);
-        let held = |word: &AtomicU32| word.load(Ordering::SeqCst) != 0;
-        (api.lock)(&word);
-        require(!held(&word));
-        (api.unlock)(&word);
-        let stop = AtomicBool::new(false);
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                while !stop.load(Ordering::SeqCst) {
-                    std::thread::yield_now();
-                }
-            });
+    alone("locks_are_taken_only_beside_other_threads", || {
+        let api = &sides()[1];
+        (api.watch)();
+        let status = forked(|| {
+            let word = AtomicU32::new(0);
+            let held = |word: &AtomicU32| word.load(Ordering::SeqCst) != 0;
             (api.lock)(&word);
-            require(held(&word));
-            (api.unlock)(&word);
             require(!held(&word));
-            stop.store(true, Ordering::SeqCst);
+            (api.unlock)(&word);
+            let stop = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !stop.load(Ordering::SeqCst) {
+                        std::thread::yield_now();
+                    }
+                });
+                (api.lock)(&word);
+                require(held(&word));
+                (api.unlock)(&word);
+                require(!held(&word));
+                stop.store(true, Ordering::SeqCst);
+            });
         });
+        assert_eq!(status, 0);
     });
-    assert_eq!(status, 0);
 }
 
 #[test]
@@ -124,32 +144,34 @@ fn a_lock_from_before_a_fork_is_given_back_in_the_child() {
 
 #[test]
 fn children_that_start_threads_share_the_heap() {
-    let api = &sides()[1];
-    (api.watch)();
-    let stop = AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        for number in 0..6 {
-            let stop = &stop;
-            scope.spawn(move || {
-                while !stop.load(Ordering::Relaxed) {
-                    churn(api, number);
-                }
-            });
-        }
-        let run = |_| {
-            forked(|| {
-                churn(api, 77);
-                std::thread::scope(|scope| {
-                    for number in 0..3 {
-                        scope.spawn(move || (0..50).for_each(|_| churn(api, 100 + number)));
+    alone("children_that_start_threads_share_the_heap", || {
+        let api = &sides()[1];
+        (api.watch)();
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for number in 0..6 {
+                let stop = &stop;
+                scope.spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        churn(api, number);
                     }
                 });
-                churn(api, 78);
-            })
-        };
-        let statuses: Vec<i32> = (0..100).map(run).collect();
-        stop.store(true, Ordering::Relaxed);
-        assert!(statuses.iter().all(|&status| status == 0), "{statuses:?}");
+            }
+            let run = |_| {
+                forked(|| {
+                    churn(api, 77);
+                    std::thread::scope(|scope| {
+                        for number in 0..3 {
+                            scope.spawn(move || (0..50).for_each(|_| churn(api, 100 + number)));
+                        }
+                    });
+                    churn(api, 78);
+                })
+            };
+            let statuses: Vec<i32> = (0..100).map(run).collect();
+            stop.store(true, Ordering::Relaxed);
+            assert!(statuses.iter().all(|&status| status == 0), "{statuses:?}");
+        });
     });
 }
 
@@ -249,25 +271,27 @@ fn a_thread_takes_over_what_an_ended_one_left() {
 
 #[test]
 fn counts_of_shared_values_hold_beside_other_threads() {
-    const ROUNDS: usize = 20_000;
-    let api = &sides()[1];
-    (api.watch)();
-    let status = forked(|| {
-        let shared = (api.arc_new)(8, 8);
-        (api.arc_inc)(shared);
-        let address = shared as usize;
-        std::thread::scope(|scope| {
-            for _ in 0..4 {
-                scope.spawn(move || {
-                    for _ in 0..ROUNDS {
-                        (api.arc_inc)(address as *mut u8);
-                        require((api.arc_dec)(address as *mut u8) == 0);
-                    }
-                });
-            }
+    alone("counts_of_shared_values_hold_beside_other_threads", || {
+        const ROUNDS: usize = 20_000;
+        let api = &sides()[1];
+        (api.watch)();
+        let status = forked(|| {
+            let shared = (api.arc_new)(8, 8);
+            (api.arc_inc)(shared);
+            let address = shared as usize;
+            std::thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(move || {
+                        for _ in 0..ROUNDS {
+                            (api.arc_inc)(address as *mut u8);
+                            require((api.arc_dec)(address as *mut u8) == 0);
+                        }
+                    });
+                }
+            });
+            require((api.arc_dec)(shared) == 0);
+            require((api.arc_dec)(shared) == 1);
         });
-        require((api.arc_dec)(shared) == 0);
-        require((api.arc_dec)(shared) == 1);
+        assert_eq!(status, 0);
     });
-    assert_eq!(status, 0);
 }
