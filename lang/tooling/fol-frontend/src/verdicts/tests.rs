@@ -157,7 +157,7 @@ impl Package {
                 .map_err(|error| format!("{error:?} {:?}", error.diagnostics()))
         };
         let kept = run();
-        fs::remove_dir_all(self.root.join(".fol/cache/checked")).ok();
+        fs::remove_dir_all(self.root.join(".fol/build/checked")).ok();
         assert_eq!(kept, run());
         kept
     }
@@ -223,7 +223,7 @@ fn damaged_verdicts_are_ignored() {
     let package = Package::new("fol_frontend_verdict_damage");
     package.write("main.fol", "fun[] main(): int = { return 0; };\n");
     check_workspace(&package.workspace).expect("the file is right");
-    let kept = fs::read_dir(package.root.join(".fol/cache/checked")).unwrap();
+    let kept = fs::read_dir(package.root.join(".fol/build/checked")).unwrap();
     let kept: Vec<_> = kept.map(|entry| entry.unwrap().path()).collect();
     assert_eq!(kept.len(), 1);
     let whole = fs::read_to_string(&kept[0]).unwrap();

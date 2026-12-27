@@ -95,6 +95,11 @@ checks. `release-fast` also drops the remaining overflow checks on `+`, `-`, and
 In every profile, a panic or runtime fault prints `fol runtime fault: ...` and
 its source line to standard error and ends the program with exit status 101.
 
+`fol code check` remembers in `.fol/build/checked/` which routines were right.
+After an edit it checks a routine again only when the routine changed, or the
+header of something that it can reach by name. Removing the directory has the
+next run check everything.
+
 Use `code` for:
 
 - driving the compile pipeline

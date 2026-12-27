@@ -55,7 +55,6 @@ struct Verdict {
 #[derive(Debug)]
 pub(crate) struct Verdicts {
     file: PathBuf,
-    purpose: Purpose,
     /// Hash of all that can change a verdict but is no source.
     context: u64,
     /// Every source of the compilation with its routines.
@@ -66,7 +65,7 @@ pub(crate) struct Verdicts {
 impl Verdicts {
     /// Reads the verdicts kept in `directory` for the package `name` under
     /// `context`.
-    pub(crate) fn read(directory: &Path, name: &str, context: &str, purpose: Purpose) -> Self {
+    pub(crate) fn read(directory: &Path, name: &str, context: &str) -> Self {
         let context = hash_bytes(hash_of(compiler_id().as_bytes()), context.as_bytes());
         let file = directory.join(format!("{name}-{context:016x}.checked"));
         let known = std::fs::read_to_string(&file)
@@ -75,7 +74,6 @@ impl Verdicts {
         let (known, imports) = known.unwrap_or_default();
         Self {
             file,
-            purpose,
             context,
             known,
             imports,
@@ -84,10 +82,7 @@ impl Verdicts {
 
     /// The bodies that the parser can leave out.
     pub(crate) fn plan(&self) -> BodyPlan {
-        match self.purpose {
-            Purpose::Check => self.find_plan().unwrap_or_default(),
-            Purpose::Build => BodyPlan::default(),
-        }
+        self.find_plan().unwrap_or_default()
     }
 
     fn find_plan(&self) -> Option<BodyPlan> {

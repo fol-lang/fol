@@ -1896,14 +1896,7 @@ pub(crate) fn compile_member_source_scope_with_proofs(
         target,
         artifact_c_imports,
     )?;
-    let context = format!(
-        "{fol_model:?}\n{board:?}\n{browser_wasm}\n{pointer_width}\n{target:?}\n{}\n{:?}\n{c_imports:?}",
-        source_scope.display(),
-        resolver_config(workspace, config),
-    );
-    let directory = workspace.cache_root.join("checked");
-    let verdicts = Verdicts::read(&directory, pkg_label, &context, purpose);
-    let compile = |plan: &std::sync::Arc<fol_parser::outline::BodyPlan>| {
+    let compile = |plan: Option<&std::sync::Arc<fol_parser::outline::BodyPlan>>| {
         front_end_planned(
             workspace,
             config,
@@ -1914,23 +1907,38 @@ pub(crate) fn compile_member_source_scope_with_proofs(
             browser_wasm,
             pointer_width,
             c_imports.clone(),
-            Some(plan),
+            plan,
         )
     };
+    let prove = |input: &fol_proof::front::ProofInput, lowered: &mut _| {
+        crate::progress::report_stage(crate::progress::StageKind::Prove, pkg_label, None, true);
+        crate::proof::run_proof_pass(workspace, config, package_root, input, lowered)
+    };
+    if purpose == Purpose::Build {
+        let (input, mut lowered, _) = compile(None)?;
+        let summary = prove(&input, &mut lowered)?;
+        return Ok((lowered, summary));
+    }
+
+    let context = format!(
+        "{fol_model:?}\n{board:?}\n{browser_wasm}\n{pointer_width}\n{target:?}\n{}\n{:?}\n{c_imports:?}",
+        source_scope.display(),
+        resolver_config(workspace, config),
+    );
+    let directory = workspace.build_root.join("checked");
+    let verdicts = Verdicts::read(&directory, pkg_label, &context);
     let mut plan = std::sync::Arc::new(verdicts.plan());
-    let mut compiled = compile(&plan);
+    let mut compiled = compile(Some(&plan));
     let stands = match &compiled {
         Ok((_, _, found)) => !verdicts.misled(&plan, found),
         Err(_) => verdicts.covers(&plan),
     };
     if !stands {
         plan = std::sync::Arc::default();
-        compiled = compile(&plan);
+        compiled = compile(Some(&plan));
     }
     let (input, mut lowered, found) = compiled?;
-    crate::progress::report_stage(crate::progress::StageKind::Prove, pkg_label, None, true);
-    let summary =
-        crate::proof::run_proof_pass(workspace, config, package_root, &input, &mut lowered)?;
+    let summary = prove(&input, &mut lowered)?;
     verdicts.keep(&plan, &found);
     Ok((lowered, summary))
 }
