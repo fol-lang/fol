@@ -18,11 +18,13 @@ fn repository() -> &'static Path {
 }
 
 /// Builds a program that exports routines, and returns the place of its script.
-fn build(package: &Path, source: &Path, arguments: &[&str], routines: &[&str]) -> PathBuf {
+fn build(package: &Path, source: &Path, arguments: &[&str], routines: &[(&str, &str)]) -> PathBuf {
     let exports: String = routines
         .iter()
-        .map(|name| {
-            format!("    app.add_abi_export({{ routine = \"{name}\", symbol = \"{name}\" }});\n")
+        .map(|(name, more)| {
+            format!(
+                "    app.add_abi_export({{ routine = \"{name}\", symbol = \"{name}\"{more} }});\n"
+            )
         })
         .collect();
     let build = format!(
@@ -194,9 +196,20 @@ fn javascript_calls_routines() {
     let sources = repository().join("test/wasm");
     let expected = std::fs::read_to_string(sources.join("routines.txt")).unwrap();
     let fixture = TempFixture::new("native_wasm_routines");
-    let routines = [
+    let plain = [
         "add", "greet", "total", "words", "pick", "halve", "move", "find", "show",
     ];
+    let mut routines: Vec<(&str, &str)> = plain.map(|name| (name, "")).to_vec();
+    let makes = ", handle = \"Store\", handle_role = \"produces\", destroy = \"drop_store\"";
+    let lends = ", handle = \"Store\", handle_role = \"borrows\"";
+    let takes = ", handle = \"Store\", handle_role = \"consumes\"";
+    routines.extend([
+        ("store", makes),
+        ("keep", lends),
+        ("sum_of", lends),
+        ("finish", takes),
+        ("drop_store", takes),
+    ]);
     everywhere(|engine, target| {
         let package = fixture.path().join(target.concat());
         let source = sources.join("routines.fol");

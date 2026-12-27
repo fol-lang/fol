@@ -11,8 +11,11 @@ use crate::direct::x86_64::instr::type_needs_drop;
 use crate::direct::x86_64::{make_asma_function, ModuleContext};
 use crate::{BackendConfig, BackendError, BackendErrorKind, BackendResult};
 use asma::ir::{DataItem, Operand};
-use fol_lower::{LoweredBuiltinType, LoweredRoutineId, LoweredType, LoweredTypeId};
-use std::collections::BTreeSet;
+use fol_lower::abi::{AbiExportHandle, AbiExportHandleRole};
+use fol_lower::{
+    LoweredBuiltinType, LoweredRoutineId, LoweredRoutineType, LoweredType, LoweredTypeId,
+};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 const START: &str = "__fol_script_";
@@ -32,23 +35,25 @@ fn unsupported(message: String) -> BackendError {
     BackendError::new(BackendErrorKind::Unsupported, message)
 }
 
-/// The routines that a configuration exports, with the names that they get.
+/// A routine that a configuration exports.
+pub struct Wanted {
+    pub id: LoweredRoutineId,
+    pub name: String,
+    /// How it deals with values that JavaScript holds without seeing them.
+    handle: Option<AbiExportHandle>,
+}
+
+/// The routines that a configuration exports.
 pub fn requested(
     workspace: &fol_lower::LoweredWorkspace,
     config: &BackendConfig,
-) -> Result<Vec<(LoweredRoutineId, String)>, String> {
+) -> Result<Vec<Wanted>, String> {
     let Some(set) = &config.abi_exports else {
         return Ok(Vec::new());
     };
     let mut names = BTreeSet::new();
     let mut routines = Vec::new();
     for one in &set.exports {
-        if one.handle.is_some() {
-            return Err(format!(
-                "routine '{}' is exported with a handle, which JavaScript has no form for",
-                one.routine
-            ));
-        }
         if !names.insert(&one.symbol) || matches!(one.symbol.as_str(), "run" | "files" | "instance")
         {
             return Err(format!("the exported name '{}' is taken", one.symbol));
@@ -64,7 +69,11 @@ pub fn requested(
         };
         let routine =
             routine.ok_or_else(|| format!("exported routine '{}' not found", one.routine))?;
-        routines.push((routine.id, one.symbol.clone()));
+        routines.push(Wanted {
+            id: routine.id,
+            name: one.symbol.clone(),
+            handle: one.handle.clone(),
+        });
     }
     Ok(routines)
 }
@@ -144,11 +153,76 @@ fn describe(ctx: &mut ModuleContext<'_>, id: LoweredTypeId, depth: usize) -> Bac
     Ok(format!("{{{shape},\"size\":{size},\"align\":{align}}}"))
 }
 
+fn signature_of(
+    ctx: &ModuleContext<'_>,
+    id: LoweredRoutineId,
+) -> BackendResult<LoweredRoutineType> {
+    let routine = ctx.routine(id)?;
+    let found = match routine.signature {
+        Some(id) => ctx
+            .workspace
+            .type_table()
+            .get(ctx.layout.resolve_type_id(id)?),
+        None => None,
+    };
+    match found {
+        Some(LoweredType::Routine(signature)) => Ok(signature.clone()),
+        _ => Err(unsupported(format!(
+            "routine '{}' has no signature",
+            routine.name
+        ))),
+    }
+}
+
+/// The type of each kind of handle, by the routine that makes one.
+fn domains(
+    ctx: &ModuleContext<'_>,
+    routines: &[Wanted],
+) -> BackendResult<BTreeMap<String, LoweredTypeId>> {
+    let mut domains = BTreeMap::new();
+    for Wanted { id, name, handle } in routines {
+        let Some(handle) = handle else { continue };
+        if handle.role != AbiExportHandleRole::Produces {
+            continue;
+        }
+        let made = signature_of(ctx, *id)?.return_type;
+        let made = made.ok_or_else(|| unsupported(format!("'{name}' makes no handle")))?;
+        let made = ctx.layout.resolve_type_id(made)?;
+        if domains.insert(handle.domain.clone(), made).is_some() {
+            let domain = &handle.domain;
+            return Err(unsupported(format!("two routines make '{domain}'")));
+        }
+    }
+    Ok(domains)
+}
+
+/// How a routine gets a handle: as a loan or for good. `None` for other values.
+fn describe_handle(
+    ctx: &ModuleContext<'_>,
+    handle: &AbiExportHandle,
+    domains: &BTreeMap<String, LoweredTypeId>,
+    ty: LoweredTypeId,
+) -> BackendResult<Option<String>> {
+    let Some(&held) = domains.get(&handle.domain) else {
+        let domain = &handle.domain;
+        return Err(unsupported(format!("no routine makes '{domain}'")));
+    };
+    let resolved = ctx.layout.resolve_type_id(ty)?;
+    let inner = match ctx.workspace.type_table().get(resolved) {
+        Some(LoweredType::Borrowed { inner, .. }) => Some(ctx.layout.resolve_type_id(*inner)?),
+        _ => None,
+    };
+    let kind = match handle.role {
+        AbiExportHandleRole::Borrows if inner == Some(held) => "loan",
+        AbiExportHandleRole::Consumes if resolved == held => "give",
+        _ => return Ok(None),
+    };
+    let domain = quoted(&handle.domain);
+    Ok(Some(format!("{{\"kind\":\"{kind}\",\"domain\":{domain}}}")))
+}
+
 /// Emits the functions that a script calls.
-pub fn emit(
-    ctx: &mut ModuleContext<'_>,
-    routines: &[(LoweredRoutineId, String)],
-) -> BackendResult<Exports> {
+pub fn emit(ctx: &mut ModuleContext<'_>, routines: &[Wanted]) -> BackendResult<Exports> {
     let mut exports = Exports::default();
     if routines.is_empty() {
         return Ok(exports);
@@ -163,7 +237,8 @@ pub fn emit(
     exports.functions.push((init, "fol:init".to_string()));
 
     let mut descriptions = Vec::new();
-    for (number, (id, name)) in routines.iter().enumerate() {
+    let domains = domains(ctx, routines)?;
+    for (number, Wanted { id, name, handle }) in routines.iter().enumerate() {
         let routine = ctx.routine(*id)?;
         let label = routine.name.clone();
         let refuse = |error: BackendError| {
@@ -177,12 +252,7 @@ pub fn emit(
         }
         let abi = ctx.layout.routine_abi(routine)?;
         let frame = compute_call_ctx_layout(&abi)?;
-        let signature = routine.signature.map(|id| ctx.layout.resolve_type_id(id));
-        let signature = signature.transpose()?;
-        let signature = match signature.and_then(|id| ctx.workspace.type_table().get(id)) {
-            Some(LoweredType::Routine(signature)) => signature.clone(),
-            _ => return Err(refuse(unsupported("it has no signature".to_string()))),
-        };
+        let signature = signature_of(ctx, *id).map_err(refuse)?;
 
         let symbol = format!("{START}call_{number}");
         let body = format!("{symbol}_body");
@@ -194,7 +264,14 @@ pub fn emit(
 
         let mut takes = Vec::new();
         for (&ty, at) in signature.params.iter().zip(&frame.param_offsets) {
-            let of = describe(ctx, ty, 0).map_err(refuse)?;
+            let held = match handle {
+                Some(handle) => describe_handle(ctx, handle, &domains, ty).map_err(refuse)?,
+                None => None,
+            };
+            let of = match held {
+                Some(held) => held,
+                None => describe(ctx, ty, 0).map_err(refuse)?,
+            };
             takes.push(format!("{{\"at\":{at},\"of\":{of}}}"));
         }
         let mut gives = "null".to_string();
@@ -205,7 +282,20 @@ pub fn emit(
             .as_ref()
             .map(|one| at + one.payload_offset);
         if let Some(ty) = signature.return_type {
-            let of = describe(ctx, ty, 0).map_err(refuse)?;
+            let made = handle.as_ref();
+            let made = made.filter(|one| one.role == AbiExportHandleRole::Produces);
+            let of = match made {
+                Some(handle) => {
+                    let layout = ctx.layout.layout_of(ty)?;
+                    let destroy = handle.destroy.as_deref().map_or("null".into(), quoted);
+                    let domain = quoted(&handle.domain);
+                    let (size, align) = (layout.size, layout.align);
+                    format!(
+                        "{{\"kind\":\"own\",\"domain\":{domain},\"destroy\":{destroy},\"size\":{size},\"align\":{align}}}"
+                    )
+                }
+                None => describe(ctx, ty, 0).map_err(refuse)?,
+            };
             gives = format!("{{\"at\":{},\"of\":{of}}}", inner.unwrap_or(at));
         }
         if let (Some(ty), Some(inner)) = (signature.error_type, inner) {

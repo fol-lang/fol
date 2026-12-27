@@ -166,6 +166,38 @@ Other types are an error when the program is built. A value that does not fit is
 becomes a `FolFault` with the message and the source line. The program can be used
 further after either. Both classes are exported by the script.
 
+#### Keeping State
+
+Module-level values do not change, so a routine cannot remember anything between
+two calls by itself. JavaScript can hold a FOL value for it instead, without
+seeing what is in it. `build.fol` names such a kind of value and what each routine
+does with it, as for [C](../950_interop/_index.md):
+
+```fol
+app.add_abi_export({
+    routine = "open", symbol = "open",
+    handle = "Session", handle_role = "produces", destroy = "drop_session",
+});
+app.add_abi_export({
+    routine = "add_word", symbol = "addWord",
+    handle = "Session", handle_role = "borrows",
+});
+app.add_abi_export({
+    routine = "drop_session", symbol = "drop_session",
+    handle = "Session", handle_role = "consumes",
+});
+```
+
+```js
+const session = app.open();
+app.addWord(session, "one");
+session.close();
+```
+
+A routine that borrows takes the value as `Session[bor]`, or as
+`Session[mut, bor]` to change it. `close` calls the routine named by `destroy`.
+Using a handle after that is a `TypeError`.
+
 ### What Differs from Linux
 
 - There is one thread. A task runs to its end where it is started, so tasks,

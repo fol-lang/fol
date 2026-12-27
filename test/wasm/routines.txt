@@ -7,4 +7,8 @@
 "wrote" "shown: x\n"
 "wrote" "Hello, main!\n"
 7 2
+1 2 1 12 1
+"FolFault: fol runtime fault: division by zero\n  at src/main.fol:69" 6 "TypeError: a handle of Store is needed"
+"one:2" "TypeError: the handle of Store is closed" 1
+"TypeError: the handle of Store is closed"
 true

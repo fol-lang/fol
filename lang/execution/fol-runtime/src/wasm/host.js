@@ -787,6 +787,22 @@ export class FolFault extends Error {
   }
 }
 
+// A FOL value that JavaScript holds and passes back to routines, without seeing
+// what is in it. `close` releases it.
+export class FolHandle {
+  #end;
+
+  constructor(domain, place, end) {
+    this.domain = domain;
+    this.place = place;
+    this.#end = end;
+  }
+
+  close() {
+    if (this.place !== 0) this.#end?.(this);
+  }
+}
+
 // Moves values between JavaScript and the memory of the program.
 class Values {
   constructor(host, functions) {
@@ -826,6 +842,25 @@ class Values {
     const fits = signed ? BigInt.asIntN(bits, number) : BigInt.asUintN(bits, number);
     if (fits !== number) throw new RangeError(`${value} does not fit in ${bits} bits`);
     return BigInt.asUintN(bits, number);
+  }
+
+  // A handle that may be used, which a closed one may not.
+  held(value, { domain }) {
+    if (!(value instanceof FolHandle) || value.values !== this || value.domain !== domain) {
+      throw new TypeError(`a handle of ${domain} is needed`);
+    }
+    if (value.place === 0) throw new TypeError(`the handle of ${domain} is closed`);
+    return value;
+  }
+
+  // Moves a value that a routine made out of its arguments.
+  own(at, { domain, size, destroy }) {
+    const place = this.call("alloc", Math.max(size, 1), 16);
+    this.host.bytes(place, size).set(this.host.bytes(at, size));
+    const handle = new FolHandle(domain, place, destroy ? (one) => this.routines[destroy](one) : null);
+    handle.size = Math.max(size, 1);
+    handle.values = this;
+    return handle;
   }
 
   writeWhole(at, type, value) {
@@ -874,6 +909,14 @@ class Values {
           this.storeAddress(at + index * 8, one);
         });
         return;
+      }
+      case "loan":
+        return this.storeAddress(at, this.held(value, type).place);
+      case "give": {
+        const { place, size: count } = this.held(value, type);
+        this.host.bytes(at, count).set(this.host.bytes(place, count));
+        value.place = 0;
+        return this.call("free", place, count, 16);
       }
       case "arr":
         if (value.length !== type.count) throw new TypeError(`a list of ${type.count} is needed`);
@@ -926,6 +969,8 @@ class Values {
         return String.fromCodePoint(view.getUint32(at, true));
       case "str":
         return this.host.text(this.address(at), this.address(at + 8));
+      case "own":
+        return this.own(at, type);
       case "vec":
         return list(this.address(at), this.address(at + 8));
       case "arr":
@@ -958,7 +1003,8 @@ class Values {
 function routines(host, functions) {
   const values = new Values(host, functions);
   let isReady = false;
-  return Object.fromEntries(ROUTINES.map(({ name, size, takes, gives, fails, drops }) => {
+  values.routines = Object.fromEntries(ROUTINES.map(({ name, size, takes, gives, fails, drops }) => {
+    const given = takes.map((one, index) => ({ ...one, index })).filter(({ of }) => of.kind === "give");
     let idle = 0;
     const routine = (...args) => {
       if (args.length !== takes.length) {
@@ -970,12 +1016,16 @@ function routines(host, functions) {
       const frame = idle || values.call("alloc", size, 16);
       idle = 0;
       try {
-        takes.forEach(({ at, of }, index) => values.write(frame + at, of, args[index]));
+        takes.forEach(({ at, of }, index) => {
+          if (of.kind !== "give") values.write(frame + at, of, args[index]);
+        });
+        // What is given away goes last, when nothing else can be wrong.
+        given.forEach(({ at, of, index }) => values.write(frame + at, of, args[index]));
         values.attempt(`call:${name}`, frame);
         const isFailed = fails !== null && host.view().getUint8(frame + fails.tag) !== 0;
         const from = isFailed ? fails : gives;
         const result = from ? values.read(frame + from.at, from.of) : undefined;
-        if (drops) values.call(`drop:${name}`, frame);
+        if (drops && from?.of.kind !== "own") values.call(`drop:${name}`, frame);
         if (isFailed) throw new FolError(result);
         return result;
       } finally {
@@ -985,6 +1035,7 @@ function routines(host, functions) {
     };
     return [name, routine];
   }));
+  return values.routines;
 }
 
 // Runs the program at once when an engine is started with this script.

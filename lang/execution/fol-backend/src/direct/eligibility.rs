@@ -1313,7 +1313,7 @@ fn check_workspace_eligibility(
                 .map_err(|error| DirectIneligibleReason::new("script-exports", error))?,
             _ => Vec::new(),
         };
-        let exports = exports.into_iter().map(|(id, _)| id).collect();
+        let exports = exports.into_iter().map(|one| one.id).collect();
         checker.validate_entry_and_walk(entry_candidate.routine_id, exports)?
     } else if let Some(export_set) = &config.abi_exports {
         let artifact_name = config

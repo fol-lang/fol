@@ -52,6 +52,31 @@ pro[exp] show(text: str): non = {
     return;
 };
 
+typ Store: rec = { words: vec[int], label: str };
+
+fun[exp] store(label: str): Store = {
+    return { words = {}, label = label };
+};
+
+pro[exp] keep(state: Store[mut, bor], value: int): int = {
+    state.words.push(value);
+    return .len(state.words);
+};
+
+fun[exp] sum_of(state: Store[bor], by: int): int = {
+    var[mut] sum: int = 0;
+    for (one in state.words) { sum = sum + one; };
+    return sum / by;
+};
+
+fun[exp] finish(state: Store): str = {
+    return state.label + ":" + .int_to_str(.len(state.words));
+};
+
+fun[exp] drop_store(state: Store): non = {
+    return;
+};
+
 pro[] main(): int = {
     std::io::write(greet("main") + "\n");
     return 7;
