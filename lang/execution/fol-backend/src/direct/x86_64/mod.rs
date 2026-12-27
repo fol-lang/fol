@@ -1,6 +1,8 @@
 //! Direct x86_64 ELF object emitter built on `asma`.
 
 pub mod abi_export;
+pub mod assemble;
+mod constants;
 pub mod default;
 pub mod emit;
 pub mod entry;
@@ -15,6 +17,7 @@ mod machine;
 mod owned;
 pub mod places;
 pub mod rows;
+mod shares;
 
 use super::eligibility::DirectEligibilityPlan;
 use super::layout::{
@@ -28,6 +31,7 @@ use asma::diag::AsmaError;
 use asma::ir::{AbiParam, AbiSignature, AbiType, DataItem, Function, Module, Operand, Section};
 use asma::syntax::BodyParseContext;
 use asma::target::{Arch, CallingConv, TargetSpec};
+use constants::{Constant, Constants};
 use emit::{
     mem_base, mem_rsp, reg32, reg64, FnBuilder, R10, R11, RAX, RBX, RCX, RDX, SYSV_GPR_ARGS,
 };
@@ -65,128 +69,23 @@ pub fn emit_native_object(
     }
     ctx.abi_trap_containment = has_abi_exports && !opt_plan.needs_runtime_archive;
     ctx.contained_cleanup = has_abi_exports && opt_plan.needs_runtime_archive;
-    ctx.opt_hints = opt_hints;
+    ctx.opt_hints = Arc::new(opt_hints);
     if let Some(linked) = &config.linked_imports {
         ctx.link_imports(linked);
     }
 
-    ctx.emit_global_bss_slots()?;
-
-    let is_library = opt_plan.entry_routine.is_none();
     let entry_pkg_routines = &workspace.entry_package().routine_decls;
+    let are_exported = opt_plan.entry_routine.is_none()
+        && !has_abi_exports
+        && opt_plan.abi_exported_routines.is_empty();
     let reachable: Vec<LoweredRoutineId> = opt_plan.reachable_routines.iter().copied().collect();
     if ctx.optimizes {
-        ctx.inlines = inline_asm(&ctx, &reachable)?;
+        ctx.inlines = Arc::new(inline_asm(&ctx, &reachable)?);
     }
-    for rid in reachable {
-        let routine = ctx.routine(rid)?;
-        let export_fn = is_library
-            && !has_abi_exports
-            && opt_plan.abi_exported_routines.is_empty()
-            && entry_pkg_routines.contains_key(&rid);
-        if export_fn && classify_native_asm(routine, opt_plan.arch).is_none() {
-            let shape = routine_c_shape(&ctx.layout.routine_abi(routine)?);
-            let symbol = ctx.routine_symbol(rid)?;
-            ctx.c_boundary.add_entry(symbol, shape, true);
-        }
-        if ctx.arch == Arch::Aarch64 && emit_translated_asm(&mut ctx, rid, export_fn)? {
-            continue;
-        }
-        match classify_native_asm(routine, opt_plan.arch) {
-            Some(NativeAsmPlan::External(spec)) => {
-                let vec_bor_locs = collect_borrowed_vec_param_locs(&mut ctx, routine)?;
-                if !vec_bor_locs.is_empty() {
-                    let bridge = build_asm_vec_bridge(
-                        &ModuleContext::asm_bridge_symbol(rid),
-                        &spec.link_symbol,
-                        &vec_bor_locs,
-                    );
-                    ctx.text.functions.push(bridge);
-                }
-            }
-            Some(NativeAsmPlan::BaselineOnly(spec, arm)) => {
-                let func = build_native_asm_function(
-                    &ctx,
-                    routine,
-                    spec,
-                    arm,
-                    &spec.link_symbol,
-                    export_fn,
-                )?;
-                ctx.text.functions.push(func);
-                let vec_bor_locs = collect_borrowed_vec_param_locs(&mut ctx, routine)?;
-                if !vec_bor_locs.is_empty() {
-                    let bridge = build_asm_vec_bridge(
-                        &ModuleContext::asm_bridge_symbol(rid),
-                        &spec.link_symbol,
-                        &vec_bor_locs,
-                    );
-                    ctx.text.functions.push(bridge);
-                }
-            }
-            Some(NativeAsmPlan::Dispatched {
-                spec,
-                feature_arms,
-                baseline_arm,
-            }) => {
-                let vec_bor_locs = collect_borrowed_vec_param_locs(&mut ctx, routine)?;
-                let mut tier_entries = Vec::with_capacity(feature_arms.len());
-                for (idx, arm) in feature_arms.iter().enumerate() {
-                    let tier_sym = format!("{}__tier_{idx}", spec.link_symbol);
-                    let func =
-                        build_native_asm_function(&ctx, routine, spec, arm, &tier_sym, false)?;
-                    ctx.text.functions.push(func);
-                    tier_entries.push((tier_sym, *arm));
-                }
-                if let Some(base_arm) = baseline_arm {
-                    let base_sym = format!("{}__base", spec.link_symbol);
-                    let func =
-                        build_native_asm_function(&ctx, routine, spec, base_arm, &base_sym, false)?;
-                    ctx.text.functions.push(func);
-                    let dispatcher = build_asm_feature_dispatcher(
-                        &spec.link_symbol,
-                        export_fn,
-                        &tier_entries,
-                        &base_sym,
-                        &[],
-                    )?;
-                    ctx.text.functions.push(dispatcher);
-                    if !vec_bor_locs.is_empty() {
-                        let bridge = build_asm_vec_bridge(
-                            &ModuleContext::asm_bridge_symbol(rid),
-                            &spec.link_symbol,
-                            &vec_bor_locs,
-                        );
-                        ctx.text.functions.push(bridge);
-                    }
-                } else {
-                    let fallback_sym = format!("{}__fallback", spec.link_symbol);
-                    let mut func =
-                        instr::emit_routine_with_name(&mut ctx, rid, fallback_sym.clone())?;
-                    func.export = false;
-                    ctx.text.functions.push(func);
-                    let (dispatcher_sym, dispatcher_export) = if vec_bor_locs.is_empty() {
-                        (spec.link_symbol.clone(), export_fn)
-                    } else {
-                        (ModuleContext::asm_bridge_symbol(rid), false)
-                    };
-                    let dispatcher = build_asm_feature_dispatcher(
-                        &dispatcher_sym,
-                        dispatcher_export,
-                        &tier_entries,
-                        &fallback_sym,
-                        &vec_bor_locs,
-                    )?;
-                    ctx.text.functions.push(dispatcher);
-                }
-            }
-            None => {
-                let mut func = instr::emit_routine(&mut ctx, rid)?;
-                func.export = export_fn;
-                ctx.text.functions.push(func);
-            }
-        }
-    }
+    shares::emit_routines(&mut ctx, reachable, |rid| {
+        are_exported && entry_pkg_routines.contains_key(&rid)
+    })?;
+    ctx.emit_global_bss_slots()?;
 
     finish::finish_routines(&mut ctx);
 
@@ -218,6 +117,7 @@ pub fn emit_native_object(
     instr::emit_all_type_helpers(&mut ctx)?;
     finish::finish_routines(&mut ctx);
     logic::drain_logic_helpers(&mut ctx)?;
+    foreign_import::emit_resolver_caches(&mut ctx);
 
     let init = "__fol_init_globals";
     if ctx.text.functions.iter().any(|item| item.name == init) {
@@ -245,8 +145,9 @@ pub fn emit_native_object(
         }
     }
     module.sections.push(ctx.text);
-    if !ctx.rodata.data.is_empty() {
-        module.sections.push(ctx.rodata);
+    let (constants, names) = ctx.constants.into_section();
+    if !constants.data.is_empty() {
+        module.sections.push(constants);
     }
     if !ctx.bss.data.is_empty() {
         module.sections.push(ctx.bss);
@@ -263,13 +164,12 @@ pub fn emit_native_object(
         }
         _ => TargetSpec::X86_64_LINUX_ELF,
     };
-    let mut assembled =
-        asma::assemble_module(&module).map_err(|error| emission_failure("assembly", &error))?;
-    if ctx.arch == Arch::X86_64 {
-        rows::follow_flow(&module, &mut assembled);
-    }
+    let assemble::Assembled {
+        module: mut assembled,
+        calls,
+    } = assemble::assemble(module, &names).map_err(|error| emission_failure("assembly", &error))?;
     if opt_plan.entry_routine.is_some() && opt_plan.needs_runtime_archive {
-        places::add_table(&module, &mut assembled, &files);
+        places::add_table(calls, &mut assembled, &files);
     }
     let mut obj_bytes = asma::object::emit_object(&assembled, target)
         .map_err(|error| emission_failure("ELF emission", &error))?;
@@ -277,6 +177,110 @@ pub fn emit_native_object(
         super::link::patch_elf64_symbol_visibility(&mut obj_bytes, &public_abi_symbols)?;
     }
     Ok(obj_bytes)
+}
+
+/// Emits a routine that the program reaches, with what calls of it need.
+fn emit_reachable(
+    ctx: &mut ModuleContext<'_>,
+    rid: LoweredRoutineId,
+    export_fn: bool,
+) -> BackendResult<()> {
+    let routine = ctx.routine(rid)?;
+    if export_fn && classify_native_asm(routine, ctx.plan.arch).is_none() {
+        let shape = routine_c_shape(&ctx.layout.routine_abi(routine)?);
+        let symbol = ctx.routine_symbol(rid)?;
+        ctx.c_boundary.add_entry(symbol, shape, true);
+    }
+    if ctx.arch == Arch::Aarch64 && emit_translated_asm(ctx, rid, export_fn)? {
+        return Ok(());
+    }
+    match classify_native_asm(routine, ctx.plan.arch) {
+        Some(NativeAsmPlan::External(spec)) => {
+            let vec_bor_locs = collect_borrowed_vec_param_locs(ctx, routine)?;
+            if !vec_bor_locs.is_empty() {
+                let bridge = build_asm_vec_bridge(
+                    &ModuleContext::asm_bridge_symbol(rid),
+                    &spec.link_symbol,
+                    &vec_bor_locs,
+                );
+                ctx.text.functions.push(bridge);
+            }
+        }
+        Some(NativeAsmPlan::BaselineOnly(spec, arm)) => {
+            let func =
+                build_native_asm_function(ctx, routine, spec, arm, &spec.link_symbol, export_fn)?;
+            ctx.text.functions.push(func);
+            let vec_bor_locs = collect_borrowed_vec_param_locs(ctx, routine)?;
+            if !vec_bor_locs.is_empty() {
+                let bridge = build_asm_vec_bridge(
+                    &ModuleContext::asm_bridge_symbol(rid),
+                    &spec.link_symbol,
+                    &vec_bor_locs,
+                );
+                ctx.text.functions.push(bridge);
+            }
+        }
+        Some(NativeAsmPlan::Dispatched {
+            spec,
+            feature_arms,
+            baseline_arm,
+        }) => {
+            let vec_bor_locs = collect_borrowed_vec_param_locs(ctx, routine)?;
+            let mut tier_entries = Vec::with_capacity(feature_arms.len());
+            for (idx, arm) in feature_arms.iter().enumerate() {
+                let tier_sym = format!("{}__tier_{idx}", spec.link_symbol);
+                let func = build_native_asm_function(ctx, routine, spec, arm, &tier_sym, false)?;
+                ctx.text.functions.push(func);
+                tier_entries.push((tier_sym, *arm));
+            }
+            if let Some(base_arm) = baseline_arm {
+                let base_sym = format!("{}__base", spec.link_symbol);
+                let func =
+                    build_native_asm_function(ctx, routine, spec, base_arm, &base_sym, false)?;
+                ctx.text.functions.push(func);
+                let dispatcher = build_asm_feature_dispatcher(
+                    &spec.link_symbol,
+                    export_fn,
+                    &tier_entries,
+                    &base_sym,
+                    &[],
+                )?;
+                ctx.text.functions.push(dispatcher);
+                if !vec_bor_locs.is_empty() {
+                    let bridge = build_asm_vec_bridge(
+                        &ModuleContext::asm_bridge_symbol(rid),
+                        &spec.link_symbol,
+                        &vec_bor_locs,
+                    );
+                    ctx.text.functions.push(bridge);
+                }
+            } else {
+                let fallback_sym = format!("{}__fallback", spec.link_symbol);
+                let mut func = instr::emit_routine_with_name(ctx, rid, fallback_sym.clone())?;
+                func.export = false;
+                ctx.text.functions.push(func);
+                let (dispatcher_sym, dispatcher_export) = if vec_bor_locs.is_empty() {
+                    (spec.link_symbol.clone(), export_fn)
+                } else {
+                    (ModuleContext::asm_bridge_symbol(rid), false)
+                };
+                let dispatcher = build_asm_feature_dispatcher(
+                    &dispatcher_sym,
+                    dispatcher_export,
+                    &tier_entries,
+                    &fallback_sym,
+                    &vec_bor_locs,
+                )?;
+                ctx.text.functions.push(dispatcher);
+            }
+        }
+        None => {
+            let mut func = instr::emit_routine(ctx, rid)?;
+            func.export = export_fn;
+            ctx.text.functions.push(func);
+        }
+    }
+    Ok(())
 }
 
 fn emission_failure(step: &str, error: &dyn std::fmt::Display) -> BackendError {
@@ -338,39 +342,39 @@ fn emit_translated_asm(
     Ok(true)
 }
 
+#[derive(Clone)]
 pub struct ModuleContext<'a> {
     /// The processor the module is meant for.
     pub arch: Arch,
+    /// The number of the share that is emitted, or zero.
+    share: usize,
     pub c_boundary: CBoundary,
     /// Functions already in the code of `arch`, kept apart from `text` when that
     /// is translated.
     pub native_text: Vec<Function>,
     pub workspace: &'a LoweredWorkspace,
     pub plan: &'a DirectEligibilityPlan,
-    pub opt_hints: super::opt::DirectOptHints,
+    pub opt_hints: Arc<super::opt::DirectOptHints>,
     pub overflow_checks: bool,
     /// Whether routines are optimized after they were emitted.
     pub optimizes: bool,
     /// The routines that wait for the optimizer.
     pub unfinished: Vec<finish::Unfinished>,
     /// The assembly routines that are written into their callers, by symbol.
-    pub inlines: HashMap<String, machine::InlineBody>,
+    pub inlines: Arc<HashMap<String, machine::InlineBody>>,
     /// The source files that calls come from.
     pub files: places::Files,
     pub abi_trap_containment: bool,
     /// Whether routines link cleanup records to the attempt they run in.
     pub contained_cleanup: bool,
     pub layout: LayoutCache<'a>,
-    pub routines: HashMap<LoweredRoutineId, &'a LoweredRoutine>,
-    pub routine_packages: HashMap<LoweredRoutineId, &'a PackageIdentity>,
-    pub globals: HashMap<LoweredGlobalId, &'a LoweredGlobal>,
-    pub globals_by_symbol: HashMap<(PackageIdentity, SymbolId), LoweredGlobalId>,
+    pub routines: Arc<HashMap<LoweredRoutineId, &'a LoweredRoutine>>,
+    pub routine_packages: Arc<HashMap<LoweredRoutineId, &'a PackageIdentity>>,
+    pub globals: Arc<HashMap<LoweredGlobalId, &'a LoweredGlobal>>,
+    pub globals_by_symbol: Arc<HashMap<(PackageIdentity, SymbolId), LoweredGlobalId>>,
     pub text: Section,
-    pub rodata: Section,
+    pub constants: Constants,
     pub bss: Section,
-    rodata_strings: HashMap<Vec<u8>, String>,
-    rodata_u64s: HashMap<u64, String>,
-    next_rodata_id: usize,
     pub routine_thunks: BTreeSet<LoweredRoutineId>,
     pub closure_thunks: BTreeSet<(LoweredRoutineId, usize)>,
     pub spawn_thunks: BTreeSet<LoweredRoutineId>,
@@ -399,7 +403,7 @@ pub struct ModuleContext<'a> {
     queued_logic_row_cmps: BTreeSet<Vec<fol_logic::ColumnType>>,
     pub pending_logic_call_thunks: Vec<LoweredRoutineId>,
     queued_logic_call_thunks: BTreeSet<LoweredRoutineId>,
-    imports: HashMap<String, Arc<LinkedImport>>,
+    imports: Arc<HashMap<String, Arc<LinkedImport>>>,
     smoke_symbol: Option<String>,
     import_resolvers: BTreeSet<String>,
     next_import_symbol: usize,
@@ -432,29 +436,27 @@ impl<'a> ModuleContext<'a> {
         }
         Self {
             arch: Arch::X86_64,
+            share: 0,
             c_boundary: CBoundary::default(),
             native_text: Vec::new(),
             workspace,
             plan,
-            opt_hints: super::opt::DirectOptHints::default(),
+            opt_hints: Arc::default(),
             overflow_checks,
             abi_trap_containment: false,
             contained_cleanup: false,
             optimizes: false,
             unfinished: Vec::new(),
-            inlines: HashMap::new(),
+            inlines: Arc::default(),
             files: places::Files::default(),
             layout: LayoutCache::new(workspace),
-            routines,
-            routine_packages,
-            globals,
-            globals_by_symbol,
+            routines: Arc::new(routines),
+            routine_packages: Arc::new(routine_packages),
+            globals: Arc::new(globals),
+            globals_by_symbol: Arc::new(globals_by_symbol),
             text: Section::text(Arch::X86_64),
-            rodata: Section::rodata(),
+            constants: Constants::default(),
             bss: Section::bss(),
-            rodata_strings: HashMap::new(),
-            rodata_u64s: HashMap::new(),
-            next_rodata_id: 0,
             routine_thunks: BTreeSet::new(),
             closure_thunks: BTreeSet::new(),
             spawn_thunks: BTreeSet::new(),
@@ -481,7 +483,7 @@ impl<'a> ModuleContext<'a> {
             queued_logic_row_cmps: BTreeSet::new(),
             pending_logic_call_thunks: Vec::new(),
             queued_logic_call_thunks: BTreeSet::new(),
-            imports: HashMap::new(),
+            imports: Arc::default(),
             smoke_symbol: None,
             import_resolvers: BTreeSet::new(),
             next_import_symbol: 0,
@@ -490,11 +492,12 @@ impl<'a> ModuleContext<'a> {
 
     /// Makes the measured C imports available to foreign calls.
     pub fn link_imports(&mut self, linked: &LinkedImportSet) {
-        self.imports = linked
+        let imports = linked
             .imports
             .iter()
             .map(|import| (import.interface.alias.clone(), Arc::new(import.clone())))
             .collect();
+        self.imports = Arc::new(imports);
         self.smoke_symbol = linked.smoke_symbol.clone();
     }
 
@@ -508,7 +511,7 @@ impl<'a> ModuleContext<'a> {
     fn fresh_import_symbol(&mut self, kind: &str) -> String {
         let id = self.next_import_symbol;
         self.next_import_symbol += 1;
-        format!("__fol_import_{kind}_{id}")
+        format!("__fol_import_{kind}_{}_{id}", self.share)
     }
 
     pub fn trap_symbol(&self, runtime_sym: &'static str) -> &'static str {
@@ -729,40 +732,13 @@ impl<'a> ModuleContext<'a> {
         place.map(|place| self.files.span(place))
     }
 
+    /// The name of a text that ends with a zero byte.
     pub fn intern_str(&mut self, bytes: &[u8]) -> String {
-        if let Some(existing) = self.rodata_strings.get(bytes) {
-            return existing.clone();
-        }
-        let id = self.next_rodata_id;
-        self.next_rodata_id += 1;
-        let sym = format!("__fol_ro_str_{id}");
-        self.rodata.data.push(DataItem::Label {
-            name: sym.clone(),
-            export: false,
-        });
-        if !bytes.is_empty() {
-            self.rodata.data.push(DataItem::Bytes(bytes.to_vec()));
-        }
-        self.rodata.data.push(DataItem::U8(0));
-        self.rodata_strings.insert(bytes.to_vec(), sym.clone());
-        sym
+        self.constants.name(Constant::Text(bytes.to_vec()))
     }
 
     pub fn intern_u64(&mut self, value: u64) -> String {
-        if let Some(existing) = self.rodata_u64s.get(&value) {
-            return existing.clone();
-        }
-        let id = self.next_rodata_id;
-        self.next_rodata_id += 1;
-        let sym = format!("__fol_ro_u64_{id}");
-        self.rodata.data.push(DataItem::Align(8));
-        self.rodata.data.push(DataItem::Label {
-            name: sym.clone(),
-            export: false,
-        });
-        self.rodata.data.push(DataItem::U64(value));
-        self.rodata_u64s.insert(value, sym.clone());
-        sym
+        self.constants.name(Constant::Number(value))
     }
 
     fn emit_global_bss_slots(&mut self) -> BackendResult<()> {

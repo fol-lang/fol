@@ -35,6 +35,27 @@ pub struct HoistedLoopPtr {
     pub proven_instrs: HashSet<LoweredInstrId>,
 }
 
+/// Applies `work` to every routine of a workspace, to many at the same time, and
+/// returns the results in the order of the routines.
+fn each_routine<R: Send>(
+    workspace: &mut LoweredWorkspace,
+    work: impl Fn(&PackageIdentity, LoweredRoutineId, &mut LoweredRoutine) -> R + Sync,
+) -> Vec<R> {
+    const LEAST_INSTRUCTIONS: usize = 4_000;
+    let packages = workspace.packages_mut();
+    let routines = packages.flat_map(|package| {
+        let identity = &package.identity;
+        let routines = package.routine_decls.iter_mut();
+        routines.map(move |(&id, routine)| (identity, id, routine))
+    });
+    fol_stack::map_weighed(
+        routines.collect(),
+        LEAST_INSTRUCTIONS,
+        |(_, _, routine)| 1 + routine.instructions.len(),
+        |(identity, id, routine)| work(identity, id, routine),
+    )
+}
+
 pub fn optimize_direct_workspace(
     workspace: &mut LoweredWorkspace,
     plan: &mut DirectEligibilityPlan,
@@ -55,41 +76,36 @@ pub fn optimize_direct_workspace(
         unroll_recursion(workspace, plan, &type_info);
     }
 
-    let mut hints = DirectOptHints::default();
-    let reachable = plan.reachable_routines.clone();
-    for package in workspace.packages_mut() {
-        let pkg_identity = package.identity.clone();
-        for (&rid, routine) in &mut package.routine_decls {
-            if !reachable.contains(&rid) || routine.blocks.is_empty() {
-                continue;
-            }
-            if classify_hosted_std_fast_path(&pkg_identity, routine, &type_info.table).is_some() {
-                continue;
-            }
-            if routine
-                .asm_spec
-                .as_ref()
-                .is_some_and(|spec| !spec.has_fallback)
-            {
-                continue;
-            }
-            simplify_cfg(routine);
-            read_values_in_place(routine, &type_info);
-            propagate_copies_and_dce(routine, &type_info);
-            simplify_algebra(routine, &type_info, pointer_width);
-            propagate_copies_and_dce(routine, &type_info);
-            simplify_cfg(routine);
-            if eliminate_self_tail_calls(routine, &type_info) {
-                propagate_copies_and_dce(routine, &type_info);
-                simplify_cfg(routine);
-            }
-            let routine_hints = hoist_loop_checks(routine, &type_info, pointer_width);
-            if !routine_hints.hoisted_ptrs.is_empty() {
-                hints.routines.insert(rid, routine_hints);
-            }
+    let hints = each_routine(workspace, |package, rid, routine| {
+        if !plan.reachable_routines.contains(&rid) || routine.blocks.is_empty() {
+            return None;
         }
+        if classify_hosted_std_fast_path(package, routine, &type_info.table).is_some() {
+            return None;
+        }
+        if routine
+            .asm_spec
+            .as_ref()
+            .is_some_and(|spec| !spec.has_fallback)
+        {
+            return None;
+        }
+        simplify_cfg(routine);
+        read_values_in_place(routine, &type_info);
+        propagate_copies_and_dce(routine, &type_info);
+        simplify_algebra(routine, &type_info, pointer_width);
+        propagate_copies_and_dce(routine, &type_info);
+        simplify_cfg(routine);
+        if eliminate_self_tail_calls(routine, &type_info) {
+            propagate_copies_and_dce(routine, &type_info);
+            simplify_cfg(routine);
+        }
+        let hints = hoist_loop_checks(routine, &type_info, pointer_width);
+        (!hints.hoisted_ptrs.is_empty()).then_some((rid, hints))
+    });
+    DirectOptHints {
+        routines: hints.into_iter().flatten().collect(),
     }
-    hints
 }
 
 /// Leaves out what routines need not do, so that more of them can be inlined.
@@ -98,20 +114,16 @@ fn shorten_routines(
     plan: &DirectEligibilityPlan,
     type_info: &TypeInfo,
 ) {
-    for package in workspace.packages_mut() {
-        let identity = package.identity.clone();
-        for (rid, routine) in &mut package.routine_decls {
-            let is_own = classify_hosted_std_fast_path(&identity, routine, &type_info.table)
-                .is_none()
-                && routine.asm_spec.is_none();
-            if plan.reachable_routines.contains(rid) && !routine.blocks.is_empty() && is_own {
-                simplify_cfg(routine);
-                read_values_in_place(routine, type_info);
-                propagate_copies_and_dce(routine, type_info);
-                simplify_cfg(routine);
-            }
+    each_routine(workspace, |package, rid, routine| {
+        let is_own = classify_hosted_std_fast_path(package, routine, &type_info.table).is_none()
+            && routine.asm_spec.is_none();
+        if plan.reachable_routines.contains(&rid) && !routine.blocks.is_empty() && is_own {
+            simplify_cfg(routine);
+            read_values_in_place(routine, type_info);
+            propagate_copies_and_dce(routine, type_info);
+            simplify_cfg(routine);
         }
-    }
+    });
 }
 
 /// Replaces the loads of globals that always hold the same number by the number.
@@ -923,35 +935,28 @@ fn inline_small_routines(
             break;
         }
 
-        let mut round_changed = false;
-        for package in workspace.packages_mut() {
-            let pkg_identity = package.identity.clone();
-            for (&caller_id, caller) in &mut package.routine_decls {
-                if !plan.reachable_routines.contains(&caller_id) {
-                    continue;
-                }
-                if classify_hosted_std_fast_path(&pkg_identity, caller, &type_info.table).is_some()
-                {
-                    continue;
-                }
-                if caller
-                    .asm_spec
-                    .as_ref()
-                    .is_some_and(|spec| !spec.has_fallback)
-                {
-                    continue;
-                }
-                let most = max_caller_instrs.max(sizes[&caller_id] * MOST_GROWN);
-                let limits = (max_caller_instrs, most);
-                if inline_calls_in_routine(caller, &candidates, type_info, limits, 0) {
-                    round_changed = true;
-                    any_inlined = true;
-                }
+        let changed = each_routine(workspace, |package, caller_id, caller| {
+            if !plan.reachable_routines.contains(&caller_id) {
+                return false;
             }
-        }
-        if !round_changed {
+            if classify_hosted_std_fast_path(package, caller, &type_info.table).is_some() {
+                return false;
+            }
+            if caller
+                .asm_spec
+                .as_ref()
+                .is_some_and(|spec| !spec.has_fallback)
+            {
+                return false;
+            }
+            let most = max_caller_instrs.max(sizes[&caller_id] * MOST_GROWN);
+            let limits = (max_caller_instrs, most);
+            inline_calls_in_routine(caller, &candidates, type_info, limits, 0)
+        });
+        if !changed.contains(&true) {
             break;
         }
+        any_inlined = true;
     }
     any_inlined
 }

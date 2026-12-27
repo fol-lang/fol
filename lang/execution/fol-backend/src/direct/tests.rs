@@ -6682,7 +6682,7 @@ pro[] main(): int = {
         .find(|r| r.name == "multi_phase_loops")
         .expect("multi_phase_loops");
     let mut ctx = super::x86_64::ModuleContext::new(&opt_ws, &plan, true);
-    ctx.opt_hints = hints.clone();
+    ctx.opt_hints = hints.clone().into();
     let multi_frame = ctx.layout.frame_layout(multi_r).expect("multi frame");
     let multi_ra = super::regalloc::allocate_routine_registers(
         &mut ctx,
@@ -6838,7 +6838,7 @@ pro[] main(): int = {
     let hints =
         super::opt::optimize_direct_workspace(&mut opt_ws, &mut plan, BackendBuildProfile::Release);
     let mut ctx = super::x86_64::ModuleContext::new(&opt_ws, &plan, true);
-    ctx.opt_hints = hints.clone();
+    ctx.opt_hints = hints.clone().into();
 
     // Verify `dot_f64` allocates XMM6..=XMM15 and emits register-direct `addsd`/`mulsd`.
     let dot_r = opt_ws
@@ -6965,7 +6965,7 @@ pro[] main(): int = {
         BackendBuildProfile::ReleaseFast,
     );
     let mut ctx_fast = super::x86_64::ModuleContext::new(&opt_ws, &plan, false);
-    ctx_fast.opt_hints = hints.clone();
+    ctx_fast.opt_hints = hints.clone().into();
 
     // 1. Verify fused `add reg, [base + idx*8]` and `sub reg, [base + idx*8]`.
     let main_r = opt_ws

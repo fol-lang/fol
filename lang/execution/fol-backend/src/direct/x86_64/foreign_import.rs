@@ -1879,13 +1879,7 @@ fn emit_symbol_resolver(
     if !ctx.import_resolvers.insert(name.clone()) {
         return Ok(name);
     }
-    let cache = format!("{name}_cache");
-    ctx.bss.data.push(DataItem::Align(8));
-    ctx.bss.data.push(DataItem::Label {
-        name: cache.clone(),
-        export: false,
-    });
-    ctx.bss.data.push(DataItem::Zero(16));
+    let cache = resolver_cache(&name);
 
     let loader = import
         .interface
@@ -1953,6 +1947,22 @@ fn emit_symbol_resolver(
         .functions
         .push(make_asma_function(name.clone(), false, b.items));
     Ok(name)
+}
+
+fn resolver_cache(resolver: &str) -> String {
+    format!("{resolver}_cache")
+}
+
+/// Makes room for the addresses that resolvers find.
+pub fn emit_resolver_caches(ctx: &mut ModuleContext<'_>) {
+    for name in &ctx.import_resolvers {
+        let label = DataItem::Label {
+            name: resolver_cache(name),
+            export: false,
+        };
+        let cache = [DataItem::Align(8), label, DataItem::Zero(16)];
+        ctx.bss.data.extend(cache);
+    }
 }
 
 /// Drops the old value of `local` and moves the finished result into it.

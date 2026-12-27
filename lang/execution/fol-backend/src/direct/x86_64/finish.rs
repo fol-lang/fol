@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 /// The body of a routine with all that the optimizer has to know about it.
+#[derive(Clone)]
 pub struct Unfinished {
     pub name: String,
     pub items: Vec<FunctionItem>,

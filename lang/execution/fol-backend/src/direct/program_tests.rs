@@ -629,3 +629,51 @@ fn asm_routines_without_a_system_need_a_body_for_their_processor() {
         assert_eq!(checked.is_ok(), accepted, "{checked:?}");
     }
 }
+
+/// Routines that add up numbers and the length of a text that all of them share.
+fn many_routines(name: &str, count: usize) -> String {
+    let adds = "    sum = sum + .len(text) * n - n;\n".repeat(8);
+    (0..count)
+        .map(|at| {
+            format!(
+                "fun[exp] {name}{at}(n: int): int = {{\n    var text: str = \"shared\";\n    \
+                 var[mut] sum: int = {at};\n{adds}    return sum;\n}};\n"
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_program_of_many_shares_is_one_program() {
+    const COUNT: usize = 120;
+    let fixture = TempFixture::new("program_shares");
+    let calls = |name: &str| -> String {
+        let calls = (0..COUNT).map(|at| format!("    sum = sum + {name}{at}(2);\n"));
+        calls.collect()
+    };
+    let own = many_routines("near", COUNT);
+    let main = format!(
+        "use shared: loc = {{\"../shared\"}};\n{own}pro[] main(): int = {{\n    \
+         var[mut] sum: int = 0;\n{}{}    .echo(sum);\n    .echo(\"shared\");\n    \
+         return broken(sum);\n}};\n",
+        calls("near"),
+        calls("far"),
+    );
+    let far = many_routines("far", COUNT);
+    let line = far.lines().count() + 3;
+    let shared = format!(
+        "{far}fun[exp] broken(place: int): int = {{\n    var list: seq[int] = {{1, 2}};\n    \
+         return list[place];\n}};\n"
+    );
+    let files = [("app/main.fol", &*main), ("shared/lib.fol", &*shared)];
+    write_files(fixture.path(), &files);
+    let entry = fixture.path().join("app/main.fol");
+    let (status, output, errors) = run(lowered_workspace_from_entry_path(&entry));
+    let sum = 2 * (0..COUNT).map(|at| at + 8 * (6 * 2 - 2)).sum::<usize>();
+    assert_eq!(output, format!("{sum}\nshared\n"), "{errors}");
+    assert!(
+        errors.ends_with(&format!("shared/lib.fol:{line}\n")),
+        "{errors}"
+    );
+    assert_eq!(status, Some(101));
+}

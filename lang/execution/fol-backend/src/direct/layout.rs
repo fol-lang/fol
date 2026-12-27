@@ -431,6 +431,7 @@ impl FrameLayout {
     }
 }
 
+#[derive(Clone)]
 pub struct LayoutCache<'a> {
     workspace: &'a LoweredWorkspace,
     arch: TargetArch,

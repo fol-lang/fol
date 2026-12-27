@@ -3,7 +3,7 @@
 
 use asma::diag::Span;
 use asma::ir::{
-    AssembledModule, AssembledSection, DefinedSymbol, FunctionItem, Instruction, Module, Operand,
+    AssembledModule, AssembledSection, DefinedSymbol, FunctionItem, Instruction, Operand,
     RelocKind, SectionKind,
 };
 use fol_lower::{LoweredWorkspace, SourcePlace};
@@ -24,7 +24,7 @@ const LINE_BITS: u32 = 20;
 const FILE_BITS: u32 = 11;
 
 /// The files that calls come from, numbered as they are met.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Files {
     names: Vec<Arc<str>>,
     numbers: HashMap<Arc<str>, usize>,
@@ -33,16 +33,24 @@ pub struct Files {
 impl Files {
     /// The place as an instruction carries it.
     pub fn span(&mut self, place: &SourcePlace) -> Span {
-        let file = match self.numbers.get(&place.file) {
+        Span::new(place.line, 0, self.number(&place.file), 0)
+    }
+
+    fn number(&mut self, name: &Arc<str>) -> usize {
+        match self.numbers.get(name) {
             Some(&file) => file,
             None => {
                 let file = self.names.len();
-                self.names.push(place.file.clone());
-                self.numbers.insert(place.file.clone(), file);
+                self.names.push(name.clone());
+                self.numbers.insert(name.clone(), file);
                 file
             }
-        };
-        Span::new(place.line, 0, file, 0)
+        }
+    }
+
+    /// Adds the files of a part, and returns the new number of each.
+    pub fn join(&mut self, part: Self) -> Vec<usize> {
+        part.names.iter().map(|name| self.number(name)).collect()
     }
 
     /// The names that messages show: paths from the root of the package, after
@@ -75,6 +83,14 @@ pub fn place_of(call: &Instruction) -> Option<Span> {
     call.span.filter(|span| span.column == 0)
 }
 
+/// Gives the place of an instruction the new number of its file.
+pub fn renumber(inst: &mut Instruction, files: &[usize]) {
+    if place_of(inst).is_some() {
+        let span = inst.span.as_mut().expect("the instruction has a place");
+        span.offset = files[span.offset];
+    }
+}
+
 /// The label for a translated call, the `number`th in its function.
 pub fn mark(number: usize, place: Span) -> String {
     format!("{MARK}{number}_{}_{}", place.line, place.offset)
@@ -95,12 +111,12 @@ fn packed(line: u32, file: usize) -> u32 {
 }
 
 /// A call to a symbol, or to an address, with its place.
-struct Call {
+pub struct Call {
     direct: bool,
     place: u32,
 }
 
-fn calls(items: &[FunctionItem]) -> Vec<Call> {
+pub fn calls(items: &[FunctionItem]) -> Vec<Call> {
     let mut found = Vec::new();
     let mut before = 0;
     for item in items {
@@ -202,24 +218,21 @@ fn returns(text: &AssembledSection) -> Vec<u64> {
         .collect()
 }
 
-/// Adds the table for the code of the module, with the names of its files.
-pub fn add_table(module: &Module, assembled: &mut AssembledModule, files: &[String]) {
-    let Some(functions) = module.sections.first().map(|text| &text.functions) else {
-        return;
-    };
+/// Adds the table for the calls of each function of the module, with the names
+/// of its files.
+pub fn add_table(calls: Vec<Vec<Call>>, assembled: &mut AssembledModule, files: &[String]) {
     let Some(text) = assembled.sections.first_mut() else {
         return;
     };
     let returns = returns(text);
     let mut rest = returns.as_slice();
     let mut entries = Entries::default();
-    let first = text.symbols.len() - functions.len();
-    for (function, symbol) in functions.iter().zip(&text.symbols[first..]) {
+    let first = text.symbols.len() - calls.len();
+    for (calls, symbol) in calls.into_iter().zip(&text.symbols[first..]) {
         let end = symbol.offset + symbol.size;
         let inside = rest.partition_point(|&address| address <= end);
         let (own, later) = rest.split_at(inside);
         rest = later;
-        let calls = calls(&function.items);
         if calls.iter().filter(|call| call.direct).count() != own.len() {
             entries.skipped.push(ALONE);
             continue;

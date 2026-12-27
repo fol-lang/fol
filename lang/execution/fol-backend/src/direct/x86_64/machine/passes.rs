@@ -1404,7 +1404,9 @@ impl Places {
             Base::Object(object) => {
                 !self.kept[object as usize] && !given.iter().any(|&val| self.reaches(val, object))
             }
-            Base::Symbol(id) => code.symbols[id as usize].starts_with("__fol_ro_"),
+            Base::Symbol(id) => {
+                code.symbols[id as usize].starts_with(super::super::constants::PREFIX)
+            }
             _ => self.is_steady(mem),
         }
     }

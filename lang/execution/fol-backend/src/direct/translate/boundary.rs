@@ -110,7 +110,10 @@ pub struct CEntry {
 /// Every place where a module and C meet.
 #[derive(Debug, Clone, Default)]
 pub struct CBoundary {
-    calls: Vec<CShape>,
+    /// The part of the module that new calls belong to.
+    part: usize,
+    /// The shapes of the calls of each part.
+    calls: BTreeMap<usize, Vec<CShape>>,
     entries: BTreeMap<String, CEntry>,
 }
 
@@ -118,10 +121,26 @@ pub struct CBoundary {
 const CALL_MARK: &str = ".c_call";
 
 impl CBoundary {
+    /// The boundary of a numbered part. The rest of the module is part zero.
+    pub fn of_part(part: usize) -> Self {
+        Self {
+            part,
+            ..Self::default()
+        }
+    }
+
+    /// Adds the calls and entries of another part.
+    pub fn join(&mut self, part: Self) {
+        self.calls.extend(part.calls);
+        self.entries.extend(part.entries);
+    }
+
     /// Returns the label that goes right before a call of this shape.
     pub fn mark_call(&mut self, shape: CShape) -> String {
-        self.calls.push(shape);
-        format!("{CALL_MARK}_{}", self.calls.len() - 1)
+        let calls = self.calls.entry(self.part).or_default();
+        calls.push(shape);
+        let (part, call) = (self.part, calls.len() - 1);
+        format!("{CALL_MARK}_{part}_{call}")
     }
 
     pub fn add_entry(&mut self, name: impl Into<String>, shape: CShape, export: bool) {
@@ -136,9 +155,12 @@ impl CBoundary {
     /// without a number, and `None` when no C call follows.
     pub fn marked(&self, label: &str) -> Option<CShape> {
         let number = label.strip_prefix(CALL_MARK)?;
-        let index = number.strip_prefix('_').and_then(|text| text.parse().ok());
-        Some(match index {
-            Some(index) => self.calls.get::<usize>(index)?.clone(),
+        let numbers = number.strip_prefix('_').and_then(|text| {
+            let (part, call) = text.split_once('_')?;
+            Some((part.parse().ok()?, call.parse().ok()?))
+        });
+        Some(match numbers {
+            Some::<(usize, usize)>((part, call)) => self.calls.get(&part)?.get(call)?.clone(),
             None => CShape::registers(),
         })
     }

@@ -3,10 +3,11 @@
 use super::link::{normalize_ar_archive_determinism, resolve_archiver};
 use super::translate::boundary::{CBoundary, CShape};
 use super::translate::{translate_to_aarch64, Ordering};
-use super::x86_64::rows::follow_flow;
+use super::x86_64::assemble::assemble as assemble_text;
 use crate::{BackendBuildPaths, BackendError, BackendErrorKind, BackendResult, ResolvedTarget};
 use asma::target::{Arch, TargetSpec};
 use fol_types::{TargetArch, TargetOs};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -158,6 +159,7 @@ const TRANSLATOR: &str = concat!(
     include_str!("translate/boundary.rs"),
     include_str!("translate/depth.rs"),
     include_str!("translate/flags.rs"),
+    include_str!("x86_64/assemble.rs"),
     include_str!("x86_64/rows.rs"),
 );
 
@@ -241,9 +243,8 @@ fn assemble(name: &str, source: &str, spec: TargetSpec) -> Result<Vec<u8>, Strin
             let error = asma::diag::AsmaError::Diagnostics(report.diagnostics);
             return Err(error.to_string());
         }
-        let mut assembled = asma::assemble_module(&module).map_err(|error| error.to_string())?;
-        follow_flow(&module, &mut assembled);
-        return asma::object::emit_object(&assembled, spec).map_err(|error| error.to_string());
+        let done = assemble_text(module, &HashMap::new()).map_err(|error| error.to_string())?;
+        return asma::object::emit_object(&done.module, spec).map_err(|error| error.to_string());
     }
     let ordering = if UNSHARED_MODULES.contains(&name) {
         Ordering::Symbols
@@ -345,9 +346,11 @@ fn build_archive(
     archiver: &str,
 ) -> BackendResult<()> {
     let mut objects = Vec::with_capacity(modules.len());
-    for (name, source) in modules {
-        let object = assemble(name, source, spec)
-            .map_err(|error| failure("assemble", Path::new(name), &error))?;
+    let assembled = fol_stack::map_parallel(modules.to_vec(), |(name, source)| {
+        (name, assemble(name, source, spec))
+    });
+    for (name, object) in assembled {
+        let object = object.map_err(|error| failure("assemble", Path::new(name), &error))?;
         let file_name = format!("{}.o", name.rsplit('/').next().unwrap_or(name));
         let path = staging.join(&file_name);
         fs::write(&path, object).map_err(|error| failure("write", &path, &error))?;
