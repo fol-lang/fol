@@ -1,3 +1,4 @@
+use crate::verdicts::{Findings, Purpose, Verdicts};
 use crate::{
     FrontendArtifactKind, FrontendArtifactSummary, FrontendCommandResult, FrontendConfig,
     FrontendError, FrontendErrorKind, FrontendProfile, FrontendResult, FrontendWorkspace,
@@ -703,6 +704,7 @@ pub fn check_workspace_with_config(
                     source_scope.pointer_width,
                     Some(&source_scope.target),
                     Some(&source_scope.c_imports),
+                    Purpose::Check,
                 )?;
                 proofs.absorb(summary);
             }
@@ -964,6 +966,7 @@ fn build_selected_artifacts_inner(
                 config,
                 selection,
                 allow_proof_only,
+                Purpose::Build,
             )?;
             let selection_has_proofs = summary.has_proofs;
             proofs.absorb(summary);
@@ -1856,11 +1859,13 @@ fn compile_member_source_scope_for_model(
         target.pointer_width(),
         Some(&target),
         None,
+        Purpose::Whole,
     )
     .map(|(lowered, _)| lowered)
 }
 
-/// Compiles one source scope through lowering and checks its proofs.
+/// Compiles one source scope through lowering and checks its proofs. Bodies
+/// that the purpose does not need are left out where verdicts allow it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_member_source_scope_with_proofs(
     workspace: &FrontendWorkspace,
@@ -1873,27 +1878,92 @@ pub(crate) fn compile_member_source_scope_with_proofs(
     pointer_width: u16,
     target: Option<&fol_types::ResolvedTarget>,
     artifact_c_imports: Option<&[fol_package::BuildCImportAttachment]>,
+    purpose: Purpose,
 ) -> FrontendResult<(fol_lower::LoweredWorkspace, crate::proof::ProofSummary)> {
-    let (input, mut lowered) = front_end_member(
-        workspace,
-        config,
-        package_root,
-        source_scope,
-        fol_model,
-        board,
-        browser_wasm,
-        pointer_width,
-        target,
-        artifact_c_imports,
-    )?;
     let pkg_label = package_root
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("package");
+    let purpose = match config.proof_fuzz_samples {
+        Some(_) => Purpose::Whole,
+        None => purpose,
+    };
+    let c_imports = member_c_imports(
+        workspace,
+        config,
+        package_root,
+        fol_model,
+        target,
+        artifact_c_imports,
+    )?;
+    let context = format!(
+        "{fol_model:?}\n{board:?}\n{browser_wasm}\n{pointer_width}\n{target:?}\n{}\n{:?}\n{c_imports:?}",
+        source_scope.display(),
+        resolver_config(workspace, config),
+    );
+    let directory = workspace.build_root.join("checked");
+    let entry = member_display_name(package_root);
+    let verdicts = Verdicts::read(&directory, pkg_label, entry, &context, purpose);
+    let compile = |plan: &std::sync::Arc<fol_parser::outline::BodyPlan>| {
+        front_end_planned(
+            workspace,
+            config,
+            package_root,
+            source_scope,
+            fol_model,
+            board,
+            browser_wasm,
+            pointer_width,
+            c_imports.clone(),
+            Some(plan),
+        )
+    };
+    let mut plan = std::sync::Arc::new(verdicts.plan());
+    let mut compiled = compile(&plan);
+    let stands = match &compiled {
+        Ok((_, _, found)) => !verdicts.misled(&plan, found),
+        Err(_) => verdicts.covers(&plan),
+    };
+    if !stands {
+        plan = std::sync::Arc::default();
+        compiled = compile(&plan);
+    }
+    let (input, mut lowered, found) = compiled?;
     crate::progress::report_stage(crate::progress::StageKind::Prove, pkg_label, None, true);
     let summary =
         crate::proof::run_proof_pass(workspace, config, package_root, &input, &mut lowered)?;
+    verdicts.keep(&plan, &found);
     Ok((lowered, summary))
+}
+
+/// The name that the package at `package_root` goes by.
+fn member_display_name(package_root: &Path) -> String {
+    package_root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(fol_stream::sanitize_package_name)
+        .unwrap_or_else(|| "package".to_string())
+}
+
+/// The checked C imports of a package, once the queries of its build file are
+/// known to be right.
+fn member_c_imports(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+    package_root: &Path,
+    fol_model: fol_backend::BackendFolModel,
+    target: Option<&fol_types::ResolvedTarget>,
+    artifact_c_imports: Option<&[fol_package::BuildCImportAttachment]>,
+) -> FrontendResult<Vec<fol_abi::ImportedInterface>> {
+    validate_build_dependency_queries(workspace, config, package_root)?;
+    resolve_scoped_c_import_interfaces(
+        workspace,
+        package_root,
+        fol_model,
+        target,
+        artifact_c_imports,
+        config,
+    )
 }
 
 /// Parses, resolves, typechecks, and lowers one source scope, collecting the
@@ -1911,15 +1981,51 @@ pub(crate) fn front_end_member(
     target: Option<&fol_types::ResolvedTarget>,
     artifact_c_imports: Option<&[fol_package::BuildCImportAttachment]>,
 ) -> FrontendResult<(fol_proof::front::ProofInput, fol_lower::LoweredWorkspace)> {
+    let c_imports = member_c_imports(
+        workspace,
+        config,
+        package_root,
+        fol_model,
+        target,
+        artifact_c_imports,
+    )?;
+    front_end_planned(
+        workspace,
+        config,
+        package_root,
+        source_scope,
+        fol_model,
+        board,
+        browser_wasm,
+        pointer_width,
+        c_imports,
+        None,
+    )
+    .map(|(input, lowered, _)| (input, lowered))
+}
+
+/// Does what `front_end_member` does, without the bodies that `plan` leaves
+/// out, and returns what it found about the others.
+#[allow(clippy::too_many_arguments)]
+fn front_end_planned(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+    package_root: &Path,
+    source_scope: &Path,
+    fol_model: fol_backend::BackendFolModel,
+    board: Option<fol_types::TargetBoard>,
+    browser_wasm: bool,
+    pointer_width: u16,
+    c_imports: Vec<fol_abi::ImportedInterface>,
+    plan: Option<&std::sync::Arc<fol_parser::outline::BodyPlan>>,
+) -> FrontendResult<(
+    fol_proof::front::ProofInput,
+    fol_lower::LoweredWorkspace,
+    Findings,
+)> {
     let timings = std::env::var_os("FOL_TIMINGS").is_some();
     let t_start = std::time::Instant::now();
-    validate_build_dependency_queries(workspace, config, package_root)?;
-    let t_validate = t_start.elapsed();
-    let display_name = package_root
-        .file_name()
-        .and_then(|name| name.to_str())
-        .and_then(fol_stream::sanitize_package_name)
-        .unwrap_or_else(|| "package".to_string());
+    let display_name = member_display_name(package_root);
     crate::progress::report_stage(
         crate::progress::StageKind::Parse,
         display_name.clone(),
@@ -1927,10 +2033,11 @@ pub(crate) fn front_end_member(
         true,
     );
     let t_parse_0 = std::time::Instant::now();
-    let syntax = fol_package::parse_directory_package_syntax(
+    let syntax = fol_package::parse_planned_directory_package_syntax(
         source_scope,
         &display_name,
         fol_package::PackageSourceKind::Package,
+        plan.map(|plan| &**plan),
     )
     .map_err(FrontendError::from)?;
     let t_parse = t_parse_0.elapsed();
@@ -1956,16 +2063,6 @@ pub(crate) fn front_end_member(
         syntax,
     );
 
-    // The C imports this package declares are mounted as namespaces before
-    // resolution, so ordinary `use ...: pkg` lookup reaches them.
-    let c_imports = resolve_scoped_c_import_interfaces(
-        workspace,
-        package_root,
-        fol_model,
-        target,
-        artifact_c_imports,
-        config,
-    )?;
     if browser_wasm && !c_imports.is_empty() {
         return Err(FrontendError::new(
             FrontendErrorKind::InvalidInput,
@@ -1995,8 +2092,13 @@ pub(crate) fn front_end_member(
         true,
     );
     let t_resolve_0 = std::time::Instant::now();
-    let resolved = fol_resolver::resolve_prepared_workspace_with_config(prepared, resolver_config)
-        .map_err(FrontendError::from_errors)?;
+    let resolved = match plan {
+        Some(plan) => {
+            fol_resolver::resolve_planned_workspace(prepared, resolver_config, plan.clone())
+        }
+        None => fol_resolver::resolve_prepared_workspace_with_config(prepared, resolver_config),
+    }
+    .map_err(FrontendError::from_errors)?;
     let t_resolve = t_resolve_0.elapsed();
     let t_proof_collect_0 = std::time::Instant::now();
     let input = fol_proof::front::collect(&resolved);
@@ -2018,6 +2120,10 @@ pub(crate) fn front_end_member(
     .check_resolved_workspace(resolved)
     .map_err(FrontendError::from_errors)?;
     let t_check = t_check_0.elapsed();
+    let found = match plan {
+        Some(_) => findings(&typed),
+        None => Findings::default(),
+    };
     crate::progress::report_stage(
         crate::progress::StageKind::Lower,
         display_name.clone(),
@@ -2031,10 +2137,9 @@ pub(crate) fn front_end_member(
     let t_lower = t_lower_0.elapsed();
     if timings {
         eprintln!(
-            "[fol-timings] {} total={:.1}ms validate={:.1}ms parse={:.1}ms resolve={:.1}ms proof_collect={:.1}ms typecheck={:.1}ms lower={:.1}ms",
+            "[fol-timings] {} total={:.1}ms parse={:.1}ms resolve={:.1}ms proof_collect={:.1}ms typecheck={:.1}ms lower={:.1}ms",
             display_name,
             t_start.elapsed().as_secs_f64() * 1000.0,
-            t_validate.as_secs_f64() * 1000.0,
             t_parse.as_secs_f64() * 1000.0,
             t_resolve.as_secs_f64() * 1000.0,
             t_proof_collect.as_secs_f64() * 1000.0,
@@ -2042,7 +2147,40 @@ pub(crate) fn front_end_member(
             t_lower.as_secs_f64() * 1000.0,
         );
     }
-    Ok((input, lowered))
+    Ok((input, lowered, found))
+}
+
+/// What the routines of all packages do with loans, and what each package
+/// imports.
+fn findings(typed: &fol_typecheck::TypedWorkspace) -> Findings {
+    let mut found = Findings::default();
+    for package in typed.packages() {
+        let resolved = package.program.resolved();
+        let imported = found
+            .imports
+            .entry(package.program.package_name().to_string())
+            .or_default();
+        for symbol in resolved.symbols.iter() {
+            if let Some(from) = &symbol.mounted_from {
+                if !imported.contains(&from.package_identity.display_name) {
+                    imported.insert(from.package_identity.display_name.clone());
+                }
+            }
+        }
+        let index = package.program.resolved().syntax_index();
+        for (id, facts) in package.program.body_facts() {
+            let Some((origin, file)) = index
+                .origin(*id)
+                .and_then(|origin| Some((origin, origin.file.as_deref()?)))
+            else {
+                continue;
+            };
+            let package = package.program.package_name().to_string();
+            let place = (package, file.to_string(), origin.line, origin.column);
+            found.bodies.insert(place, facts.clone());
+        }
+    }
+    found
 }
 
 /// Check every C import provider of the selected artifact before the C
@@ -2768,8 +2906,14 @@ fn compile_member_workspace_targeted(
     config: &FrontendConfig,
     selection: &FrontendArtifactExecutionSelection,
 ) -> FrontendResult<fol_lower::LoweredWorkspace> {
-    compile_member_workspace_targeted_with_proofs(workspace, config, selection, false)
-        .map(|(lowered, _)| lowered)
+    compile_member_workspace_targeted_with_proofs(
+        workspace,
+        config,
+        selection,
+        false,
+        Purpose::Whole,
+    )
+    .map(|(lowered, _)| lowered)
 }
 
 fn compile_member_workspace_targeted_with_proofs(
@@ -2777,6 +2921,7 @@ fn compile_member_workspace_targeted_with_proofs(
     config: &FrontendConfig,
     selection: &FrontendArtifactExecutionSelection,
     allow_proof_only: bool,
+    purpose: Purpose,
 ) -> FrontendResult<(fol_lower::LoweredWorkspace, crate::proof::ProofSummary)> {
     let package_root = &selection.package_root;
     let fol_model = selection.fol_model;
@@ -2795,6 +2940,7 @@ fn compile_member_workspace_targeted_with_proofs(
             target.pointer_width(),
             Some(&target),
             None,
+            Purpose::Build,
         );
     };
     let (source_scope, canonical_root) = isolated_artifact_source_scope(
@@ -2823,6 +2969,7 @@ fn compile_member_workspace_targeted_with_proofs(
         selection.target.pointer_width(),
         Some(&selection.target),
         Some(&selection.c_imports),
+        purpose,
     )?;
 
     let matching_candidates = lowered
@@ -3350,6 +3497,7 @@ fn test_workspace_selected_with_config(
             target.pointer_width(),
             Some(&target),
             None,
+            Purpose::Build,
         )?;
         let member_has_proofs = summary.has_proofs;
         proofs.absorb(summary);

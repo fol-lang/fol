@@ -34,6 +34,7 @@ mod scaffold;
 #[cfg(test)]
 mod test_env;
 mod ui;
+mod verdicts;
 mod work;
 mod workspace;
 
