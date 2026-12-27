@@ -460,3 +460,68 @@ pro[{options}] hit(c[mut, bor]: Counter): non = {{
     );
     assert!(!wrong.is_empty(), "a false contract is rejected");
 }
+
+#[test]
+fn a_failed_contract_names_what_is_missing() {
+    let message = |name: &str, source: &str| {
+        let out = check_source(name, source);
+        let texts = out.diagnostics.iter().map(|d| d.error.to_string());
+        texts.collect::<Vec<_>>().join("\n")
+    };
+    let cases = [
+        (
+            "part_overflow",
+            "fun[req = 0 <= total, ens = res > total] next(total: int): int = {
+    return total + 1;
+};
+",
+            &["contract", "`overflow-total` is not proved", "|- total + 1 <= "][..],
+        ),
+        (
+            "part_bounds",
+            "fun[req = 0 <= at_most, ens = true] pick(xs: vec[int], at_most: int): int = {
+    return xs[at_most];
+};
+",
+            &["contract", "`in_bounds-at_most` is not proved"],
+        ),
+        (
+            "part_result",
+            "fun[req = 0 <= a and a <= 9, ens = res >= 0 and res <= 9] grow(a: int): int = {
+    return a + 1;
+};
+",
+            &["contract", "`returns-a` is not proved", "|- a + 1 <= 9"],
+        ),
+        (
+            "part_divide",
+            "fun[req = 0 <= a and a <= 9, ens = true] share(a, by: int): int = {
+    return a / by;
+};
+",
+            &["contract", "`nonzero-by` is not proved"],
+        ),
+        (
+            "part_loop",
+            "typ Counter: rec = { var hits: int; var limit: int; };
+pro[req = 0 <= n and n <= 1000 and 0 <= c.hits and c.hits <= 1000, ens = c.new.hits == c.old.hits + n]
+hit_all(c[mut, bor]: Counter, n: int): non = {
+    var[mut] i: int = 0;
+    loop[dec = big::nat_abs(n - i),
+         inv = 0 <= i and i <= n and c.old.hits <= 1000 and c.hits == c.old.hits + i](i < n) {
+        c.hits = c.hits + 1;
+        i = i + 1;
+    };
+    return;
+};
+",
+            &["hit_all::loop_i", "invariant", "`overflow-hits` is not proved", "c.old: "],
+        ),
+    ];
+    for (name, source, needles) in cases {
+        let text = message(name, source);
+        for needle in needles {
+            assert!(text.contains(needle), "{name}: `{needle}` in\n{text}");
+        }
+    }
+}

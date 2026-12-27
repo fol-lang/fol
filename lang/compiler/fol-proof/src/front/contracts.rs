@@ -11,6 +11,7 @@ use fol_kernel::{BinderInfo, Declaration, ExprId, ExprKind, Hints, NameId};
 use fol_lower::LoweredWorkspace;
 
 use super::collect::{FunContract, ProofInput, TypeInvariant};
+use super::obligations::{explain, Unproved, INDUCTION, MEASURED};
 use super::run::{locate, ProofOutcome, Verdict};
 use super::states::{name_states, new_name, old_name, Clause};
 use crate::cache::VerdictCache;
@@ -22,6 +23,9 @@ use crate::reflect::{ReflectedFn, Reflector};
 use crate::scope::{LocalKind, Scope};
 use crate::session::Session;
 use crate::tactic::{Goal, TacState};
+
+/// How contracts are proved, and in the first way invariants of loops.
+const TRIED: [&str; 2] = ["unf + lia", "unf + smp"];
 
 /// Declares `T::inv(self: T): prp` for every `typ[inv = P]`.
 pub(crate) fn declare_type_invariants(
@@ -693,7 +697,7 @@ fn check_contract_batch(
             continue;
         }
 
-        let mut worker_out: Vec<Option<Result<Vec<u8>, String>>> =
+        let mut worker_out: Vec<Option<Result<Vec<u8>, LawFault>>> =
             (0..wave.len()).map(|_| None).collect();
         let worker_count = super::run::wave_worker_count(jobs, pending_jobs.len());
         let next_job = AtomicUsize::new(0);
@@ -723,7 +727,7 @@ fn check_contract_batch(
                             let outcome =
                                 match build_contract_statement(&mut local.engine, &job.rfn, c) {
                                     Ok((param_fvars, req_exprs, _, holds_expr, spec_ty)) => {
-                                        match auto_prove_spec(
+                                        let proof = auto_prove_spec(
                                             &mut local.engine,
                                             job.rfn.kernel,
                                             &param_fvars,
@@ -732,7 +736,8 @@ fn check_contract_batch(
                                             &[],
                                             &c.namespace,
                                             c.span,
-                                        ) {
+                                        );
+                                        Some(match proof {
                                             Ok(proof) => {
                                                 let decl = Declaration::Theorem {
                                                     name: job.spec_kname,
@@ -746,13 +751,17 @@ fn check_contract_batch(
                                                 );
                                                 Ok(export)
                                             }
-                                            Err(goal_text) => Err(goal_text),
-                                        }
+                                            Err(goal) => {
+                                                let found =
+                                                    explain(&mut local.engine, &goal, c.span);
+                                                Err(found.fault(&TRIED))
+                                            }
+                                        })
                                     }
-                                    Err(msg) => Err(msg),
+                                    Err(_) => None,
                                 };
                             local.engine.discard_statement(mark);
-                            results_mutex.lock().unwrap()[job.slot] = Some(outcome);
+                            results_mutex.lock().unwrap()[job.slot] = outcome;
                         }
                     })
                     .expect("spawn parallel contract wave worker");
@@ -810,7 +819,7 @@ fn check_contract_batch(
                         axioms,
                     });
                 }
-                Some(Err(goal_text)) => {
+                Some(Err(fault)) => {
                     out.diagnostics.push(locate(
                         input,
                         &c.file,
@@ -822,11 +831,7 @@ fn check_contract_batch(
                                 law: "spec".to_string(),
                                 ty: c.routine.clone(),
                                 generics: Vec::new(),
-                                fault: LawFault::Missing {
-                                    law_text: goal_text,
-                                    generics: Vec::new(),
-                                    tried: vec!["unf + lia".to_string(), "unf + smp".to_string()],
-                                },
+                                fault,
                             })),
                         },
                     ));
@@ -1077,7 +1082,8 @@ fn check_one_contract(
                 }
             }
         }
-        Err(goal_text) => {
+        Err(goal) => {
+            let found = explain(&mut session.engine, &goal, c.span);
             out.diagnostics.push(locate(
                 input,
                 &c.file,
@@ -1089,11 +1095,7 @@ fn check_one_contract(
                         law: "spec".to_string(),
                         ty: c.routine.clone(),
                         generics: Vec::new(),
-                        fault: LawFault::Missing {
-                            law_text: goal_text,
-                            generics: Vec::new(),
-                            tried: vec!["unf + lia".to_string(), "unf + smp".to_string()],
-                        },
+                        fault: found.fault(&TRIED),
                     })),
                 },
             ));
@@ -1306,16 +1308,20 @@ fn prove_loop_invariant(
     // A loan may have changed before the loop, so its first value stays apart.
     let loans = loan_names(rfn);
     let mut post_lam = post_lam;
-    for &op in outer_params {
-        let oname = e.local_name(op);
+    let mut outer = outer_params.to_vec();
+    for op in &mut outer {
+        let entry = *op;
+        let oname = e.local_name(entry);
         if loans.contains(&oname) {
-            if let Ok(ty) = e.infer(op) {
-                sc.push(op, &old_name(&oname), ty, LocalKind::Param);
+            if let Some(ty) = e.local_type(entry) {
+                *op = e.mk_local(&old_name(&oname), ty, BinderInfo::Default);
+                sc.push(*op, &old_name(&oname), ty, LocalKind::Param);
+                post_lam = e.replace_local_with(post_lam, entry, *op);
             }
             continue;
         }
         if let Some(pos) = l_names.iter().position(|n| n == &oname) {
-            post_lam = e.replace_local_with(post_lam, op, l_fvars[pos]);
+            post_lam = e.replace_local_with(post_lam, entry, l_fvars[pos]);
         }
     }
     let inv_terms =
@@ -1363,7 +1369,7 @@ fn prove_loop_invariant(
         let mut is_local = |_: &_, x: ExprId| x == local;
         e.k.store.find_expr(holds, &mut is_local) || e.k.store.find_expr(inv_expr, &mut is_local)
     };
-    let mut fixed: Vec<ExprId> = outer_params.to_vec();
+    let mut fixed = outer;
     fixed.retain(|&param| is_used(e, param));
     let l_binders = [fixed.as_slice(), &l_fvars].concat();
     let anon = e.k.store.anonymous();
@@ -1418,7 +1424,7 @@ fn prove_loop_invariant(
     let base_app = e.app(motive, &[zero]);
     let base_ty = e.head_beta(base_app);
     let base_proof = prove_loop_step(e, lp.kernel, base_ty, None, &fixed, namespace, span)
-        .map_err(|goal_text| ProofError {
+        .map_err(|found| ProofError {
             decl: format!("{}::inv", lp.fol_name),
             span,
             kind: ProofErrorKind::LawUnproven(Box::new(LawUnproven {
@@ -1426,11 +1432,7 @@ fn prove_loop_invariant(
                 law: "inv (base)".to_string(),
                 ty: lp.fol_name.clone(),
                 generics: Vec::new(),
-                fault: LawFault::Missing {
-                    law_text: goal_text,
-                    generics: Vec::new(),
-                    tried: vec!["unf + lia".to_string()],
-                },
+                fault: found.fault(&TRIED[..1]),
             })),
         })?;
 
@@ -1438,7 +1440,7 @@ fn prove_loop_invariant(
     let k_var = e.mk_local("k", nat, BinderInfo::Default);
     let ih_app = e.app(motive, &[k_var]);
     let ih_ty = e.head_beta(ih_app);
-    let ih_var = e.mk_local("ih", ih_ty, BinderInfo::Default);
+    let ih_var = e.mk_local(INDUCTION, ih_ty, BinderInfo::Default);
     let succ_c = e.cnst(e.n.nat_succ, &[]);
     let succ_k = e.app(succ_c, &[k_var]);
     let step_app = e.app(motive, &[succ_k]);
@@ -1452,7 +1454,7 @@ fn prove_loop_invariant(
         namespace,
         span,
     )
-    .map_err(|goal_text| ProofError {
+    .map_err(|found| ProofError {
         decl: format!("{}::inv", lp.fol_name),
         span,
         kind: ProofErrorKind::LawUnproven(Box::new(LawUnproven {
@@ -1460,11 +1462,7 @@ fn prove_loop_invariant(
             law: "inv (step)".to_string(),
             ty: lp.fol_name.clone(),
             generics: Vec::new(),
-            fault: LawFault::Missing {
-                law_text: goal_text,
-                generics: Vec::new(),
-                tried: vec!["unf + lia".to_string()],
-            },
+            fault: found.fault(&TRIED[..1]),
         })),
     })?;
     let step_proof = e.k.store.mk_lambda_fvars(&[k_var, ih_var], step_body);
@@ -1515,27 +1513,30 @@ fn prove_loop_step(
     fixed: &[ExprId],
     namespace: &[String],
     span: Span,
-) -> Result<ExprId, String> {
+) -> Result<ExprId, Unproved> {
     e.fuel = crate::engine::Fuel::new(DEFAULT_FUEL);
     let mut sc = Scope::new(namespace);
     for &param in fixed {
-        let ty = e.infer(param).map_err(|f| f.text())?;
+        let Some(ty) = e.local_type(param) else {
+            continue;
+        };
         let name = e.local_name(param);
         sc.push(param, &name, ty, LocalKind::Param);
     }
     if let Some((k_var, ih_var, ih_ty)) = ih {
         let nat = e.nat_ty();
         sc.push(k_var, "k", nat, LocalKind::Param);
-        sc.push(ih_var, "ih", ih_ty, LocalKind::Hyp);
+        sc.push(ih_var, INDUCTION, ih_ty, LocalKind::Hyp);
     }
     let mut intro_vars = Vec::new();
     let mut cur = step_ty;
+    // The measure and the invariant follow the parameters.
+    let mut unnamed = [MEASURED, "inv"].into_iter();
     while let ExprKind::Pi(n, bi, d, b) = e.k.store.kind(cur) {
         let name = e.k.store.render_name(n);
-        let name = if name.is_empty() || name == "_" {
-            format!("h{}", intro_vars.len())
-        } else {
-            name
+        let name = match e.k.store.name_last_str(n) {
+            Some(_) => name,
+            None => unnamed.next().unwrap_or("h").to_string(),
         };
         let x = e.mk_local(&name, d, bi);
         let kind = if e.is_prop(d).unwrap_or(false) {
@@ -1569,8 +1570,7 @@ fn prove_loop_step(
         }
     }
     e.meta.rollback(snap_ring);
-    let view = e.view_goal(&g);
-    Err(view.render())
+    Err(explain(e, &g, span))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1583,17 +1583,22 @@ pub(super) fn auto_prove_spec(
     loop_lemmas: &[NameId],
     namespace: &[String],
     span: Span,
-) -> Result<ExprId, String> {
+) -> Result<ExprId, Box<Goal>> {
     e.fuel = crate::engine::Fuel::new(DEFAULT_FUEL);
     let mut sc = Scope::new(namespace);
     for &p in param_fvars {
-        let ty = e.infer(p).map_err(|f| f.text())?;
+        let Some(ty) = e.local_type(p) else {
+            continue;
+        };
         let name = e.local_name(p);
         sc.push(p, &name, ty, LocalKind::Param);
     }
     let mut req_vars = Vec::new();
     for (idx, &rq) in req_exprs.iter().enumerate() {
-        let name = format!("h_req{idx}");
+        let name = match req_exprs.len() {
+            1 => "req".to_string(),
+            _ => format!("req_{}", idx + 1),
+        };
         let h = e.mk_local(&name, rq, BinderInfo::Default);
         sc.push(h, &name, rq, LocalKind::Hyp);
         req_vars.push(h);
@@ -1685,6 +1690,5 @@ pub(super) fn auto_prove_spec(
     }
     e.meta.rollback(snap2);
 
-    let view = e.view_goal(&g);
-    Err(view.render())
+    Err(Box::new(g))
 }

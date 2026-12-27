@@ -10,6 +10,7 @@ pub mod contracts;
 pub mod convert;
 pub mod diag;
 pub mod laws;
+mod obligations;
 pub mod run;
 pub mod source;
 mod states;

@@ -346,12 +346,32 @@ pro[req = 0 <= n and n <= 1000 and 0 <= c.hits and c.hits <= 1000, ens = c.new.h
 hit_all(c[mut, bor]: Counter, n: int): non = {
     var[mut] i: int = 0;
     loop[dec = big::nat_abs(n - i),
-         inv = 0 <= i and i <= n and c.old.hits <= 1000 and c.hits == c.old.hits + i](i < n) {
+         inv = 0 <= i and i <= n and n <= 1000 and c.old.hits <= 1000 and c.hits == c.old.hits + i](i < n) {
         c.hits = c.hits + 1;
         i = i + 1;
     };
     return;
 };
+```
+
+When a contract is not proved, the message names the part that is missing by its
+role and what it is about, and shows the goal of that part alone. The name stays
+the same when other lines change:
+
+| Part | What has to hold |
+|---|---|
+| `overflow-total` | the new `total` fits its type |
+| `in_bounds-i` | the index `i` lies inside the container |
+| `nonzero-by` | the divisor `by` is not zero |
+| `returns-a` | what `ens` says of the result |
+| `loop-i` | the loop that counts with `i` keeps the contract |
+| `no_report`, `no_fault` | the routine does not end with an error or a fault |
+
+```text
+`next` does not keep its contract: `overflow-total` is not proved
+total: int
+req: 0 <= total
+|- total + 1 <= 9223372036854775807
 ```
 
 ```fol
