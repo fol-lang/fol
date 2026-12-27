@@ -28,6 +28,7 @@ mod pretty;
 mod process;
 pub(crate) mod progress;
 mod proof;
+mod proof_audit;
 mod result;
 mod roots;
 mod scaffold;

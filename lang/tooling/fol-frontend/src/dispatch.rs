@@ -129,6 +129,9 @@ pub fn dispatch_cli(
                             .map(std::path::Path::to_path_buf)
                             .unwrap_or_else(|| config.working_directory.clone())
                     }
+                    cli::ProofSubcommand::Audit {
+                        path: Some(path), ..
+                    } => config.working_directory.join(path),
                     _ => config.working_directory.clone(),
                 };
                 let discovered = crate::require_discovered_root(&start)?;

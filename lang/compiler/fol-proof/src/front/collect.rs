@@ -59,6 +59,14 @@ pub struct TrustedAsmContract {
     pub ensures: Vec<Term>,
 }
 
+/// The declaration of an `asm` routine, with or without a contract.
+#[derive(Clone, Debug)]
+pub struct AsmRoutine {
+    pub file: String,
+    pub routine: String,
+    pub span: Span,
+}
+
 /// A `typ[inv = P]` invariant on an exec type.
 #[derive(Clone, Debug)]
 pub struct TypeInvariant {
@@ -90,6 +98,7 @@ pub struct ProofInput {
     pub loop_invariants: Vec<LoopInvariant>,
     pub contracts: Vec<FunContract>,
     pub trusted_asm_contracts: Vec<TrustedAsmContract>,
+    pub asm_routines: Vec<AsmRoutine>,
     pub type_invariants: Vec<TypeInvariant>,
     /// Full paths of exec `log` declarations and `con` relations.
     pub exec_logic: BTreeSet<String>,
@@ -294,6 +303,11 @@ pub fn collect_with_reader(
                         let owner = super::laws::owner_namespace(&conv, node, &ns);
                         let routine = full_path(&owner, name);
                         let span = conv.span_of(*syntax_id).unwrap_or_default();
+                        input.asm_routines.push(AsmRoutine {
+                            file: unit.path.clone(),
+                            routine: routine.clone(),
+                            span,
+                        });
                         let mut requires = Vec::new();
                         let mut ensures = Vec::new();
                         for opt in options {

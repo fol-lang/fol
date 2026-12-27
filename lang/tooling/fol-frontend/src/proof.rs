@@ -153,12 +153,19 @@ fn summary_of(outcome: &ProofOutcome) -> ProofSummary {
     }
 }
 
-/// Every source scope of the workspace with its proof input and outcome.
-fn outcomes(
+/// A source scope whose proofs were checked.
+pub(crate) struct Checked {
+    pub input: ProofInput,
+    pub lowered: fol_lower::LoweredWorkspace,
+    pub outcome: ProofOutcome,
+}
+
+/// Checks every source scope of the workspace.
+pub(crate) fn outcomes(
     workspace: &FrontendWorkspace,
     config: &FrontendConfig,
     recheck: bool,
-) -> FrontendResult<Vec<(ProofInput, ProofOutcome)>> {
+) -> FrontendResult<Vec<Checked>> {
     let mut out = Vec::new();
     for member in &workspace.members {
         let (fol_model, scopes) =
@@ -180,7 +187,11 @@ fn outcomes(
             opts.recheck |= recheck;
             opts.record_trace |= recheck;
             let outcome = fol_proof::front::check(&input, Some(&lowered), &opts);
-            out.push((input, outcome));
+            out.push(Checked {
+                input,
+                lowered,
+                outcome,
+            });
         }
     }
     Ok(out)
@@ -205,6 +216,9 @@ pub fn proof_tool_command(
             goals(workspace, config, file, *line, *column, json)
         }
         ProofSubcommand::Fuzz { samples } => fuzz(workspace, config, *samples),
+        ProofSubcommand::Audit { strict, .. } => {
+            crate::proof_audit::audit(workspace, config, *strict, json)
+        }
     }
 }
 
@@ -259,7 +273,7 @@ fn axioms(
     let mut lines = Vec::new();
     let mut json_entries: Vec<fol_json::Value> = Vec::new();
     let mut found = 0;
-    for (_, outcome) in outcomes(workspace, config, false)? {
+    for Checked { outcome, .. } in outcomes(workspace, config, false)? {
         for c in &outcome.trusted_asm_contracts {
             if names(&c.routine, query) {
                 found += 1;
@@ -406,7 +420,7 @@ fn goals(
     json: bool,
 ) -> FrontendResult<FrontendCommandResult> {
     let wanted = config.working_directory.join(file);
-    for (input, outcome) in outcomes(workspace, config, true)? {
+    for Checked { input, outcome, .. } in outcomes(workspace, config, true)? {
         let Some((decl, goals)) =
             fol_proof::front::goals_at(&input, &outcome, &wanted, line, column)
         else {

@@ -351,7 +351,7 @@ pub enum AsmToolSubcommand {
     },
 }
 
-/// `fol tool proof axioms|show|goals`: queries over the checked proofs of the
+/// `fol tool proof axioms|show|goals|audit`: queries over the checked proofs of the
 /// workspace at the working directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProofCommand {
@@ -373,6 +373,9 @@ pub enum ProofSubcommand {
     },
     /// Fuzz contracts and executable theorems in the workspace.
     Fuzz { samples: usize },
+    /// What the workspace at `path` takes on trust. With `strict`, an `admit;`
+    /// is an error.
+    Audit { path: Option<String>, strict: bool },
 }
 
 /// `fol tool bind c` and any future language lane.

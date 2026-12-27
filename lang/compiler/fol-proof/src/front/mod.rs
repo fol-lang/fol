@@ -2,6 +2,7 @@
 //! resolved workspace, checked after lowering with exec routines reflected
 //! from the lowered IR and exec logicals mounted from its relation tables.
 
+pub mod audit;
 mod call_reqs;
 pub mod classes;
 pub mod collect;
@@ -12,9 +13,10 @@ pub mod laws;
 pub mod run;
 pub mod source;
 
+pub use audit::{Audit, TrustKind, Trusted};
 pub use collect::{
-    collect, collect_with_reader, FunContract, LoopInvariant, LoopMeasure, ProofDecl, ProofInput,
-    TrustedAsmContract, TypeInvariant,
+    collect, collect_with_reader, AsmRoutine, FunContract, LoopInvariant, LoopMeasure, ProofDecl,
+    ProofInput, TrustedAsmContract, TypeInvariant,
 };
 pub use convert::{ConvertError, Converter};
 pub use run::{check, goals_at, ProofDiagnostic, ProofOptions, ProofOutcome, Verdict};

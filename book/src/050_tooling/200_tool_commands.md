@@ -182,7 +182,7 @@ Tooling commands:
 - `fol tool abi check --baseline <MANIFEST> --candidate <MANIFEST> [--allow-breaking]`
 - `fol tool abi package --prefix <DIR> --out <ARCHIVE> [--license <PATH>]`
 - `fol tool bind c [--alias <NAME>] [--target <TRIPLE>]`
-- `fol tool proof <axioms|show|goals|fuzz> ...` (`axioms` and `goals` accept `--json`)
+- `fol tool proof <axioms|show|goals|fuzz|audit> ...` (`axioms`, `goals` and `audit` accept `--json`)
 - `fol tool asm <disasm|inspect|check|asm|verify> ...`
 
 Examples:

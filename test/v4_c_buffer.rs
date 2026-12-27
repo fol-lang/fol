@@ -761,6 +761,16 @@ fn fol_text_crosses_as_a_nul_terminated_string() {
     );
     assert!(ok, "binding a declared string should succeed:\n{output}");
 
+    let (ok, output) = run_folc(&root, &compiler, &temp, &["tool", "proof", "audit"]);
+    assert!(ok, "a program without proofs has trust, too:\n{output}");
+    for name in [
+        "text.text_len  src/main.fol:27",
+        "text.text_first  src/main.fol:29",
+    ] {
+        let is_listed = |line: &str| line.starts_with("c-function") && line.ends_with(name);
+        assert!(output.lines().any(is_listed), "{name}:\n{output}");
+    }
+
     let (_, output) = run_folc(&root, &compiler, &temp, &["code", "run"]);
     assert!(
         output.lines().any(|line| line.trim() == "7"),

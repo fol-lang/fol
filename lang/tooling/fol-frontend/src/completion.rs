@@ -305,6 +305,12 @@ static COMMAND_TREE: &[CmdEntry] = &[
                         hidden: false,
                         subcommands: &[],
                     },
+                    CmdEntry {
+                        name: "audit",
+                        aliases: &[],
+                        hidden: false,
+                        subcommands: &[],
+                    },
                 ],
             },
             CmdEntry {

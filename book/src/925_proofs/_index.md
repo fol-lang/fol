@@ -642,6 +642,30 @@ provides quick-fix code actions on `V1002`/`V1004`/`V1005` failures (`admit;`,
 `fix h;`, and `cas`/`ind` skeletons), and answers `fol/goals` with both
 `goalsBefore` and `goalsAfter` the cursor.
 
+## What is taken on trust
+
+`fol tool proof audit [PATH] [--strict] [--json]` checks the proofs of a
+workspace and lists everything in its programs that no proof stands behind, with
+the file and the line:
+
+| Kind | What is trusted |
+|---|---|
+| `admit` | a proof step that was left open with `admit;` |
+| `assumed-theorem` | a theorem that `thm[axm]` assumes |
+| `asm-contract` | the `req` and `ens` of an `asm` routine |
+| `asm` | the code of an `asm` routine without a contract |
+| `c-function` | a C function that the program calls, with its declared signature |
+
+Imported packages are listed with the program that imports them. After the list
+comes each theorem that rests on more than the kernel, with all that it rests
+on. `--strict` makes the command fail if a proof contains `admit;`, for use in
+checks before a release.
+
+```text
+admit           app::guessed  src/main.fol:12
+c-function      sqlite.sqlite3_open  src/store.fol:31
+```
+
 ## Logicals in proofs
 
 `fol code check` mounts the checked rule program of every package in the
