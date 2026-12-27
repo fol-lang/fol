@@ -585,12 +585,12 @@ share one reflected instance.
 
 `fol code check` and `fol code build` run the prover after lowering. Verdicts
 are cached per declaration in `.fol/build/proof/`, keyed by a fingerprint of the
-declaration and everything it mentions. Routines with an accepted
-`fun[req, ens]` contract expose a body-independent spec fingerprint so
-refactoring a callee's body (without changing its signature or `req`/`ens`)
-re-proves only the callee's own spec while keeping downstream callers and
-non-unfolding theorems cached (explicit `unf` still keys on the callee body, and
-every cached replay is kernel-checked). Cache replay elaborates the source
+declaration and of what everything it mentions states: the signature and
+`req`/`ens` of a routine, and the proposition of a theorem. The body of a
+routine and the proof of a theorem count only where a proof names them in
+`unf`, so refactoring a callee keeps the proofs of its callers cached. Every
+cached replay is kernel-checked, so a proof that no longer holds is run again
+from its source. Cache replay elaborates the source
 statement, matches its declaration kind, universe parameters and kernel type,
 then kernel-checks the cached proof. Malformed or mismatched entries fall back
 to the source proof. Entries with auxiliary declarations also re-run the proof

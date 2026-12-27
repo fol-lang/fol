@@ -210,7 +210,7 @@ pro[] main(): int = {
 ";
 
 #[test]
-fn test_a_changed_callee_rechecks_its_callers_theorem() {
+fn test_a_changed_callee_is_weighed_by_the_kernel() {
     let root = workspace_copy("erasure_ghost");
     let main = root.join("src/main.fol");
     std::fs::write(&main, CALLER_AND_CALLEE).expect("fixture source writes");
@@ -234,10 +234,17 @@ fn test_a_changed_callee_rechecks_its_callers_theorem() {
     let third = run_fol_in_dir(&root, &["code", "check"]);
     let third_text = plain_output(&third);
     assert!(
-        third.status.success()
-            && third_text.contains("1 theorem(s) proved")
-            && !third_text.contains("verdict cache"),
-        "a changed callee proves the caller's theorem again, not from the cache:\n{third_text}"
+        third.status.success() && third_text.contains("(1 from the verdict cache)"),
+        "the kernel accepts the kept proof for the changed callee:\n{third_text}"
+    );
+
+    let wrong = CALLER_AND_CALLEE.replace("return x + 1;", "return x + 2;");
+    std::fs::write(&main, wrong).expect("fixture source writes");
+    let fourth = run_fol_in_dir(&root, &["code", "check"]);
+    let fourth_text = plain_output(&fourth);
+    assert!(
+        !fourth.status.success() && fourth_text.contains("twice_one"),
+        "the theorem is false for this callee:\n{fourth_text}"
     );
 }
 
