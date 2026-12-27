@@ -190,6 +190,18 @@ pub fn resolve_prepared_workspace_with_config(
     Resolver::new().resolve_prepared_workspace_with_config(prepared, config)
 }
 
+/// Resolves a workspace whose packages are parsed without the bodies that
+/// `plan` leaves out.
+pub fn resolve_planned_workspace(
+    prepared: PreparedPackage,
+    config: ResolverConfig,
+    plan: std::sync::Arc<fol_parser::outline::BodyPlan>,
+) -> ResolverResult<ResolvedWorkspace> {
+    let mut session = ResolverSession::with_config(config);
+    session.set_body_plan(plan);
+    session.resolve_prepared_workspace(prepared)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

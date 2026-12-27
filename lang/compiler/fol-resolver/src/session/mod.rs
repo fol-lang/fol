@@ -112,6 +112,11 @@ impl ResolverSession {
         &self.config
     }
 
+    /// Has packages parsed without the bodies that `plan` leaves out.
+    pub fn set_body_plan(&mut self, plan: Arc<fol_parser::outline::BodyPlan>) {
+        self.package_session.set_body_plan(plan);
+    }
+
     pub fn cached_package_count(&self) -> usize {
         self.loaded_packages.len()
     }

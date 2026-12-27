@@ -1,6 +1,7 @@
 // FOL Parser - Clean AST-only implementation
 
 pub mod ast;
+pub mod outline;
 
 // Re-export the AST parser
 pub use ast::*;

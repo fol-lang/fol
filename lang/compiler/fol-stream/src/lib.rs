@@ -2,7 +2,7 @@
 // Handles .mod directories specially and creates unified character streams
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -63,12 +63,22 @@ fn invalid_text_place(bytes: &[u8]) -> Option<(usize, usize)> {
 }
 
 /// The characters of a source without a byte order mark in front.
-fn source_characters(source: &Source) -> Box<[char]> {
-    let text = source.data.as_str();
-    text.strip_prefix('\u{feff}')
-        .unwrap_or(text)
-        .chars()
-        .collect()
+/// Characters that a stream passes over, and where it goes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Gap {
+    pub start: usize,
+    pub end: usize,
+    pub row: usize,
+    pub col: usize,
+}
+
+/// Reads the text of every source.
+pub fn load_sources(mut sources: Vec<Source>) -> Result<Vec<Source>, StreamError> {
+    for source in &mut sources {
+        source.data = read_source_text(Path::new(&source.path))
+            .map_err(|error| read_error(&source.path, &error))?;
+    }
+    Ok(sources)
 }
 
 fn overlay_lookup(path: &Path) -> Option<Arc<str>> {
@@ -183,6 +193,15 @@ pub enum SourceType {
 }
 
 impl Source {
+    /// The characters of the loaded text without a byte order mark.
+    pub fn characters(&self) -> Box<[char]> {
+        let text = self.data.as_str();
+        text.strip_prefix('\u{feff}')
+            .unwrap_or(text)
+            .chars()
+            .collect()
+    }
+
     /// Initialize sources from input path with package name
     pub fn init(input: &str, source_type: SourceType) -> Result<Vec<Self>, StreamError> {
         let package_name = detect_package_name(input)?;
@@ -256,6 +275,7 @@ impl Source {
 pub struct FileStream {
     sources: Vec<Source>,
     char_buffers: Vec<Box<[char]>>,
+    gaps: VecDeque<Gap>,
     current_source: usize,
     position: usize,
     location: Location,
@@ -266,6 +286,7 @@ impl Default for FileStream {
         Self {
             sources: Vec::new(),
             char_buffers: Vec::new(),
+            gaps: VecDeque::new(),
             current_source: 0,
             position: 0,
             location: Location {
@@ -291,31 +312,14 @@ impl FileStream {
     }
 
     /// Create from a list of sources
-    pub fn from_sources(mut sources: Vec<Source>) -> Result<Self, StreamError> {
+    pub fn from_sources(sources: Vec<Source>) -> Result<Self, StreamError> {
         if sources.is_empty() {
             return Err(StreamError::NoSources);
         }
 
         // Eager loading is intentional for this hardening cycle so stream identity,
         // traversal order, and per-file location resets are fixed before later phases.
-        for source in &mut sources {
-            source.data = read_source_text(Path::new(&source.path))
-                .map_err(|error| read_error(&source.path, &error))?;
-        }
-
-        let char_buffers = sources.iter().map(source_characters).collect::<Vec<_>>();
-        let first_file: std::sync::Arc<str> = sources[0].path.as_str().into();
-        Ok(Self {
-            sources,
-            char_buffers,
-            current_source: 0,
-            position: 0,
-            location: Location {
-                row: 1,
-                col: 1,
-                file: Some(first_file),
-            },
-        })
+        Self::from_preloaded(load_sources(sources)?)
     }
 
     /// Create from pre-loaded sources without reading from disk.
@@ -326,11 +330,12 @@ impl FileStream {
         if sources.is_empty() {
             return Err(StreamError::NoSources);
         }
-        let char_buffers = sources.iter().map(source_characters).collect::<Vec<_>>();
+        let char_buffers = sources.iter().map(Source::characters).collect::<Vec<_>>();
         let first_file: std::sync::Arc<str> = sources[0].path.as_str().into();
         Ok(Self {
             sources,
             char_buffers,
+            gaps: VecDeque::new(),
             current_source: 0,
             position: 0,
             location: Location {
@@ -339,6 +344,24 @@ impl FileStream {
                 file: Some(first_file),
             },
         })
+    }
+
+    /// Creates a stream of one loaded source that leaves `gaps` out, which are
+    /// in order and count the characters of `Source::characters`.
+    pub fn with_gaps(source: Source, characters: Box<[char]>, gaps: Vec<Gap>) -> Self {
+        let file = source.path.as_str().into();
+        Self {
+            sources: vec![source],
+            char_buffers: vec![characters],
+            gaps: gaps.into(),
+            current_source: 0,
+            position: 0,
+            location: Location {
+                row: 1,
+                col: 1,
+                file: Some(file),
+            },
+        }
     }
 
     /// Get current source being processed
@@ -373,6 +396,13 @@ impl CharacterProvider for FileStream {
             }
 
             // Get character from current position
+            if let Some(gap) = self.gaps.front().filter(|gap| gap.start == self.position) {
+                self.position = gap.end;
+                self.location.row = gap.row;
+                self.location.col = gap.col;
+                self.gaps.pop_front();
+                continue;
+            }
             let ch = self.char_buffers[self.current_source][self.position];
             let loc = self.location.clone();
 

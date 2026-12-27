@@ -19,7 +19,7 @@ pub use options::{
     OwnershipOption, StandardKind, TypeOption, UnaryOperator, UseOption, UsePathSegment,
     UsePathSeparator, VarOption, CAPABILITY_STANDARDS,
 };
-pub use source_parsing::parse_sources;
+pub use source_parsing::{parse_planned_sources, parse_sources};
 pub use syntax::{
     ParsedDeclScope, ParsedDeclVisibility, ParsedPackage, ParsedSourceUnit, ParsedSourceUnitKind,
     ParsedTopLevel, ParsedTopLevelMeta, SyntaxIndex, SyntaxNodeId, SyntaxOrigin,

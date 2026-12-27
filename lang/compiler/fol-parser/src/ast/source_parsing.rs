@@ -1,16 +1,31 @@
 //! Parsing the source files of a package apart from each other.
 
-use super::{AstParser, ParseError, ParsedPackage, SyntaxIndex};
+use super::{AstNode, AstParser, ParseError, ParsedPackage, SyntaxIndex, SyntaxNodeId};
+use crate::outline::{hash_of, outline, BodyFacts, BodyPlan, SeenSource, SourceKey, SourceOutline};
 use fol_diagnostics::{Diagnostic, ToDiagnostic};
 use fol_lexer::lexer::stage3::Elements;
-use fol_stream::{FileStream, Source};
+use fol_stream::{FileStream, Gap, Source};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Parses loaded sources into one package, sharing them among threads.
 /// The ids of a file's nodes depend on its place in `sources` and on its own
 /// text only.
 pub fn parse_sources(sources: Vec<Source>) -> Result<ParsedPackage, Vec<Diagnostic>> {
+    parse_planned_sources(sources, None)
+}
+
+/// Parses sources as `parse_sources` does, without the bodies that `plan`
+/// leaves out, and notes each source there.
+pub fn parse_planned_sources(
+    sources: Vec<Source>,
+    plan: Option<&BodyPlan>,
+) -> Result<ParsedPackage, Vec<Diagnostic>> {
     let numbered = sources.into_iter().enumerate().collect();
-    let parsed = fol_stack::map_parallel(numbered, |(unit, source)| parse_source(unit, source));
+    let parsed = fol_stack::map_parallel(numbered, |(unit, source)| match plan {
+        Some(plan) => parse_planned_source(unit, source, plan),
+        None => parse_source(unit, source),
+    });
 
     let mut package = String::new();
     let mut source_units = Vec::with_capacity(parsed.len());
@@ -39,6 +54,93 @@ fn parse_source(unit: usize, source: Source) -> (ParsedPackage, Vec<ParseError>)
         FileStream::from_preloaded(vec![source]).expect("a stream of one source is not empty");
     let mut tokens = Elements::init(&mut stream);
     AstParser::new().parse_unit(unit, &mut tokens)
+}
+
+fn parse_planned_source(
+    unit: usize,
+    source: Source,
+    plan: &BodyPlan,
+) -> (ParsedPackage, Vec<ParseError>) {
+    let key = SourceKey::of(&source);
+    let text = hash_of(source.data.as_bytes());
+    let characters = source.characters();
+    let outline = outline(&characters).map(Arc::new);
+    plan.note(SeenSource {
+        key: key.clone(),
+        text,
+        outline: outline.clone(),
+    });
+    let left_out = outline
+        .zip(plan.source(&key, text))
+        .map(|(outline, plan)| Shortened::new(&outline, &plan.left_out));
+    if let Some(short) = left_out.filter(|short| !short.gaps.is_empty()) {
+        let mut stream = FileStream::with_gaps(source.clone(), characters, short.gaps.clone());
+        let mut tokens = Elements::init(&mut stream);
+        let (mut package, errors) = AstParser::new().parse_unit(unit, &mut tokens);
+        if errors.is_empty() && short.mark(&mut package) {
+            return (package, errors);
+        }
+    }
+    parse_source(unit, source)
+}
+
+/// The bodies that a source is parsed without.
+struct Shortened {
+    gaps: Vec<Gap>,
+    /// What to note for the routine whose name stands in a row and a column.
+    facts: HashMap<(usize, usize), BodyFacts>,
+}
+
+impl Shortened {
+    fn new(outline: &SourceOutline, left_out: &HashMap<usize, BodyFacts>) -> Self {
+        let mut short = Self {
+            gaps: Vec::with_capacity(left_out.len()),
+            facts: HashMap::with_capacity(left_out.len()),
+        };
+        for (at, decl) in outline.decls.iter().enumerate() {
+            let (Some(body), Some(name), Some(facts)) =
+                (decl.body, decl.name_place, left_out.get(&at))
+            else {
+                continue;
+            };
+            short.gaps.push(Gap {
+                start: body.start.at,
+                end: body.end.at,
+                row: body.end.row,
+                col: body.end.col,
+            });
+            short.facts.insert((name.row, name.col), facts.clone());
+        }
+        short
+    }
+
+    /// Notes in `package` which routines lack their bodies. False when some of
+    /// them were not found.
+    fn mark(mut self, package: &mut ParsedPackage) -> bool {
+        let ids: Vec<SyntaxNodeId> = package
+            .source_units
+            .iter()
+            .flat_map(|unit| &unit.items)
+            .filter(|item| is_empty_routine(&item.node))
+            .map(|item| item.node_id)
+            .collect();
+        for id in ids {
+            let origin = package.syntax_index.origin(id);
+            let place = origin.map(|origin| (origin.line, origin.column));
+            if let Some(facts) = place.and_then(|place| self.facts.remove(&place)) {
+                package.syntax_index.leave_out(id, facts);
+            }
+        }
+        self.facts.is_empty()
+    }
+}
+
+fn is_empty_routine(node: &AstNode) -> bool {
+    match node {
+        AstNode::Commented { node, .. } => is_empty_routine(node),
+        AstNode::FunDecl { body, .. } | AstNode::ProDecl { body, .. } => body.is_empty(),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

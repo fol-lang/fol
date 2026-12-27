@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use crate::outline::BodyFacts;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SyntaxNodeId(pub usize);
@@ -27,13 +28,15 @@ impl SyntaxOrigin {
 /// them number the unit.
 const NODE_BITS: u32 = usize::BITS / 2;
 
-/// Where each syntax node of a package stands.
+/// Where each syntax node of a package stands, and which routines were parsed
+/// without their bodies.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SyntaxIndex {
     /// The nodes of every source unit.
     units: Vec<Vec<SyntaxOrigin>>,
     /// The number of the first unit.
     first: usize,
+    left_out: BTreeMap<SyntaxNodeId, BodyFacts>,
 }
 
 impl SyntaxIndex {
@@ -42,20 +45,30 @@ impl SyntaxIndex {
         Self {
             units: vec![Vec::new()],
             first: unit,
+            left_out: BTreeMap::new(),
         }
     }
 
     /// Joins the indexes of the units `0..`, in order.
     pub fn from_units(indexes: impl IntoIterator<Item = SyntaxIndex>) -> Self {
-        let units = indexes
-            .into_iter()
-            .enumerate()
-            .flat_map(|(unit, index)| {
-                assert_eq!(index.first, unit, "syntax units arrive in order");
-                index.units
-            })
-            .collect();
-        Self { units, first: 0 }
+        let mut joined = Self::default();
+        for (unit, index) in indexes.into_iter().enumerate() {
+            assert_eq!(index.first, unit, "syntax units arrive in order");
+            joined.units.extend(index.units);
+            joined.left_out.extend(index.left_out);
+        }
+        joined
+    }
+
+    /// Notes that the routine declared at `id` lacks its body.
+    pub(crate) fn leave_out(&mut self, id: SyntaxNodeId, facts: BodyFacts) {
+        self.left_out.insert(id, facts);
+    }
+
+    /// What is known of the body of the routine declared at `id`, when it was
+    /// parsed without it.
+    pub fn left_out(&self, id: SyntaxNodeId) -> Option<&BodyFacts> {
+        self.left_out.get(&id)
     }
 
     pub fn insert(&mut self, origin: SyntaxOrigin) -> SyntaxNodeId {
