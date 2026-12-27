@@ -264,7 +264,7 @@ pub struct ResolvedImport {
 pub struct ResolvedPackage {
     pub identity: PackageIdentity,
     pub prepared: PreparedPackage,
-    pub program: ResolvedProgram,
+    pub program: std::sync::Arc<ResolvedProgram>,
 }
 
 impl ResolvedPackage {
@@ -287,7 +287,7 @@ impl ResolvedWorkspace {
     pub(crate) fn new(
         entry_identity: PackageIdentity,
         entry_prepared: PreparedPackage,
-        entry_program: ResolvedProgram,
+        entry_program: std::sync::Arc<ResolvedProgram>,
         loaded_packages: impl IntoIterator<Item = LoadedPackage>,
     ) -> Self {
         let mut packages = BTreeMap::new();
@@ -446,7 +446,8 @@ impl WithheldSymbol {
 }
 
 impl ResolvedProgram {
-    pub fn new(syntax: ParsedPackage) -> Self {
+    pub fn new(syntax: impl Into<std::sync::Arc<ParsedPackage>>) -> Self {
+        let syntax = syntax.into();
         let mut scopes = IdTable::new();
         let program_scope = scopes.push(ResolvedScope {
             id: ScopeId(0),
@@ -522,7 +523,7 @@ impl ResolvedProgram {
         }
 
         Self {
-            syntax: std::sync::Arc::new(syntax),
+            syntax,
             program_scope,
             build_stdlib_scope: None,
             c_import_scopes: BTreeMap::new(),

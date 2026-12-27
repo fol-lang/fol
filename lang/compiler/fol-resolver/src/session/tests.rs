@@ -131,6 +131,7 @@ fn session_cache_keys_track_source_kind_and_canonical_root() {
             nested
                 .resolve_parsed_package(syntax, None)
                 .expect("Fixture package should resolve")
+                .into()
         },
     });
 

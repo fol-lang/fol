@@ -159,7 +159,7 @@ fn canonical_names(ws: &ResolvedWorkspace, program: &ResolvedProgram) -> CanonMa
                 let Some(foreign) = pkg.program.symbol(prov.foreign_symbol) else {
                     continue;
                 };
-                (&pkg.program, foreign)
+                (&*pkg.program, foreign)
             }
             None => (program, sym),
         };

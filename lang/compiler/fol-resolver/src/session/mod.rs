@@ -10,6 +10,7 @@ use fol_package::{
 use fol_parser::ast::ParsedPackage;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[cfg(test)]
 mod tests;
@@ -48,7 +49,7 @@ pub struct PackageIdentity {
 pub(crate) struct LoadedPackage {
     pub identity: PackageIdentity,
     pub prepared: PreparedPackage,
-    pub program: ResolvedProgram,
+    pub program: Arc<ResolvedProgram>,
 }
 
 #[derive(Debug, Clone)]
@@ -144,7 +145,7 @@ impl ResolverSession {
         prepared: PreparedPackage,
     ) -> ResolverResult<ResolvedProgram> {
         self.resolve_prepared_workspace(prepared)
-            .map(|workspace| workspace.entry_package().program.clone())
+            .map(|workspace| ResolvedProgram::clone(&workspace.entry_package().program))
     }
 
     pub fn resolve_prepared_workspace(
@@ -167,7 +168,7 @@ impl ResolverSession {
         Ok(ResolvedWorkspace::new(
             entry_identity,
             prepared,
-            entry_program,
+            Arc::new(entry_program),
             self.loaded_packages.values().cloned().collect::<Vec<_>>(),
         ))
     }
@@ -208,7 +209,7 @@ impl ResolverSession {
 
     pub(crate) fn resolve_parsed_package(
         &mut self,
-        syntax: ParsedPackage,
+        syntax: impl Into<Arc<ParsedPackage>>,
         current_identity: Option<PackageIdentity>,
     ) -> ResolverResult<ResolvedProgram> {
         let pushed_identity = if let Some(identity) = current_identity {
@@ -528,7 +529,7 @@ impl ResolverSession {
             Ok(LoadedPackage {
                 identity,
                 prepared,
-                program,
+                program: Arc::new(program),
             })
         })();
 

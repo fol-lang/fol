@@ -2955,7 +2955,7 @@ impl SemanticSnapshot {
         let analyzed_path = self.analyzed_path.as_ref()?;
         let path_text = analyzed_path.to_string_lossy();
         resolved.packages().find_map(|package| {
-            let program = &package.program;
+            let program = &*package.program;
             program
                 .source_units
                 .iter()
@@ -3014,7 +3014,7 @@ impl SemanticSnapshot {
                 .source_units
                 .iter()
                 .any(|unit| unit.path == path_text)
-                .then_some((package, &package.program))
+                .then_some((package, &*package.program))
         })
     }
 
@@ -3990,7 +3990,7 @@ impl SemanticSnapshot {
         let path_text = analyzed_path.to_string_lossy();
         let mut symbols = Vec::new();
         for package in resolved.packages() {
-            let program = &package.program;
+            let program = &*package.program;
             for symbol in program.all_symbols() {
                 let Some(origin) = &symbol.origin else {
                     continue;
@@ -4243,8 +4243,9 @@ impl SemanticSnapshot {
             .map(|((_, program), path)| {
                 let path_str = path.to_string_lossy();
                 let index = program.syntax_index();
-                (0..index.len())
-                    .filter_map(|i| index.origin(SyntaxNodeId(i)))
+                index
+                    .iter()
+                    .map(|(_, origin)| origin)
                     .filter(|origin| origin.file.as_deref() == Some(path_str.as_ref()))
                     .map(|origin| {
                         location_to_range(&fol_diagnostics::DiagnosticLocation {

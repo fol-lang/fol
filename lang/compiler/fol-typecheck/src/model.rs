@@ -1476,14 +1476,17 @@ impl TypedProgram {
             .retain(|_, guard| guard.scope != scope);
     }
 
-    pub fn from_resolved(resolved: fol_resolver::ResolvedProgram) -> Self {
+    pub fn from_resolved(
+        resolved: impl Into<std::sync::Arc<fol_resolver::ResolvedProgram>>,
+    ) -> Self {
         Self::from_resolved_with_model(resolved, TypecheckCapabilityModel::Std)
     }
 
     pub(crate) fn from_resolved_with_model(
-        resolved: fol_resolver::ResolvedProgram,
+        resolved: impl Into<std::sync::Arc<fol_resolver::ResolvedProgram>>,
         capability_model: TypecheckCapabilityModel,
     ) -> Self {
+        let resolved = resolved.into();
         let mut type_table = TypeTable::new();
         let builtins = BuiltinTypeIds::install(&mut type_table);
         let source_units = resolved
@@ -1587,7 +1590,7 @@ impl TypedProgram {
             target_board: None,
             browser_wasm: false,
             pointer_width: fol_types::IntWidth::DEFAULT_POINTER_WIDTH,
-            resolved: std::sync::Arc::new(resolved),
+            resolved,
             type_table,
             builtins,
             source_units,
