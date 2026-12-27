@@ -964,6 +964,9 @@ pub(crate) fn reflect_routine(
     for l in &f.loops {
         fps.insert(l.fol_name.clone(), fp);
     }
+    let surface = crate::cache::fingerprint_surface(&mut s.engine, path, f.kernel);
+    let surfaces = &mut s.engine.globals.surfaces;
+    surfaces.insert(path.to_string(), surface);
     reflected.push(path.to_string());
     Ok(f)
 }

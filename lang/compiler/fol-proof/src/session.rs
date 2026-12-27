@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use fol_kernel::hash::{FxMap, FxSet};
 use fol_kernel::{ConstantKind, Declaration, ExprKind, NameId};
 
-use crate::cache::{fingerprint_decl, VerdictCache};
+use crate::cache::{fingerprint_decl, fingerprint_surface, VerdictCache};
 use crate::decl::count_tactics;
 use crate::engine::{kernel_limits, with_big_stack, Engine, GlobalKind, DEFAULT_FUEL};
 use crate::error::{ProofError, ProofErrorKind};
@@ -147,7 +147,7 @@ impl Session {
             accepted: true,
             cached: true,
         };
-        self.engine.globals.fingerprints.insert(name.clone(), fp);
+        self.note_fingerprints(&name, &record, d);
         self.records.insert(name.clone(), record);
         let mut report = ModuleReport::default();
         report.cached.push(name.clone());
@@ -263,10 +263,7 @@ impl Session {
             accepted: true,
             cached: false,
         };
-        self.engine
-            .globals
-            .fingerprints
-            .insert(res.name.clone(), res.fingerprint);
+        self.note_fingerprints(&res.name, &record, d);
         self.records.insert(res.name.clone(), record);
         report.accepted.push(res.name.clone());
         report.tactic_counts.insert(res.name, res.tactic_count);
@@ -309,7 +306,7 @@ impl Session {
                         report
                             .tactic_counts
                             .insert(name.clone(), record.tactic_count);
-                        self.engine.globals.fingerprints.insert(name.clone(), fp);
+                        self.note_fingerprints(&name, &record, d);
                         self.records.insert(name, record);
                         continue;
                     }
@@ -330,7 +327,7 @@ impl Session {
                             c.store(&name, fp, text);
                         }
                     }
-                    self.engine.globals.fingerprints.insert(name.clone(), fp);
+                    self.note_fingerprints(&name, &record, d);
                     report.accepted.push(name.clone());
                 }
                 Err(e) => report.errors.push(e),
@@ -338,6 +335,19 @@ impl Session {
             self.records.insert(name, record);
         }
         report
+    }
+
+    /// Notes the fingerprints of the accepted declaration `d`.
+    fn note_fingerprints(&mut self, name: &str, record: &DeclRecord, d: &Decl) {
+        let globals = &mut self.engine.globals;
+        globals
+            .fingerprints
+            .insert(name.to_string(), record.fingerprint);
+        if matches!(d.kind, DeclKind::Fun(_) | DeclKind::Thm(_)) {
+            let surface = fingerprint_surface(&mut self.engine, name, record.kernel);
+            let surfaces = &mut self.engine.globals.surfaces;
+            surfaces.insert(name.to_string(), surface);
+        }
     }
 
     fn check_decl(

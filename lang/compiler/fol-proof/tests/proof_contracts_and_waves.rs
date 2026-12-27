@@ -450,3 +450,71 @@ fn prelude_cache_roundtrip_matches_fresh_build_and_recovers_from_corruption() {
     std::env::remove_var("FOL_PRELUDE_CACHE_DIR");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn bodies_and_proofs_of_others_leave_a_cached_proof_alone() {
+    let dir = temp_dir("surface_cache");
+    let cache = dir.join("verdicts.cache");
+    let source = |body: &str, script: &str| {
+        format!(
+            r#"
+fun[] helper(x: int): int = {{
+    {body}
+}};
+
+fun[] caller(x: int): int = {{
+    return helper(x);
+}};
+
+thm calls(x: int): caller(x) == caller(x) = prf {{
+    rfl;
+}};
+
+thm small(x: int): 0 <= x -> 0 <= x = prf {{
+    {script}
+}};
+
+thm cites(x: int): 0 <= x -> 0 <= x = prf {{
+    qed small(x);
+}};
+"#
+        )
+    };
+    let states = |out: &fol_proof::front::ProofOutcome| -> Vec<(String, bool, bool)> {
+        let verdicts = out.verdicts.iter();
+        let mut states: Vec<_> = verdicts
+            .map(|v| {
+                let name = v.path.rsplit("::").next().unwrap().to_string();
+                (name, v.accepted, v.cached)
+            })
+            .collect();
+        states.sort();
+        states
+    };
+    let state = |name: &str, cached| (name.to_string(), true, cached);
+
+    let first = check_src_with_cache(&dir, &source("return x;", "fix h; lia;"), &cache);
+    assert!(first.is_ok(), "{:?}", first.diagnostics);
+    assert_eq!(
+        states(&first),
+        [
+            state("calls", false),
+            state("cites", false),
+            state("small", false)
+        ]
+    );
+
+    let changed = source("var y: int = x; return y;", "fix h; qed h;");
+    let second = check_src_with_cache(&dir, &changed, &cache);
+    assert!(second.is_ok(), "{:?}", second.diagnostics);
+    assert_eq!(
+        states(&second),
+        [
+            state("calls", true),
+            state("cites", true),
+            state("small", false)
+        ]
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

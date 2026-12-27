@@ -107,6 +107,9 @@ pub struct Globals {
     pub order: Vec<NameId>,
     /// Fingerprints of declared names.
     pub fingerprints: BTreeMap<String, u64>,
+    /// Fingerprints of what functions and theorems state, without the body or
+    /// the proof. A proof depends on these unless it unfolds the name.
+    pub surfaces: BTreeMap<String, u64>,
     /// Body-independent contract fingerprints (`routine` and `routine::spec`)
     /// derived strictly from routine signature + `req`/`ens` propositions.
     pub spec_fingerprints: BTreeMap<String, u64>,

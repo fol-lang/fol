@@ -517,44 +517,30 @@ impl<'w> Reflector<'w> {
         self.st.callees.get(path).map(Vec::as_slice).unwrap_or(&[])
     }
 
-    /// The verdict-cache fingerprint of the reflected routine at `path`: its
-    /// shown definition folded with its callees' fingerprints, transitively.
     pub fn clear_fingerprint_cache(&mut self) {
         self.st.fingerprints.clear();
     }
 
+    /// The verdict-cache fingerprint of the reflected routine at `path`: its
+    /// shown definition folded with what its callees state.
     pub fn fingerprint(&mut self, s: &mut Session, path: &str) -> Option<u64> {
-        let mut visiting = BTreeSet::new();
-        self.fingerprint_in(s, path, &mut visiting)
-    }
-
-    fn fingerprint_in(
-        &mut self,
-        s: &mut Session,
-        path: &str,
-        visiting: &mut BTreeSet<String>,
-    ) -> Option<u64> {
         if let Some(&fp) = self.st.fingerprints.get(path) {
             return Some(fp);
-        }
-        if !visiting.insert(path.to_string()) {
-            return Some(crate::cache::fnv(path.as_bytes()));
         }
         let shown = self.show(s, path)?;
         let mut h = crate::cache::fnv(shown.as_bytes());
         h = crate::cache::fnv1a(&s.pointer_width().to_le_bytes(), h);
         for c in self.callees(path).to_vec() {
-            let fc = s
-                .engine
-                .globals
-                .spec_fingerprints
-                .get(&c)
-                .copied()
-                .unwrap_or_else(|| self.fingerprint_in(s, &c, visiting).unwrap_or(0));
+            let spec = s.engine.globals.spec_fingerprints.get(&c).copied();
+            let fc = spec.unwrap_or_else(|| {
+                let kernel = self.reflected(&c).map(|callee| callee.kernel);
+                kernel.map_or(0, |kernel| {
+                    crate::cache::fingerprint_surface(&mut s.engine, &c, kernel)
+                })
+            });
             h = crate::cache::fnv1a(c.as_bytes(), h);
             h = crate::cache::fnv1a(&fc.to_le_bytes(), h);
         }
-        visiting.remove(path);
         self.st.fingerprints.insert(path.to_string(), h);
         Some(h)
     }

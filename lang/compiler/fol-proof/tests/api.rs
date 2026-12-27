@@ -122,9 +122,20 @@ fn cache_skips_unchanged_theorems_and_rechecks_changed_ones() {
     assert_ok(&r3);
     assert_eq!(
         r3.cached,
-        vec!["a3".to_string()],
-        "a1 changed and a2 depends on it"
+        vec!["a2".to_string(), "a3".to_string()],
+        "a2 depends on what a1 states, not on its proof"
     );
+    s3.recheck_fresh()
+        .expect("replayed theorems re-check from scratch");
+
+    let restated = text.replace(
+        "(thm a1 () ((n nat)) (== (+ 0 n) n) lia)",
+        "(thm a1 () ((n nat)) (<= (+ 0 n) n) lia)",
+    );
+    let m3 = read_module("cache", &restated).unwrap();
+    let r4 = session().check_module_cached(&m3, Some(&mut cache2));
+    assert!(r4.cached.iter().all(|name| name == "a3"), "{r4:?}");
+    assert!(!r4.accepted.contains(&"a2".to_string()), "{r4:?}");
 }
 
 #[test]
