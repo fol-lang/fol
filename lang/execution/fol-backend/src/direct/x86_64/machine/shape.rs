@@ -380,7 +380,7 @@ fn copy_into(
 }
 
 /// Gives the phis of a block the same input from `more` as from `like`.
-fn add_input(block: &mut Block, like: u32, more: u32) {
+pub(super) fn add_input(block: &mut Block, like: u32, more: u32) {
     let Some(place) = block.preds.iter().position(|&pred| pred == like) else {
         return;
     };
@@ -1026,7 +1026,7 @@ fn write_out(
 }
 
 /// Sets variables at the end of a block, all at the same time.
-fn set_all(code: &mut Code, block: u32, pairs: &[(Val, Val)]) {
+pub(super) fn set_all(code: &mut Code, block: u32, pairs: &[(Val, Val)]) {
     let mut held = Vec::with_capacity(pairs.len());
     for &(def, val) in pairs.iter().filter(|(_, val)| *val != NO_VAL) {
         let class = code.class(def);

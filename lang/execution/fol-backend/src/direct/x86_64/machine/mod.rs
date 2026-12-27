@@ -32,6 +32,7 @@ mod passes;
 pub mod place;
 mod recall;
 mod region;
+mod rounds;
 mod select;
 mod shape;
 mod sieve;
@@ -239,6 +240,11 @@ pub fn optimize(
         settle(&mut code, false);
     }
     if shape::double(&mut code)? {
+        tidy(&mut code);
+        passes::merge(&mut code);
+        settle(&mut code, false);
+    }
+    if rounds::pair(&mut code)? {
         tidy(&mut code);
         passes::merge(&mut code);
         settle(&mut code, false);
