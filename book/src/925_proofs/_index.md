@@ -128,11 +128,28 @@ The set is three-letter throughout: `fix` (intro), `qed` (exact), `app`
 `shw` (show), `exf` (exfalso), `abs` (contradiction), `asm` (assumption), `trv`,
 `spc`, `gen`, `rvt`, `spl`, `admit` (temporary proof hole, tracked as the
 explicit axiom `Proof::admit` and rejected under `--deny-admit` or `--release`),
-and the automation tier `smp` (simp), `lia` (linear arithmetic over `nat`,
+and the automation tier `aut` (all of the others in turn, and equality
+reasoning), `smp` (simp), `lia` (linear arithmetic over `nat`,
 `big`, and `int`, reporting concrete counterexample witnesses on false goals),
 `ring` (polynomial equalities and nonlinear monotonicity over `nat`, `big`, and
 fixed-width integers), `bv` (bitwise operations and bit-width bounds), `evl`
 (decide), and `clc` (calc).
+
+`aut` is the one to try first. It introduces the premises, splits a conjunction,
+and closes each part with whichever procedure can. It also knows that equal
+arguments give equal results, that a property of a value holds for an equal
+value, and that two variants of an `ent` differ, and it hands these equations to
+`lia`. When it cannot close a goal it prints what is left. Contracts and loop
+invariants are proved in the same way.
+
+```fol
+thm same_result(f: {fun (x: big): big}; a, b: big): a == b -> f(a) == f(b) = prf { aut; };
+
+thm moved_bound(f: {fun (x: big): big}; a, b: big): a == b -> f(a) <= 3 -> f(b) < 5 = prf { aut; };
+
+thm two_kinds(x, y: int):
+    x < y -> x + 1 <= y and (x + 1) * (x + 1) == x * x + 2 * x + 1 = prf { aut; };
+```
 
 ```fol
 thm sq_expand(x, y: int): (x + y) * (x + y) == x * x + 2 * x * y + y * y = prf {

@@ -18,14 +18,14 @@ use crate::cache::VerdictCache;
 use crate::engine::{kernel_limits, Engine, DEFAULT_FUEL};
 use crate::error::{LawFault, LawUnproven, ProofError, ProofErrorKind};
 use crate::names::is_loop_segment;
-use crate::pre::{Ident, Span, Tactic, Term};
+use crate::pre::{Span, Term};
 use crate::reflect::{ReflectedFn, Reflector};
 use crate::scope::{LocalKind, Scope};
 use crate::session::Session;
-use crate::tactic::{Goal, TacState};
+use crate::tactic::Goal;
 
-/// How contracts are proved, and in the first way invariants of loops.
-const TRIED: [&str; 2] = ["unf + lia", "unf + smp"];
+/// How contracts and invariants are proved.
+const TRIED: [&str; 1] = ["unf + aut"];
 
 /// Declares `T::inv(self: T): prp` for every `typ[inv = P]`.
 pub(crate) fn declare_type_invariants(
@@ -1432,7 +1432,7 @@ fn prove_loop_invariant(
                 law: "inv (base)".to_string(),
                 ty: lp.fol_name.clone(),
                 generics: Vec::new(),
-                fault: found.fault(&TRIED[..1]),
+                fault: found.fault(&TRIED),
             })),
         })?;
 
@@ -1462,7 +1462,7 @@ fn prove_loop_invariant(
             law: "inv (step)".to_string(),
             ty: lp.fol_name.clone(),
             generics: Vec::new(),
-            fault: found.fault(&TRIED[..1]),
+            fault: found.fault(&TRIED),
         })),
     })?;
     let step_proof = e.k.store.mk_lambda_fvars(&[k_var, ih_var], step_body);
@@ -1553,24 +1553,11 @@ fn prove_loop_step(
         Ok(g2) => g2,
         Err(_) => g0.clone(),
     };
-    let snap = e.meta.snapshot();
-    if e.tac_lia(&g, span).is_ok() {
+    let proof = e.close_code_goal(&g, span, |e| {
         let body = e.instantiate(g0.term);
-        if !e.has_unassigned(body) {
-            return Ok(e.k.store.mk_lambda_fvars(&intro_vars, body));
-        }
-    }
-    e.meta.rollback(snap);
-
-    let snap_ring = e.meta.snapshot();
-    if e.tac_ring(&g, span).is_ok() {
-        let body = e.instantiate(g0.term);
-        if !e.has_unassigned(body) {
-            return Ok(e.k.store.mk_lambda_fvars(&intro_vars, body));
-        }
-    }
-    e.meta.rollback(snap_ring);
-    Err(explain(e, &g, span))
+        (!e.has_unassigned(body)).then(|| e.k.store.mk_lambda_fvars(&intro_vars, body))
+    });
+    proof.ok_or_else(|| explain(e, &g, span))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1647,48 +1634,6 @@ pub(super) fn auto_prove_spec(
         Some(e.k.store.mk_lambda_fvars(&binders, body))
     };
 
-    let snap = e.meta.snapshot();
-    if e.tac_lia(&g, span).is_ok() {
-        if let Some(pr) = finish(e, &g0) {
-            return Ok(pr);
-        }
-    }
-    e.meta.rollback(snap);
-
-    let snap_ring = e.meta.snapshot();
-    if e.tac_ring(&g, span).is_ok() {
-        if let Some(pr) = finish(e, &g0) {
-            return Ok(pr);
-        }
-    }
-    e.meta.rollback(snap_ring);
-
-    let snap2 = e.meta.snapshot();
-    let mut st = TacState {
-        goals: vec![g.clone()],
-    };
-    let smp_tac = Tactic {
-        span,
-        name: Ident::new("smp", span),
-        options: Vec::new(),
-        args: Vec::new(),
-        arms: Vec::new(),
-    };
-    if e.tac_smp(&mut st, &smp_tac).is_ok() {
-        let solved = if st.goals.is_empty() {
-            true
-        } else {
-            st.goals
-                .iter()
-                .all(|sg| e.tac_lia(sg, span).is_ok() || e.tac_rfl(sg, span).is_ok())
-        };
-        if solved {
-            if let Some(pr) = finish(e, &g0) {
-                return Ok(pr);
-            }
-        }
-    }
-    e.meta.rollback(snap2);
-
-    Err(Box::new(g))
+    let proof = e.close_code_goal(&g, span, |e| finish(e, &g0));
+    proof.ok_or_else(|| Box::new(g))
 }

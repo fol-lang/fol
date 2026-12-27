@@ -129,7 +129,7 @@ impl Walk {
         e.fuel = Fuel::new(DEFAULT_FUEL);
         let goal = e.new_goal(scope.clone(), target);
         let before = e.meta.snapshot();
-        let is_proved = e.tac_lia(&goal, self.span).is_ok();
+        let is_proved = e.close_code_goal(&goal, self.span, |_| Some(())).is_some();
         e.meta.rollback(before);
         if !is_proved && self.failed.len() < MOST_FAILED {
             let mut view = e.view_goal(&goal);
