@@ -131,7 +131,7 @@ fn loop_measures_map_to_the_ordinals_reflection_uses() {
 }
 
 #[test]
-fn a_changed_callee_misses_the_cache_of_its_callers_theorem() {
+fn a_changed_callee_is_seen_by_the_kernel_not_by_the_cache() {
     let temp = fol_testkit::TempFixture::new("fol_proof_callee_cache");
     std::fs::create_dir_all(temp.path()).expect("scratch");
     let file = temp.join("main.fol");
@@ -161,11 +161,13 @@ fn a_changed_callee_misses_the_cache_of_its_callers_theorem() {
     let after = run();
     assert!(after.is_ok());
     assert_eq!(after.theorems().filter(|v| v.accepted).count(), 1);
-    assert_eq!(
-        cached(&after),
-        0,
-        "a changed callee proves the caller's theorem again"
-    );
+    assert_eq!(cached(&after), 1, "the kernel accepts the kept proof");
+
+    std::fs::write(&file, program.replace("return x + 1;", "return x + 2;")).expect("writes");
+    let wrong = run();
+    assert!(!wrong.is_ok(), "twice(1) is 5 now");
+    assert_eq!(cached(&wrong), 0);
+    assert_eq!(wrong.theorems().filter(|v| v.accepted).count(), 0);
 }
 
 #[test]

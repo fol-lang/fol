@@ -888,11 +888,7 @@ impl SyntaxSpanIndex {
             }
         }
         let syntax_index = program.syntax_index();
-        for index in 0..syntax_index.len() {
-            let syntax_id = fol_parser::ast::SyntaxNodeId(index);
-            let Some(origin) = syntax_index.origin(syntax_id) else {
-                continue;
-            };
+        for (syntax_id, origin) in syntax_index.iter() {
             let Some(file) = origin.file.as_deref() else {
                 continue;
             };
@@ -990,11 +986,7 @@ pub(super) fn syntax_at_position(
 ) -> Option<fol_parser::ast::SyntaxNodeId> {
     let path_text = path.to_string_lossy();
     let mut best: Option<(fol_parser::ast::SyntaxNodeId, usize)> = None;
-    for index in 0..program.syntax_index().len() {
-        let syntax_id = fol_parser::ast::SyntaxNodeId(index);
-        let Some(origin) = program.syntax_index().origin(syntax_id) else {
-            continue;
-        };
+    for (syntax_id, origin) in program.syntax_index().iter() {
         let Some(file) = origin.file.as_deref() else {
             continue;
         };

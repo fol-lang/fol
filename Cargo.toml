@@ -54,7 +54,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.8.1"
+version = "0.9.0"
 
 [package]
 name = "fol"
@@ -129,6 +129,21 @@ path = "test/native_recursive_types.rs"
 [[test]]
 name = "native_threads"
 path = "test/native_threads.rs"
+
+# Programs for other processors under Linux, linked without a C compiler.
+[[test]]
+name = "native_linux_targets"
+path = "test/native_linux_targets.rs"
+
+# Programs for WebAssembly, in the engines that are at hand.
+[[test]]
+name = "native_wasm"
+path = "test/native_wasm.rs"
+
+# Programs for Windows, which run where Wine is installed.
+[[test]]
+name = "native_windows"
+path = "test/native_windows.rs"
 
 [[test]]
 name = "std_library"

@@ -1383,6 +1383,20 @@ fn proof_tool_parses_axioms_show_and_goals() {
         parse(&["fol", "tool", "proof", "fuzz", "128"]),
         ProofSubcommand::Fuzz { samples: 128 }
     );
+    assert_eq!(
+        parse(&["fol", "tool", "proof", "audit"]),
+        ProofSubcommand::Audit {
+            path: None,
+            strict: false,
+        }
+    );
+    assert_eq!(
+        parse(&["fol", "tool", "proof", "audit", "app", "--strict"]),
+        ProofSubcommand::Audit {
+            path: Some("app".to_string()),
+            strict: true,
+        }
+    );
 
     let cli = parse_clean(&[
         "fol",

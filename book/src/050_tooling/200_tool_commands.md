@@ -95,6 +95,11 @@ checks. `release-fast` also drops the remaining overflow checks on `+`, `-`, and
 In every profile, a panic or runtime fault prints `fol runtime fault: ...` and
 its source line to standard error and ends the program with exit status 101.
 
+`fol code check` remembers in `.fol/build/checked/` which routines were right.
+After an edit it checks a routine again only when the routine changed, or the
+header of something that it can reach by name. Removing the directory has the
+next run check everything.
+
 Use `code` for:
 
 - driving the compile pipeline
@@ -177,7 +182,7 @@ Tooling commands:
 - `fol tool abi check --baseline <MANIFEST> --candidate <MANIFEST> [--allow-breaking]`
 - `fol tool abi package --prefix <DIR> --out <ARCHIVE> [--license <PATH>]`
 - `fol tool bind c [--alias <NAME>] [--target <TRIPLE>]`
-- `fol tool proof <axioms|show|goals|fuzz> ...` (`axioms` and `goals` accept `--json`)
+- `fol tool proof <axioms|show|goals|fuzz|audit> ...` (`axioms`, `goals` and `audit` accept `--json`)
 - `fol tool asm <disasm|inspect|check|asm|verify> ...`
 
 Examples:

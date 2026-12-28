@@ -28,6 +28,7 @@ pub mod errors;
 pub mod ids;
 pub mod imports;
 pub mod inject;
+mod loop_names;
 pub mod model;
 pub mod session;
 pub mod traverse;
@@ -38,6 +39,7 @@ pub use fol_package::PreparedPackage;
 pub use fol_parser::ast::ParsedSourceUnitKind;
 pub use ids::{IdTable, ImportId, ReferenceId, ScopeId, SourceUnitId, SymbolId};
 pub use inject::inject_build_stdlib_types;
+pub use loop_names::{is_loop_segment, loop_segment};
 pub use model::{
     ForeignConstantBinding, ForeignHandleBinding, ForeignRoutineBinding, MountedSymbolProvenance,
     ReferenceKind, ResolvedImport, ResolvedPackage, ResolvedProgram, ResolvedReference,
@@ -188,6 +190,18 @@ pub fn resolve_prepared_workspace_with_config(
     config: ResolverConfig,
 ) -> ResolverResult<ResolvedWorkspace> {
     Resolver::new().resolve_prepared_workspace_with_config(prepared, config)
+}
+
+/// Resolves a workspace whose packages are parsed without the bodies that
+/// `plan` leaves out.
+pub fn resolve_planned_workspace(
+    prepared: PreparedPackage,
+    config: ResolverConfig,
+    plan: std::sync::Arc<fol_parser::outline::BodyPlan>,
+) -> ResolverResult<ResolvedWorkspace> {
+    let mut session = ResolverSession::with_config(config);
+    session.set_body_plan(plan);
+    session.resolve_prepared_workspace(prepared)
 }
 
 #[cfg(test)]

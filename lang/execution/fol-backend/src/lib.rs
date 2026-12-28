@@ -1,5 +1,5 @@
 //! Backend turning lowered FOL workspaces into programs, libraries, firmware and
-//! browser modules.
+//! WebAssembly programs.
 //!
 //! Runnable output does not imply hosted source capabilities. Public
 //! `fol_model` remains `core` or `memo`; an evaluated bundled `standard`

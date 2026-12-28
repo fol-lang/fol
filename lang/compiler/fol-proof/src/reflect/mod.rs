@@ -11,7 +11,7 @@
 //! hypothesis) or `Bool.rec`; every arithmetic instruction is its checked
 //! model (`Int64.chk`, `Int64.nz`, `Int64.nov`), so overflow, division by
 //! zero, out-of-bounds, `assert`, and `panic` are `out.brk`, and `report` is
-//! `out.rpt`. A loop becomes a top-level definition `f::loop<k>` by
+//! `out.rpt`. A loop becomes a top-level definition `f::loop_<variable>` by
 //! well-founded recursion on its state under a `[dec = m]` measure, whose
 //! decrease obligation `lia` discharges when the definition is built.
 //!
@@ -93,7 +93,7 @@ impl ReflectOptions {
     }
 }
 
-/// A reflected loop: `f::loop<k>(captures.., state..)`.
+/// A reflected loop: `f::loop_<variable>(captures.., state..)`.
 #[derive(Clone, Debug)]
 pub struct ReflectedLoop {
     pub fol_name: String,
@@ -517,44 +517,30 @@ impl<'w> Reflector<'w> {
         self.st.callees.get(path).map(Vec::as_slice).unwrap_or(&[])
     }
 
-    /// The verdict-cache fingerprint of the reflected routine at `path`: its
-    /// shown definition folded with its callees' fingerprints, transitively.
     pub fn clear_fingerprint_cache(&mut self) {
         self.st.fingerprints.clear();
     }
 
+    /// The verdict-cache fingerprint of the reflected routine at `path`: its
+    /// shown definition folded with what its callees state.
     pub fn fingerprint(&mut self, s: &mut Session, path: &str) -> Option<u64> {
-        let mut visiting = BTreeSet::new();
-        self.fingerprint_in(s, path, &mut visiting)
-    }
-
-    fn fingerprint_in(
-        &mut self,
-        s: &mut Session,
-        path: &str,
-        visiting: &mut BTreeSet<String>,
-    ) -> Option<u64> {
         if let Some(&fp) = self.st.fingerprints.get(path) {
             return Some(fp);
-        }
-        if !visiting.insert(path.to_string()) {
-            return Some(crate::cache::fnv(path.as_bytes()));
         }
         let shown = self.show(s, path)?;
         let mut h = crate::cache::fnv(shown.as_bytes());
         h = crate::cache::fnv1a(&s.pointer_width().to_le_bytes(), h);
         for c in self.callees(path).to_vec() {
-            let fc = s
-                .engine
-                .globals
-                .spec_fingerprints
-                .get(&c)
-                .copied()
-                .unwrap_or_else(|| self.fingerprint_in(s, &c, visiting).unwrap_or(0));
+            let spec = s.engine.globals.spec_fingerprints.get(&c).copied();
+            let fc = spec.unwrap_or_else(|| {
+                let kernel = self.reflected(&c).map(|callee| callee.kernel);
+                kernel.map_or(0, |kernel| {
+                    crate::cache::fingerprint_surface(&mut s.engine, &c, kernel)
+                })
+            });
             h = crate::cache::fnv1a(c.as_bytes(), h);
             h = crate::cache::fnv1a(&fc.to_le_bytes(), h);
         }
-        visiting.remove(path);
         self.st.fingerprints.insert(path.to_string(), h);
         Some(h)
     }
@@ -754,7 +740,10 @@ fn reflect_routine(
     for ins in routine.instructions.iter() {
         let maybe_callee = match &ins.kind {
             LoweredInstrKind::Call { callee, .. } => Some(*callee),
-            LoweredInstrKind::RoutineRef { routine: callee } => Some(*callee),
+            LoweredInstrKind::RoutineRef { routine: callee }
+            | LoweredInstrKind::ClosureRef {
+                routine: callee, ..
+            } => Some(*callee),
             _ => None,
         };
         if let Some(callee) = maybe_callee {

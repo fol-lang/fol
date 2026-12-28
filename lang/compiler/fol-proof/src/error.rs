@@ -64,6 +64,17 @@ pub enum LawFault {
         law_statement: String,
         proof_statement: String,
     },
+    /// The parts of a contract or an invariant that were not proved.
+    Obligations(Vec<Obligation>),
+}
+
+/// A part of a contract, by its role and what it is about, such as
+/// `overflow-total`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Obligation {
+    pub name: String,
+    /// The goal with its hypotheses.
+    pub goal: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -183,6 +194,28 @@ impl ProofError {
                         "`thm ({ty}){written}` does not state the law `{law}` of `{standard}` at `{ty}`:\n\
                          the law is   {law_statement}\nthe proof has {proof_statement}"
                     ),
+                    LawFault::Obligations(parts) => {
+                        let kept = match law.as_str() {
+                            "spec" => "contract",
+                            _ => "invariant",
+                        };
+                        let mut text = format!("`{ty}` does not keep its {kept}");
+                        if let Some(first) = parts.first() {
+                            let Obligation { name, goal } = first;
+                            text.push_str(&format!(": `{name}` is not proved\n{goal}"));
+                        }
+                        let others: Vec<String> = parts
+                            .iter()
+                            .skip(1)
+                            .map(|part| format!("`{}`", part.name))
+                            .collect();
+                        if !others.is_empty() {
+                            text.push_str(&format!("\nalso not proved: {}", others.join(", ")));
+                        }
+                        let law = law.split(' ').next().unwrap_or(law);
+                        text.push_str(&format!("\nprove it in `thm ({ty}){law}(..): .. = prf {{ .. }};`"));
+                        text
+                    }
                 }
             }
         }

@@ -1095,6 +1095,9 @@ fn deep_current_dir(out: ptr) -> void {
     jle .unnamed
     cmp byte ptr [r12], 47
     je .store
+    // Those of Windows start with the letter of a drive.
+    cmp byte ptr [r12 + 1], 58
+    je .store
 .unnamed:
     xor edx, edx
 .store:

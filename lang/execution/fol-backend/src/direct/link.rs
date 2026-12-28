@@ -221,8 +221,14 @@ fn c_driver(target: &ResolvedTarget) -> BackendResult<String> {
     })
 }
 
-/// What a reader needs when the C compiler that links could not be started.
-fn missing_c_driver(target: &ResolvedTarget, cc: &str, error: &std::io::Error) -> String {
+/// What a reader needs when the C compiler that links for a reason could not be
+/// started.
+fn missing_c_driver(
+    target: &ResolvedTarget,
+    cc: &str,
+    reason: &str,
+    error: &std::io::Error,
+) -> String {
     let triple = target.rust_target_triple();
     let own = format!("CC_{}", triple.replace('-', "_"));
     let way_out = if target.runs_on_host().unwrap_or(false) {
@@ -232,7 +238,7 @@ fn missing_c_driver(target: &ResolvedTarget, cc: &str, error: &std::io::Error) -
     };
     format!(
         "no C compiler for '{triple}' was found: '{cc}' did not start ({error}); \
-         a program is linked with one, so {way_out}"
+         the program is linked with one because {reason}, so {way_out}"
     )
 }
 
@@ -433,7 +439,7 @@ fn link_direct_dev_binary_inner(
         } else {
             let mut cmd = Command::new(&ar_bin);
             cmd.arg("rcs").arg(&staged_binary).arg(obj_path);
-            for asm_obj in &asm_objects {
+            for asm_obj in asm_objects {
                 cmd.arg(asm_obj);
             }
             cmd.output().map_err(|error| {
@@ -478,7 +484,8 @@ fn link_direct_dev_binary_inner(
         });
     }
 
-    let runtime_archive = if plan.needs_runtime_archive {
+    let is_windows = config.machine_target.os() == fol_types::TargetOs::Windows;
+    let runtime_archive = if plan.needs_runtime_archive || is_windows {
         Some(cached_runtime_archive(
             paths,
             &config.machine_target,
@@ -497,6 +504,139 @@ fn link_direct_dev_binary_inner(
         target: config.machine_target.rust_target_triple().to_string(),
     });
 
+    let linked = match needs_driver(config) {
+        Some(reason) if is_windows => {
+            let message = format!("a Windows program cannot be linked: {reason}");
+            return Err(BackendError::new(BackendErrorKind::Unsupported, message));
+        }
+        Some(reason) => Err(reason.to_string()),
+        None => link_program(
+            obj_path,
+            &asm_objects,
+            runtime_archive.as_deref(),
+            &staged_binary,
+            &config.machine_target,
+        ),
+    };
+    if let Err(reason) = linked {
+        if is_windows {
+            let message = format!("a Windows program cannot be linked: {reason}");
+            return Err(BackendError::new(BackendErrorKind::BuildFailure, message));
+        }
+        link_with_driver(
+            config,
+            direct_dir,
+            obj_path,
+            &asm_objects,
+            runtime_archive.as_deref(),
+            &staged_binary,
+            &reason,
+        )?;
+    }
+
+    fs::rename(&staged_binary, &final_binary).map_err(|error| {
+        let _ = fs::remove_file(&staged_binary);
+        BackendError::new(
+            BackendErrorKind::BuildFailure,
+            format!(
+                "failed to publish direct artifact '{}' as '{}': {error}",
+                staged_binary.display(),
+                final_binary.display()
+            ),
+        )
+    })?;
+
+    Ok(BackendArtifact::CompiledBinary {
+        build_dir: config
+            .keep_build_dir
+            .then(|| direct_dir.display().to_string()),
+        binary_path: final_binary.display().to_string(),
+    })
+}
+
+/// Why a program cannot be linked here, if a C compiler has to link it.
+///
+/// `CC_<target>` or `FOL_LINKER` asks for that compiler.
+fn needs_driver(config: &BackendConfig) -> Option<&'static str> {
+    let target = &config.machine_target;
+    let key = format!("CC_{}", target.rust_target_triple().replace('-', "_"));
+    let has_libraries = config
+        .native_link_plan
+        .as_ref()
+        .is_some_and(|plan| !plan.atoms.is_empty());
+    // Programs for the glibc of another processor need nothing of that system here.
+    let triple = target.rust_target_triple();
+    let is_own = target.os() == fol_types::TargetOs::Windows
+        || match triple {
+            "x86_64-unknown-linux-gnu" => target.runs_on_host().unwrap_or(false),
+            "aarch64-unknown-linux-gnu" | "riscv64gc-unknown-linux-gnu" => true,
+            _ => false,
+        };
+    if config.product_kind() == BackendProductKind::SharedLibrary {
+        Some("it is a shared library")
+    } else if has_libraries || config.linked_imports.is_some() {
+        Some("it uses C libraries")
+    } else if !is_own {
+        Some("it is for another system")
+    } else if !matches!(crate::config::sanitizer_driver_flag(config), Ok(None)) {
+        Some("it has a sanitizer")
+    } else {
+        let asked = env_tool(&key).or_else(|| env_tool("FOL_LINKER"));
+        asked.map(|_| "the environment asks for one")
+    }
+}
+
+/// What the linker knows about the processor of a target.
+fn machine_of(
+    target: &fol_types::ResolvedTarget,
+) -> Result<&'static super::hosted::machine::Machine, String> {
+    use super::hosted::machine::{AARCH64, RISCV64, X86_64};
+    match target.arch() {
+        fol_types::TargetArch::X86_64 => Ok(&X86_64),
+        fol_types::TargetArch::Aarch64 => Ok(&AARCH64),
+        fol_types::TargetArch::Riscv64Gc => Ok(&RISCV64),
+        other => Err(format!("{other:?} programs need another linker")),
+    }
+}
+
+/// Links a program here. The reason of a failure is one for a full linker.
+fn link_program(
+    object: &Path,
+    assembly: &[PathBuf],
+    runtime: Option<&Path>,
+    output: &Path,
+    target: &fol_types::ResolvedTarget,
+) -> Result<(), String> {
+    let read = |path: &Path| {
+        fs::read(path).map_err(|error| format!("'{}' cannot be read: {error}", path.display()))
+    };
+    let assembly = assembly.iter().map(PathBuf::as_path);
+    let objects = std::iter::once(object).chain(assembly).map(read);
+    let runtime = runtime.map(read).transpose()?;
+    let objects = objects.collect::<Result<Vec<_>, _>>()?;
+    let program = match runtime.as_deref() {
+        Some(runtime) if target.os() == fol_types::TargetOs::Windows => {
+            super::hosted::link_for_windows(&objects, runtime)?
+        }
+        runtime => super::hosted::link(&objects, runtime, machine_of(target)?)?,
+    };
+    super::hosted::write_program(output, &program)
+        .map_err(|error| format!("'{}' cannot be written: {error}", output.display()))
+}
+
+/// Links with a C compiler, for a reason that a message about a missing one
+/// tells.
+fn link_with_driver(
+    config: &BackendConfig,
+    direct_dir: &Path,
+    obj_path: &Path,
+    asm_objects: &[PathBuf],
+    runtime_archive: Option<&Path>,
+    staged_binary: &Path,
+    reason: &str,
+) -> BackendResult<()> {
+    let product_kind = config.product_kind();
+    let sanitizer_flag = crate::config::sanitizer_driver_flag(config)?;
     let cc = c_driver(&config.machine_target)?;
     let mut cmd = driver_command(&cc);
     if config.machine_target.runs_on_host().unwrap_or(false) {
@@ -510,8 +650,8 @@ fn link_direct_dev_binary_inner(
     if let Some(flag) = sanitizer_flag {
         cmd.arg(flag);
     }
-    cmd.arg("-o").arg(&staged_binary).arg(obj_path);
-    for asm_obj in &asm_objects {
+    cmd.arg("-o").arg(staged_binary).arg(obj_path);
+    for asm_obj in asm_objects {
         cmd.arg(asm_obj);
     }
     // A shared library the product never calls does not become a load dependency.
@@ -544,15 +684,15 @@ fn link_direct_dev_binary_inner(
     }
 
     let output = cmd.output().map_err(|error| {
-        let _ = fs::remove_file(&staged_binary);
+        let _ = fs::remove_file(staged_binary);
         BackendError::new(
             BackendErrorKind::BuildFailure,
-            missing_c_driver(&config.machine_target, &cc, &error),
+            missing_c_driver(&config.machine_target, &cc, reason, &error),
         )
     })?;
 
     if !output.status.success() {
-        let _ = fs::remove_file(&staged_binary);
+        let _ = fs::remove_file(staged_binary);
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         let summary = crate::link_failure::summarize(&stderr).unwrap_or_else(|| {
@@ -570,25 +710,7 @@ fn link_direct_dev_binary_inner(
             format!("{summary}{recorded}"),
         ));
     }
-
-    fs::rename(&staged_binary, &final_binary).map_err(|error| {
-        let _ = fs::remove_file(&staged_binary);
-        BackendError::new(
-            BackendErrorKind::BuildFailure,
-            format!(
-                "failed to publish direct artifact '{}' as '{}': {error}",
-                staged_binary.display(),
-                final_binary.display()
-            ),
-        )
-    })?;
-
-    Ok(BackendArtifact::CompiledBinary {
-        build_dir: config
-            .keep_build_dir
-            .then(|| direct_dir.display().to_string()),
-        binary_path: final_binary.display().to_string(),
-    })
+    Ok(())
 }
 
 /// Compiles a C11 driver and links it with an object and the runtime into a
@@ -604,7 +726,7 @@ pub(super) fn link_c_driver(
     let failure = |detail: String| BackendError::new(BackendErrorKind::BuildFailure, detail);
     let target = &config.machine_target;
     let cc = c_driver(target)?;
-    let missing = |error| failure(missing_c_driver(target, &cc, &error));
+    let missing = |error| failure(missing_c_driver(target, &cc, "it contains C code", &error));
     driver_command(&cc)
         .arg("--version")
         .output()
@@ -781,6 +903,18 @@ fn assemble_standalone_asm_objects(
                 ),
             )
         })?;
+        let calls_linux = |line: &str| line.split("//").next().unwrap_or(line).trim() == "syscall";
+        if config.machine_target.os() == fol_types::TargetOs::Windows
+            && src.lines().any(calls_linux)
+        {
+            return Err(BackendError::new(
+                BackendErrorKind::Unsupported,
+                format!(
+                    "'{}' calls the Linux kernel, which a Windows program cannot",
+                    asm_path.display()
+                ),
+            ));
+        }
         let target_spec = match config.machine_target.arch() {
             fol_types::TargetArch::X86_64 => TargetSpec::X86_64_LINUX_ELF,
             fol_types::TargetArch::Aarch64 => TargetSpec::AARCH64_LINUX_ELF,

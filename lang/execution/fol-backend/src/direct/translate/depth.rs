@@ -9,9 +9,9 @@ const RBP: u8 = 5;
 
 /// Bytes below the return address of rsp and, while it points to the stack, rbp.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Depths {
-    rsp: Option<i64>,
-    rbp: Option<i64>,
+pub struct Depths {
+    pub rsp: Option<i64>,
+    pub rbp: Option<i64>,
 }
 
 fn is_reg(operand: &Operand, id: u8) -> bool {
@@ -68,7 +68,7 @@ fn after(inst: &Instruction, before: Depths) -> Depths {
 
 /// The bytes between rsp and the return address before each item, where they are
 /// the same on every way there.
-pub fn depths(items: &[FunctionItem]) -> Vec<Option<i64>> {
+pub fn frames(items: &[FunctionItem]) -> Vec<Option<Depths>> {
     let labels: HashMap<&str, usize> = items
         .iter()
         .enumerate()
@@ -87,15 +87,15 @@ pub fn depths(items: &[FunctionItem]) -> Vec<Option<i64>> {
         let (Some(item), Some(before)) = (items.get(index), known[index]) else {
             continue;
         };
-        let (after, target, falls) = match item {
+        let (after, ways, falls) = match item {
             FunctionItem::Inst(inst) => {
-                let (label, falls) = successors(inst);
-                let target = label.and_then(|name| labels.get(name).copied());
-                (after(inst, before), target, falls)
+                let (ways, falls) = successors(inst);
+                let ways = ways.iter().filter_map(|name| labels.get(name).copied());
+                (after(inst, before), ways.collect(), falls)
             }
-            _ => (before, None, true),
+            _ => (before, Vec::new(), true),
         };
-        for next in target.into_iter().chain(falls.then_some(index + 1)) {
+        for next in ways.into_iter().chain(falls.then_some(index + 1)) {
             let joined = match known[next] {
                 None => after,
                 Some(other) => Depths {
@@ -111,7 +111,10 @@ pub fn depths(items: &[FunctionItem]) -> Vec<Option<i64>> {
     }
     known.truncate(items.len());
     known
-        .into_iter()
-        .map(|depths| depths.and_then(|depths| depths.rsp))
-        .collect()
+}
+
+/// The same for rsp alone.
+pub fn depths(items: &[FunctionItem]) -> Vec<Option<i64>> {
+    let frames = frames(items).into_iter();
+    frames.map(|depths| depths?.rsp).collect()
 }

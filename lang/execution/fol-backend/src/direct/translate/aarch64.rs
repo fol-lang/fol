@@ -204,7 +204,7 @@ impl<'a> Translator<'a> {
         let mut index = pushes;
         while index < func.items.len() {
             self.live = flags.live_after[index];
-            self.kind = flags.before[index];
+            self.kind = flags.before[index].map(Kind::without_carry);
             self.depth = depths[index];
             index += match &func.items[index] {
                 FunctionItem::Label { name, .. } => {
@@ -235,6 +235,14 @@ impl<'a> Translator<'a> {
                     1
                 }
             };
+        }
+        // The assembler wants an instruction that it knows behind each label.
+        let is_known = |item: &FunctionItem| matches!(item, FunctionItem::Inst(inst) if inst.mnemonic != "ud2");
+        let is_label = |item: &FunctionItem| matches!(item, FunctionItem::Label { .. });
+        let ends = [is_known as fn(&FunctionItem) -> bool, is_label];
+        let [last_known, last_label] = ends.map(|is_it| func.items.iter().rposition(is_it));
+        if last_label > last_known {
+            put!(self, "brk #0");
         }
         self.out.push_str("}\n");
         Ok(())
@@ -1877,12 +1885,46 @@ impl<'a> Translator<'a> {
                 put!(self, "f{action} {bank}{dst}, {bank}{dst}, {bank}{right}");
                 Ok(())
             }
+            "minsd" | "maxsd" | "minss" | "maxss" => {
+                if self.live != 0 {
+                    return Err("flags across a choice of numbers".to_string());
+                }
+                let dst = vector(&ops[0])?;
+                let right = self.read_vector(&ops[1], bytes, 24)?;
+                // The second number is the result unless the first is beyond it.
+                put!(self, "fcmp {bank}{dst}, {bank}{right}");
+                let first = if word.starts_with("min") { "mi" } else { "gt" };
+                put!(
+                    self,
+                    "fcsel {bank}{dst}, {bank}{dst}, {bank}{right}, {first}"
+                );
+                Ok(())
+            }
             "sqrtsd" | "sqrtss" => {
                 let dst = vector(&ops[0])?;
                 let source = self.read_vector(&ops[1], bytes, 24)?;
                 put!(self, "fsqrt {bank}{dst}, {bank}{source}");
                 Ok(())
             }
+            "sqrtpd" => {
+                let dst = vector(&ops[0])?;
+                let source = self.read_vector(&ops[1], 16, 24)?;
+                // fsqrt vD.2d, vS.2d
+                let word = 0x6ee1_f800_u32 | (u32::from(source) << 5) | u32::from(dst);
+                put!(self, ".u32 {word}");
+                Ok(())
+            }
+            "addpd" => self.three_same(0x4e60_d400, ops, false),
+            "subpd" => self.three_same(0x4ee0_d400, ops, false),
+            "mulpd" => self.three_same(0x6e60_dc00, ops, false),
+            "divpd" => self.three_same(0x6e60_fc00, ops, false),
+            "addps" => self.three_same(0x4e20_d400, ops, false),
+            "subps" => self.three_same(0x4ea0_d400, ops, false),
+            "mulps" => self.three_same(0x6e20_dc00, ops, false),
+            "divps" => self.three_same(0x6e20_fc00, ops, false),
+            "unpcklpd" => self.three_same(0x4ec0_3800, ops, false),
+            "unpckhpd" => self.three_same(0x4ec0_7800, ops, false),
+            "andnpd" | "andnps" => self.three_same(0x4e60_1c00, ops, true),
             "ucomisd" | "ucomiss" | "comisd" | "comiss" => {
                 let left = vector(&ops[0])?;
                 let right = self.read_vector(&ops[1], bytes, 24)?;

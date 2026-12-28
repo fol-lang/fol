@@ -1182,13 +1182,14 @@ fn test_backend_cli_surfaces_build_failures_as_backend_diagnostics() {
     fs::create_dir_all(&temp_root).expect("Should create backend failure fixture dir");
     let fixture = write_backend_scalar_fixture(&temp_root);
     let missing_compiler = temp_root.join("missing-cc");
+    let variable = format!("CC_{}_unknown_linux_gnu", std::env::consts::ARCH);
 
     let output = run_fol_with_env(
         &[fixture
             .to_str()
             .expect("Backend failure fixture path should be valid utf-8")],
         &[(
-            "CC",
+            variable.as_str(),
             missing_compiler
                 .to_str()
                 .expect("Missing compiler path should be valid utf-8"),

@@ -104,7 +104,7 @@ fn drop_literals(code: &mut Code) -> bool {
     for ins in code.blocks.iter().flat_map(|block| &block.ins) {
         if let (Op::Lea, Arg::Mem(mem)) = (ins.op, ins.args[0]) {
             literal[ins.def as usize] = matches!(mem.base, Base::Symbol(id)
-                if code.symbols[id as usize].starts_with("__fol_ro_"));
+                if code.symbols[id as usize].starts_with(super::super::constants::PREFIX));
         }
     }
     let mut changed = false;

@@ -173,9 +173,12 @@ pub fn render_lowered_workspace(workspace: &LoweredWorkspace) -> String {
                 let _ = writeln!(output, "    block b{}", block_id.0);
                 for instr_id in &block.instructions {
                     if let Some(instr) = routine.instructions.get(*instr_id) {
+                        let witness = routine.proven_safe_instrs.get(instr_id);
+                        let unchecked =
+                            witness.map_or(String::new(), |why| format!(" unchecked by {why}"));
                         let _ = writeln!(
                             output,
-                            "      i{} result={} {}",
+                            "      i{} result={} {}{unchecked}",
                             instr.id.0,
                             instr
                                 .result

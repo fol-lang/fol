@@ -1,15 +1,19 @@
 //! Optimizes routines after all of them were emitted, some at the same time.
 
+use super::super::translate::{boundary::CBoundary, fits};
 use super::emit::RSP;
 use super::instr::wrap_body;
-use super::machine::{known_shape, optimize, CallNote, CallShape, Frame, InlineBody, Kind, Reach};
-use super::ModuleContext;
+use super::machine::{
+    known_shape, optimize, Aim, CallNote, CallShape, Frame, InlineBody, Kind, Reach,
+};
+use super::{make_asma_function, ModuleContext};
 use asma::ir::{Function, FunctionItem, Operand};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 /// The body of a routine with all that the optimizer has to know about it.
+#[derive(Clone)]
 pub struct Unfinished {
     pub name: String,
     pub items: Vec<FunctionItem>,
@@ -26,7 +30,15 @@ pub struct Unfinished {
 }
 
 impl Unfinished {
-    fn finish(self, inlines: &HashMap<String, InlineBody>) -> Vec<FunctionItem> {
+    /// Optimizes the body. A routine whose code is translated over `boundary`
+    /// stays as it is if the better code cannot be.
+    fn finish(
+        self,
+        inlines: &HashMap<String, InlineBody>,
+        arch: asma::target::Arch,
+        boundary: Option<&CBoundary>,
+        aim: Aim,
+    ) -> Vec<FunctionItem> {
         let frame = Frame {
             locals: self.locals,
             calls: &known_shape,
@@ -40,9 +52,18 @@ impl Unfinished {
             reaches: self.reaches,
             returns_into: self.returns_into,
             epilogue: &self.epilogue,
+            aim,
         };
-        optimize(&self.name, &self.items, &frame)
-            .unwrap_or_else(|_| wrap_body(&self.name, self.items, self.frame_size))
+        if let Ok(items) = optimize(&self.name, &self.items, &frame) {
+            let Some(boundary) = boundary else {
+                return items;
+            };
+            let mut function = make_asma_function(self.name.clone(), false, items);
+            if fits(arch, &function, boundary) {
+                return std::mem::take(&mut function.items);
+            }
+        }
+        wrap_body(&self.name, self.items, self.frame_size, aim == Aim::Small)
     }
 }
 
@@ -144,12 +165,22 @@ pub fn finish_routines(ctx: &mut ModuleContext<'_>) {
     let work: Vec<_> = left.into_iter().map(|one| Mutex::new(Some(one))).collect();
     let next = AtomicUsize::new(0);
     let inlines = &ctx.inlines;
+    let boundary = (ctx.arch != asma::target::Arch::X86_64).then_some(&ctx.c_boundary);
+    let aim = match ctx.plan.arch {
+        _ if boundary.is_some() => Aim::Processor,
+        fol_types::TargetArch::Wasm => Aim::Module,
+        fol_types::TargetArch::ThumbV7em => Aim::Small,
+        _ => Aim::Machine,
+    };
     let run = || {
         let mut done = Vec::new();
         while let Some(slot) = work.get(next.fetch_add(1, Ordering::Relaxed)) {
             let routine = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
             if let Some(routine) = routine {
-                done.push((routine.name.clone(), routine.finish(inlines)));
+                done.push((
+                    routine.name.clone(),
+                    routine.finish(inlines, ctx.arch, boundary, aim),
+                ));
             }
         }
         done

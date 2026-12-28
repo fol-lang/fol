@@ -195,12 +195,12 @@ thm heap_sift_down_loop_len(T: ord)(k: nat):
         big::nat_abs(size - idx) < k ->
         0 <= idx -> idx < size ->
         size == big::ofNat(lst::len(out)) -> lst::len(out) <= 1000000 ->
-        lst::len(heap_sift_down::loop0(size, out, idx)) == lst::len(out) = prf {
+        lst::len(heap_sift_down::loop_parent(size, out, idx)) == lst::len(out) = prf {
     ind k {
         is zero -> { fix size, idx, out, hk, hp0, hlt, hsz, hmax; exf; lia; };
         is succ(m, ih) -> {
             fix size, idx, out, hk, hp0, hlt, hsz, hmax;
-            unf heap_sift_down::loop0;
+            unf heap_sift_down::loop_parent;
             unf int::chk;
             cas big::decLe(-9223372036854775808, idx * 2) {
                 is isFalse(hbad) -> { exf; lia; };
@@ -542,7 +542,7 @@ thm[exp] heap_pop_len(T: ord)(xs: vec[T]):
                                                                                                                                 is isFalse(hbad) -> { exf; lia; };
                                                                                                                                 is isTrue(hhi2) -> {
                                                                                                                                     unf heap_sift_down;
-                                                                                                                                    hav hsd: out::holds(heap_sift_down::loop0(int::mk(big::ofNat(lst::len(ys)), big::le_of_ble_eq_true(-9223372036854775808, big::ofNat(lst::len(ys)), eq::refl(true)), hhi2), ys, 0), fun(r3: vec[T]) => lst::len(r3) == lst::len(ys));
+                                                                                                                                    hav hsd: out::holds(heap_sift_down::loop_parent(int::mk(big::ofNat(lst::len(ys)), big::le_of_ble_eq_true(-9223372036854775808, big::ofNat(lst::len(ys)), eq::refl(true)), hhi2), ys, 0), fun(r3: vec[T]) => lst::len(r3) == lst::len(ys));
                                                                                                                                     app heap_sift_down_loop_len(lst::len(ys) + 1);
                                                                                                                                     lia;
                                                                                                                                     lia;
@@ -592,12 +592,12 @@ thm heap_push_loop_len(T: ord)(k: nat):
     all out: vec[T], all child: int,
         big::nat_abs(child) < k ->
         0 <= child -> child < big::ofNat(lst::len(out)) -> lst::len(out) <= 1000001 ->
-        lst::len(heap_push::loop0(out, child)) == lst::len(out) = prf {
+        lst::len(heap_push::loop_child(out, child)) == lst::len(out) = prf {
     ind k {
         is zero -> { fix out, child, hk, hc0, hlt, hmax; exf; lia; };
         is succ(m, ih) -> {
             fix out, child, hk, hc0, hlt, hmax;
-            unf heap_push::loop0;
+            unf heap_push::loop_child;
             cas big::decLt(0, child) {
                 is isFalse(hdone) -> rfl;
                 is isTrue(hpos) -> {

@@ -55,10 +55,10 @@ thm digit_count_loop_ge(n: nat):
     all left, found: int, big::nat_abs(left) < n ->
     0 <= left -> 0 <= found -> found + big::ofNat(n) <= 1000000 ->
     (left > 0 or found >= 1) ->
-    1 <= digit_count::loop0(left, found) = prf {
+    1 <= digit_count::loop_left(left, found) = prf {
     ind n {
         is zero -> { fix left, found, h1, h2, h3, h4, h5; exf; lia; };
-        is succ(k, ih) -> { fix left, found, h1, h2, h3, h4, h5; unf digit_count::loop0; lia; };
+        is succ(k, ih) -> { fix left, found, h1, h2, h3, h4, h5; unf digit_count::loop_left; lia; };
     };
 };
 

@@ -2,7 +2,7 @@
 //! and `loop[dec = m]` measures. A name that resolves (a lemma, a parameter, a
 //! routine) is recorded for navigation and rename; one that does not (a
 //! hypothesis a tactic introduced, a prelude lemma like `nat::add_succ`, a
-//! constructor path like `even::step`, a loop like `f::loop0`) is left for the
+//! constructor path like `even::step`, a loop like `f::loop_i`) is left for the
 //! elaborator, which reports it as V1007 when it is unknown there too.
 
 use crate::{

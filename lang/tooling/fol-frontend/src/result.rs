@@ -10,7 +10,7 @@ pub enum FrontendArtifactKind {
     Binary,
     FirmwareImage,
     WasmModule,
-    WasmAbi,
+    WasmScript,
     LinkMap,
     /// A `.a`/`.lib` static archive.
     StaticLibrary,
@@ -48,7 +48,7 @@ impl FrontendArtifactKind {
             Self::Binary => "binary",
             Self::FirmwareImage => "firmware-image",
             Self::WasmModule => "wasm-module",
-            Self::WasmAbi => "wasm-abi",
+            Self::WasmScript => "wasm-script",
             Self::LinkMap => "link-map",
             Self::ReleaseArchive => "release-archive",
             Self::StaticLibrary => "static-library",

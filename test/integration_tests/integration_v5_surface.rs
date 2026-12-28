@@ -210,7 +210,7 @@ pro[] main(): int = {
 ";
 
 #[test]
-fn test_a_changed_callee_rechecks_its_callers_theorem() {
+fn test_a_changed_callee_is_weighed_by_the_kernel() {
     let root = workspace_copy("erasure_ghost");
     let main = root.join("src/main.fol");
     std::fs::write(&main, CALLER_AND_CALLEE).expect("fixture source writes");
@@ -234,10 +234,17 @@ fn test_a_changed_callee_rechecks_its_callers_theorem() {
     let third = run_fol_in_dir(&root, &["code", "check"]);
     let third_text = plain_output(&third);
     assert!(
-        third.status.success()
-            && third_text.contains("1 theorem(s) proved")
-            && !third_text.contains("verdict cache"),
-        "a changed callee proves the caller's theorem again, not from the cache:\n{third_text}"
+        third.status.success() && third_text.contains("(1 from the verdict cache)"),
+        "the kernel accepts the kept proof for the changed callee:\n{third_text}"
+    );
+
+    let wrong = CALLER_AND_CALLEE.replace("return x + 1;", "return x + 2;");
+    std::fs::write(&main, wrong).expect("fixture source writes");
+    let fourth = run_fol_in_dir(&root, &["code", "check"]);
+    let fourth_text = plain_output(&fourth);
+    assert!(
+        !fourth.status.success() && fourth_text.contains("twice_one"),
+        "the theorem is false for this callee:\n{fourth_text}"
     );
 }
 
@@ -510,4 +517,72 @@ fn test_proof_explanations_show_examples_that_behave_as_described() {
             }
         }
     }
+}
+
+#[test]
+fn test_proof_audit_lists_all_that_is_trusted() {
+    let root = workspace_copy("erasure_ghost");
+    let main = root.join("src/main.fol");
+    let source = std::fs::read_to_string(&main).expect("fixture source reads");
+    let trusted = r#"
+asm[exp, req = b >= 0, ens = result == a + b] checked_add(a: int[64], b: int[64]): int[64] = {
+    x86_64 = { lea $ret, [$a + $b]; ret; };
+    aarch64 = { add $ret, $a, $b; ret; };
+};
+asm[exp] plain_add(a: int[64], b: int[64]): int[64] = {
+    x86_64 = { lea $ret, [$a + $b]; ret; };
+    aarch64 = { add $ret, $a, $b; ret; };
+};
+thm guessed(a, b: big): a <= b or b <= a = prf {
+    cas excluded_middle(a <= b) {
+        is inl(h) -> { lft; qed h; };
+        is inr(h) -> { rgt; admit; };
+    };
+};
+thm relies(a, b: big): a <= b or b <= a = prf {
+    qed guessed(a, b);
+};
+"#;
+    let run = |arguments: &[&str]| {
+        let output = run_fol_in_dir(&root, &[&["tool", "proof", "audit"], arguments].concat());
+        (output.status.success(), plain_output(&output))
+    };
+
+    let (ok, text) = run(&["--strict"]);
+    assert!(ok, "an assumed theorem is not an admitted proof:\n{text}");
+    std::fs::write(&main, format!("{source}{trusted}")).expect("fixture source writes");
+    let text_of = format!("{source}{trusted}");
+    let line_of = |part: &str| {
+        let before = text_of.split(part).next().expect("the part is there");
+        before.lines().count() + usize::from(before.ends_with('\n'))
+    };
+    let (ok, text) = run(&[]);
+    assert!(ok, "the audit alone refuses nothing:\n{text}");
+    for (kind, name, part) in [
+        ("admit", "guessed", "admit;"),
+        ("assumed-theorem", "excluded_middle", "thm[axm]"),
+        ("asm-contract", "checked_add", "asm[exp, req"),
+        ("asm", "plain_add", "asm[exp] plain"),
+    ] {
+        let place = format!("workspace::{name}  src/main.fol:{}", line_of(part));
+        let is_listed =
+            |line: &str| line.starts_with(&format!("{kind} ")) && line.ends_with(&place);
+        assert!(text.lines().any(is_listed), "{kind} {place}:\n{text}");
+    }
+    for grounds in [
+        "guessed: Proof::admit, workspace::excluded_middle",
+        "relies: Proof::admit, workspace::excluded_middle",
+    ] {
+        assert!(text.contains(grounds), "{grounds}:\n{text}");
+    }
+    let (ok, text) = run(&["--strict"]);
+    assert!(!ok, "an admitted proof is refused:\n{text}");
+    assert!(text.contains("1 proof step(s) are admitted"), "{text}");
+    let (ok, text) = run(&["--json"]);
+    assert!(ok && text.contains(r#""kind": "admit""#), "{text}");
+
+    let outside = root.parent().expect("the root has a parent");
+    let path = root.display().to_string();
+    let output = run_fol_in_dir(outside, &["tool", "proof", "audit", &path, "--strict"]);
+    assert!(!output.status.success(), "a path names the workspace");
 }

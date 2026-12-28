@@ -15,6 +15,7 @@ pub mod opt;
 mod payloads;
 pub mod render;
 pub mod session;
+mod type_facts;
 pub mod types;
 mod verify;
 
@@ -24,7 +25,7 @@ pub use control::{
     LoweredAsmSpec, LoweredBinaryOp, LoweredBlock, LoweredForeignCall, LoweredInstr,
     LoweredInstrKind, LoweredLinearKind, LoweredLocal, LoweredOperand, LoweredPlaceProj,
     LoweredQuery, LoweredQueryRelation, LoweredRoutine, LoweredSwitchCase, LoweredTerminator,
-    LoweredUnaryOp, PayloadPlace, RelationOp, SourcePlace,
+    LoweredUnaryOp, PayloadPlace, RelationOp, SourcePlace, Witness,
 };
 pub use errors::{LoweringError, LoweringErrorKind};
 pub use ids::{

@@ -71,7 +71,6 @@ pub(crate) fn reject(message: impl std::fmt::Display) -> BackendError {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PortableEnvironment {
     Board(TargetBoard),
-    Browser,
     CArchive { certified_import: bool },
 }
 
@@ -146,13 +145,6 @@ fn validate_type(
     match workspace.type_table().get(id) {
         Some(LoweredType::Builtin(LoweredBuiltinType::Str)) => {
             Err(reject("does not support str values"))
-        }
-        Some(LoweredType::Builtin(LoweredBuiltinType::Float(_)))
-            if environment == PortableEnvironment::Board(TargetBoard::QemuVirtRv64) =>
-        {
-            Err(reject(
-                "does not support floating-point context on qemu-virt-rv64",
-            ))
         }
         Some(LoweredType::Builtin(_)) => Ok(()),
         Some(LoweredType::ForeignHandle { .. }) if managed_archive(environment) => Ok(()),
@@ -435,8 +427,6 @@ fn portable_operation(kind: &LoweredInstrKind, environment: PortableEnvironment)
                     ))
                 || (environment == PortableEnvironment::Board(TargetBoard::QemuVirtRv64)
                     && intrinsic_by_id(*intrinsic).is_some_and(is_rv64_user_device))
-                || (environment == PortableEnvironment::Browser
-                    && intrinsic_by_id(*intrinsic).is_some_and(fol_intrinsics::is_browser_device))
         }
         _ => false,
     }

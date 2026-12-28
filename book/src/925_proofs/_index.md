@@ -128,11 +128,28 @@ The set is three-letter throughout: `fix` (intro), `qed` (exact), `app`
 `shw` (show), `exf` (exfalso), `abs` (contradiction), `asm` (assumption), `trv`,
 `spc`, `gen`, `rvt`, `spl`, `admit` (temporary proof hole, tracked as the
 explicit axiom `Proof::admit` and rejected under `--deny-admit` or `--release`),
-and the automation tier `smp` (simp), `lia` (linear arithmetic over `nat`,
+and the automation tier `aut` (all of the others in turn, and equality
+reasoning), `smp` (simp), `lia` (linear arithmetic over `nat`,
 `big`, and `int`, reporting concrete counterexample witnesses on false goals),
 `ring` (polynomial equalities and nonlinear monotonicity over `nat`, `big`, and
 fixed-width integers), `bv` (bitwise operations and bit-width bounds), `evl`
 (decide), and `clc` (calc).
+
+`aut` is the one to try first. It introduces the premises, splits a conjunction,
+and closes each part with whichever procedure can. It also knows that equal
+arguments give equal results, that a property of a value holds for an equal
+value, and that two variants of an `ent` differ, and it hands these equations to
+`lia`. When it cannot close a goal it prints what is left. Contracts and loop
+invariants are proved in the same way.
+
+```fol
+thm same_result(f: {fun (x: big): big}; a, b: big): a == b -> f(a) == f(b) = prf { aut; };
+
+thm moved_bound(f: {fun (x: big): big}; a, b: big): a == b -> f(a) <= 3 -> f(b) < 5 = prf { aut; };
+
+thm two_kinds(x, y: int):
+    x < y -> x + 1 <= y and (x + 1) * (x + 1) == x * x + 2 * x + 1 = prf { aut; };
+```
 
 ```fol
 thm sq_expand(x, y: int): (x + y) * (x + y) == x * x + 2 * x * y + y * y = prf {
@@ -256,7 +273,10 @@ fun[exp] count_up(n: int): int = {
 thm count_three: count_up(3) == 3 = prf { evl; };
 ```
 
-A reflected loop is also named in proofs, as `count_up::loop0`, so a property
+A reflected loop is also named in proofs, after the first variable in its measure
+that the loop changes: `count_up::loop_i`. A second loop over a variable of the
+same name is `loop_i_2`. Loops that are added or removed elsewhere in the routine
+do not change the name. So a property
 of every input is proven by induction over the loop. The showcase
 `test/apps/showcases/proven_nums` proves this way that `std::nums::clamp_int`
 stays in range, that `std::nums::sign_int` matches the sign, and that
@@ -276,8 +296,8 @@ unions (`ent` with `when`), `opt`, `err`, ownership and borrow parameters
 value is a `big` with the width's range as hypotheses, and its arithmetic breaks
 outside that range: `i8` from `-128` to `127`, `u64` from `0` to
 `18446744073709551615`, and `int[arch]` and `int[uarch]` at the selected
-target's pointer width (32 bits on 32-bit targets such as `thumbv7em-none-eabi`
-and `wasm32-unknown-unknown`, 64 bits on 64-bit targets). Bitwise intrinsics (`.bit_and`, `.bit_or`, `.bit_xor`,
+target's pointer width (32 bits on 32-bit targets such as `thumbv7em-none-eabi`,
+and 64 bits on all others, `wasm32` included). Bitwise intrinsics (`.bit_and`, `.bit_or`, `.bit_xor`,
 `.bit_not`, `.shl`, `.shr`), wrapping arithmetic (`.wrapping_add`,
 `.wrapping_sub`, `.wrapping_mul`), saturating arithmetic (`.saturating_add`,
 `.saturating_sub`), `.widen`, and `.narrow` all reflect. In a proposition,
@@ -293,7 +313,7 @@ kernel and erased completely from the compiled program:
   without unfolding the callee.
 - `loop[dec = m, inv = P]` proves loop invariant `P` alongside termination
   measure `m` by strong induction over `m`, without writing a separate theorem
-  over `loop0`.
+  over the loop.
 - `typ[inv = P]` states a type invariant `P` over a record's `self` fields,
   enforced whenever a value of that type is constructed and assumed whenever
   one is received.
@@ -319,6 +339,73 @@ typ[inv = self.lo <= self.hi] BoundRange: rec = {
 fun[req = a <= b, ens = true] make_bound_range(a, b: int): BoundRange = {
     return { lo = a, hi = b };
 };
+```
+
+A routine changes a value of its caller through a `[mut, bor]` parameter, so
+`ens` has two values to speak of: `c.old` is the value at the entry and `c.new`
+the one at the exit. The bare name is an error there. In `req` the name is the
+value at the entry. A loop invariant uses the bare name for the value at each
+turn, and `c.old` for the one at the entry of the routine.
+
+```fol
+typ Counter: rec = {
+    var hits: int;
+    var limit: int;
+};
+
+pro[req = c.hits < 1000, ens = c.new.hits == c.old.hits + 1 and c.new.limit == c.old.limit]
+hit(c[mut, bor]: Counter): non = {
+    c.hits = c.hits + 1;
+    return;
+};
+
+pro[req = 0 <= n and n <= 1000 and 0 <= c.hits and c.hits <= 1000, ens = c.new.hits == c.old.hits + n]
+hit_all(c[mut, bor]: Counter, n: int): non = {
+    var[mut] i: int = 0;
+    loop[dec = big::nat_abs(n - i),
+         inv = 0 <= i and i <= n and n <= 1000 and c.old.hits <= 1000 and c.hits == c.old.hits + i](i < n) {
+        c.hits = c.hits + 1;
+        i = i + 1;
+    };
+    return;
+};
+```
+
+A function that is written where it is passed on needs no contract: what its
+body does is its contract, and the values it captures are known. The routine it
+is passed to is opened as well, unless it has a contract of its own. A function
+that changes what it captures has no proof model, and a `req` that speaks of a
+function argument is not proved at a call yet, so such a call is refused.
+
+```fol
+fun[exp] apply_two(step: {fun (value: int): int}, x: int): int = {
+    return step(step(x));
+};
+
+fun[req = 0 <= x and x <= 1000 and 0 <= by and by <= 9, ens = res == x + 2 * by]
+add_twice(x: int, by: int): int = {
+    return apply_two(fun(value: int)[by[mov]]: int = { return value + by; }, x);
+};
+```
+
+When a contract is not proved, the message names the part that is missing by its
+role and what it is about, and shows the goal of that part alone. The name stays
+the same when other lines change:
+
+| Part | What has to hold |
+|---|---|
+| `overflow-total` | the new `total` fits its type |
+| `in_bounds-i` | the index `i` lies inside the container |
+| `nonzero-by` | the divisor `by` is not zero |
+| `returns-a` | what `ens` says of the result |
+| `loop-i` | the loop that counts with `i` keeps the contract |
+| `no_report`, `no_fault` | the routine does not end with an error or a fault |
+
+```text
+`next` does not keep its contract: `overflow-total` is not proved
+total: int
+req: 0 <= total
+|- total + 1 <= 9223372036854775807
 ```
 
 ```fol
@@ -585,12 +672,12 @@ share one reflected instance.
 
 `fol code check` and `fol code build` run the prover after lowering. Verdicts
 are cached per declaration in `.fol/build/proof/`, keyed by a fingerprint of the
-declaration and everything it mentions. Routines with an accepted
-`fun[req, ens]` contract expose a body-independent spec fingerprint so
-refactoring a callee's body (without changing its signature or `req`/`ens`)
-re-proves only the callee's own spec while keeping downstream callers and
-non-unfolding theorems cached (explicit `unf` still keys on the callee body, and
-every cached replay is kernel-checked). Cache replay elaborates the source
+declaration and of what everything it mentions states: the signature and
+`req`/`ens` of a routine, and the proposition of a theorem. The body of a
+routine and the proof of a theorem count only where a proof names them in
+`unf`, so refactoring a callee keeps the proofs of its callers cached. Every
+cached replay is kernel-checked, so a proof that no longer holds is run again
+from its source. Cache replay elaborates the source
 statement, matches its declaration kind, universe parameters and kernel type,
 then kernel-checks the cached proof. Malformed or mismatched entries fall back
 to the source proof. Entries with auxiliary declarations also re-run the proof
@@ -611,6 +698,10 @@ axiom-free and admit-free proof of totality, AND clones preconditioned
 invoked strictly from kernel-verified call sites (unverified callers continue
 invoking the checked entry point; debug builds keep all runtime checks enabled,
 and routines using `admit` or `thm[axm]` remain checked).
+Every check that is left out keeps the reason with it: the theorem, or the
+bounds of the loop around it. The build stops if one of these theorems is not
+among those that the kernel accepted, and `fol code emit lowered` shows the
+reason beside the instruction, as `unchecked by theorem app::safe_bump_total`.
 
 Standard library modules (`std::nums`, `std::chars`, `std::grid`, `std::strn`,
 `std::fmt`, `std::heap`, `std::jsondoc`) ship kernel-checked exported theorems
@@ -641,6 +732,30 @@ diagnostics, offers tactic and hypothesis completions inside `prf { ... }`,
 provides quick-fix code actions on `V1002`/`V1004`/`V1005` failures (`admit;`,
 `fix h;`, and `cas`/`ind` skeletons), and answers `fol/goals` with both
 `goalsBefore` and `goalsAfter` the cursor.
+
+## What is taken on trust
+
+`fol tool proof audit [PATH] [--strict] [--json]` checks the proofs of a
+workspace and lists everything in its programs that no proof stands behind, with
+the file and the line:
+
+| Kind | What is trusted |
+|---|---|
+| `admit` | a proof step that was left open with `admit;` |
+| `assumed-theorem` | a theorem that `thm[axm]` assumes |
+| `asm-contract` | the `req` and `ens` of an `asm` routine |
+| `asm` | the code of an `asm` routine without a contract |
+| `c-function` | a C function that the program calls, with its declared signature |
+
+Imported packages are listed with the program that imports them. After the list
+comes each theorem that rests on more than the kernel, with all that it rests
+on. `--strict` makes the command fail if a proof contains `admit;`, for use in
+checks before a release.
+
+```text
+admit           app::guessed  src/main.fol:12
+c-function      sqlite.sqlite3_open  src/store.fol:31
+```
 
 ## Logicals in proofs
 

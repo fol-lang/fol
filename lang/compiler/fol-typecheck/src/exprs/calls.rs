@@ -684,10 +684,6 @@ fn terminal_intrinsic_signature(
         "board_user_push" => Some((vec![builtins.int; 2], builtins.bool_)),
         "board_user_run" | "board_user_event" => Some((vec![builtins.int; 2], builtins.int)),
         "board_user_seal" | "board_user_remove" => Some((vec![builtins.int], builtins.bool_)),
-        "browser_resize" => Some((vec![builtins.int], builtins.bool_)),
-        "browser_len" | "browser_pages" => Some((vec![], builtins.int)),
-        "browser_get" => Some((vec![builtins.int; 2], builtins.int)),
-        "browser_put" => Some((vec![builtins.int; 2], builtins.bool_)),
         "board_ticks" | "board_idle" => {
             let ty = CheckedType::Builtin(crate::BuiltinType::Int(fol_types::IntWidth::U32));
             typed.type_table().find(&ty).map(|id| (vec![], id))
@@ -1144,12 +1140,6 @@ fn type_terminal_intrinsic(
     };
     use fol_intrinsics::IntrinsicCategory::{Bitwise, Device};
     let message = match entry.category {
-        Device if fol_intrinsics::is_browser_device(entry) => (!typed.browser_wasm).then(|| {
-            format!(
-                ".{}(...) requires target = \"wasm32-unknown-unknown\"",
-                entry.name
-            )
-        }),
         Device
             if fol_intrinsics::is_rv64_user_device(entry)
                 && typed.target_board != Some(fol_types::TargetBoard::QemuVirtRv64) =>

@@ -109,36 +109,68 @@ fn run_workspace_and_expected(
     };
 
     let direct_out = run_binary(Path::new(&direct_bin), args);
-    if let Some(aarch64_out) = run_on_aarch64(name, &session, args) {
-        assert_eq!(direct_out, aarch64_out, "'{name}' differs on AArch64");
+    for profile in [BackendBuildProfile::Debug, BackendBuildProfile::Release] {
+        for machine in &EMULATED {
+            if let Some(emulated_out) = run_emulated(machine, name, &session, args, profile) {
+                let on = format!("'{name}' differs on {} in {profile:?}", machine.triple);
+                assert_eq!(direct_out, emulated_out, "{on}");
+            }
+        }
     }
     let expected = expected_output(name, &direct_out);
     (direct_out, expected)
 }
 
-/// Runs a program built for AArch64, unless it has assembly for x86-64 alone or
-/// no C compiler for AArch64 is installed.
-fn run_on_aarch64(name: &str, session: &BackendSession, args: &[&str]) -> Option<RunOutput> {
-    if fol_testkit::aarch64_c_compiler().is_none() {
-        fol_testkit::skip("no C compiler for AArch64");
+/// A processor whose programs run in an emulator.
+struct Emulated {
+    triple: &'static str,
+    emulator: &'static str,
+    compiler: fn() -> Option<String>,
+}
+
+const EMULATED: [Emulated; 2] = [
+    Emulated {
+        triple: "aarch64-unknown-linux-gnu",
+        emulator: "qemu-aarch64",
+        compiler: fol_testkit::aarch64_c_compiler,
+    },
+    Emulated {
+        triple: "riscv64gc-unknown-linux-gnu",
+        emulator: "qemu-riscv64",
+        compiler: fol_testkit::riscv64_c_compiler,
+    },
+];
+
+/// Runs a program built for another processor, unless it has assembly for others
+/// alone or no C compiler for that one is installed.
+fn run_emulated(
+    machine: &Emulated,
+    name: &str,
+    session: &BackendSession,
+    args: &[&str],
+    build_profile: BackendBuildProfile,
+) -> Option<RunOutput> {
+    let triple = machine.triple;
+    if (machine.compiler)().is_none() {
+        fol_testkit::skip(&format!("no C compiler for {triple}"));
         return None;
     }
-    let fixture = fol_testkit::TempFixture::new(&format!("{name}_aarch64"));
+    let fixture = fol_testkit::TempFixture::new(&format!("{name}_{triple}"));
     let cfg = BackendConfig {
-        build_profile: BackendBuildProfile::Debug,
-        machine_target: crate::ResolvedTarget::resolve("aarch64-unknown-linux-gnu").unwrap(),
+        build_profile,
+        machine_target: crate::ResolvedTarget::resolve(triple).unwrap(),
         ..BackendConfig::default()
     };
     let artifact = match emit_backend_artifact(session, &cfg, fixture.path()) {
-        Err(error) if error.message().contains("asm-missing-aarch64") => return None,
-        other => other.unwrap_or_else(|e| panic!("aarch64 build failed for '{name}': {e}")),
+        Err(error) if error.message().contains("asm-missing-") => return None,
+        other => other.unwrap_or_else(|e| panic!("{triple} build failed for '{name}': {e}")),
     };
     let BackendArtifact::CompiledBinary { binary_path, .. } = artifact else {
         panic!("expected CompiledBinary");
     };
     let mut emulated = vec![binary_path.as_str()];
     emulated.extend(args);
-    Some(run_binary(Path::new("qemu-aarch64"), &emulated))
+    Some(run_binary(Path::new(machine.emulator), &emulated))
 }
 
 #[test]
@@ -199,8 +231,11 @@ pro[] main(): int = {
             host[2].clone()
         ]
     );
-    if let Some(output) = run_on_aarch64("backtrace_frames", &session, &[]) {
-        assert_eq!(frames(output)[..8], host);
+    for machine in &EMULATED {
+        let profile = BackendBuildProfile::Debug;
+        if let Some(output) = run_emulated(machine, "backtrace_frames", &session, &[], profile) {
+            assert_eq!(frames(output)[..8], host, "{}", machine.triple);
+        }
     }
 }
 
@@ -242,8 +277,11 @@ pro[] main(): int = {
     assert!(native.1.starts_with("Whole {"), "{}", native.1);
     let message = format!("fol runtime fault: {}  at main.fol:19\n", native.1);
     assert_eq!(native.2, message);
-    if let Some(aarch64) = run_on_aarch64("panic_values", &session, &[]) {
-        assert_eq!(native, aarch64);
+    for machine in &EMULATED {
+        let profile = BackendBuildProfile::Debug;
+        if let Some(emulated) = run_emulated(machine, "panic_values", &session, &[], profile) {
+            assert_eq!(native, emulated, "{}", machine.triple);
+        }
     }
 }
 
@@ -1556,7 +1594,7 @@ pro[] main(): int = {
 }
 
 #[test]
-fn every_profile_compiles_and_a_browser_module_needs_a_build_plan() {
+fn every_profile_compiles() {
     let src_fixture = fol_testkit::TempFixture::new("route_priority_src");
     fs::create_dir_all(src_fixture.path()).expect("src dir");
     let entry = src_fixture.path().join("main.fol");
@@ -1564,19 +1602,6 @@ fn every_profile_compiles_and_a_browser_module_needs_a_build_plan() {
     let workspace = lowered_workspace_from_entry_path(&entry);
     let session = BackendSession::new(workspace);
 
-    // 1. A browser module without a build plan is refused.
-    let wasm_out = fol_testkit::TempFixture::new("route_direct_wasm_out");
-    let wasm_cfg = BackendConfig {
-        machine_target: crate::ResolvedTarget::resolve("wasm32-unknown-unknown")
-            .expect("resolve wasm32-unknown-unknown"),
-        build_profile: BackendBuildProfile::Debug,
-        ..BackendConfig::default()
-    };
-    let err = emit_backend_artifact(&session, &wasm_cfg, wasm_out.path())
-        .expect_err("a browser module needs a build plan");
-    assert!(err.to_string().contains("requires a build graph"), "{err}");
-
-    // 2. Every build profile compiles the program.
     for profile in [
         BackendBuildProfile::Debug,
         BackendBuildProfile::Release,
@@ -4737,7 +4762,7 @@ pro[] main(): int = {
         .iter()
         .filter(|instr| {
             matches!(instr.kind, fol_lower::LoweredInstrKind::IndexAccess { .. })
-                && target_routine.proven_safe_instrs.contains(&instr.id)
+                && target_routine.proven_safe_instrs.contains_key(&instr.id)
         })
         .count();
     assert!(
@@ -6542,7 +6567,7 @@ fn phase7b_overwritten_header_bound_does_not_elide_bounds_check() {
         .expect("main");
     let proven_idx = opt_main.instructions.iter().any(|instr| {
         matches!(instr.kind, LoweredInstrKind::IndexAccess { .. })
-            && opt_main.proven_safe_instrs.contains(&instr.id)
+            && opt_main.proven_safe_instrs.contains_key(&instr.id)
     });
     assert!(
         !proven_idx,
@@ -6682,7 +6707,7 @@ pro[] main(): int = {
         .find(|r| r.name == "multi_phase_loops")
         .expect("multi_phase_loops");
     let mut ctx = super::x86_64::ModuleContext::new(&opt_ws, &plan, true);
-    ctx.opt_hints = hints.clone();
+    ctx.opt_hints = hints.clone().into();
     let multi_frame = ctx.layout.frame_layout(multi_r).expect("multi frame");
     let multi_ra = super::regalloc::allocate_routine_registers(
         &mut ctx,
@@ -6838,7 +6863,7 @@ pro[] main(): int = {
     let hints =
         super::opt::optimize_direct_workspace(&mut opt_ws, &mut plan, BackendBuildProfile::Release);
     let mut ctx = super::x86_64::ModuleContext::new(&opt_ws, &plan, true);
-    ctx.opt_hints = hints.clone();
+    ctx.opt_hints = hints.clone().into();
 
     // Verify `dot_f64` allocates XMM6..=XMM15 and emits register-direct `addsd`/`mulsd`.
     let dot_r = opt_ws
@@ -6965,7 +6990,7 @@ pro[] main(): int = {
         BackendBuildProfile::ReleaseFast,
     );
     let mut ctx_fast = super::x86_64::ModuleContext::new(&opt_ws, &plan, false);
-    ctx_fast.opt_hints = hints.clone();
+    ctx_fast.opt_hints = hints.clone().into();
 
     // 1. Verify fused `add reg, [base + idx*8]` and `sub reg, [base + idx*8]`.
     let main_r = opt_ws
@@ -11356,6 +11381,17 @@ mod aarch64_qemu_tests {
     }
 
     fn compile_and_run_aarch64(name: &str, source: &str) -> ExitStatus {
+        let [debug, release] = [BackendBuildProfile::Debug, BackendBuildProfile::Release]
+            .map(|profile| compile_and_run_aarch64_as(name, source, profile));
+        assert_eq!(debug, release, "'{name}' differs when it is optimized");
+        debug
+    }
+
+    fn compile_and_run_aarch64_as(
+        name: &str,
+        source: &str,
+        build_profile: BackendBuildProfile,
+    ) -> ExitStatus {
         let src_fixture = fol_testkit::TempFixture::new(&format!("{name}_arm_src"));
         fs::create_dir_all(src_fixture.path()).expect("src dir");
         let entry = src_fixture.path().join("main.fol");
@@ -11363,7 +11399,7 @@ mod aarch64_qemu_tests {
         let workspace = lowered_workspace_from_entry_path(&entry);
         let session = BackendSession::new(workspace);
         let cfg = BackendConfig {
-            build_profile: BackendBuildProfile::Debug,
+            build_profile,
             machine_target: ResolvedTarget::resolve("aarch64-unknown-linux-gnu").unwrap(),
             ..BackendConfig::default()
         };
@@ -13519,6 +13555,17 @@ mod riscv64_qemu_tests {
     }
 
     fn compile_and_run_riscv64(name: &str, source: &str) -> ExitStatus {
+        let [debug, release] = [BackendBuildProfile::Debug, BackendBuildProfile::Release]
+            .map(|profile| compile_and_run_riscv64_as(name, source, profile));
+        assert_eq!(debug, release, "'{name}' differs when it is optimized");
+        debug
+    }
+
+    fn compile_and_run_riscv64_as(
+        name: &str,
+        source: &str,
+        build_profile: BackendBuildProfile,
+    ) -> ExitStatus {
         let src_fixture = fol_testkit::TempFixture::new(&format!("{name}_rv_src"));
         fs::create_dir_all(src_fixture.path()).expect("src dir");
         let entry = src_fixture.path().join("main.fol");
@@ -13526,7 +13573,7 @@ mod riscv64_qemu_tests {
         let workspace = lowered_workspace_from_entry_path(&entry);
         let session = BackendSession::new(workspace);
         let cfg = BackendConfig {
-            build_profile: BackendBuildProfile::Debug,
+            build_profile,
             machine_target: ResolvedTarget::resolve("riscv64gc-unknown-none-elf").unwrap(),
             ..BackendConfig::default()
         };
@@ -16172,79 +16219,50 @@ int main(void) {
 
 mod wasm32_direct_tests {
     use super::*;
-    use crate::direct::wasm32::module::seal_module;
-    use crate::direct::{
-        check_wasm32_direct_eligibility, emit_direct_browser_wasm_module, emit_wasm32_module,
-        thumb::tests::agrees_with_webassembly,
-    };
-    use crate::testing::lowered_workspace_from_browser_wasm_entry_path;
-    use crate::BackendFolModel;
-    use fol_build::artifact::BuildArtifactFolModel;
-    use fol_build::option::BuildOptimizeMode;
-    use fol_build::plan::{OutputRole, ResolvedArtifactKind, ResolvedArtifactPlan, ResolvedOutput};
-    use fol_types::ResolvedTarget;
+    use crate::direct::eligibility::check_reference_eligibility;
+    use crate::direct::x86_64::emit_reference_module;
+    use crate::direct::{thumb::tests::agrees_with_webassembly, thumb::wasm_reference};
+    use crate::testing::lowered_workspace_with_narrow_pointers;
 
-    fn wasm32_target() -> ResolvedTarget {
-        ResolvedTarget::resolve("wasm32-unknown-unknown").expect("wasm32 target")
-    }
-
-    fn wasm32_config(artifact_name: &str) -> BackendConfig {
-        let target = wasm32_target();
-        let artifact_plan = ResolvedArtifactPlan {
-            name: artifact_name.to_string(),
-            kind: ResolvedArtifactKind::Executable,
-            provenance: Default::default(),
-            root_source: "src/main.fol".to_string(),
-            inputs: Vec::new(),
-            fol_model: BuildArtifactFolModel::Core,
-            target: target.clone(),
-            optimize: BuildOptimizeMode::Debug,
-            board: None,
-            abi: Default::default(),
-            link_plan: Default::default(),
-            native_attachments: Default::default(),
-            outputs: vec![
-                ResolvedOutput {
-                    role: OutputRole::WasmModule,
-                    relative_path: format!("{artifact_name}.wasm"),
-                },
-                ResolvedOutput {
-                    role: OutputRole::WasmAbi,
-                    relative_path: format!("{artifact_name}.wasmabi.json"),
-                },
-            ],
-            installs: Vec::new(),
-        };
-        BackendConfig {
-            build_profile: BackendBuildProfile::Debug,
-            machine_target: target,
-            fol_model: BackendFolModel::Core,
-            artifact_plan: Some(artifact_plan),
-            ..BackendConfig::default()
-        }
-    }
-
+    /// The module of a program, after Cortex-M code of it did the same in both
+    /// builds.
     fn compile_wasm32_module(name: &str, source: &str) -> Vec<u8> {
+        compile_module(name, source, true)
+    }
+
+    fn compile_module(name: &str, source: &str, compares: bool) -> Vec<u8> {
         let src_fixture = fol_testkit::TempFixture::new(&format!("{name}_wasm_src"));
         fs::create_dir_all(src_fixture.path()).expect("src dir");
         let entry = src_fixture.path().join("main.fol");
         fs::write(&entry, source).expect("write fol source");
-        let workspace = lowered_workspace_from_browser_wasm_entry_path(&entry);
+        let workspace = lowered_workspace_with_narrow_pointers(&entry);
         let session = BackendSession::new(workspace);
-        let cfg = wasm32_config("app");
-        let plan = check_wasm32_direct_eligibility(&session, &cfg)
-            .unwrap_or_else(|e| panic!("wasm32 eligibility failed for '{name}': {e}"));
-        let bytes = emit_wasm32_module(&session, &cfg, &plan)
-            .unwrap_or_else(|e| panic!("wasm32 emission failed for '{name}': {e}"));
-        let sealed =
-            seal_module(&bytes).unwrap_or_else(|e| panic!("wasm32 sealer rejected '{name}': {e}"));
-        assert_eq!(
-            sealed, bytes,
-            "wasm32 module for '{name}' must be pre-sealed"
-        );
-        if name != "wasm_browser_arena" {
-            agrees_with_webassembly(&session, &cfg, &plan, &bytes);
+        let plan = check_reference_eligibility(&session)
+            .unwrap_or_else(|e| panic!("eligibility failed for '{name}': {e}"));
+        let modules = [BackendBuildProfile::Debug, BackendBuildProfile::Release].map(|profile| {
+            let config = BackendConfig {
+                build_profile: profile,
+                ..BackendConfig::default()
+            };
+            let bytes = emit_reference_module(&session, &config, &plan)
+                .map(|module| {
+                    wasm_reference(module).unwrap_or_else(|error| panic!("{name}: {error}"))
+                })
+                .unwrap_or_else(|e| panic!("emission failed for '{name}': {e}"));
+            if compares {
+                agrees_with_webassembly(&session, &config, &plan, &bytes);
+            }
+            bytes
+        });
+        let [bytes, better] = modules;
+        let config = BackendConfig {
+            build_profile: BackendBuildProfile::Release,
+            ..BackendConfig::default()
+        };
+        if compares {
+            agrees_with_webassembly(&session, &config, &plan, &bytes);
         }
+        drop(better);
         bytes
     }
 
@@ -16264,12 +16282,11 @@ const mod = new WebAssembly.Module(bytes);
 const imports = WebAssembly.Module.imports(mod);
 if (imports.length !== 0) throw new Error("expected 0 imports, got " + imports.length);
 const exportsList = WebAssembly.Module.exports(mod).map(e => e.name + ":" + e.kind).sort();
-if (exportsList.join(",") !== "fol_abi_version:function,fol_dispatch:function") {{
+if (exportsList.join(",") !== "fol_dispatch:function,memory:memory") {{
   throw new Error("unexpected exports: " + exportsList.join(","));
 }}
 const inst = new WebAssembly.Instance(mod, {{}});
-const {{ fol_abi_version, fol_dispatch }} = inst.exports;
-if (fol_abi_version() !== 1) throw new Error("abi version mismatch: " + fol_abi_version());
+const {{ fol_dispatch }} = inst.exports;
 const call = (op, a = 0n, b = 0n, c = 0n) => fol_dispatch(BigInt(op), BigInt(a), BigInt(b), BigInt(c));
 const expectTrap = (fn, label) => {{
   let trapped = false;
@@ -16673,9 +16690,9 @@ assertEq(call(5), -9223372036854775808n, "flt_to_int(-1e30) saturates to i64::MI
         let entry = folder.path().join("main.fol");
         let source = RECURSIVE_TREE.replace("main()", "main(op, a, b, c: int)");
         fs::write(&entry, source).expect("source file");
-        let workspace = lowered_workspace_from_browser_wasm_entry_path(&entry);
+        let workspace = lowered_workspace_with_narrow_pointers(&entry);
         let session = BackendSession::new(workspace);
-        let error = check_wasm32_direct_eligibility(&session, &wasm32_config("app"))
+        let error = check_reference_eligibility(&session)
             .expect_err("growing containers need the hosted runtime");
         assert!(error.to_string().contains("hosted runtime"), "{error}");
     }
@@ -16834,159 +16851,6 @@ expectTrap(() => call(2, -1n), "arr[-1] OOB");
 assertEq(call(1, 27n), 42n, "globals read after OOB traps");
 "#,
         );
-    }
-
-    #[test]
-    fn wasm32_direct_browser_arena_hooks_roundtrip() {
-        let src = r#"
-pro[] main(op, a, b, c: int): int = {
-    if (op == 0) { return .browser_pages(); };
-    if (op == 1) { return .browser_len(); };
-    if (op == 2) {
-        if (.browser_resize(a)) { return 1; };
-        return 0;
-    };
-    if (op == 3) {
-        if (.browser_put(a, b)) { return 1; };
-        return 0;
-    };
-    if (op == 4) { return .browser_get(a, c); };
-    return -1;
-};
-"#;
-        let bytes = compile_wasm32_module("wasm_browser_arena", src);
-        run_wasm_js(
-            "wasm_browser_arena",
-            &bytes,
-            r#"
-assertEq(call(0), 4n, "initial pages == 4");
-assertEq(call(1), 0n, "initial arena len == 0");
-// OOB get/put on empty arena.
-assertEq(call(4, 0n, 0n, -99n), -99n, "get(0) empty returns fallback");
-assertEq(call(3, 0n, 123n), 0n, "put(0) empty returns false");
-// Invalid resize counts rejected (negative and > 3*1024*1024 = 3145728).
-assertEq(call(2, -1n), 0n, "resize(-1) false");
-assertEq(call(2, 3145729n), 0n, "resize(ARENA_WORDS+1) false");
-assertEq(call(1), 0n, "len unchanged after refused resize");
-// Grow arena to 20000 words (~160 KiB, triggers memory.grow beyond 4 pages!).
-assertEq(call(2, 20000n), 1n, "resize(20000) true");
-assertEq(call(1), 20000n, "len == 20000");
-if (call(0) < 5n) throw new Error("expected memory.grow to >= 5 pages, got " + call(0));
-// Write & read back across multiple dispatch calls.
-assertEq(call(3, 0n, 111n), 1n, "put(0, 111)");
-assertEq(call(3, 19999n, -777777777777n), 1n, "put(19999)");
-assertEq(call(3, 20000n, 5n), 0n, "put(20000) OOB false");
-assertEq(call(3, -1n, 5n), 0n, "put(-1) OOB false");
-assertEq(call(4, 0n, 0n, -1n), 111n, "get(0)");
-assertEq(call(4, 19999n, 0n, -1n), -777777777777n, "get(19999)");
-assertEq(call(4, 20000n, 0n, -42n), -42n, "get(20000) fallback");
-assertEq(call(4, -5n, 0n, -43n), -43n, "get(-5) fallback");
-// Shrink to 5 words -> words 5..20000 MUST be zeroed!
-assertEq(call(2, 5n), 1n, "shrink to 5");
-assertEq(call(1), 5n, "len == 5");
-assertEq(call(4, 0n, 0n, -1n), 111n, "word 0 preserved across shrink");
-assertEq(call(4, 19999n, 0n, -88n), -88n, "word 19999 now OOB");
-// Re-grow to 20000 -> previously written word 19999 MUST read as 0!
-assertEq(call(2, 20000n), 1n, "re-grow to 20000");
-assertEq(call(4, 19999n, 0n, -1n), 0n, "word 19999 zeroed on shrink");
-assertEq(call(4, 0n, 0n, -1n), 111n, "word 0 still preserved");
-"#,
-        );
-    }
-
-    #[test]
-    fn wasm32_direct_publishes_browser_module_and_rejects_ineligible_workspaces() {
-        let src = r#"
-pro[] main(op, a, b, c: int): int = {
-    if (op == 0) { assert(.browser_resize(a)); return .browser_len(); };
-    if (op == 1) { assert(.browser_put(a, b)); return .browser_get(a, c); };
-    return .browser_pages();
-};
-"#;
-        let src_dir = fol_testkit::TempFixture::new("wasm_publish_src");
-        fs::create_dir_all(src_dir.path()).unwrap();
-        let entry = src_dir.path().join("main.fol");
-        fs::write(&entry, src).unwrap();
-        let ws = lowered_workspace_from_browser_wasm_entry_path(&entry);
-        let session = BackendSession::new(ws);
-        let cfg = wasm32_config("boot");
-        let plan = check_wasm32_direct_eligibility(&session, &cfg).expect("eligible");
-
-        let out_dir = fol_testkit::TempFixture::new("wasm_publish_out");
-        let artifact =
-            emit_direct_browser_wasm_module(&session, &cfg, out_dir.path(), &plan).expect("emit");
-        let BackendArtifact::BrowserModule {
-            module_path,
-            abi_path,
-            ..
-        } = artifact
-        else {
-            panic!("expected BrowserModule");
-        };
-        let wasm_bytes = fs::read(&module_path).expect("read published wasm");
-        let abi_text = fs::read_to_string(&abi_path).expect("read published abi");
-        let expected_sha = fol_abi::sha256_hex(&wasm_bytes);
-        assert!(abi_text.contains("\"schema_version\": 1"), "{abi_text}");
-        assert!(abi_text.contains("\"abi_version\": 1"), "{abi_text}");
-        assert!(
-            abi_text.contains("\"target\": \"wasm32-unknown-unknown\""),
-            "{abi_text}"
-        );
-        assert!(
-            abi_text.contains(&format!("\"module_sha256\": \"{expected_sha}\"")),
-            "{abi_text}"
-        );
-        assert!(abi_text.contains("\"imports\": []"), "{abi_text}");
-        assert!(
-            abi_text.contains("\"fol_abi_version\": \"()->i32\""),
-            "{abi_text}"
-        );
-        assert!(
-            abi_text.contains("\"fol_dispatch\": \"(i64,i64,i64,i64)->i64\""),
-            "{abi_text}"
-        );
-        assert!(abi_text.contains("\"exported\": false"), "{abi_text}");
-        assert!(abi_text.contains("\"shared\": false"), "{abi_text}");
-        assert!(abi_text.contains("\"initial_pages\": 4"), "{abi_text}");
-        assert!(abi_text.contains("\"maximum_pages\": 512"), "{abi_text}");
-        assert!(
-            abi_text.contains(&format!("\"maximum_arena_words\": {}", 3 * 1024 * 1024)),
-            "{abi_text}"
-        );
-
-        run_wasm_js(
-            "wasm_published_boot",
-            &wasm_bytes,
-            r#"
-assertEq(call(0, 16n), 16n, "resize 16");
-assertEq(call(1, 3n, 999n, -1n), 999n, "put+get");
-assertEq(call(2), 4n, "pages == 4");
-"#,
-        );
-
-        // Reject ineligible entry signature.
-        let bad_sig_dir = fol_testkit::TempFixture::new("wasm_bad_sig");
-        fs::create_dir_all(bad_sig_dir.path()).unwrap();
-        let bad_sig_entry = bad_sig_dir.path().join("main.fol");
-        fs::write(&bad_sig_entry, "pro[] main(): int = { return 0; };").unwrap();
-        let bad_sig_ws = lowered_workspace_from_browser_wasm_entry_path(&bad_sig_entry);
-        let bad_sig_sess = BackendSession::new(bad_sig_ws);
-        let err = check_wasm32_direct_eligibility(&bad_sig_sess, &cfg).unwrap_err();
-        assert_eq!(err.code, "wasm32-entry-signature");
-
-        // Reject text cleanly.
-        let bad_text_dir = fol_testkit::TempFixture::new("wasm_bad_text");
-        fs::create_dir_all(bad_text_dir.path()).unwrap();
-        let bad_text_entry = bad_text_dir.path().join("main.fol");
-        fs::write(
-            &bad_text_entry,
-            "pro[] main(op, a, b, c: int): int = { var x: str = \"a\"; return b; };",
-        )
-        .unwrap();
-        let bad_text_ws = lowered_workspace_from_browser_wasm_entry_path(&bad_text_entry);
-        let bad_text_sess = BackendSession::new(bad_text_ws);
-        let err_text = check_wasm32_direct_eligibility(&bad_text_sess, &cfg).unwrap_err();
-        assert_eq!(err_text.code, "pure-fol-str");
     }
 
     #[test]
@@ -17620,11 +17484,11 @@ assertEq(call(2), 4n, "pages == 4");
         );
 
         let sess = BackendSession::new(ws);
-        let cfg = wasm32_config("cmp");
-        let plan = check_wasm32_direct_eligibility(&sess, &cfg).expect("cmp plan");
-        let bytes = emit_wasm32_module(&sess, &cfg, &plan).expect("cmp wasm");
+        let cfg = BackendConfig::default();
+        let plan = check_reference_eligibility(&sess).expect("cmp plan");
+        let bytes = wasm_reference(emit_reference_module(&sess, &cfg, &plan).expect("cmp wasm"))
+            .expect("cmp wasm");
         agrees_with_webassembly(&sess, &cfg, &plan, &bytes);
-        assert_eq!(seal_module(&bytes).unwrap(), bytes);
         run_wasm_js(
             "wasm_agg_cmp",
             &bytes,
@@ -17774,11 +17638,11 @@ assertEq(call(1, 27n), 42n, "mutable global COUNTER += 27");
         );
 
         let sess = BackendSession::new(ws);
-        let cfg = wasm32_config("null_indirect");
-        let plan = check_wasm32_direct_eligibility(&sess, &cfg).expect("eligible");
-        let bytes = emit_wasm32_module(&sess, &cfg, &plan).expect("emit wasm");
+        let cfg = BackendConfig::default();
+        let plan = check_reference_eligibility(&sess).expect("eligible");
+        let bytes = wasm_reference(emit_reference_module(&sess, &cfg, &plan).expect("emit wasm"))
+            .expect("emit wasm");
         agrees_with_webassembly(&sess, &cfg, &plan, &bytes);
-        assert_eq!(seal_module(&bytes).unwrap(), bytes);
         run_wasm_js(
             "wasm_null_indirect",
             &bytes,
@@ -18118,11 +17982,11 @@ assertEq(call(0), 77n, "recovers after CallIndirect trap");
         );
 
         let sess = BackendSession::new(ws);
-        let cfg = wasm32_config("zst");
-        let plan = check_wasm32_direct_eligibility(&sess, &cfg).expect("zst eligible");
-        let bytes = emit_wasm32_module(&sess, &cfg, &plan).expect("zst wasm");
+        let cfg = BackendConfig::default();
+        let plan = check_reference_eligibility(&sess).expect("zst eligible");
+        let bytes = wasm_reference(emit_reference_module(&sess, &cfg, &plan).expect("zst wasm"))
+            .expect("zst wasm");
         agrees_with_webassembly(&sess, &cfg, &plan, &bytes);
-        assert_eq!(seal_module(&bytes).unwrap(), bytes);
         run_wasm_js(
             "wasm_zst",
             &bytes,
@@ -18157,25 +18021,17 @@ assertEq(call(0, 10n), 55n, "depth 10 succeeds cleanly after shadow stack overfl
 "#,
         );
 
-        // Single frame > STACK_BYTES - 16 must fail emission with BackendError (not wrap u32).
-        let huge_src = r#"
+        let huge = r#"
 pro[] main(op, a, b, c: int): int = {
     var buf: arr[int, 20000];
-    return buf[0];
+    return buf[a];
 };
 "#;
-        let huge_dir = fol_testkit::TempFixture::new("wasm_huge_frame");
-        fs::create_dir_all(huge_dir.path()).unwrap();
-        let huge_entry = huge_dir.path().join("main.fol");
-        fs::write(&huge_entry, huge_src).unwrap();
-        let huge_ws = lowered_workspace_from_browser_wasm_entry_path(&huge_entry);
-        let huge_sess = BackendSession::new(huge_ws);
-        let cfg = wasm32_config("huge");
-        let plan = check_wasm32_direct_eligibility(&huge_sess, &cfg).expect("eligible");
-        let err = emit_wasm32_module(&huge_sess, &cfg, &plan).unwrap_err();
-        assert!(
-            err.message().contains("needs a frame of"),
-            "unexpected error: {err}"
+        let bytes = compile_module("wasm_huge_frame", huge, false);
+        run_wasm_js(
+            "wasm_huge_frame",
+            &bytes,
+            r#"expectTrap(() => call(0, 3n), "a frame above the size of the stack");"#,
         );
     }
 }

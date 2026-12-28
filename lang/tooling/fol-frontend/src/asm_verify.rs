@@ -226,7 +226,7 @@ fn host_asma_arch(target: &ResolvedTarget) -> Option<asma::target::Arch> {
     match target.arch() {
         TargetArch::X86_64 => Some(asma::target::Arch::X86_64),
         TargetArch::Aarch64 => Some(asma::target::Arch::Aarch64),
-        TargetArch::Riscv64Gc | TargetArch::ThumbV7em | TargetArch::Wasm32 => None,
+        TargetArch::Riscv64Gc | TargetArch::ThumbV7em | TargetArch::Wasm => None,
     }
 }
 
@@ -281,7 +281,6 @@ fn load_lowered_for_path(
         &scope.root,
         fol_model,
         scope.board,
-        scope.browser_wasm,
         scope.pointer_width,
         Some(&scope.target),
         Some(&scope.c_imports),

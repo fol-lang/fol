@@ -7,17 +7,19 @@ use crate::{
     PackageBuildDefinition, PackageBuildMode, PackageConfig, PackageError, PackageErrorKind,
     PackageIdentity, PackageSourceKind, PreparedPackage,
 };
-use fol_lexer::lexer::stage3::Elements;
-use fol_parser::ast::{AstParser, ParsedPackage, UsePathSegment};
-use fol_stream::{FileStream, Source, SourceType};
+use fol_parser::ast::{parse_planned_sources, ParsedPackage, UsePathSegment};
+use fol_parser::outline::BodyPlan;
+use fol_stream::{load_sources, Source, SourceType};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub struct PackageSession {
     config: PackageConfig,
     prepared_packages: BTreeMap<PackageIdentity, PreparedPackage>,
     loading_stack: Vec<PackageIdentity>,
+    plan: Option<Arc<BodyPlan>>,
 }
 
 impl PackageSession {
@@ -34,11 +36,17 @@ impl PackageSession {
             config,
             prepared_packages: BTreeMap::new(),
             loading_stack: Vec::new(),
+            plan: None,
         }
     }
 
     pub fn config(&self) -> &PackageConfig {
         &self.config
+    }
+
+    /// Has packages parsed without the bodies that `plan` leaves out.
+    pub fn set_body_plan(&mut self, plan: Arc<BodyPlan>) {
+        self.plan = Some(plan);
     }
 
     pub fn cached_package_count(&self) -> usize {
@@ -98,9 +106,13 @@ impl PackageSession {
             return Ok(cached);
         }
 
-        let prepared_result =
-            parse_directory_package_syntax(canonical_root.as_path(), &display_name, source_kind)
-                .map(|syntax| PreparedPackage::new(identity.clone(), syntax));
+        let prepared_result = parse_planned_directory_package_syntax(
+            canonical_root.as_path(),
+            &display_name,
+            source_kind,
+            self.plan.as_deref(),
+        )
+        .map(|syntax| PreparedPackage::new(identity.clone(), syntax));
 
         self.finish_loading();
 
@@ -544,6 +556,7 @@ impl PackageSession {
             &source_plan.excluded_files,
             &source_plan.excluded_dirs,
             &source_plan.exe_root_files,
+            self.plan.as_deref(),
         )?;
         if let Some(allowed) = keep_root_uses {
             let root_lib = std::fs::canonicalize(canonical_root.join("lib.fol"))
@@ -624,6 +637,17 @@ pub fn parse_directory_package_syntax(
     display_name: &str,
     source_kind: PackageSourceKind,
 ) -> Result<ParsedPackage, PackageError> {
+    parse_planned_directory_package_syntax(root, display_name, source_kind, None)
+}
+
+/// Parses a directory as `parse_directory_package_syntax` does, without the
+/// bodies that `plan` leaves out.
+pub fn parse_planned_directory_package_syntax(
+    root: &Path,
+    display_name: &str,
+    source_kind: PackageSourceKind,
+    plan: Option<&BodyPlan>,
+) -> Result<ParsedPackage, PackageError> {
     parse_filtered_directory_package_syntax(
         root,
         None,
@@ -632,9 +656,11 @@ pub fn parse_directory_package_syntax(
         &BTreeSet::new(),
         &[],
         &BTreeSet::new(),
+        plan,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn parse_filtered_directory_package_syntax(
     root: &Path,
     formal_package_root: Option<&Path>,
@@ -643,6 +669,7 @@ fn parse_filtered_directory_package_syntax(
     excluded_files: &BTreeSet<PathBuf>,
     excluded_dirs: &[PathBuf],
     exe_root_files: &BTreeSet<PathBuf>,
+    plan: Option<&BodyPlan>,
 ) -> Result<ParsedPackage, PackageError> {
     if let Some(pkg_root) = formal_package_root {
         let canonical_pkg_root =
@@ -750,26 +777,19 @@ fn parse_filtered_directory_package_syntax(
     }
     let timings = std::env::var_os("FOL_TIMINGS").is_some();
     let t_stream_0 = std::time::Instant::now();
-    let mut stream = FileStream::from_sources(sources).map_err(|error| {
+    let sources = load_sources(sources).map_err(|error| {
         let context = format!("could not read the package sources in '{}'", root.display());
         PackageError::from_stream(&error, &context)
     })?;
     let t_stream = t_stream_0.elapsed();
-    let t_lex_0 = std::time::Instant::now();
-    let mut lexer = Elements::init(&mut stream);
-    let t_lex = t_lex_0.elapsed();
     let t_parse_0 = std::time::Instant::now();
-    let mut parser = AstParser::new();
 
-    let mut parsed = parser
-        .parse_package(&mut lexer)
-        .map_err(PackageError::from_syntax)?;
+    let mut parsed = parse_planned_sources(sources, plan).map_err(PackageError::from_syntax)?;
     if timings {
         eprintln!(
-            "[fol-timings] pkg_parse={} stream={:.1}ms lex={:.1}ms parse={:.1}ms",
+            "[fol-timings] pkg_parse={} stream={:.1}ms parse={:.1}ms",
             display_name,
             t_stream.as_secs_f64() * 1000.0,
-            t_lex.as_secs_f64() * 1000.0,
             t_parse_0.elapsed().as_secs_f64() * 1000.0,
         );
     }

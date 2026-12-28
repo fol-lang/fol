@@ -1,10 +1,11 @@
 //! Privileged RISC-V instructions and address pseudo-instructions, turned into
 //! forms the assembler encodes.
 
-use crate::direct::riscv64::emit::{inst as instruction, rgpr, T0};
+use asma::arch::riscv64::regs::gpr;
 use asma::ir::{
     DataItem, Function, FunctionItem, Instruction, MemAddr, Operand, Reg, RelocModifier, SymbolRef,
 };
+use asma::target::Arch;
 
 /// Rewrites the privileged and address instructions of `function`.
 pub(super) fn lower(function: &mut Function) -> Result<(), String> {
@@ -23,7 +24,7 @@ pub(super) fn lower(function: &mut Function) -> Result<(), String> {
                 items.extend(address(target, symbol));
             }
             ("call.t0", [Operand::Symbol(symbol)]) => {
-                let link = rgpr(T0);
+                let link = gpr(T0);
                 items.extend(address(&link, symbol));
                 items.push(instruction(
                     "jalr",
@@ -137,4 +138,10 @@ fn privileged(inst: &Instruction) -> Result<Option<u32>, String> {
     Ok(Some(
         number << 20 | source << 15 | operation << 12 | target << 7 | 0x73,
     ))
+}
+
+const T0: u8 = 5;
+
+fn instruction(mnemonic: &str, operands: Vec<Operand>) -> FunctionItem {
+    FunctionItem::Inst(Instruction::new(Arch::Riscv64, mnemonic, operands))
 }

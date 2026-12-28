@@ -496,12 +496,12 @@ thm isqrt_loop_spec(k: nat):
         0 <= n -> n <= 9223372036854775807 ->
         1 <= lo -> lo < hi -> hi <= 3037000500 ->
         lo * lo <= n -> n < hi * hi ->
-        isqrt_ok(n, isqrt::loop0(n, lo, hi)) = prf {
+        isqrt_ok(n, isqrt::loop_hi(n, lo, hi)) = prf {
     ind k {
         is zero -> { fix n, lo, hi, hk, hn0, hn1, hlo, hlt0, hhi, hsq0, hsq1; exf; lia; };
         is succ(j, ih) -> {
             fix n, lo, hi, hk, hn0, hn1, hlo, hlt0, hhi, hsq0, hsq1;
-            unf isqrt::loop0;
+            unf isqrt::loop_hi;
             cas big::decLt(lo + 1, hi) {
                 is isFalse(hdone) -> {
                     unf isqrt_ok;
@@ -527,7 +527,7 @@ thm isqrt_loop_spec_all(n, lo, hi: int):
     0 <= n -> n <= 9223372036854775807 ->
     1 <= lo -> lo < hi -> hi <= 3037000500 ->
     lo * lo <= n -> n < hi * hi ->
-    isqrt_ok(n, isqrt::loop0(n, lo, hi)) = prf {
+    isqrt_ok(n, isqrt::loop_hi(n, lo, hi)) = prf {
     fix hn0, hn1, hlo, hlt0, hhi, hsq0, hsq1;
     hav hl = isqrt_loop_spec(nat::succ(big::nat_abs(hi - lo)));
     lia;

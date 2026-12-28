@@ -325,6 +325,16 @@ impl Code {
         );
     }
 
+    /// Whether an operation can take a value as part of its instruction.
+    pub fn holds(op: Op, value: u32) -> bool {
+        expandable(value).is_some()
+            || match op {
+                Op::Add | Op::Sub => value < 4096 || expandable(value.wrapping_neg()).is_some(),
+                Op::And => expandable(!value).is_some(),
+                _ => false,
+            }
+    }
+
     /// Computes `left op value` when the value can be encoded.
     pub fn op_constant(&mut self, op: Op, flags: bool, target: Reg, left: Reg, value: u32) -> bool {
         let (t, l) = (u32::from(target), u32::from(left));
@@ -340,6 +350,11 @@ impl Code {
                 }
                 _ => {}
             }
+        }
+        if target < 8 && left < 8 && value < 8 && matches!(op, Op::Add | Op::Sub) {
+            let kind = if op == Op::Add { 0x1c00 } else { 0x1e00 };
+            self.narrow(kind | value << 6 | l << 3 | t);
+            return true;
         }
         let Some(bits) = expandable(value) else {
             if !flags && value < 4096 && matches!(op, Op::Add | Op::Sub) {
@@ -464,9 +479,41 @@ impl Code {
         self.wide(0xfbb0_f0f0 | u32::from(left) << 16 | u32::from(target) << 8 | u32::from(right));
     }
 
+    pub fn divide_signed(&mut self, target: Reg, left: Reg, right: Reg) {
+        self.wide(0xfb90_f0f0 | u32::from(left) << 16 | u32::from(target) << 8 | u32::from(right));
+    }
+
+    /// Computes `from - left * right`.
+    pub fn multiply_subtract(&mut self, target: Reg, left: Reg, right: Reg, from: Reg) {
+        self.wide(
+            0xfb00_0010
+                | u32::from(left) << 16
+                | u32::from(from) << 12
+                | u32::from(target) << 8
+                | u32::from(right),
+        );
+    }
+
+    pub fn rotate_right(&mut self, target: Reg, source: Reg, amount: Reg) {
+        self.wide(
+            0xfa60_f000 | u32::from(source) << 16 | u32::from(target) << 8 | u32::from(amount),
+        );
+    }
+
+    /// Extends the sign of the lowest byte, or of the lowest two.
+    pub fn extend_sign(&mut self, target: Reg, source: Reg, is_byte: bool) {
+        let kind = if is_byte { 0xfa4f_f080 } else { 0xfa0f_f080 };
+        self.wide(kind | u32::from(target) << 8 | u32::from(source));
+    }
+
     pub fn leading_zeros(&mut self, target: Reg, source: Reg) {
         let source = u32::from(source);
         self.wide(0xfab0_f080 | source << 16 | u32::from(target) << 8 | source);
+    }
+
+    pub fn reverse_bytes(&mut self, target: Reg, source: Reg) {
+        let source = u32::from(source);
+        self.wide(0xfa90_f080 | source << 16 | u32::from(target) << 8 | source);
     }
 
     pub fn reverse_bits(&mut self, target: Reg, source: Reg) {

@@ -565,16 +565,17 @@ impl LoweredWorkspace {
         Ok(result)
     }
 
-    /// Marks arithmetic, division, and indexed access instructions inside
-    /// unconditionally total routines as proven fault-free.
+    /// Marks arithmetic, division, and indexed access instructions as proven
+    /// fault-free inside routines that are total, each by the theorem named
+    /// beside it.
     pub fn mark_proven_safe_routines(
         &mut self,
-        verified_total: &std::collections::BTreeSet<String>,
+        verified_total: &std::collections::BTreeMap<String, String>,
     ) {
         if verified_total.is_empty() {
             return;
         }
-        let mut matched: Vec<(PackageIdentity, LoweredRoutineId)> = Vec::new();
+        let mut matched: Vec<(PackageIdentity, LoweredRoutineId, &str)> = Vec::new();
         for (pkg_id, pkg) in &self.packages {
             for (&routine_id, routine) in &pkg.routine_decls {
                 if routine.asm_spec.is_some() {
@@ -583,20 +584,35 @@ impl LoweredWorkspace {
                 let Some(path) = self.routine_fol_path(pkg, routine) else {
                     continue;
                 };
-                if verified_total.contains(&path) {
-                    matched.push((pkg_id.clone(), routine_id));
+                if let Some(theorem) = verified_total.get(&path) {
+                    matched.push((pkg_id.clone(), routine_id, theorem));
                 }
             }
         }
-        for (pkg_id, routine_id) in matched {
+        for (pkg_id, routine_id, theorem) in matched {
             if let Some(routine) = self
                 .packages
                 .get_mut(&pkg_id)
                 .and_then(|pkg| pkg.routine_decls.get_mut(&routine_id))
             {
-                Self::populate_proven_safe_instrs(routine);
+                Self::populate_proven_safe_instrs(routine, theorem);
             }
         }
+    }
+
+    /// The theorems that instructions name as the reason to have no check, each
+    /// with a routine that relies on it.
+    pub fn theorems_relied_on(&self) -> std::collections::BTreeMap<&str, &str> {
+        let routines = self.packages.values().flat_map(|pkg| &pkg.routine_decls);
+        let mut found = std::collections::BTreeMap::new();
+        for (_, routine) in routines {
+            for witness in routine.proven_safe_instrs.values() {
+                if let crate::Witness::Theorem(path) = witness {
+                    found.entry(&**path).or_insert(routine.name.as_str());
+                }
+            }
+        }
+        found
     }
 
     /// Marks unconditionally total routines as proven safe AND clones guarded
@@ -604,8 +620,8 @@ impl LoweredWorkspace {
     /// entry points invoked strictly from kernel-verified call sites.
     pub fn mark_proven_safe_workspace(
         &mut self,
-        verified_total: &std::collections::BTreeSet<String>,
-        verified_guarded: &std::collections::BTreeSet<String>,
+        verified_total: &std::collections::BTreeMap<String, String>,
+        verified_guarded: &std::collections::BTreeMap<String, String>,
         verified_call_sites: &std::collections::BTreeMap<
             String,
             std::collections::BTreeSet<crate::LoweredInstrId>,
@@ -632,7 +648,7 @@ impl LoweredWorkspace {
                     continue;
                 }
                 if let Some(path) = self.routine_fol_path(pkg, routine) {
-                    if verified_guarded.contains(&path) {
+                    if verified_guarded.contains_key(&path) {
                         guarded_ids.insert(rid, (pkg_id.clone(), path.clone()));
                     }
                     path_to_loc.insert(path, (pkg_id.clone(), rid));
@@ -674,7 +690,7 @@ impl LoweredWorkspace {
             (PackageIdentity, LoweredRoutineId),
         > = std::collections::BTreeMap::new();
         for orig_id in needed_callees {
-            let Some((pkg_id, _)) = guarded_ids.get(&orig_id) else {
+            let Some((pkg_id, path)) = guarded_ids.get(&orig_id) else {
                 continue;
             };
             let Some(mut clone) = self
@@ -690,7 +706,7 @@ impl LoweredWorkspace {
             clone.id = clone_id;
             clone.name = format!("{}__fol_verified", clone.name);
             clone.symbol_id = None;
-            Self::populate_proven_safe_instrs(&mut clone);
+            Self::populate_proven_safe_instrs(&mut clone, &verified_guarded[path]);
             if let Some(pkg) = self.packages.get_mut(pkg_id) {
                 pkg.routine_decls.insert(clone_id, clone);
                 verified_clones.insert(orig_id, (pkg_id.clone(), clone_id));
@@ -704,7 +720,7 @@ impl LoweredWorkspace {
             };
             // Guarded callers only dispatch to unchecked callees inside their own
             // `__fol_verified` clone so unverified callers remain fully checked.
-            let target_caller_id = if verified_guarded.contains(caller_path) {
+            let target_caller_id = if verified_guarded.contains_key(caller_path) {
                 match verified_clones.get(&orig_caller_id) {
                     Some((_, clone_id)) => *clone_id,
                     None => continue,
@@ -732,7 +748,8 @@ impl LoweredWorkspace {
         }
     }
 
-    fn populate_proven_safe_instrs(routine: &mut crate::LoweredRoutine) {
+    fn populate_proven_safe_instrs(routine: &mut crate::LoweredRoutine, theorem: &str) {
+        let theorem: std::sync::Arc<str> = theorem.into();
         for instr in routine.instructions.iter() {
             let is_safe_target = match &instr.kind {
                 crate::control::LoweredInstrKind::BinaryOp {
@@ -754,7 +771,8 @@ impl LoweredWorkspace {
                 _ => false,
             };
             if is_safe_target {
-                routine.proven_safe_instrs.insert(instr.id);
+                let witness = crate::Witness::Theorem(theorem.clone());
+                routine.proven_safe_instrs.insert(instr.id, witness);
             }
         }
     }

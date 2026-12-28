@@ -14,6 +14,7 @@ asma = { package = "follang-asma", version = "=0.1.0", git = "https://github.com
 fol-intrinsics = { path = "../../compiler/fol-intrinsics" }
 fol-logic = { path = "../../compiler/fol-logic" }
 fol-lower = { path = "../../compiler/fol-lower" }
+fol-stack = { path = "../../compiler/fol-stack" }
 fol-parser = { path = "../../compiler/fol-parser" }
 fol-resolver = { path = "../../compiler/fol-resolver" }
 fol-abi = { path = "../../compiler/fol-abi" }

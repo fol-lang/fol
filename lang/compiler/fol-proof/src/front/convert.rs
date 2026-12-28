@@ -41,9 +41,10 @@ type R<T> = Result<T, ConvertError>;
 
 fn is_loop_receiver_type(r: &FolType) -> bool {
     match r {
-        FolType::QualifiedNamed { path } => path.segments.last().is_some_and(|s| {
-            s.starts_with("loop") && s.len() > 4 && s[4..].bytes().all(|b| b.is_ascii_digit())
-        }),
+        FolType::QualifiedNamed { path } => path
+            .segments
+            .last()
+            .is_some_and(|s| crate::names::is_loop_segment(s)),
         _ => false,
     }
 }

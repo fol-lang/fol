@@ -34,6 +34,8 @@ pub struct CValue {
     /// The alignment of its most aligned member.
     pub member_align: u64,
     pub aggregate: bool,
+    /// Whether it is an address, which some processors keep in fewer bytes.
+    pub address: bool,
     pub parts: Vec<CPart>,
 }
 
@@ -53,6 +55,7 @@ impl CValue {
             align: bytes,
             member_align: bytes,
             aggregate: false,
+            address: false,
             parts,
         }
     }
@@ -63,7 +66,15 @@ impl CValue {
             align,
             member_align: align,
             aggregate: true,
+            address: false,
             parts,
+        }
+    }
+
+    pub fn address() -> Self {
+        Self {
+            address: true,
+            ..Self::int()
         }
     }
 
@@ -73,7 +84,7 @@ impl CValue {
         self
     }
 
-    fn words(&self) -> u64 {
+    pub(super) fn words(&self) -> u64 {
         self.size.div_ceil(8)
     }
 
@@ -110,22 +121,53 @@ pub struct CEntry {
 /// Every place where a module and C meet.
 #[derive(Debug, Clone, Default)]
 pub struct CBoundary {
-    calls: Vec<CShape>,
+    /// The part of the module that new calls belong to.
+    part: usize,
+    /// The shapes of the calls of each part.
+    calls: BTreeMap<usize, Vec<CShape>>,
     entries: BTreeMap<String, CEntry>,
+    /// The shapes of C functions that are called by name, for processors whose code
+    /// comes from graphs.
+    imports: BTreeMap<String, CShape>,
 }
 
 /// The start of the label before a call to a C function.
 const CALL_MARK: &str = ".c_call";
 
 impl CBoundary {
+    /// The boundary of a numbered part. The rest of the module is part zero.
+    pub fn of_part(part: usize) -> Self {
+        Self {
+            part,
+            ..Self::default()
+        }
+    }
+
+    /// Adds the calls and entries of another part.
+    pub fn join(&mut self, part: Self) {
+        self.calls.extend(part.calls);
+        self.entries.extend(part.entries);
+        self.imports.extend(part.imports);
+    }
+
     /// Returns the label that goes right before a call of this shape.
     pub fn mark_call(&mut self, shape: CShape) -> String {
-        self.calls.push(shape);
-        format!("{CALL_MARK}_{}", self.calls.len() - 1)
+        let calls = self.calls.entry(self.part).or_default();
+        calls.push(shape);
+        let (part, call) = (self.part, calls.len() - 1);
+        format!("{CALL_MARK}_{part}_{call}")
     }
 
     pub fn add_entry(&mut self, name: impl Into<String>, shape: CShape, export: bool) {
         self.entries.insert(name.into(), CEntry { shape, export });
+    }
+
+    pub fn add_import(&mut self, name: impl Into<String>, shape: CShape) {
+        self.imports.insert(name.into(), shape);
+    }
+
+    pub fn imports(&self) -> &BTreeMap<String, CShape> {
+        &self.imports
     }
 
     pub fn entries(&self) -> &BTreeMap<String, CEntry> {
@@ -136,16 +178,19 @@ impl CBoundary {
     /// without a number, and `None` when no C call follows.
     pub fn marked(&self, label: &str) -> Option<CShape> {
         let number = label.strip_prefix(CALL_MARK)?;
-        let index = number.strip_prefix('_').and_then(|text| text.parse().ok());
-        Some(match index {
-            Some(index) => self.calls.get::<usize>(index)?.clone(),
+        let numbers = number.strip_prefix('_').and_then(|text| {
+            let (part, call) = text.split_once('_')?;
+            Some((part.parse().ok()?, call.parse().ok()?))
+        });
+        Some(match numbers {
+            Some::<(usize, usize)>((part, call)) => self.calls.get(&part)?.get(call)?.clone(),
             None => CShape::registers(),
         })
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Place {
+pub enum Place {
     General(u8),
     Vector(u8),
     Stack(u64),
@@ -153,35 +198,45 @@ enum Place {
 
 /// Where the bytes of a value from an offset on are passed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Piece {
-    place: Place,
-    offset: u64,
-    bytes: u64,
+pub struct Piece {
+    pub place: Place,
+    pub offset: u64,
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Passing {
+pub enum Passing {
     Pieces(Vec<Piece>),
     /// The address of the value.
     Pointer(Place),
 }
 
-struct Convention {
-    params: Vec<Passing>,
+pub struct Convention {
+    pub params: Vec<Passing>,
     /// The result's registers; `None` when it goes to memory the caller names.
-    result: Option<Vec<Piece>>,
-    stack: u64,
+    pub result: Option<Vec<Piece>>,
+    pub stack: u64,
 }
 
-struct Allocator {
-    general: u8,
-    general_limit: u8,
-    vector: u8,
-    stack: u64,
+pub struct Allocator {
+    pub(super) general: u8,
+    pub(super) general_limit: u8,
+    pub(super) vector: u8,
+    pub(super) stack: u64,
 }
 
 impl Allocator {
-    fn on_stack(&mut self, value: &CValue, align: u64) -> Vec<Piece> {
+    /// All registers free, with this many for integers.
+    pub(super) fn new(general_limit: u8) -> Self {
+        Self {
+            general: 0,
+            general_limit,
+            vector: 0,
+            stack: 0,
+        }
+    }
+
+    pub(super) fn on_stack(&mut self, value: &CValue, align: u64) -> Vec<Piece> {
         self.stack = align_up(self.stack, align.max(8));
         let start = self.stack;
         self.stack += value.words() * 8;
@@ -194,12 +249,12 @@ impl Allocator {
             .collect()
     }
 
-    fn next_general(&mut self) -> Place {
+    pub(super) fn next_general(&mut self) -> Place {
         self.general += 1;
         Place::General(self.general - 1)
     }
 
-    fn next_vector(&mut self) -> Place {
+    pub(super) fn next_vector(&mut self) -> Place {
         self.vector += 1;
         Place::Vector(self.vector - 1)
     }
@@ -215,7 +270,7 @@ fn sysv_classes(value: &CValue) -> Vec<Option<bool>> {
     classes
 }
 
-fn sysv(shape: &CShape) -> Convention {
+pub fn sysv(shape: &CShape) -> Convention {
     let result = match &shape.result {
         Some(value) if value.size > 16 => None,
         Some(value) => {
@@ -401,13 +456,13 @@ impl CShape {
 }
 
 /// The memory of an adapter: outgoing arguments, then a copy of each value.
-struct Images {
-    params: Vec<u64>,
-    result: u64,
-    end: u64,
+pub(super) struct Images {
+    pub(super) params: Vec<u64>,
+    pub(super) result: u64,
+    pub(super) end: u64,
 }
 
-fn images(shape: &CShape, outgoing: u64) -> Images {
+pub(super) fn images(shape: &CShape, outgoing: u64) -> Images {
     let mut end = outgoing;
     let mut take = |size: u64| {
         let start = end;
@@ -521,7 +576,7 @@ fn copy(out: &mut String, from: &str, to: &str, at: u64, size: u64) {
 }
 
 /// Stacked pieces first, since moving them uses a register.
-fn stacked_first(passings: &[Passing], images: &[u64]) -> Vec<(Piece, u64)> {
+pub(super) fn stacked_first(passings: &[Passing], images: &[u64]) -> Vec<(Piece, u64)> {
     let mut pieces: Vec<(Piece, u64)> = passings
         .iter()
         .zip(images)
@@ -533,6 +588,11 @@ fn stacked_first(passings: &[Passing], images: &[u64]) -> Vec<(Piece, u64)> {
         .collect();
     pieces.sort_by_key(|(piece, _)| !matches!(piece.place, Place::Stack(_)));
     pieces
+}
+
+/// The home of rax or rdx on RISC-V, for the first or the second of a result.
+pub(super) fn sysv_result_register(id: u8) -> u8 {
+    [16, 12][usize::from(id)]
 }
 
 /// The registers of a System V result: rax and rdx, then vectors.

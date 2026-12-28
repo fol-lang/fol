@@ -1,7 +1,7 @@
 //! Changes which way the code goes from block to block.
 
 use super::bounds::implies;
-use super::code::{Alu, Arg, Base, Block, Class, Code, Cond, Ins, Mem, Op, Term, Val, NO_VAL};
+use super::code::{Aim, Alu, Arg, Base, Block, Class, Code, Cond, Ins, Mem, Op, Term, Val, NO_VAL};
 use super::passes::{flags_live_in, flags_needed};
 use super::select::{end_of, inputs};
 use super::ssa::{loops, prune, rename, split_edges, Loop, Order};
@@ -380,7 +380,7 @@ fn copy_into(
 }
 
 /// Gives the phis of a block the same input from `more` as from `like`.
-fn add_input(block: &mut Block, like: u32, more: u32) {
+pub(super) fn add_input(block: &mut Block, like: u32, more: u32) {
     let Some(place) = block.preds.iter().position(|&pred| pred == like) else {
         return;
     };
@@ -730,7 +730,7 @@ fn rename_pred(block: &mut Block, old: u32, new: u32) {
 /// Writes out loops that run a small, known number of times.
 pub fn unroll(code: &mut Code) -> Result<bool, String> {
     const MOST_ROUNDS: usize = 32;
-    const MOST_CODE: usize = 1200;
+    let most_code = if code.aim == Aim::Small { 16 } else { 1200 };
     split_edges(code);
     let order = Order::new(code);
     let found = loops(code, &order);
@@ -752,7 +752,7 @@ pub fn unroll(code: &mut Code) -> Result<bool, String> {
         else {
             continue;
         };
-        if rounds * size > MOST_CODE {
+        if rounds * size > most_code {
             continue;
         }
         write_out(code, found.header, test, &found.blocks, rounds, None)?;
@@ -1026,7 +1026,7 @@ fn write_out(
 }
 
 /// Sets variables at the end of a block, all at the same time.
-fn set_all(code: &mut Code, block: u32, pairs: &[(Val, Val)]) {
+pub(super) fn set_all(code: &mut Code, block: u32, pairs: &[(Val, Val)]) {
     let mut held = Vec::with_capacity(pairs.len());
     for &(def, val) in pairs.iter().filter(|(_, val)| *val != NO_VAL) {
         let class = code.class(def);

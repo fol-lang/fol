@@ -13,7 +13,7 @@ use fol_lower::{
 };
 use fol_resolver::{PackageIdentity, SymbolId};
 use fol_types::IntWidth;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 #[derive(Debug, Clone, Default)]
 pub struct DirectOptHints {
@@ -33,6 +33,27 @@ pub struct HoistedLoopPtr {
     pub container: LoweredLocalId,
     pub is_heap_vec: bool,
     pub proven_instrs: HashSet<LoweredInstrId>,
+}
+
+/// Applies `work` to every routine of a workspace, to many at the same time, and
+/// returns the results in the order of the routines.
+fn each_routine<R: Send>(
+    workspace: &mut LoweredWorkspace,
+    work: impl Fn(&PackageIdentity, LoweredRoutineId, &mut LoweredRoutine) -> R + Sync,
+) -> Vec<R> {
+    const LEAST_INSTRUCTIONS: usize = 4_000;
+    let packages = workspace.packages_mut();
+    let routines = packages.flat_map(|package| {
+        let identity = &package.identity;
+        let routines = package.routine_decls.iter_mut();
+        routines.map(move |(&id, routine)| (identity, id, routine))
+    });
+    fol_stack::map_weighed(
+        routines.collect(),
+        LEAST_INSTRUCTIONS,
+        |(_, _, routine)| 1 + routine.instructions.len(),
+        |(identity, id, routine)| work(identity, id, routine),
+    )
 }
 
 pub fn optimize_direct_workspace(
@@ -55,41 +76,41 @@ pub fn optimize_direct_workspace(
         unroll_recursion(workspace, plan, &type_info);
     }
 
-    let mut hints = DirectOptHints::default();
-    let reachable = plan.reachable_routines.clone();
-    for package in workspace.packages_mut() {
-        let pkg_identity = package.identity.clone();
-        for (&rid, routine) in &mut package.routine_decls {
-            if !reachable.contains(&rid) || routine.blocks.is_empty() {
-                continue;
-            }
-            if classify_hosted_std_fast_path(&pkg_identity, routine, &type_info.table).is_some() {
-                continue;
-            }
-            if routine
-                .asm_spec
-                .as_ref()
-                .is_some_and(|spec| !spec.has_fallback)
-            {
-                continue;
-            }
-            simplify_cfg(routine);
-            read_values_in_place(routine, &type_info);
-            propagate_copies_and_dce(routine, &type_info);
-            simplify_algebra(routine, &type_info, pointer_width);
-            propagate_copies_and_dce(routine, &type_info);
-            simplify_cfg(routine);
-            if eliminate_self_tail_calls(routine, &type_info) {
-                propagate_copies_and_dce(routine, &type_info);
-                simplify_cfg(routine);
-            }
-            let routine_hints = hoist_loop_checks(routine, &type_info, pointer_width);
-            if !routine_hints.hoisted_ptrs.is_empty() {
-                hints.routines.insert(rid, routine_hints);
-            }
+    // The machine optimizer of x86-64 code finds these itself, with more to go by.
+    let computes_once = profile.is_release() && plan.is_pure;
+    let hints = each_routine(workspace, |package, rid, routine| {
+        if !plan.reachable_routines.contains(&rid) || routine.blocks.is_empty() {
+            return None;
         }
+        if classify_hosted_std_fast_path(package, routine, &type_info.table).is_some() {
+            return None;
+        }
+        if routine
+            .asm_spec
+            .as_ref()
+            .is_some_and(|spec| !spec.has_fallback)
+        {
+            return None;
+        }
+        simplify_cfg(routine);
+        read_values_in_place(routine, &type_info);
+        propagate_copies_and_dce(routine, &type_info);
+        simplify_algebra(routine, &type_info, pointer_width);
+        propagate_copies_and_dce(routine, &type_info);
+        simplify_cfg(routine);
+        if eliminate_self_tail_calls(routine, &type_info) {
+            propagate_copies_and_dce(routine, &type_info);
+            simplify_cfg(routine);
+        }
+        if computes_once && super::values::compute_once(routine, &type_info) {
+            propagate_copies_and_dce(routine, &type_info);
+        }
+        let hints = hoist_loop_checks(routine, &type_info, pointer_width);
+        (!hints.hoisted_ptrs.is_empty()).then_some((rid, hints))
+    });
+    DirectOptHints {
+        routines: hints.into_iter().flatten().collect(),
     }
-    hints
 }
 
 /// Leaves out what routines need not do, so that more of them can be inlined.
@@ -98,20 +119,16 @@ fn shorten_routines(
     plan: &DirectEligibilityPlan,
     type_info: &TypeInfo,
 ) {
-    for package in workspace.packages_mut() {
-        let identity = package.identity.clone();
-        for (rid, routine) in &mut package.routine_decls {
-            let is_own = classify_hosted_std_fast_path(&identity, routine, &type_info.table)
-                .is_none()
-                && routine.asm_spec.is_none();
-            if plan.reachable_routines.contains(rid) && !routine.blocks.is_empty() && is_own {
-                simplify_cfg(routine);
-                read_values_in_place(routine, type_info);
-                propagate_copies_and_dce(routine, type_info);
-                simplify_cfg(routine);
-            }
+    each_routine(workspace, |package, rid, routine| {
+        let is_own = classify_hosted_std_fast_path(package, routine, &type_info.table).is_none()
+            && routine.asm_spec.is_none();
+        if plan.reachable_routines.contains(&rid) && !routine.blocks.is_empty() && is_own {
+            simplify_cfg(routine);
+            read_values_in_place(routine, type_info);
+            propagate_copies_and_dce(routine, type_info);
+            simplify_cfg(routine);
         }
-    }
+    });
 }
 
 /// Replaces the loads of globals that always hold the same number by the number.
@@ -181,13 +198,13 @@ fn write_out_constants(workspace: &mut LoweredWorkspace, type_info: &TypeInfo) {
     }
 }
 
-struct TypeInfo {
+pub(super) struct TypeInfo {
     table: LoweredTypeTable,
     named_targets: HashMap<(PackageIdentity, SymbolId), LoweredTypeId>,
 }
 
 impl TypeInfo {
-    fn from_workspace(workspace: &LoweredWorkspace) -> Self {
+    pub(super) fn from_workspace(workspace: &LoweredWorkspace) -> Self {
         let mut named_targets = HashMap::new();
         for package in workspace.packages() {
             for (&symbol_id, decl) in &package.type_decls {
@@ -206,7 +223,7 @@ impl TypeInfo {
         }
     }
 
-    fn resolve(&self, mut type_id: LoweredTypeId) -> Option<LoweredTypeId> {
+    pub(super) fn resolve(&self, mut type_id: LoweredTypeId) -> Option<LoweredTypeId> {
         let mut visited = HashSet::new();
         loop {
             match self.table.get(type_id)? {
@@ -351,6 +368,23 @@ impl TypeInfo {
             Some(LoweredType::Builtin(
                 LoweredBuiltinType::Int(_) | LoweredBuiltinType::Bool | LoweredBuiltinType::Char(_)
             ))
+        )
+    }
+
+    /// Whether a value is one number, character or flag that fits a register.
+    pub(super) fn is_number(&self, type_id: LoweredTypeId) -> bool {
+        self.is_scalar_foldable_value(type_id)
+            && !matches!(
+                self.get_resolved(type_id),
+                Some(LoweredType::Borrowed { .. })
+            )
+    }
+
+    pub(super) fn is_float(&self, type_id: LoweredTypeId) -> bool {
+        let found = self.get_resolved(type_id);
+        matches!(
+            found,
+            Some(LoweredType::Builtin(LoweredBuiltinType::Float(_)))
         )
     }
 
@@ -568,7 +602,7 @@ impl TypeInfo {
     }
 }
 
-fn compute_recoverable_locals(routine: &LoweredRoutine) -> HashSet<LoweredLocalId> {
+pub(super) fn compute_recoverable_locals(routine: &LoweredRoutine) -> HashSet<LoweredLocalId> {
     let mut found = HashSet::new();
     let mut joins = Vec::new();
     for instr in routine.instructions.iter() {
@@ -923,35 +957,28 @@ fn inline_small_routines(
             break;
         }
 
-        let mut round_changed = false;
-        for package in workspace.packages_mut() {
-            let pkg_identity = package.identity.clone();
-            for (&caller_id, caller) in &mut package.routine_decls {
-                if !plan.reachable_routines.contains(&caller_id) {
-                    continue;
-                }
-                if classify_hosted_std_fast_path(&pkg_identity, caller, &type_info.table).is_some()
-                {
-                    continue;
-                }
-                if caller
-                    .asm_spec
-                    .as_ref()
-                    .is_some_and(|spec| !spec.has_fallback)
-                {
-                    continue;
-                }
-                let most = max_caller_instrs.max(sizes[&caller_id] * MOST_GROWN);
-                let limits = (max_caller_instrs, most);
-                if inline_calls_in_routine(caller, &candidates, type_info, limits, 0) {
-                    round_changed = true;
-                    any_inlined = true;
-                }
+        let changed = each_routine(workspace, |package, caller_id, caller| {
+            if !plan.reachable_routines.contains(&caller_id) {
+                return false;
             }
-        }
-        if !round_changed {
+            if classify_hosted_std_fast_path(package, caller, &type_info.table).is_some() {
+                return false;
+            }
+            if caller
+                .asm_spec
+                .as_ref()
+                .is_some_and(|spec| !spec.has_fallback)
+            {
+                return false;
+            }
+            let most = max_caller_instrs.max(sizes[&caller_id] * MOST_GROWN);
+            let limits = (max_caller_instrs, most);
+            inline_calls_in_routine(caller, &candidates, type_info, limits, 0)
+        });
+        if !changed.contains(&true) {
             break;
         }
+        any_inlined = true;
     }
     any_inlined
 }
@@ -1391,8 +1418,8 @@ fn perform_inline(
                 result: new_res,
                 kind: new_kind,
             });
-            if callee.proven_safe_instrs.contains(&old_iid) {
-                caller.proven_safe_instrs.insert(new_iid);
+            if let Some(witness) = callee.proven_safe_instrs.get(&old_iid) {
+                caller.proven_safe_instrs.insert(new_iid, witness.clone());
             }
             caller.set_place(new_iid, callee.place(old_iid).cloned());
             new_instrs.push(new_iid);
@@ -1688,13 +1715,15 @@ fn recompute_reachable_routines(workspace: &LoweredWorkspace, plan: &mut DirectE
     if let Some(entry_id) = plan.entry_routine {
         visited.insert(entry_id);
         queue.push_back(entry_id);
-    } else if !plan.abi_exported_routines.is_empty() {
+    }
+    if !plan.abi_exported_routines.is_empty() {
         for &rid in &plan.abi_exported_routines {
             if visited.insert(rid) {
                 queue.push_back(rid);
             }
         }
-    } else {
+    }
+    if plan.entry_routine.is_none() && plan.abi_exported_routines.is_empty() {
         for &rid in workspace.entry_package().routine_decls.keys() {
             if plan.reachable_routines.contains(&rid) && visited.insert(rid) {
                 queue.push_back(rid);
@@ -1916,7 +1945,7 @@ fn compact_blocks_and_instrs(routine: &mut LoweredRoutine) -> bool {
     let mut new_blocks = IdTable::new();
     let mut instr_map: HashMap<LoweredInstrId, LoweredInstrId> = HashMap::new();
     let mut new_instrs = IdTable::new();
-    let mut new_proven_safe = BTreeSet::new();
+    let mut new_proven_safe = BTreeMap::new();
     let mut new_places = Vec::new();
 
     for blk in routine.blocks.iter() {
@@ -1943,8 +1972,8 @@ fn compact_blocks_and_instrs(routine: &mut LoweredRoutine) -> bool {
                     result: old_instr.result,
                     kind: old_instr.kind.clone(),
                 });
-                if routine.proven_safe_instrs.contains(&old_iid) {
-                    new_proven_safe.insert(nid);
+                if let Some(witness) = routine.proven_safe_instrs.get(&old_iid) {
+                    new_proven_safe.insert(nid, witness.clone());
                 }
                 new_places.push(routine.place(old_iid).cloned());
                 instr_map.insert(old_iid, nid);
@@ -2734,7 +2763,8 @@ fn is_dead_removable_instr(
         LoweredInstrKind::LengthOf { operand } => !routine.mutex_params.contains(operand),
         LoweredInstrKind::UnaryOp { op, operand } => {
             !routine.mutex_params.contains(operand)
-                && (*op == LoweredUnaryOp::Not || routine.proven_safe_instrs.contains(&instr.id))
+                && (*op == LoweredUnaryOp::Not
+                    || routine.proven_safe_instrs.contains_key(&instr.id))
         }
         LoweredInstrKind::BinaryOp { op, left, right } => {
             if routine.mutex_params.contains(left) || routine.mutex_params.contains(right) {
@@ -2759,13 +2789,13 @@ fn is_dead_removable_instr(
                 .and_then(|t| type_info.peel_borrows_and_owned(t))
                 .and_then(|t| type_info.table.get(t))
                 .is_some_and(|t| matches!(t, LoweredType::Builtin(LoweredBuiltinType::Float(_))));
-            pure_op || float_arith || routine.proven_safe_instrs.contains(&instr.id)
+            pure_op || float_arith || routine.proven_safe_instrs.contains_key(&instr.id)
         }
         _ => false,
     }
 }
 
-fn count_defs_and_reads(routine: &LoweredRoutine) -> (Vec<u32>, Vec<u32>) {
+pub(super) fn count_defs_and_reads(routine: &LoweredRoutine) -> (Vec<u32>, Vec<u32>) {
     let n = routine.locals.len();
     let mut defs = vec![0u32; n];
     let mut reads = vec![0u32; n];
@@ -2833,7 +2863,9 @@ fn count_defs_and_reads(routine: &LoweredRoutine) -> (Vec<u32>, Vec<u32>) {
     (defs, reads)
 }
 
-fn collect_all_read_sites(routine: &LoweredRoutine) -> Vec<Vec<(LoweredBlockId, Option<usize>)>> {
+pub(super) fn collect_all_read_sites(
+    routine: &LoweredRoutine,
+) -> Vec<Vec<(LoweredBlockId, Option<usize>)>> {
     let n = routine.locals.len();
     let mut read_sites = vec![Vec::new(); n];
     let mut buf = Vec::new();
@@ -3656,7 +3688,8 @@ fn hoist_loop_checks(
     }
 
     for iid in newly_proven {
-        routine.proven_safe_instrs.insert(iid);
+        let witness = routine.proven_safe_instrs.entry(iid);
+        witness.or_insert(fol_lower::Witness::Loop);
     }
     hints
 }
@@ -4437,7 +4470,7 @@ fn rewrite_place(
     changed
 }
 
-fn rewrite_instr_reads(
+pub(super) fn rewrite_instr_reads(
     kind: &mut LoweredInstrKind,
     alias: &HashMap<LoweredLocalId, LoweredLocalId>,
 ) -> bool {
@@ -4603,7 +4636,7 @@ fn rewrite_instr_reads(
     changed
 }
 
-fn rewrite_term_reads(
+pub(super) fn rewrite_term_reads(
     term: &mut LoweredTerminator,
     alias: &HashMap<LoweredLocalId, LoweredLocalId>,
 ) -> bool {

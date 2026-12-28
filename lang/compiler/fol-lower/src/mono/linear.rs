@@ -9,6 +9,7 @@ use crate::{
     control::LoweredRoutine,
     finalize::{linear_losses, named_types, Loss, LossKind, Owners},
     ids::LoweredRoutineId,
+    type_facts::TypeFacts,
     types::LoweredTypeTable,
     LoweredPackage, LoweringError, LoweringErrorKind, LoweringResult,
 };
@@ -27,7 +28,8 @@ pub(super) fn refuse_lost_values(
         return Ok(());
     }
     let named = named_types(packages);
-    let owners = Owners::linear(type_table, &named);
+    let facts = TypeFacts::for_types(type_table.len());
+    let owners = Owners::linear(type_table, &named, &facts);
     let linear: BTreeSet<&String> = bindings
         .iter()
         .filter(|(_, concrete)| owners.owns(**concrete))
@@ -68,7 +70,8 @@ pub(crate) fn refuse_losing_routines(
         return Ok(());
     }
     let named = named_types(packages);
-    let owners = Owners::linear(type_table, &named);
+    let facts = TypeFacts::for_types(type_table.len());
+    let owners = Owners::linear(type_table, &named, &facts);
     let losses = |owners: &Owners<'_>, routine: &LoweredRoutine| {
         linear_losses(owners, routine).map_err(|error| vec![error])
     };

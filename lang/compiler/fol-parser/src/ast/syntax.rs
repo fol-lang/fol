@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use crate::outline::BodyFacts;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SyntaxNodeId(pub usize);
@@ -23,28 +24,93 @@ impl SyntaxOrigin {
     }
 }
 
+/// Bits of a node id that count the nodes of one source unit. The bits above
+/// them number the unit.
+const NODE_BITS: u32 = usize::BITS / 2;
+
+/// Where each syntax node of a package stands, and which routines were parsed
+/// without their bodies.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SyntaxIndex {
-    origins: Vec<SyntaxOrigin>,
+    /// The nodes of every source unit.
+    units: Vec<Vec<SyntaxOrigin>>,
+    /// The number of the first unit.
+    first: usize,
+    left_out: BTreeMap<SyntaxNodeId, BodyFacts>,
 }
 
 impl SyntaxIndex {
+    /// An empty index for the nodes of one source unit.
+    pub fn for_unit(unit: usize) -> Self {
+        Self {
+            units: vec![Vec::new()],
+            first: unit,
+            left_out: BTreeMap::new(),
+        }
+    }
+
+    /// Joins the indexes of the units `0..`, in order.
+    pub fn from_units(indexes: impl IntoIterator<Item = SyntaxIndex>) -> Self {
+        let mut joined = Self::default();
+        for (unit, index) in indexes.into_iter().enumerate() {
+            assert_eq!(index.first, unit, "syntax units arrive in order");
+            joined.units.extend(index.units);
+            joined.left_out.extend(index.left_out);
+        }
+        joined
+    }
+
+    /// Notes that the routine declared at `id` lacks its body.
+    pub(crate) fn leave_out(&mut self, id: SyntaxNodeId, facts: BodyFacts) {
+        self.left_out.insert(id, facts);
+    }
+
+    /// What is known of the body of the routine declared at `id`, when it was
+    /// parsed without it.
+    pub fn left_out(&self, id: SyntaxNodeId) -> Option<&BodyFacts> {
+        self.left_out.get(&id)
+    }
+
     pub fn insert(&mut self, origin: SyntaxOrigin) -> SyntaxNodeId {
-        let id = SyntaxNodeId(self.origins.len());
-        self.origins.push(origin);
+        if self.units.is_empty() {
+            self.units.push(Vec::new());
+        }
+        let unit = self.units.len() - 1;
+        let nodes = &mut self.units[unit];
+        let id = SyntaxNodeId(((self.first + unit) << NODE_BITS) | nodes.len());
+        nodes.push(origin);
         id
     }
 
     pub fn origin(&self, id: SyntaxNodeId) -> Option<&SyntaxOrigin> {
-        self.origins.get(id.0)
+        let unit = (id.0 >> NODE_BITS).checked_sub(self.first)?;
+        self.units.get(unit)?.get(id.0 & ((1 << NODE_BITS) - 1))
+    }
+
+    /// Every node with its origin, in source order.
+    pub fn iter(&self) -> impl Iterator<Item = (SyntaxNodeId, &SyntaxOrigin)> {
+        self.units.iter().enumerate().flat_map(|(unit, nodes)| {
+            let base = (self.first + unit) << NODE_BITS;
+            nodes
+                .iter()
+                .enumerate()
+                .map(move |(node, origin)| (SyntaxNodeId(base | node), origin))
+        })
     }
 
     pub fn len(&self) -> usize {
-        self.origins.len()
+        self.units.iter().map(Vec::len).sum()
+    }
+
+    /// How many nodes the source unit `unit` has.
+    pub fn unit_len(&self, unit: usize) -> usize {
+        let unit = unit.checked_sub(self.first);
+        unit.and_then(|unit| self.units.get(unit))
+            .map_or(0, Vec::len)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.origins.is_empty()
+        self.units.iter().all(Vec::is_empty)
     }
 }
 

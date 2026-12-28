@@ -1,7 +1,7 @@
 //! Support functions for 64-bit division and software floating point.
 
-use crate::direct::postfix::{write_body, Support};
-use crate::direct::wasm32::encode::FuncType;
+use super::postfix::{write_body, Support};
+use crate::direct::wasm::encode::{Body, Signature};
 
 const SUPPORT: &[Support] = &[
     Support {
@@ -209,6 +209,28 @@ const SUPPORT: &[Support] = &[
             s e q 8 << x 0 != wide | call:__fol_f64_pack",
         gives: true,
     },
+    // Finds the root bit by bit and rounds it by what is left.
+    Support {
+        name: "__fol_f64_sqrt",
+        params: "a",
+        locals: "e x q s r t",
+        body: "a 1 << zero a 0x7ff0000000000000 == or if a return end
+            a 0 <s a 0x7ff0000000000000 >u or if 0x7ff8000000000000 return end
+            a call:__fol_f64_exponent 1023 - =e
+            a call:__fol_f64_fraction =x
+            e 1 & zero not if x 1 << =x e 1 - =e end
+            x 1 << =x
+            0x20000000000000 =r
+            loop
+                s r + =t
+                x t >=u if t r + =s x t - =x q r + =q end
+                x 1 << =x
+                r 1 >> =r
+                r 0 != brif:0
+            end
+            q x 0 != wide q & + 1 >> e 1 >>s 0x3fe + 52 << +",
+        gives: true,
+    },
     // Gives 0 for equal, 1 for below, 2 for above and 3 for unordered.
     Support {
         name: "__fol_f64_compare",
@@ -311,8 +333,8 @@ const SUPPORT: &[Support] = &[
 /// A support function ready for the compiler.
 pub(super) struct Function {
     pub name: &'static str,
-    pub signature: FuncType,
-    pub body: Vec<u8>,
+    pub signature: Signature,
+    pub body: Body,
 }
 
 /// Every support function. `index_of` numbers the functions they call.

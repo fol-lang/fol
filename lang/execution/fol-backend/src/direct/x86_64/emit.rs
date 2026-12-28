@@ -144,6 +144,8 @@ pub struct FnBuilder {
     pub kinds: HashMap<usize, Kind>,
     /// Whether records of some size are copied and cleared without a loop.
     pub straight: bool,
+    /// Whether a frame begins without touching its pages.
+    pub is_small: bool,
     /// The source place of the calls that follow: its line and, as the offset,
     /// the number of its file.
     pub place: Option<Span>,
@@ -161,6 +163,7 @@ impl FnBuilder {
             call_notes: HashMap::new(),
             kinds: HashMap::new(),
             straight: false,
+            is_small: false,
             place: None,
             next_lbl: 0,
         }
@@ -279,7 +282,7 @@ impl FnBuilder {
     fn emit_probed_frame(&mut self, bytes: u64) {
         const PAGE: u64 = 4096;
         const SAVED: i64 = 16;
-        let pages = bytes / PAGE;
+        let pages = if self.is_small { 0 } else { bytes / PAGE };
         if pages > 0 {
             let again = self.fresh_label("probe");
             self.emit2("mov", Operand::Reg(reg64(R11)), Operand::Imm(pages as i64));

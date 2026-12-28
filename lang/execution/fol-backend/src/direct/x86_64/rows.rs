@@ -4,10 +4,7 @@
 
 use super::super::translate::flags::successors;
 use asma::arch::x86_64::encode::encode_inst;
-use asma::ir::{
-    AssembledModule, CfiOp, DataItem, Function, FunctionItem, Instruction, Module, Operand, Reg,
-    RegClass, SectionKind,
-};
+use asma::ir::{CfiOp, DataItem, Function, FunctionItem, Instruction, Operand, Reg, RegClass};
 use std::collections::HashMap;
 
 const RBP: u8 = 5;
@@ -140,7 +137,7 @@ fn rows(items: &[FunctionItem]) -> Option<Vec<Option<Row>>> {
         let (row, target, falls) = match item {
             FunctionItem::Inst(inst) => {
                 let (label, falls) = successors(inst);
-                let target = label.and_then(|name| labels.get(name).copied());
+                let target = label.first().and_then(|name| labels.get(*name).copied());
                 (after(inst, before), target, falls)
             }
             _ => (before, None, true),
@@ -185,7 +182,8 @@ fn length(item: &FunctionItem, at: usize, code: &[u8]) -> Option<usize> {
     })
 }
 
-fn flow_ops(function: &Function, code: &[u8]) -> Option<Vec<CfiOp>> {
+/// The unwind rows of a function that goes on after a return or a jump.
+pub fn flow_ops(function: &Function, code: &[u8]) -> Option<Vec<CfiOp>> {
     let rows = rows(&function.items)?;
     let mut ops = Vec::new();
     let mut now = ENTRY;
@@ -198,28 +196,4 @@ fn flow_ops(function: &Function, code: &[u8]) -> Option<Vec<CfiOp>> {
         at += length(item, at, code)?;
     }
     (at == code.len()).then_some(ops)
-}
-
-/// Sets the unwind rows of the functions that go on after a return or a jump.
-pub fn follow_flow(module: &Module, assembled: &mut AssembledModule) {
-    for (section, assembled) in module.sections.iter().zip(&mut assembled.sections) {
-        if section.kind != SectionKind::Text {
-            continue;
-        }
-        let mut unwinds = assembled.unwinds.iter_mut();
-        let first = assembled.symbols.len() - section.functions.len();
-        for (function, symbol) in section.functions.iter().zip(&assembled.symbols[first..]) {
-            if symbol.size == 0 {
-                continue;
-            }
-            let Some(unwind) = unwinds.next() else {
-                break;
-            };
-            let start = symbol.offset as usize;
-            let code = &assembled.bytes[start..start + symbol.size as usize];
-            if let Some(ops) = flow_ops(function, code) {
-                unwind.ops = ops;
-            }
-        }
-    }
 }

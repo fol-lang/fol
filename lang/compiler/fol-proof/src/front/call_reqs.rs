@@ -66,7 +66,7 @@ pub(super) fn verify_call_site_reqs(
             let Some(path) = ws.routine_fol_path(pkg, routine) else {
                 continue;
             };
-            let is_verified_guarded = out.verified_guarded_routines.contains(&path);
+            let is_verified_guarded = out.verified_guarded_routines.contains_key(&path);
             let contract = contract_by_path.get(path.as_str()).copied();
             if !(is_verified_guarded || contract.is_some()) {
                 continue;
@@ -137,8 +137,8 @@ pub(super) fn verify_call_site_reqs(
         }
 
         // Fast Path A: caller is already proved total or guarded (axiom-free).
-        if out.verified_total_routines.contains(&caller_path)
-            || out.verified_guarded_routines.contains(&caller_path)
+        if out.verified_total_routines.contains_key(&caller_path)
+            || out.verified_guarded_routines.contains_key(&caller_path)
         {
             for &(_, instr_id, callee_id, _) in &call_sites {
                 if req_callees[&callee_id].is_verified_guarded {

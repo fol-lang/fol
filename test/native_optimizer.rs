@@ -10,6 +10,8 @@ mod generics;
 mod mixed;
 #[path = "native_optimizer/random.rs"]
 mod random;
+#[path = "native_optimizer/rounds.rs"]
+mod rounds;
 #[path = "native_optimizer/shapes.rs"]
 mod shapes;
 

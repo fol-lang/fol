@@ -1813,6 +1813,10 @@ fn a_contained_fault_releases_what_its_routines_own() {
         Some(cc) => machines.push((cc, None, "")),
         None => fol_testkit::skip("no C compiler on PATH"),
     }
+    match fol_testkit::riscv64_c_compiler() {
+        Some(cc) => machines.push((cc, Some("qemu-riscv64"), ", target = \"riscv64-linux-gnu\"")),
+        None => fol_testkit::skip("no C compiler for RISC-V"),
+    }
     match fol_testkit::aarch64_c_compiler() {
         Some(cc) => machines.push((cc, Some("qemu-aarch64"), ", target = \"aarch64-linux-gnu\"")),
         None => fol_testkit::skip("no C compiler for AArch64"),

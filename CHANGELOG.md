@@ -1,5 +1,76 @@
 # Changelog
 
+## [0.9.0] - 2026-12-28
+
+### <!-- 0 -->⛰️  Features
+
+- [**breaking**] Optimise code for Cortex-M
+- Lend FOL values to JavaScript
+- Export routines to JavaScript
+- Run WebAssembly from JavaScript
+- Build programs for wasm32 and wasm64
+- Allow floats on the riscv64 board
+- Link arm64 and riscv64 programs
+- Build optimized programs for riscv64
+- Build programs for Windows
+- Know what inline functions do
+- Prove goals with one tactic
+- Keep the reason of every removed check
+- Name the unproved parts of contracts
+- Name loan states and loops
+- Audit what programs take on trust
+- Link host programs in the compiler
+- Split weighed work into shares
+- Skip bodies that are left out
+- Leave out planned routine bodies
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Lift shifts by zero and known divides
+- Turn jump tables into wasm switches
+- Nest loops with several entries
+- Ask older versions of Node for exceptions
+- Wait until a program can be started
+
+### <!-- 2 -->🚜 Refactor
+
+- [**breaking**] Drop the old browser module
+- Keep verdicts for checks only
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.9.0
+- Describe code for Cortex-M
+- Describe WebAssembly programs
+- Describe Windows programs
+
+### <!-- 4 -->⚡ Performance
+
+- Pass only what wasm calls need
+- Load the wasm runtime on demand
+- Optimize riscv64 without a system
+- Share work on changing values
+- Pair rounds over several rows
+- Work out loops of floats in pairs
+- Compute values once for other targets
+- Optimize code for aarch64
+- Generate code on many threads
+- Keep verdicts for each routine
+- Tie cached proofs to what others state
+- Keep verdicts of unchanged sources
+- Type routines in parallel shares
+- Run routine analyses in parallel
+- Remember facts about types
+- Share syntax instead of copying it
+- Parse source files in parallel
+
+### <!-- 6 -->🧪 Testing
+
+- Run WebAssembly programs in engines
+- Fork heap tests in own processes
+- Quote the import of a fixture
+- Kept proofs are weighed by the kernel
+
 ## [0.8.1] - 2026-12-26
 
 ### <!-- 3 -->📚 Documentation

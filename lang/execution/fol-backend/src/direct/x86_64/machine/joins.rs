@@ -1,6 +1,6 @@
 //! Checks which tests for zero become one, and what early loads tell.
 
-use super::code::{Alu, Arg, Base, Block, Class, Code, Cond, Fixed, Ins, Mem, Object, Op};
+use super::code::{Aim, Alu, Arg, Base, Block, Class, Code, Cond, Fixed, Ins, Mem, Object, Op};
 use super::code::{Reach, Term, Val, FIRST_VALUE, NO_VAL};
 use super::passes::reuse;
 use super::region::Kind;
@@ -82,6 +82,7 @@ fn routine(tests: [Vec<Ins>; 2], cond: Cond, read: [Val; 2]) -> Code {
         symbols: Vec::new(),
         inlines: HashMap::new(),
         classes: vec![Class::Gpr; 6],
+        aim: Aim::Machine,
     }
 }
 

@@ -26,7 +26,7 @@ struct Pairs<'a> {
 
 /// Replaces pairs of stores and the operations before them where this leaves
 /// less to do.
-pub fn pack(code: &mut Code) {
+pub fn pack(code: &mut Code) -> bool {
     let places = Places::new(code);
     let mut reads = vec![0u32; code.values()];
     for ins in code.blocks.iter().flat_map(|block| &block.ins) {
@@ -50,6 +50,7 @@ pub fn pack(code: &mut Code) {
     if changed {
         sweep(code);
     }
+    changed
 }
 
 fn twin(name: &str) -> Option<&'static str> {

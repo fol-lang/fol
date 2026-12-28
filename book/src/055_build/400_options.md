@@ -36,18 +36,21 @@ Format: `arch-os-env` triple. Examples:
 | `x86_64-linux-musl`   | x86-64 Linux with musl libc    |
 | `aarch64-linux-gnu`   | ARM64 Linux with glibc         |
 | `aarch64-linux-musl`  | ARM64 Linux with musl libc     |
+| `riscv64-linux-gnu`   | 64-bit RISC-V Linux with glibc |
 | `x86_64-macos-gnu`    | x86-64 macOS                   |
 | `aarch64-macos-gnu`   | ARM64 macOS                    |
-| `x86_64-windows-gnu`  | x86-64 Windows with MinGW      |
+| `x86_64-windows-gnu`  | x86-64 Windows                 |
+| `wasm32`              | WebAssembly                    |
+| `wasm64`              | WebAssembly with wide addresses |
 | `x86_64-windows-msvc` | x86-64 Windows with MSVC       |
 | `aarch64-windows-msvc` | ARM64 Windows with MSVC       |
 
-Accepted architectures: `x86_64`, `aarch64`.
+Accepted architectures: `x86_64`, `aarch64`, `riscv64`.
 Accepted operating systems: `linux`, `macos`, `windows`.
 Accepted environments: `gnu`, `musl`, `msvc`.
 
-Code is generated for the Linux targets. The macOS and Windows names parse, so a
-`build.fol` can compare against them, but building for one is refused with the
+Code is generated for the Linux targets, `x86_64-windows-gnu`, `wasm32` and `wasm64`. The other names
+parse, so a `build.fol` can compare against them, but building for one is refused with the
 reason. See [Cross Compilation](./700_cross_compilation.md) for what each target
 builds.
 

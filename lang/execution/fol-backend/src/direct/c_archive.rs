@@ -122,10 +122,11 @@ pub(crate) fn emit_c_archive(
         .map_err(|reason| refuse(&format!("is not possible: {reason}")))?;
     crate::progress::notify(crate::BackendProgressEvent::Codegen);
 
-    let module =
-        super::wasm32::emit_native_library(session, config, &eligible, &surface.interface)?;
+    let (module, boundary) = super::x86_64::emit_small_library(session, config, &eligible)?;
+    let exports = surface.interface.facing(fol_abi::AbiFacing::Export);
+    let public = exports.map(|routine| routine.symbol.clone()).collect();
     let fail = |error: String| refuse(&error);
-    let mut program = thumb::compile_program(module, false).map_err(fail)?;
+    let mut program = thumb::compile_library(module, &boundary, public).map_err(fail)?;
     let roots = program.roots.clone();
     program.keep_reachable(&roots.iter().map(String::as_str).collect::<Vec<_>>());
     crate::progress::notify(crate::BackendProgressEvent::ArchiveLink {

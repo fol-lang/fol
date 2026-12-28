@@ -1,4 +1,4 @@
-//! Reads and writes static libraries of ELF32 objects.
+//! Reads and writes static libraries of ELF objects.
 
 const MAGIC: &[u8] = b"!<arch>\n";
 const HEADER_BYTES: usize = 60;
@@ -124,30 +124,60 @@ pub(crate) fn read(archive: &[u8]) -> Result<Vec<Member>, String> {
     Ok(members)
 }
 
-/// The names that an ELF32 object defines for other objects.
+/// Where the tables of an ELF file keep what an archive's index needs.
+struct Layout {
+    /// The place of the section headers, their count, and the size of one.
+    sections: (usize, usize, usize),
+    /// The offset, size and link of a section.
+    section: (usize, usize, usize),
+    /// The size of a symbol, its information, and the number of its section.
+    symbol: (usize, usize, usize),
+}
+
+const NARROW: Layout = Layout {
+    sections: (32, 48, 40),
+    section: (16, 20, 24),
+    symbol: (16, 12, 14),
+};
+
+const WIDE: Layout = Layout {
+    sections: (40, 60, 64),
+    section: (24, 32, 40),
+    symbol: (24, 4, 6),
+};
+
+/// The names that an ELF object defines for other objects.
 fn defined_symbols(object: &[u8]) -> Result<Vec<Vec<u8>>, String> {
-    let damaged = || "is not a little-endian ELF32 object".to_string();
-    if object.get(..6) != Some(b"\x7fELF\x01\x01") {
-        return Err(damaged());
-    }
+    const SYMBOLS: usize = 2;
+    let damaged = || "is not a little-endian ELF object".to_string();
+    let layout = match object.get(..6) {
+        Some(b"\x7fELF\x01\x01") => NARROW,
+        Some(b"\x7fELF\x02\x01") => WIDE,
+        _ => return Err(damaged()),
+    };
     let word = |at: usize| -> Result<usize, String> {
         let bytes = object.get(at..at.saturating_add(4)).ok_or_else(damaged)?;
         Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize)
     };
-    let table = word(32)?;
-    let count = word(48)? & 0xffff;
-    let section = |index: usize, field: usize| word(table + index * 40 + field);
+    let half = |at: usize| -> Result<usize, String> {
+        let bytes = object.get(at..at.saturating_add(2)).ok_or_else(damaged)?;
+        Ok(u16::from_le_bytes([bytes[0], bytes[1]]).into())
+    };
+    let (table, count, header) = layout.sections;
+    let (table, count) = (word(table)?, half(count)?);
+    let section = |index: usize, field: usize| word(table + index * header + field);
+    let (offset, size, link) = layout.section;
+    let (entry, information, place) = layout.symbol;
     let mut found = Vec::new();
     for index in 0..count {
-        if section(index, 4)? != 2 {
+        if section(index, 4)? != SYMBOLS {
             continue;
         }
-        let (start, size) = (section(index, 16)?, section(index, 20)?);
-        let names = section(section(index, 24)?, 16)?;
-        for at in (start..start.saturating_add(size)).step_by(16) {
-            let kind = word(at + 12)?;
-            let binding = kind >> 4 & 15;
-            if matches!(binding, 1 | 2) && kind >> 16 != 0 {
+        let (start, size) = (section(index, offset)?, section(index, size)?);
+        let names = section(section(index, link)?, offset)?;
+        for at in (start..start.saturating_add(size)).step_by(entry) {
+            let binding = word(at + information)? >> 4 & 15;
+            if matches!(binding, 1 | 2) && half(at + place)? != 0 {
                 let text = object.get(names + word(at)?..).ok_or_else(damaged)?;
                 let end = text
                     .iter()
@@ -176,6 +206,7 @@ mod tests {
             routines: code(".fol.routines", Vec::new()),
             static_bytes: 0,
             constants: Vec::new(),
+            initial: Vec::new(),
             roots: vec![function.to_string()],
         })
         .unwrap();
@@ -234,6 +265,6 @@ mod tests {
             name: "notes.txt".to_string(),
             bytes: b"not an object".to_vec(),
         };
-        assert!(write(&[text]).unwrap_err().contains("ELF32"));
+        assert!(write(&[text]).unwrap_err().contains("ELF object"));
     }
 }

@@ -204,6 +204,11 @@ fn test_reg(b: &mut FnBuilder, reg: u8) {
 }
 
 fn emit_text_args(ctx: &mut ModuleContext<'_>, b: &mut FnBuilder, ptr: u8, len: u8, text: &str) {
+    if ctx.is_small() {
+        b.mov_ri(ptr, 0);
+        b.mov_ri(len, 0);
+        return;
+    }
     let sym = ctx.intern_str(text.as_bytes());
     b.lea_sym(ptr, sym);
     b.mov_ri(len, text.len() as i64);
@@ -301,7 +306,7 @@ fn c_result(types: &AbiTypeTable, id: AbiTypeId) -> BackendResult<Option<CValue>
     match types.get(id) {
         Some(AbiType::Void) => Ok(None),
         Some(AbiType::Scalar(_) | AbiType::Record { .. }) => c_value(types, id),
-        _ => Ok(Some(CValue::int())),
+        _ => Ok(Some(CValue::address())),
     }
 }
 
@@ -365,6 +370,70 @@ fn peeled_type(
     Ok((id, ty))
 }
 
+/// Refuses what only an import with an allocator or an operating system can do.
+fn check_small(site: &Site<'_>, fc: &LoweredForeignCall) -> BackendResult<()> {
+    let routine = site.routine;
+    let refused = [
+        (
+            site.import.dynamic_soname.is_some(),
+            "is loaded at run time",
+        ),
+        (routine.loader.is_some(), "is found by a loader"),
+        (routine.callback_table.is_some(), "takes a callback table"),
+        (routine.written.is_some(), "writes a buffer"),
+        (routine.owned_buffer.is_some(), "transfers a buffer"),
+        (routine.borrowed_array_length.is_some(), "returns an array"),
+        (!routine.buffers.is_empty(), "takes a buffer"),
+        (!routine.string_lists.is_empty(), "takes a list of strings"),
+        (!fc.string_args.is_empty(), "takes text"),
+    ];
+    if let Some((_, detail)) = refused.iter().find(|(applies, _)| *applies) {
+        return Err(unsupported(&routine.symbol, detail));
+    }
+    let types = site.types();
+    let pointed = routine
+        .parameters
+        .iter()
+        .filter_map(|one| match types.get(one.type_id) {
+            Some(AbiType::Pointer { target, .. }) => Some(*target),
+            _ => None,
+        });
+    let own = routine.parameters.iter().map(|one| one.type_id);
+    let mut all = own.chain([routine.result]).chain(pointed);
+    if all.any(|id| matches!(types.get(id), Some(AbiType::Record { .. }))) {
+        return Err(unsupported(&routine.symbol, "exchanges a record"));
+    }
+
+    let callbacks = fc.callbacks.as_ref();
+    if callbacks.callback_args.len() > 1 {
+        return Err(unsupported(&routine.symbol, "takes several callbacks"));
+    }
+    let Some(keeper) = callbacks.callback_kept_by else {
+        return Ok(());
+    };
+    if fc.error_type.is_some() {
+        return Err(unsupported(&routine.symbol, "can fail to keep a callback"));
+    }
+    let keeper = routine.call_parameters().get(keeper).map(|one| one.type_id);
+    let domain = keeper.and_then(|id| match types.get(id) {
+        Some(AbiType::OpaqueHandle { name }) => Some(name),
+        _ => None,
+    });
+    let is_released = site.import.interface.routines.iter().any(|other| {
+        let used = other.handle.as_ref();
+        used.is_some_and(|used| {
+            used.role == fol_abi::HandleRole::Consumes && Some(&used.domain) == domain
+        })
+    });
+    if !is_released {
+        return Err(unsupported(
+            &routine.symbol,
+            "keeps a callback for a handle that nothing releases",
+        ));
+    }
+    Ok(())
+}
+
 /// Emits a call through an import the build measured.
 pub fn emit_imported_call(
     ctx: &mut ModuleContext<'_>,
@@ -393,6 +462,9 @@ pub fn emit_imported_call(
         routine: &owned,
         visible: fc.args.clone(),
     };
+    if ctx.is_small() {
+        check_small(&site, fc)?;
+    }
     if let Some(read) = &owned.field_read {
         return emit_field_read(ctx, em, instr, &site, read);
     }
@@ -1217,6 +1289,10 @@ impl<'s> CallEmitter<'s> {
 
     /// Loads the staged arguments, calls the provider, and saves its registers.
     fn emit_native_call(&self, ctx: &mut ModuleContext<'_>, em: &mut RoutineEmitter<'_>) {
+        if ctx.is_small() {
+            ctx.c_boundary
+                .add_import(self.site.symbol(), self.shape.clone());
+        }
         let b = &mut em.b;
         if let Some((resolver, slot)) = &self.callee {
             b.call_sym(resolver.clone());
@@ -1879,13 +1955,7 @@ fn emit_symbol_resolver(
     if !ctx.import_resolvers.insert(name.clone()) {
         return Ok(name);
     }
-    let cache = format!("{name}_cache");
-    ctx.bss.data.push(DataItem::Align(8));
-    ctx.bss.data.push(DataItem::Label {
-        name: cache.clone(),
-        export: false,
-    });
-    ctx.bss.data.push(DataItem::Zero(16));
+    let cache = resolver_cache(&name);
 
     let loader = import
         .interface
@@ -1953,6 +2023,22 @@ fn emit_symbol_resolver(
         .functions
         .push(make_asma_function(name.clone(), false, b.items));
     Ok(name)
+}
+
+fn resolver_cache(resolver: &str) -> String {
+    format!("{resolver}_cache")
+}
+
+/// Makes room for the addresses that resolvers find.
+pub fn emit_resolver_caches(ctx: &mut ModuleContext<'_>) {
+    for name in &ctx.import_resolvers {
+        let label = DataItem::Label {
+            name: resolver_cache(name),
+            export: false,
+        };
+        let cache = [DataItem::Align(8), label, DataItem::Zero(16)];
+        ctx.bss.data.extend(cache);
+    }
 }
 
 /// Drops the old value of `local` and moves the finished result into it.
@@ -2232,6 +2318,16 @@ fn emit_element_read(
             emit_fault(ctx, &mut em.b, &text);
         }
         em.b.label(ok);
+    }
+    if ctx.is_small() {
+        // Greater ones would lead around the whole memory.
+        let near = em.b.fresh_label("el_near");
+        em.b.mov_ri(RAX, (1 << 32) / stride.max(1) as i64);
+        em.b.emit2("cmp", Operand::Reg(reg64(RDX)), Operand::Reg(reg64(RAX)));
+        em.b.jcc_label("jb", near.clone());
+        let text = format!("fol interop fault: far array index on '{name}'");
+        emit_fault(ctx, &mut em.b, &text);
+        em.b.label(near);
     }
     let text = format!("fol interop fault: unaligned array pointer on '{name}'");
     emit_require_aligned(ctx, &mut em.b, RCX, align, &text);

@@ -1,12 +1,16 @@
+use crate::layered::Layered;
 use crate::types::GenericConstraint;
 use crate::{BuiltinTypeIds, CheckedTypeId, RoutineType, TypeTable, TypecheckCapabilityModel};
 use fol_intrinsics::IntrinsicId;
 use fol_parser::ast::{AstNode, ParsedSourceUnitKind, StandardKind, SyntaxNodeId, SyntaxOrigin};
+use fol_parser::outline::BodyFacts;
 use fol_resolver::{
     MountedSymbolProvenance, PackageIdentity, ReferenceKind, ScopeId, SourceUnitId, SymbolId,
     SymbolKind,
 };
 use std::collections::{BTreeMap, BTreeSet};
+
+mod absorb;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecoverableCallEffect {
@@ -407,15 +411,14 @@ pub(crate) type RoutineExitTypes = (Option<CheckedTypeId>, Option<CheckedTypeId>
 pub struct TypedProgram {
     capability_model: TypecheckCapabilityModel,
     pub(crate) target_board: Option<fol_types::TargetBoard>,
-    pub(crate) browser_wasm: bool,
     pub(crate) pointer_width: u16,
     resolved: std::sync::Arc<fol_resolver::ResolvedProgram>,
     type_table: TypeTable,
     builtins: BuiltinTypeIds,
     source_units: Vec<TypedSourceUnit>,
-    symbols: BTreeMap<SymbolId, TypedSymbol>,
-    nodes: BTreeMap<SyntaxNodeId, TypedNode>,
-    references: BTreeMap<fol_resolver::ReferenceId, TypedReference>,
+    symbols: Layered<SymbolId, TypedSymbol>,
+    nodes: Layered<SyntaxNodeId, TypedNode>,
+    references: Layered<fol_resolver::ReferenceId, TypedReference>,
     standards: BTreeMap<SymbolId, TypedStandard>,
     conformances: BTreeMap<SymbolId, TypedConformance>,
     apparent_type_overrides: BTreeMap<CheckedTypeId, CheckedTypeId>,
@@ -499,6 +502,8 @@ pub struct TypedProgram {
     loop_breaks: Vec<Vec<OwnershipFlowState>>,
     /// How many of those loops are checked with the moves of an earlier round.
     repeated_rounds: usize,
+    /// What the bodies of the routines were found to do with loans.
+    body_facts: BTreeMap<SyntaxNodeId, BodyFacts>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1476,14 +1481,17 @@ impl TypedProgram {
             .retain(|_, guard| guard.scope != scope);
     }
 
-    pub fn from_resolved(resolved: fol_resolver::ResolvedProgram) -> Self {
+    pub fn from_resolved(
+        resolved: impl Into<std::sync::Arc<fol_resolver::ResolvedProgram>>,
+    ) -> Self {
         Self::from_resolved_with_model(resolved, TypecheckCapabilityModel::Std)
     }
 
     pub(crate) fn from_resolved_with_model(
-        resolved: fol_resolver::ResolvedProgram,
+        resolved: impl Into<std::sync::Arc<fol_resolver::ResolvedProgram>>,
         capability_model: TypecheckCapabilityModel,
     ) -> Self {
+        let resolved = resolved.into();
         let mut type_table = TypeTable::new();
         let builtins = BuiltinTypeIds::install(&mut type_table);
         let source_units = resolved
@@ -1524,7 +1532,7 @@ impl TypedProgram {
                     },
                 )
             })
-            .collect::<BTreeMap<_, _>>();
+            .collect();
         let nodes = source_units
             .iter()
             .flat_map(|unit| {
@@ -1542,7 +1550,7 @@ impl TypedProgram {
                     )
                 })
             })
-            .collect::<BTreeMap<_, _>>();
+            .collect();
         let references = resolved
             .references_with_ids()
             .map(|(reference_id, reference)| {
@@ -1557,7 +1565,7 @@ impl TypedProgram {
                     },
                 )
             })
-            .collect::<BTreeMap<_, _>>();
+            .collect();
 
         let mut routines_by_name: std::collections::HashMap<String, Vec<SymbolId>> =
             std::collections::HashMap::new();
@@ -1585,9 +1593,8 @@ impl TypedProgram {
         Self {
             capability_model,
             target_board: None,
-            browser_wasm: false,
             pointer_width: fol_types::IntWidth::DEFAULT_POINTER_WIDTH,
-            resolved: std::sync::Arc::new(resolved),
+            resolved,
             type_table,
             builtins,
             source_units,
@@ -1645,7 +1652,18 @@ impl TypedProgram {
             disturbed_bindings: BTreeSet::new(),
             loop_breaks: Vec::new(),
             repeated_rounds: 0,
+            body_facts: BTreeMap::new(),
         }
+    }
+
+    pub(crate) fn set_body_facts(&mut self, facts: BTreeMap<SyntaxNodeId, BodyFacts>) {
+        self.body_facts = facts;
+    }
+
+    /// What the bodies of the routines, by their declarations, were found to do
+    /// with the loans in their parameters.
+    pub fn body_facts(&self) -> &BTreeMap<SyntaxNodeId, BodyFacts> {
+        &self.body_facts
     }
 
     pub(crate) fn enter_loop_round(&mut self, repeated: bool) {
@@ -1716,17 +1734,6 @@ impl TypedProgram {
             && !self.reported_errors.contains(&error)
         {
             self.reported_errors.push(error);
-        }
-    }
-
-    /// Gives the errors reported since `first` a place where they have none.
-    pub(crate) fn locate_reported_errors(
-        &mut self,
-        first: usize,
-        locate: impl Fn(crate::TypecheckError) -> crate::TypecheckError,
-    ) {
-        for error in self.reported_errors.split_off(first) {
-            self.reported_errors.push(locate(error));
         }
     }
 
@@ -2103,18 +2110,23 @@ impl TypedProgram {
         source_unit_id: SourceUnitId,
         type_id: CheckedTypeId,
     ) -> Result<(), crate::TypecheckError> {
-        self.nodes
-            .entry(syntax_id)
-            .or_insert(TypedNode {
-                syntax_id,
-                source_unit_id,
-                inferred_type: None,
-                recoverable_effect: None,
-                intrinsic_id: None,
-                intrinsic_param_types: Vec::new(),
-            })
-            .inferred_type = Some(type_id);
+        self.node_entry(syntax_id, source_unit_id).inferred_type = Some(type_id);
         Ok(())
+    }
+
+    fn node_entry(
+        &mut self,
+        syntax_id: SyntaxNodeId,
+        source_unit_id: SourceUnitId,
+    ) -> &mut TypedNode {
+        self.nodes.get_or_insert_with(syntax_id, || TypedNode {
+            syntax_id,
+            source_unit_id,
+            inferred_type: None,
+            recoverable_effect: None,
+            intrinsic_id: None,
+            intrinsic_param_types: Vec::new(),
+        })
     }
 
     pub(crate) fn record_node_recoverable_effect(
@@ -2123,16 +2135,7 @@ impl TypedProgram {
         source_unit_id: SourceUnitId,
         effect: RecoverableCallEffect,
     ) -> Result<(), crate::TypecheckError> {
-        self.nodes
-            .entry(syntax_id)
-            .or_insert(TypedNode {
-                syntax_id,
-                source_unit_id,
-                inferred_type: None,
-                recoverable_effect: None,
-                intrinsic_id: None,
-                intrinsic_param_types: Vec::new(),
-            })
+        self.node_entry(syntax_id, source_unit_id)
             .recoverable_effect = Some(effect);
         Ok(())
     }
@@ -2145,16 +2148,7 @@ impl TypedProgram {
         source_unit_id: SourceUnitId,
         params: Vec<CheckedTypeId>,
     ) {
-        self.nodes
-            .entry(syntax_id)
-            .or_insert(TypedNode {
-                syntax_id,
-                source_unit_id,
-                inferred_type: None,
-                recoverable_effect: None,
-                intrinsic_id: None,
-                intrinsic_param_types: Vec::new(),
-            })
+        self.node_entry(syntax_id, source_unit_id)
             .intrinsic_param_types = params;
     }
 
@@ -2164,17 +2158,7 @@ impl TypedProgram {
         source_unit_id: SourceUnitId,
         intrinsic_id: IntrinsicId,
     ) -> Result<(), crate::TypecheckError> {
-        self.nodes
-            .entry(syntax_id)
-            .or_insert(TypedNode {
-                syntax_id,
-                source_unit_id,
-                inferred_type: None,
-                recoverable_effect: None,
-                intrinsic_id: None,
-                intrinsic_param_types: Vec::new(),
-            })
-            .intrinsic_id = Some(intrinsic_id);
+        self.node_entry(syntax_id, source_unit_id).intrinsic_id = Some(intrinsic_id);
         Ok(())
     }
 

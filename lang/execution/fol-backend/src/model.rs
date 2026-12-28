@@ -48,10 +48,6 @@ pub enum BackendArtifact {
         link_map_path: String,
         board: fol_types::TargetBoard,
     },
-    BrowserModule {
-        module_path: String,
-        abi_path: String,
-    },
 }
 
 impl BackendArtifact {
@@ -69,10 +65,6 @@ impl BackendArtifact {
                 "compiled firmware for {} image={image_path} map={link_map_path}",
                 board.as_str()
             ),
-            Self::BrowserModule {
-                module_path,
-                abi_path,
-            } => format!("compiled browser module wasm={module_path} abi={abi_path}"),
         }
     }
 }

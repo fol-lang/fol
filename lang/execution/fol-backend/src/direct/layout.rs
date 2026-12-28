@@ -431,6 +431,7 @@ impl FrameLayout {
     }
 }
 
+#[derive(Clone)]
 pub struct LayoutCache<'a> {
     workspace: &'a LoweredWorkspace,
     arch: TargetArch,
@@ -446,12 +447,10 @@ pub struct LayoutCache<'a> {
     records: HashMap<LoweredTypeId, RecordLayout>,
     entries: HashMap<LoweredTypeId, EntryLayout>,
     shells: HashMap<LoweredTypeId, ShellLayout>,
-    /// Whether routine values hold their captures and handles their callback.
-    self_contained: bool,
 }
 
-/// The bytes of captured scalars that a self-contained routine value holds.
-pub const CAPTURE_BYTES: u64 = 32;
+/// What an address takes in memory, also where processors need less.
+const POINTER_BYTES: u64 = 8;
 
 pub(crate) fn is_synthetic_entry_decl(decl: &fol_lower::LoweredTypeDecl) -> bool {
     decl.symbol_id.0 == usize::MAX - decl.runtime_type.0
@@ -524,29 +523,6 @@ impl<'a> LayoutCache<'a> {
             records: HashMap::new(),
             entries: HashMap::new(),
             shells: HashMap::new(),
-            self_contained: false,
-        }
-    }
-
-    /// Gives routine values and foreign handles layouts that need no heap.
-    pub fn with_self_contained_values(mut self) -> Self {
-        self.self_contained = true;
-        self
-    }
-
-    pub fn arch(&self) -> TargetArch {
-        self.arch
-    }
-
-    pub fn is_32bit_ptr(&self) -> bool {
-        matches!(self.arch, TargetArch::Wasm32 | TargetArch::ThumbV7em)
-    }
-
-    pub fn pointer_size(&self) -> u64 {
-        if self.is_32bit_ptr() {
-            4
-        } else {
-            8
         }
     }
 
@@ -1101,23 +1077,23 @@ impl<'a> LayoutCache<'a> {
                         },
                     }),
                     IntWidth::Arch => {
-                        let ptr_bytes = self.pointer_size();
+                        let bytes = u64::from(self.workspace.pointer_width() / 8);
                         Ok(TypeLayout {
-                            size: ptr_bytes,
-                            align: ptr_bytes,
+                            size: bytes,
+                            align: bytes,
                             class: ValueClass::Int {
-                                bits: (ptr_bytes * 8) as u16,
+                                bits: (bytes * 8) as u16,
                                 signed: true,
                             },
                         })
                     }
                     IntWidth::UArch => {
-                        let ptr_bytes = self.pointer_size();
+                        let bytes = u64::from(self.workspace.pointer_width() / 8);
                         Ok(TypeLayout {
-                            size: ptr_bytes,
-                            align: ptr_bytes,
+                            size: bytes,
+                            align: bytes,
                             class: ValueClass::Int {
-                                bits: (ptr_bytes * 8) as u16,
+                                bits: (bytes * 8) as u16,
                                 signed: false,
                             },
                         })
@@ -1194,7 +1170,7 @@ impl<'a> LayoutCache<'a> {
             | LoweredType::ChannelSender { .. }
             | LoweredType::ChannelReceiver { .. }
             | LoweredType::Eventual { .. } => {
-                let ptr_bytes = self.pointer_size();
+                let ptr_bytes = POINTER_BYTES;
                 Ok(TypeLayout {
                     size: ptr_bytes,
                     align: ptr_bytes,
@@ -1233,21 +1209,8 @@ impl<'a> LayoutCache<'a> {
                 align: 8,
                 class: ValueClass::Aggregate,
             }),
-            LoweredType::Routine(_) if self.self_contained => Ok(TypeLayout {
-                size: 8 + CAPTURE_BYTES,
-                align: 8,
-                class: ValueClass::Aggregate,
-            }),
-            LoweredType::ForeignHandle { .. } if self.self_contained => Ok(TypeLayout {
-                size: 8,
-                align: 8,
-                class: ValueClass::Int {
-                    signed: false,
-                    bits: 64,
-                },
-            }),
             LoweredType::Routine(_) => {
-                let ptr_bytes = self.pointer_size();
+                let ptr_bytes = POINTER_BYTES;
                 Ok(TypeLayout {
                     size: ptr_bytes * 2,
                     align: ptr_bytes,
@@ -1308,7 +1271,7 @@ impl<'a> LayoutCache<'a> {
                 Ok(type_layout)
             }
             LoweredType::ForeignHandle { .. } => {
-                let ptr_bytes = self.pointer_size();
+                let ptr_bytes = POINTER_BYTES;
                 Ok(TypeLayout {
                     size: ptr_bytes,
                     align: ptr_bytes,
@@ -2410,7 +2373,6 @@ mod tests {
         };
         let ws = empty_workspace_with_table(table.clone(), BTreeMap::new());
         let mut cache = LayoutCache::new_for_arch(&ws, fol_types::TargetArch::Aarch64);
-        assert_eq!(cache.arch(), fol_types::TargetArch::Aarch64);
 
         let abi_gpr = cache.signature_abi(None, &sig_gpr).unwrap();
         assert!(abi_gpr.has_sret);
@@ -2478,7 +2440,6 @@ mod tests {
         };
         let ws = empty_workspace_with_table(table.clone(), BTreeMap::new());
         let mut cache = LayoutCache::new_for_arch(&ws, fol_types::TargetArch::Riscv64Gc);
-        assert_eq!(cache.arch(), fol_types::TargetArch::Riscv64Gc);
 
         let abi_sret = cache.signature_abi(None, &sig_sret).unwrap();
         assert!(abi_sret.has_sret);
@@ -2543,88 +2504,24 @@ mod tests {
     }
 
     #[test]
-    fn wasm32_pointer_and_routine_layouts_use_32bit_addresses() {
+    fn arch_integers_follow_the_width_of_addresses() {
         let mut table = LoweredTypeTable::new();
-        let t_i64 = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::I64));
-        let t_arch = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::Arch));
-        let t_uarch = table.intern_builtin(LoweredBuiltinType::Int(IntWidth::UArch));
-        let t_bor = table.intern(LoweredType::Borrowed {
-            inner: t_i64,
-            mutable: false,
-        });
-        let t_ptr = table.intern(LoweredType::Pointer {
-            target: t_i64,
-            shared: false,
-            weak: false,
-            sync: false,
-            raw: true,
-            mutable: true,
-        });
-        let t_fn = table.intern(LoweredType::Routine(LoweredRoutineType {
-            params: vec![t_i64],
-            return_type: Some(t_i64),
-            error_type: None,
-        }));
-
-        let ws = empty_workspace_with_table(table, BTreeMap::new());
-        let mut cache = LayoutCache::new_for_arch(&ws, fol_types::TargetArch::Wasm32);
-        assert_eq!(cache.arch(), fol_types::TargetArch::Wasm32);
-        assert_eq!(
-            cache.layout_of(t_i64).unwrap(),
-            TypeLayout {
-                size: 8,
-                align: 8,
-                class: ValueClass::Int {
-                    bits: 64,
-                    signed: true
-                },
+        let kinds = [(IntWidth::Arch, true), (IntWidth::UArch, false)]
+            .map(|(width, signed)| (table.intern_builtin(LoweredBuiltinType::Int(width)), signed));
+        for bits in [32, 64] {
+            let ws = empty_workspace_with_table(table.clone(), BTreeMap::new());
+            let ws = ws.with_pointer_width(bits);
+            let mut cache = LayoutCache::new(&ws);
+            for (kind, signed) in kinds {
+                let size = u64::from(bits / 8);
+                let class = ValueClass::Int { bits, signed };
+                let expected = TypeLayout {
+                    size,
+                    align: size,
+                    class,
+                };
+                assert_eq!(cache.layout_of(kind).unwrap(), expected);
             }
-        );
-        assert_eq!(
-            cache.layout_of(t_arch).unwrap(),
-            TypeLayout {
-                size: 4,
-                align: 4,
-                class: ValueClass::Int {
-                    bits: 32,
-                    signed: true
-                },
-            }
-        );
-        assert_eq!(
-            cache.layout_of(t_uarch).unwrap(),
-            TypeLayout {
-                size: 4,
-                align: 4,
-                class: ValueClass::Int {
-                    bits: 32,
-                    signed: false
-                },
-            }
-        );
-        assert_eq!(
-            cache.layout_of(t_bor).unwrap(),
-            TypeLayout {
-                size: 4,
-                align: 4,
-                class: ValueClass::Ptr,
-            }
-        );
-        assert_eq!(
-            cache.layout_of(t_ptr).unwrap(),
-            TypeLayout {
-                size: 4,
-                align: 4,
-                class: ValueClass::Ptr,
-            }
-        );
-        assert_eq!(
-            cache.layout_of(t_fn).unwrap(),
-            TypeLayout {
-                size: 8,
-                align: 4,
-                class: ValueClass::Aggregate,
-            }
-        );
+        }
     }
 }

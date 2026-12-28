@@ -1,0 +1,140 @@
+use std: pkg = {"std"};
+
+typ Point: rec = { x: flt, y: flt, name: str };
+
+var start: int = 40;
+var title: str = "Hello";
+
+fun[exp] add(a, b: int): int = {
+    return a + b;
+};
+
+fun[exp] greet(name: str): str = {
+    return title + ", " + name + "!";
+};
+
+fun[exp] total(values: vec[flt]): flt = {
+    var[mut] sum: flt = 0.0;
+    for (one in values) { sum = sum + one; };
+    return sum;
+};
+
+fun[exp] words(text: str): vec[str] = {
+    return std::strn::split(text, " ");
+};
+
+fun[exp] pick(values: vec[int], place: int): int = {
+    return values[place] + start;
+};
+
+fun[exp] halve(value: int): int / str = {
+    when (value % 2) {
+        is(0) { return value / 2; }
+        * { report "odd: " + .int_to_str(value); }
+    };
+};
+
+fun[exp] move(point: Point, by: flt): Point = {
+    return { x = point.x + by, y = point.y, name = point.name + "'" };
+};
+
+fun[exp] find(text: vec[chr], sign: chr): opt[int] = {
+    var[mut] place: int = 0;
+    for (one in text) {
+        if (one == sign) { return place; };
+        place = place + 1;
+    };
+    return nil;
+};
+
+pro[exp] show(text: str): non = {
+    std::io::write("shown: " + text + "\n");
+    return;
+};
+
+typ Store: rec = { words: vec[int], label: str };
+
+fun[exp] store(label: str): Store = {
+    return { words = {}, label = label };
+};
+
+pro[exp] keep(state: Store[mut, bor], value: int): int = {
+    state.words.push(value);
+    return .len(state.words);
+};
+
+fun[exp] sum_of(state: Store[bor], by: int): int = {
+    var[mut] sum: int = 0;
+    for (one in state.words) { sum = sum + one; };
+    return sum / by;
+};
+
+fun[exp] finish(state: Store): str = {
+    return state.label + ":" + .int_to_str(.len(state.words));
+};
+
+fun[exp] drop_store(state: Store): non = {
+    return;
+};
+
+fun[] arm(value: int): int = {
+    when (value) {
+        is(0) { return 0; }
+        is(1) { return 919; }
+        is(2) { return 838; }
+        is(3) { return 757; }
+        is(4) { return 676; }
+        is(5) { return 595; }
+        is(6) { return 514; }
+        is(7) { return 433; }
+        is(8) { return 352; }
+        is(9) { return 271; }
+        is(10) { return 190; }
+        is(11) { return 109; }
+        is(12) { return 28; }
+        is(13) { return 947; }
+        is(14) { return 866; }
+        is(15) { return 785; }
+        is(16) { return 704; }
+        is(17) { return 623; }
+        is(18) { return 542; }
+        is(19) { return 461; }
+        is(20) { return 380; }
+        is(21) { return 299; }
+        is(22) { return 218; }
+        is(23) { return 137; }
+        is(24) { return 56; }
+        is(25) { return 975; }
+        is(26) { return 894; }
+        is(27) { return 813; }
+        is(28) { return 732; }
+        is(29) { return 651; }
+        is(30) { return 570; }
+        is(31) { return 489; }
+        is(32) { return 408; }
+        is(33) { return 327; }
+        is(34) { return 246; }
+        is(35) { return 165; }
+        is(36) { return 84; }
+        is(37) { return 3; }
+        is(38) { return 922; }
+        is(39) { return 841; }
+        is(40) { return 760; }
+        * { return -1; }
+    };
+};
+
+fun[exp] arms(count: int): int = {
+    var[mut] sum: int = 0;
+    var[mut] at_arm: int = -3;
+    loop (at_arm < count) {
+        sum = sum * 3 % 1000003 + arm(at_arm);
+        at_arm = at_arm + 1;
+    };
+    return sum;
+};
+
+pro[] main(): int = {
+    std::io::write(greet("main") + "\n");
+    return 7;
+};

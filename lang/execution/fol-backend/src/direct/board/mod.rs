@@ -32,12 +32,12 @@ pub(crate) fn emit_board_image(
         board: board.as_str().to_string(),
     });
     let executable = match board {
-        TargetBoard::QemuVirtRv64 => virt_rv64::link(super::riscv64::emit_riscv64_module(
+        TargetBoard::QemuVirtRv64 => virt_rv64::link(super::x86_64::emit_board_module(
             session, config, &eligible,
         )?)?,
         TargetBoard::Mps2An386 => {
-            let module = super::wasm32::emit_native_module(session, config, &eligible)?;
-            mps2_an386::link(super::thumb::compile_program(module, true).map_err(reject)?)?
+            let program = super::x86_64::emit_board_module(session, config, &eligible)?;
+            mps2_an386::link(super::thumb::compile_graphs(program).map_err(reject)?)?
         }
     };
     let image = executable.write();

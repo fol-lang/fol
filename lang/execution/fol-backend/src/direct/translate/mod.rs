@@ -1,15 +1,18 @@
 //! Translation of assembled x86-64 modules for other processors.
 
-mod aarch64;
+pub mod aarch64;
 pub mod boundary;
-mod depth;
+pub mod depth;
 pub mod flags;
+mod lp64d;
+pub mod riscv64;
 
 #[cfg(test)]
-mod tests;
+pub mod tests;
 
-use asma::ir::{Module, SectionKind};
-use asma::target::{Arch, CallingConv};
+use asma::diag::AsmaError;
+use asma::ir::{AssembledModule, Function, Module, SectionKind};
+use asma::target::{Arch, CallingConv, TargetSpec};
 use boundary::CBoundary;
 use std::collections::BTreeSet;
 
@@ -28,9 +31,33 @@ pub enum Ordering {
     Shared,
 }
 
-/// Rewrites a module for AArch64.
-pub fn translate_to_aarch64(
+/// Whether a function of a module can be rewritten for another processor.
+pub fn fits(arch: Arch, function: &Function, boundary: &CBoundary) -> bool {
+    let (ordering, translated) = (Ordering::Symbols, &|_: &str| true);
+    if arch == Arch::Riscv64 {
+        let options = riscv64::Options {
+            ordering,
+            translated,
+            boundary,
+        };
+        return riscv64::Translator::new(&options)
+            .function(function)
+            .is_ok();
+    }
+    let options = aarch64::Options {
+        ordering,
+        translated,
+        boundary,
+    };
+    aarch64::Translator::new(&options)
+        .function(function)
+        .is_ok()
+}
+
+/// Rewrites a module for another processor.
+pub fn translate(
     module: &Module,
+    arch: Arch,
     ordering: Ordering,
     boundary: &CBoundary,
 ) -> Result<Module, String> {
@@ -38,26 +65,37 @@ pub fn translate_to_aarch64(
         .functions()
         .map(|function| function.name.as_str())
         .collect();
-    if let Some(name) = boundary
-        .entries()
-        .keys()
-        .find(|name| !defined.contains(name.as_str()))
-    {
+    let mut entries = boundary.entries().keys();
+    if let Some(name) = entries.find(|name| !defined.contains(name.as_str())) {
         return Err(format!("C entry '{name}' has no code"));
     }
-    let options = aarch64::Options {
-        ordering,
-        translated: &|name| defined.contains(name) || is_runtime_symbol(name),
-        boundary,
+    let translated = &|name: &str| defined.contains(name) || is_runtime_symbol(name);
+    let (text, convention) = if arch == Arch::Riscv64 {
+        let options = riscv64::Options {
+            ordering,
+            translated,
+            boundary,
+        };
+        let mut translator = riscv64::Translator::new(&options);
+        module
+            .functions()
+            .try_for_each(|one| translator.function(one))?;
+        (translator.finish(), CallingConv::Lp64d)
+    } else {
+        let options = aarch64::Options {
+            ordering,
+            translated,
+            boundary,
+        };
+        let mut translator = aarch64::Translator::new(&options);
+        module
+            .functions()
+            .try_for_each(|one| translator.function(one))?;
+        (translator.finish(), CallingConv::Aapcs64)
     };
-    let mut translator = aarch64::Translator::new(&options);
-    for function in module.functions() {
-        translator.function(function)?;
-    }
-    let text =
-        asma::syntax::parse_module(&translator.finish()).map_err(|error| error.to_string())?;
+    let text = asma::syntax::parse_module(&text).map_err(|error| error.to_string())?;
 
-    let mut translated = Module::new(Arch::Aarch64, CallingConv::Aapcs64);
+    let mut translated = Module::new(arch, convention);
     translated.sections = text.sections;
     for section in &module.sections {
         let mut section = section.clone();
@@ -66,5 +104,24 @@ pub fn translate_to_aarch64(
             translated.sections.push(section);
         }
     }
+    prepare(&mut translated);
     Ok(translated)
+}
+
+/// Readies a module in the code of its processor for the assembler.
+pub fn prepare(module: &mut Module) {
+    if module.arch == Arch::Riscv64 {
+        for section in &mut module.sections {
+            let functions = section.functions.iter_mut();
+            functions.for_each(riscv64::expand_addresses);
+        }
+    }
+}
+
+/// Writes the object of an assembled module.
+pub fn emit(module: &mut AssembledModule, target: TargetSpec) -> Result<Vec<u8>, AsmaError> {
+    match target.arch {
+        Arch::Riscv64 => riscv64::emit_object(module),
+        _ => asma::object::emit_object(module, target),
+    }
 }

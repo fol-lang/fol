@@ -2,8 +2,9 @@
 
 use super::elf::{Contents, Executable, Part, Segment, Symbol, EXECUTE, READ, WRITE};
 use super::reject;
+use crate::direct::riscv64::{complete, merge};
 use crate::BackendResult;
-use asma::ir::{Module, RelocKind, Relocation, Section, SectionKind};
+use asma::ir::{Module, RelocKind, Relocation, SectionKind};
 use std::collections::HashMap;
 
 const SUPPORT: &str = include_str!("../../../../fol-runtime/boards/qemu_virt_rv64.asm");
@@ -17,9 +18,13 @@ const EM_RISCV: u16 = 243;
 const EF_RISCV_FLOAT_ABI_DOUBLE: u32 = 4;
 
 pub(super) fn link(program: Module) -> BackendResult<Executable> {
-    let mut module = asma::syntax::parse_module(SUPPORT)
-        .map_err(|error| reject(format!("cannot read its support code: {error}")))?;
+    let read = |source| {
+        asma::syntax::parse_module(source)
+            .map_err(|error| reject(format!("cannot read its support code: {error}")))
+    };
+    let mut module = read(SUPPORT)?;
     merge(&mut module, program);
+    complete(&mut module).map_err(reject)?;
     for function in module
         .sections
         .iter_mut()
@@ -161,31 +166,6 @@ pub(super) fn link(program: Module) -> BackendResult<Executable> {
         ],
         symbols,
     })
-}
-
-/// Appends the sections of `program` to the sections of the same kind.
-fn merge(module: &mut Module, program: Module) {
-    for section in program.sections {
-        match module
-            .sections
-            .iter_mut()
-            .find(|existing| existing.kind == section.kind)
-        {
-            Some(existing) => {
-                let Section {
-                    align,
-                    data,
-                    functions,
-                    ..
-                } = section;
-                existing.align = existing.align.max(align);
-                existing.data.push(asma::ir::DataItem::Align(align));
-                existing.data.extend(data);
-                existing.functions.extend(functions);
-            }
-            None => module.sections.push(section),
-        }
-    }
 }
 
 /// Fills in the addresses of calls and of `auipc` and `addi` pairs.

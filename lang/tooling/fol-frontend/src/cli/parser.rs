@@ -1607,6 +1607,7 @@ fn parse_proof_command(
         });
     }
     let mut arg: Option<String> = None;
+    let mut strict = false;
     while let Some(tok) = cursor.advance().map(str::to_string) {
         let (key, _) = split_eq(&tok);
         match key {
@@ -1615,6 +1616,7 @@ fn parse_proof_command(
                 output.output = Some(parse_output_mode(&cursor.take_value(&tok, "output")?)?);
             }
             "--json" => output.output = Some(OutputMode::Json),
+            "--strict" if sub == "audit" => strict = true,
             _ if !tok.starts_with('-') && arg.is_none() => arg = Some(tok),
             other => {
                 return Err(ParseError::invalid(format!(
@@ -1622,6 +1624,12 @@ fn parse_proof_command(
                 )));
             }
         }
+    }
+    if sub == "audit" {
+        return Ok(ProofCommand {
+            output,
+            command: ProofSubcommand::Audit { path: arg, strict },
+        });
     }
     let arg = arg
         .ok_or_else(|| ParseError::missing(format!("`fol tool proof {sub}` takes one argument")))?;
@@ -1657,7 +1665,8 @@ fn proof_usage() -> String {
     "Usage: fol tool proof axioms <THEOREM>\n\
      \x20      fol tool proof show <ROUTINE>\n\
      \x20      fol tool proof goals <FILE>:<LINE>:<COLUMN>\n\
-     \x20      fol tool proof fuzz [SAMPLES]"
+     \x20      fol tool proof fuzz [SAMPLES]\n\
+     \x20      fol tool proof audit [PATH] [--strict]"
         .to_string()
 }
 

@@ -15,7 +15,8 @@ pub enum TargetArch {
     Aarch64,
     ThumbV7em,
     Riscv64Gc,
-    Wasm32,
+    /// WebAssembly with a system behind it, for addresses of either width.
+    Wasm,
 }
 
 /// The vendor field of the canonical triple.
@@ -32,7 +33,7 @@ pub enum TargetOs {
     Windows,
     Darwin,
     BareMetal,
-    Browser,
+    Wasi,
 }
 
 /// The environment/ABI field. Darwin encodes none.
@@ -50,13 +51,6 @@ pub enum TargetEnv {
 pub enum TargetExecution {
     Hosted,
     Freestanding,
-    BrowserWasm,
-}
-
-impl TargetExecution {
-    pub const fn is_portable(self) -> bool {
-        matches!(self, Self::Freestanding | Self::BrowserWasm)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -186,6 +180,11 @@ const MSVC_NAMING: TargetNaming = TargetNaming {
     shared_suffix: ".dll",
 };
 
+const WASM_NAMING: TargetNaming = TargetNaming {
+    executable_suffix: ".wasm",
+    ..ELF_NAMING
+};
+
 /// The one target table. Adding a target means adding a row here and nothing
 /// else; every accessor below reads from it.
 pub const TARGETS: &[TargetFacts] = &[
@@ -242,6 +241,19 @@ pub const TARGETS: &[TargetFacts] = &[
         naming: ELF_NAMING,
     },
     TargetFacts {
+        rust_triple: "riscv64gc-unknown-linux-gnu",
+        fol_spelling: "riscv64-linux-gnu",
+        arch: TargetArch::Riscv64Gc,
+        vendor: TargetVendor::Unknown,
+        os: TargetOs::Linux,
+        env: TargetEnv::Gnu,
+        object_format: ObjectFormat::Elf,
+        pointer_width: 64,
+        endianness: Endianness::Little,
+        tier: TargetTier::Candidate,
+        naming: ELF_NAMING,
+    },
+    TargetFacts {
         rust_triple: "x86_64-pc-windows-gnu",
         fol_spelling: "x86_64-windows-gnu",
         arch: TargetArch::X86_64,
@@ -251,7 +263,7 @@ pub const TARGETS: &[TargetFacts] = &[
         object_format: ObjectFormat::Pe,
         pointer_width: 64,
         endianness: Endianness::Little,
-        tier: TargetTier::Experimental,
+        tier: TargetTier::Candidate,
         naming: MINGW_NAMING,
     },
     TargetFacts {
@@ -339,20 +351,30 @@ pub const TARGETS: &[TargetFacts] = &[
         },
     },
     TargetFacts {
-        rust_triple: "wasm32-unknown-unknown",
-        fol_spelling: "wasm32-unknown-unknown",
-        arch: TargetArch::Wasm32,
+        rust_triple: "wasm32-unknown-wasi",
+        fol_spelling: "wasm32",
+        arch: TargetArch::Wasm,
         vendor: TargetVendor::Unknown,
-        os: TargetOs::Browser,
+        os: TargetOs::Wasi,
         env: TargetEnv::None,
         object_format: ObjectFormat::Wasm,
-        pointer_width: 32,
+        pointer_width: 64,
         endianness: Endianness::Little,
         tier: TargetTier::Candidate,
-        naming: TargetNaming {
-            executable_suffix: ".wasm",
-            ..ELF_NAMING
-        },
+        naming: WASM_NAMING,
+    },
+    TargetFacts {
+        rust_triple: "wasm64-unknown-wasi",
+        fol_spelling: "wasm64",
+        arch: TargetArch::Wasm,
+        vendor: TargetVendor::Unknown,
+        os: TargetOs::Wasi,
+        env: TargetEnv::None,
+        object_format: ObjectFormat::Wasm,
+        pointer_width: 64,
+        endianness: Endianness::Little,
+        tier: TargetTier::Candidate,
+        naming: WASM_NAMING,
     },
 ];
 
@@ -565,8 +587,9 @@ impl ResolvedTarget {
     pub const fn execution(&self) -> TargetExecution {
         match self.facts.os {
             TargetOs::BareMetal => TargetExecution::Freestanding,
-            TargetOs::Browser => TargetExecution::BrowserWasm,
-            TargetOs::Linux | TargetOs::Windows | TargetOs::Darwin => TargetExecution::Hosted,
+            TargetOs::Linux | TargetOs::Windows | TargetOs::Darwin | TargetOs::Wasi => {
+                TargetExecution::Hosted
+            }
         }
     }
 
@@ -582,6 +605,12 @@ impl ResolvedTarget {
 
     pub fn pointer_width(&self) -> u16 {
         self.facts.pointer_width
+    }
+
+    /// Whether a WebAssembly target addresses its memory with 64 bits. Values keep
+    /// pointers in 64 bits either way.
+    pub fn has_wide_memory(&self) -> bool {
+        self.arch() == TargetArch::Wasm && self.facts.rust_triple.starts_with("wasm64")
     }
 
     pub fn endianness(&self) -> Endianness {
@@ -717,7 +746,7 @@ mod fact_tests {
                     TargetArch::Aarch64 => "aarch64",
                     TargetArch::ThumbV7em => "thumbv7em",
                     TargetArch::Riscv64Gc => "riscv64gc",
-                    TargetArch::Wasm32 => "wasm32",
+                    TargetArch::Wasm => &arch[..6],
                 },
                 "{} disagrees with its arch field",
                 facts.rust_triple
@@ -757,7 +786,7 @@ mod fact_tests {
                 TargetOs::Linux | TargetOs::BareMetal => ObjectFormat::Elf,
                 TargetOs::Windows => ObjectFormat::Pe,
                 TargetOs::Darwin => ObjectFormat::MachO,
-                TargetOs::Browser => ObjectFormat::Wasm,
+                TargetOs::Wasi => ObjectFormat::Wasm,
             };
             assert_eq!(
                 facts.object_format, expected_format,
@@ -767,7 +796,7 @@ mod fact_tests {
 
             assert_eq!(
                 facts.pointer_width,
-                if matches!(facts.arch, TargetArch::ThumbV7em | TargetArch::Wasm32) {
+                if facts.arch == TargetArch::ThumbV7em {
                     32
                 } else {
                     64
@@ -777,7 +806,7 @@ mod fact_tests {
             );
             assert_eq!(facts.endianness, Endianness::Little);
             assert_eq!(
-                matches!(facts.os, TargetOs::Darwin | TargetOs::Browser),
+                matches!(facts.os, TargetOs::Darwin | TargetOs::Wasi),
                 matches!(facts.env, TargetEnv::None),
                 "{} has inconsistent environment and OS fields",
                 facts.rust_triple

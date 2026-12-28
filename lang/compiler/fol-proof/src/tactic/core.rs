@@ -40,6 +40,7 @@ pub const REGISTRY: &[(&str, Tier)] = &[
     ("rvt", Tier::Core),
     ("spl", Tier::Core),
     ("admit", Tier::Core),
+    ("aut", Tier::Automation),
     ("smp", Tier::Automation),
     ("lia", Tier::Automation),
     ("ring", Tier::Automation),
@@ -138,6 +139,10 @@ impl Engine {
             "rvt" => self.tac_rvt(st, t),
             "spl" => self.tac_spl(st, t),
             "admit" => self.tac_admit(st, t),
+            "aut" => {
+                let g = st.goals.remove(0);
+                self.tac_aut(g, t.span)
+            }
             "smp" => self.tac_smp(st, t),
             "lia" => {
                 let g = st.goals.remove(0);

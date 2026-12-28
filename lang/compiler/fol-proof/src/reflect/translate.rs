@@ -1514,7 +1514,7 @@ impl Tx<'_> {
                         depth,
                     );
                 }
-                K::RoutineRef { routine } => {
+                K::RoutineRef { routine } | K::ClosureRef { routine, .. } => {
                     let rf = self
                         .st
                         .fns
@@ -1531,7 +1531,22 @@ impl Tx<'_> {
                         }
                         None => self.e.cnst(rf.kernel, &[]),
                     };
-                    Some(fc)
+                    // The captures are the first parameters.
+                    let captures = match &ins.kind {
+                        K::ClosureRef { env: captures, .. } => captures.as_slice(),
+                        _ => &[],
+                    };
+                    if rf.mut_borrow_params.iter().any(|&at| at < captures.len()) {
+                        return Err(self.err(
+                            "routine value",
+                            "a routine that changes what it captures has no proof model",
+                        ));
+                    }
+                    let captured: Vec<ExprId> = captures
+                        .iter()
+                        .map(|&x| self.get(env, x))
+                        .collect::<R<_>>()?;
+                    Some(self.app(fc, &captured))
                 }
                 K::CallIndirect {
                     callee,
@@ -3329,6 +3344,25 @@ impl Tx<'_> {
         }
     }
 
+    /// Names a loop after the first variable of its measure that it changes. A
+    /// later loop over a variable of the same name is numbered.
+    fn loop_name(&self, measure: &crate::pre::Term, state: &[String]) -> String {
+        let mut mentioned = Vec::new();
+        crate::cache::collect_paths(measure, &mut mentioned);
+        let counter = mentioned.iter().find(|name| state.contains(name));
+        let counter = counter.or(state.first()).map_or("", String::as_str);
+        let base = crate::names::loop_segment(counter);
+        let is_taken = |name: &str| {
+            let path = format!("{}::{name}", self.path);
+            self.loops.iter().any(|known| known.fol_name == path)
+        };
+        let numbered = (2..).map(|number| format!("{base}_{number}"));
+        let mut names = std::iter::once(base.clone()).chain(numbered);
+        names
+            .find(|name| !is_taken(name))
+            .expect("a number is left")
+    }
+
     fn enter_loop(&mut self, header: LoweredBlockId, env: &mut Env, depth: usize) -> R<ExprId> {
         let lp = self
             .cfg
@@ -3414,7 +3448,7 @@ impl Tx<'_> {
             .map(|c| c.name.clone())
             .collect();
         self.ctx.truncate(saved);
-        let lname = format!("loop{}", lp.ordinal);
+        let lname = self.loop_name(&measure, &state_names);
         let kname = self.e.k.store.name_append(self.kname, &lname);
         let s = self.e.mk_local("s", sty, BinderInfo::Default);
         let scomps: Vec<ExprId> = (0..n).map(|k| self.component(s, k, n)).collect();

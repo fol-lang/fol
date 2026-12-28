@@ -677,8 +677,13 @@ pub fn is_supported_runtime_hook(name: &str) -> bool {
     SUPPORTED_RUNTIME_HOOKS.contains(&name)
 }
 
-fn is_pure_fol_arch(arch: TargetArch) -> bool {
-    matches!(arch, TargetArch::Riscv64Gc | TargetArch::Wasm32)
+/// Whether programs of a target run without a system and the runtime over it.
+fn is_pure_fol(arch: TargetArch, os: fol_types::TargetOs) -> bool {
+    match arch {
+        TargetArch::ThumbV7em => true,
+        TargetArch::Riscv64Gc => os != fol_types::TargetOs::Linux,
+        _ => false,
+    }
 }
 
 /// Whether a step of a place path checks something that may fail.
@@ -688,13 +693,6 @@ fn can_fault(path: &[LoweredPlaceProj], proven_safe: bool) -> bool {
         LoweredPlaceProj::Index(_) => !proven_safe,
         LoweredPlaceProj::Key(_) | LoweredPlaceProj::Payload => true,
     })
-}
-
-fn is_browser_wasm_hook(name: &str) -> bool {
-    matches!(
-        name,
-        "browser_resize" | "browser_len" | "browser_pages" | "browser_get" | "browser_put"
-    )
 }
 
 fn is_pure_fol_inline_hook(name: &str) -> bool {
@@ -811,6 +809,8 @@ pub struct DirectEligibilityPlan {
     pub reachable_logic_facts: BTreeSet<(PackageIdentity, fol_logic::RelId)>,
     pub reachable_logic_components: BTreeSet<(PackageIdentity, usize)>,
     pub reachable_logic_relations: BTreeSet<(PackageIdentity, fol_logic::RelId)>,
+    /// Whether the program runs without a system.
+    pub is_pure: bool,
     pub needs_runtime_archive: bool,
     pub uses_tasks: bool,
     pub monomorphized_workspace: Option<LoweredWorkspace>,
@@ -1180,35 +1180,27 @@ pub fn check_riscv64_object_entry_eligibility(
     check_pure_fol_object_entry_eligibility(session, config, TargetArch::Riscv64Gc)
 }
 
-/// Validates a core browser-Wasm workspace for direct `wasm32` binary emission.
-pub fn check_wasm32_direct_eligibility(
+/// Validates a program for the generator of Cortex-M code and the form of it that
+/// engines for WebAssembly run, which tests compare.
+#[cfg(test)]
+pub fn check_reference_eligibility(
     session: &BackendSession,
-    config: &BackendConfig,
 ) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
-    if config.machine_target.arch() != TargetArch::Wasm32
-        || config.machine_target.execution() != TargetExecution::BrowserWasm
-    {
+    let raw = session.workspace();
+    let monomorphized = has_remaining_generics_for_mode(raw, true)
+        .then(|| raw.monomorphize_all_generics().expect("no generics"));
+    let workspace = monomorphized.as_ref().unwrap_or(raw);
+    let entry = workspace.entry_candidates()[0].routine_id;
+    let checker = EligibilityChecker::new(workspace, TargetArch::ThumbV7em, false).with_pure(true);
+    let mut plan = checker.validate_entry_and_walk(entry, BTreeSet::new())?;
+    if plan.needs_runtime_archive {
         return Err(DirectIneligibleReason::new(
-            "wasm32-target",
-            format!(
-                "target '{}' is not a browser wasm32 target",
-                config.machine_target.as_str()
-            ),
+            "reference-needs-runtime",
+            "the program needs the hosted runtime",
         ));
     }
-    if config.fol_model != crate::BackendFolModel::Core {
-        return Err(DirectIneligibleReason::new(
-            "wasm32-fol-model",
-            "browser modules require the core FOL model",
-        ));
-    }
-    if config.board().is_some() || config.abi_exports.is_some() || !config.sanitizers.is_empty() {
-        return Err(DirectIneligibleReason::new(
-            "wasm32-config",
-            "browser modules reject boards, C ABI exports, and sanitizers",
-        ));
-    }
-    check_pure_fol_object_entry_eligibility(session, config, TargetArch::Wasm32)
+    plan.monomorphized_workspace = monomorphized;
+    Ok(plan)
 }
 
 /// Validates the program of a board image.
@@ -1298,6 +1290,7 @@ fn check_workspace_eligibility(
 ) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
     let product_kind = config.product_kind();
     let arch = forced_entry_arch.unwrap_or_else(|| config.machine_target.arch());
+    let is_pure = is_pure_fol(arch, config.machine_target.os());
     let has_entry = forced_entry_arch.is_some() || product_kind.has_entry_point();
     let plan = if has_entry {
         let entry_candidate = match workspace.entry_candidates() {
@@ -1316,9 +1309,16 @@ fn check_workspace_eligibility(
             }
         };
         let checker = EligibilityChecker::new(workspace, arch, false)
+            .with_pure(is_pure)
             .with_linked_imports(config.linked_imports.as_deref())
             .with_board(config.board().is_some());
-        checker.validate_entry_and_walk(entry_candidate.routine_id)?
+        let exports = match arch {
+            TargetArch::Wasm => super::wasm::exports::requested(workspace, config)
+                .map_err(|error| DirectIneligibleReason::new("script-exports", error))?,
+            _ => Vec::new(),
+        };
+        let exports = exports.into_iter().map(|one| one.id).collect();
+        checker.validate_entry_and_walk(entry_candidate.routine_id, exports)?
     } else if let Some(export_set) = &config.abi_exports {
         let artifact_name = config
             .artifact_plan
@@ -1336,25 +1336,21 @@ fn check_workspace_eligibility(
         .map_err(|error| DirectIneligibleReason::new("abi-exports-surface", error.to_string()))?;
         let (exported_routines, surface_needs_runtime) =
             validate_direct_abi_export_surface(workspace, &surface)?;
-        let checker = EligibilityChecker::new(workspace, arch, !is_pure_fol_arch(arch));
+        let checker = EligibilityChecker::new(workspace, arch, !is_pure).with_pure(is_pure);
         checker.validate_abi_exports_and_walk(exported_routines, surface_needs_runtime)?
     } else {
-        let checker = EligibilityChecker::new(workspace, arch, false);
+        let checker = EligibilityChecker::new(workspace, arch, false).with_pure(is_pure);
         checker.validate_library_and_walk()?
     };
 
-    if is_pure_fol_arch(arch) && plan.needs_runtime_archive {
-        let (code, name) = match arch {
-            TargetArch::Riscv64Gc => ("riscv64-needs-runtime", "riscv64"),
-            _ => ("wasm32-needs-runtime", "wasm32"),
-        };
+    if is_pure && plan.needs_runtime_archive {
         return Err(DirectIneligibleReason::new(
-            code,
-            format!("{name} programs cannot use values or operations of the hosted runtime"),
+            "riscv64-needs-runtime",
+            "riscv64 programs cannot use values or operations of the hosted runtime",
         ));
     }
 
-    if !has_entry && config.abi_exports.is_none() && is_pure_fol_arch(arch) {
+    if !has_entry && config.abi_exports.is_none() && is_pure {
         let has_initialized_global = workspace.packages().any(|pkg| {
             pkg.global_decls.iter().any(|(gid, global)| {
                 plan.reachable_globals.contains(gid) && global.initializer.is_some()
@@ -1401,7 +1397,7 @@ fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectInelig
     }
     if !matches!(
         config.machine_target.arch(),
-        TargetArch::X86_64 | TargetArch::Aarch64 | TargetArch::Riscv64Gc
+        TargetArch::X86_64 | TargetArch::Aarch64 | TargetArch::Riscv64Gc | TargetArch::Wasm
     ) {
         return Err(DirectIneligibleReason::new(
             "target-arch",
@@ -1411,7 +1407,13 @@ fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectInelig
             ),
         ));
     }
-    if config.machine_target.object_format() != ObjectFormat::Elf {
+    let is_windows_program = config.machine_target.object_format() == ObjectFormat::Pe
+        && config.machine_target.arch() == TargetArch::X86_64
+        && config.product_kind() == BackendProductKind::Executable;
+    let is_wasm_program = config.machine_target.arch() == TargetArch::Wasm
+        && config.product_kind() == BackendProductKind::Executable;
+    let is_program = is_windows_program || is_wasm_program;
+    if config.machine_target.object_format() != ObjectFormat::Elf && !is_program {
         return Err(DirectIneligibleReason::new(
             "target-format",
             format!(
@@ -1420,8 +1422,8 @@ fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectInelig
             ),
         ));
     }
-    if config.abi_exports.is_some() {
-        if is_pure_fol_arch(config.machine_target.arch()) {
+    if config.abi_exports.is_some() && !is_wasm_program {
+        if is_pure_fol(config.machine_target.arch(), config.machine_target.os()) {
             return Err(DirectIneligibleReason::new(
                 "abi-exports-arch",
                 "C ABI export surfaces require x86_64 or aarch64",
@@ -1688,6 +1690,8 @@ struct EligibilityChecker<'a> {
     linked_imports: HashSet<String>,
     /// Whether the program runs on a board and may use its devices.
     board: bool,
+    /// Whether it runs without a system and the runtime over it.
+    is_pure: bool,
     /// Whether AArch64 assembly routines may take loans.
     aarch64_asm_loans: bool,
 }
@@ -1731,8 +1735,14 @@ impl<'a> EligibilityChecker<'a> {
             uses_tasks: false,
             linked_imports: HashSet::new(),
             board: false,
+            is_pure: arch == TargetArch::Riscv64Gc,
             aarch64_asm_loans: false,
         }
+    }
+
+    fn with_pure(mut self, is_pure: bool) -> Self {
+        self.is_pure = is_pure;
+        self
     }
 
     fn with_board(mut self, board: bool) -> Self {
@@ -1760,6 +1770,7 @@ impl<'a> EligibilityChecker<'a> {
     fn validate_entry_and_walk(
         mut self,
         entry_routine_id: LoweredRoutineId,
+        exports: BTreeSet<LoweredRoutineId>,
     ) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
         self.check_entry_discriminant_conflicts()?;
 
@@ -1799,32 +1810,10 @@ impl<'a> EligibilityChecker<'a> {
             if let Some(LoweredType::Routine(sig)) =
                 self.workspace.type_table().get(resolved_sig).cloned()
             {
-                if self.arch == TargetArch::Wasm32 {
-                    let is_i64 = |ty_id: LoweredTypeId| -> Result<bool, DirectIneligibleReason> {
-                        let resolved = self.resolve_type_id(ty_id)?;
-                        Ok(matches!(
-                            self.workspace.type_table().get(resolved),
-                            Some(LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::I64)))
-                        ))
-                    };
-                    let params_ok = sig.params.len() == 4
-                        && sig
-                            .params
-                            .iter()
-                            .copied()
-                            .try_fold(true, |acc, ty| Ok(acc && is_i64(ty)?))?;
-                    let ret_ok = match sig.return_type {
-                        Some(ret_ty) => is_i64(ret_ty)?,
-                        None => false,
-                    };
-                    if !params_ok || !ret_ok || sig.error_type.is_some() {
-                        return Err(DirectIneligibleReason::new(
-                            "wasm32-entry-signature",
-                            "browser entry must take four int parameters, return int, and not report errors",
-                        ));
-                    }
-                } else {
-                    if !entry_routine.params.is_empty() {
+                {
+                    // Tests call Cortex-M code with numbers.
+                    let is_reference = self.is_pure && self.arch == TargetArch::ThumbV7em;
+                    if !entry_routine.params.is_empty() && !is_reference {
                         self.needs_runtime_archive = true;
                         for &param_ty in &sig.params {
                             if !self.is_entry_cli_param_type(param_ty)? {
@@ -1843,25 +1832,25 @@ impl<'a> EligibilityChecker<'a> {
                     }
                 }
             }
-        } else if self.arch == TargetArch::Wasm32 {
-            return Err(DirectIneligibleReason::new(
-                "wasm32-entry-signature",
-                "browser entry must take four int parameters, return int, and not report errors",
-            ));
         }
 
         self.enqueue_routine(entry_routine_id);
+        for &id in &exports {
+            self.needs_runtime_archive = true;
+            self.enqueue_routine(id);
+        }
         self.walk_pending()?;
 
         Ok(DirectEligibilityPlan {
             arch: self.arch,
             entry_routine: Some(entry_routine_id),
-            abi_exported_routines: BTreeSet::new(),
+            abi_exported_routines: exports,
             reachable_routines: self.reachable_routines,
             reachable_globals: self.reachable_globals,
             reachable_logic_facts: self.reachable_logic_facts,
             reachable_logic_components: self.reachable_logic_components,
             reachable_logic_relations: self.reachable_logic_relations,
+            is_pure: self.is_pure,
             needs_runtime_archive: self.needs_runtime_archive,
             uses_tasks: self.uses_tasks,
             monomorphized_workspace: None,
@@ -1894,6 +1883,7 @@ impl<'a> EligibilityChecker<'a> {
             reachable_logic_facts: self.reachable_logic_facts,
             reachable_logic_components: self.reachable_logic_components,
             reachable_logic_relations: self.reachable_logic_relations,
+            is_pure: self.is_pure,
             needs_runtime_archive: self.needs_runtime_archive,
             uses_tasks: self.uses_tasks,
             monomorphized_workspace: None,
@@ -1923,6 +1913,7 @@ impl<'a> EligibilityChecker<'a> {
             reachable_logic_facts: self.reachable_logic_facts,
             reachable_logic_components: self.reachable_logic_components,
             reachable_logic_relations: self.reachable_logic_relations,
+            is_pure: self.is_pure,
             needs_runtime_archive: self.needs_runtime_archive,
             uses_tasks: self.uses_tasks,
             monomorphized_workspace: None,
@@ -2212,7 +2203,7 @@ impl<'a> EligibilityChecker<'a> {
         if uses_native_asm {
             return Ok(());
         }
-        if !self.needs_runtime_archive && !is_pure_fol_arch(self.arch) {
+        if !self.needs_runtime_archive && !self.is_pure {
             self.needs_runtime_archive = self
                 .reads_allocated_default(routine)
                 .map_err(|error| DirectIneligibleReason::new("unset-local", error.to_string()))?;
@@ -2263,9 +2254,12 @@ impl<'a> EligibilityChecker<'a> {
         if self.arch == TargetArch::Riscv64Gc {
             return self.validate_riscv64_asm_spec(routine, spec);
         }
-        if self.arch == TargetArch::Wasm32 {
+        if self.arch == TargetArch::Wasm {
+            if spec.has_fallback && spec.external_file.is_none() {
+                return Ok(false);
+            }
             return Err(DirectIneligibleReason::new(
-                "asm-unsupported-wasm32",
+                "asm-unsupported-wasm",
                 format!(
                     "asm routine '{}' is unsupported on this target",
                     routine.name
@@ -2760,7 +2754,7 @@ impl<'a> EligibilityChecker<'a> {
         })?;
         match ty {
             LoweredType::Builtin(b) => {
-                if is_pure_fol_arch(self.arch) && *b == LoweredBuiltinType::Str {
+                if self.is_pure && *b == LoweredBuiltinType::Str {
                     return Err(DirectIneligibleReason::new(
                         "pure-fol-str",
                         "strings are unsupported on this target",
@@ -2873,12 +2867,10 @@ impl<'a> EligibilityChecker<'a> {
                 self.enqueue_global(*gid);
                 Ok(())
             }
-            LoweredOperand::Str(_) if is_pure_fol_arch(self.arch) => {
-                Err(DirectIneligibleReason::new(
-                    "pure-fol-str",
-                    "string literals are unsupported on this target",
-                ))
-            }
+            LoweredOperand::Str(_) if self.is_pure => Err(DirectIneligibleReason::new(
+                "pure-fol-str",
+                "string literals are unsupported on this target",
+            )),
             LoweredOperand::Int(_)
             | LoweredOperand::UInt(_)
             | LoweredOperand::Local(_)
@@ -2895,7 +2887,7 @@ impl<'a> EligibilityChecker<'a> {
         routine: &LoweredRoutine,
         instr: &LoweredInstr,
     ) -> Result<(), DirectIneligibleReason> {
-        let proven_safe = routine.proven_safe_instrs.contains(&instr.id);
+        let proven_safe = routine.proven_safe_instrs.contains_key(&instr.id);
 
         match &instr.kind {
             LoweredInstrKind::Const(op) => self.inspect_operand(op)?,
@@ -2917,7 +2909,7 @@ impl<'a> EligibilityChecker<'a> {
             | LoweredInstrKind::LengthOf { .. }
             | LoweredInstrKind::SizeOfValue { .. } => {}
             LoweredInstrKind::TypeNameOf { .. } => {
-                if is_pure_fol_arch(self.arch) {
+                if self.is_pure {
                     return Err(DirectIneligibleReason::new(
                         "pure-fol-unsupported-instr",
                         "TypeNameOf is unsupported on this target",
@@ -2925,7 +2917,7 @@ impl<'a> EligibilityChecker<'a> {
                 }
             }
             LoweredInstrKind::ConsumeOwned { .. } => {
-                if is_pure_fol_arch(self.arch) {
+                if self.is_pure {
                     return Err(DirectIneligibleReason::new(
                         "pure-fol-unsupported-instr",
                         "ConsumeOwned is unsupported on this target",
@@ -2936,22 +2928,19 @@ impl<'a> EligibilityChecker<'a> {
             LoweredInstrKind::UnwrapRecoverable { .. }
             | LoweredInstrKind::ExtractRecoverableError { .. }
             | LoweredInstrKind::UnwrapShell { .. } => {
-                if !is_pure_fol_arch(self.arch) && !self.abi_trap_containment {
+                if !self.is_pure && !self.abi_trap_containment {
                     self.needs_runtime_archive = true;
                 }
             }
             LoweredInstrKind::StoreField { path, .. }
             | LoweredInstrKind::ReadPlace { path, .. }
             | LoweredInstrKind::LengthOfPlace { path, .. } => {
-                if !is_pure_fol_arch(self.arch)
-                    && !self.abi_trap_containment
-                    && can_fault(path, proven_safe)
-                {
+                if !self.is_pure && !self.abi_trap_containment && can_fault(path, proven_safe) {
                     self.needs_runtime_archive = true;
                 }
             }
             LoweredInstrKind::StoreIndex { .. } | LoweredInstrKind::IndexAccess { .. } => {
-                if !is_pure_fol_arch(self.arch) && !self.abi_trap_containment && !proven_safe {
+                if !self.is_pure && !self.abi_trap_containment && !proven_safe {
                     self.needs_runtime_archive = true;
                 }
             }
@@ -2994,7 +2983,7 @@ impl<'a> EligibilityChecker<'a> {
                 }
             }
             LoweredInstrKind::CallIndirect { error_type, .. } => {
-                if !is_pure_fol_arch(self.arch) && !self.abi_trap_containment {
+                if !self.is_pure && !self.abi_trap_containment {
                     self.needs_runtime_archive = true;
                 }
                 if let Some(err_ty) = error_type {
@@ -3059,7 +3048,7 @@ impl<'a> EligibilityChecker<'a> {
                 form,
                 ..
             } => {
-                if is_pure_fol_arch(self.arch) {
+                if self.is_pure {
                     return Err(DirectIneligibleReason::new(
                         "pure-fol-unsupported-instr",
                         "FinalizeEach is unsupported on this target",
@@ -3154,9 +3143,7 @@ impl<'a> EligibilityChecker<'a> {
                         format!("unknown runtime hook intrinsic id {:?}", intrinsic),
                     )
                 })?;
-                let device_hook = (self.arch == TargetArch::Wasm32
-                    && is_browser_wasm_hook(entry.name))
-                    || (self.board && entry.name.starts_with("board_"));
+                let device_hook = self.board && entry.name.starts_with("board_");
                 if !device_hook && !is_supported_runtime_hook(entry.name) {
                     return Err(DirectIneligibleReason::new(
                         "runtime-hook-unsupported",
@@ -3251,7 +3238,7 @@ impl<'a> EligibilityChecker<'a> {
                         spec,
                     )?;
                 }
-                if is_pure_fol_arch(self.arch) {
+                if self.is_pure {
                     if !is_pure_fol_inline_hook(entry.name) && !device_hook {
                         return Err(DirectIneligibleReason::new(
                             "pure-fol-unsupported-hook",
@@ -3333,10 +3320,7 @@ impl<'a> EligibilityChecker<'a> {
             }
             LoweredInstrKind::ConstructBorrow { type_id, path, .. } => {
                 self.validate_type(*type_id)?;
-                if !is_pure_fol_arch(self.arch)
-                    && !self.abi_trap_containment
-                    && can_fault(path, proven_safe)
-                {
+                if !self.is_pure && !self.abi_trap_containment && can_fault(path, proven_safe) {
                     self.needs_runtime_archive = true;
                 }
             }
@@ -3436,7 +3420,7 @@ impl<'a> EligibilityChecker<'a> {
                         )
                         && matches!(lhs, ScalarOpKind::Int(_));
                     let has_str = lhs == ScalarOpKind::Str || rhs == ScalarOpKind::Str;
-                    if is_pure_fol_arch(self.arch) {
+                    if self.is_pure {
                         if has_str || float_pow {
                             return Err(DirectIneligibleReason::new(
                                 "pure-fol-unsupported-binop",
@@ -3466,7 +3450,7 @@ impl<'a> EligibilityChecker<'a> {
                                 format!("unary neg does not support operand type {:?}", kind),
                             ));
                         }
-                        if !is_pure_fol_arch(self.arch)
+                        if !self.is_pure
                             && !self.abi_trap_containment
                             && !proven_safe
                             && kind.is_signed_int()
@@ -3722,7 +3706,7 @@ impl<'a> EligibilityChecker<'a> {
             | LoweredTerminator::Report { .. }
             | LoweredTerminator::Unreachable => Ok(()),
             LoweredTerminator::Panic { value, .. } => {
-                if !is_pure_fol_arch(self.arch) && !self.abi_trap_containment {
+                if !self.is_pure && !self.abi_trap_containment {
                     self.needs_runtime_archive = true;
                 }
                 if let Some(local_id) = value {
@@ -3773,7 +3757,7 @@ impl<'a> EligibilityChecker<'a> {
 
         match ty {
             LoweredType::Builtin(b) => {
-                if is_pure_fol_arch(self.arch) && b == LoweredBuiltinType::Str {
+                if self.is_pure && b == LoweredBuiltinType::Str {
                     return Err(DirectIneligibleReason::new(
                         "pure-fol-str",
                         "strings are unsupported on this target",

@@ -4,6 +4,8 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
 
+use asma::target::TargetSpec;
+
 const NATIVE: &str = include_str!("../../../../fol-runtime/src/aarch64/native.asm");
 
 fn runtime_sources() -> Vec<(String, String)> {
@@ -26,8 +28,13 @@ fn every_runtime_module_translates() {
     let mut failures = Vec::new();
     for (name, source) in runtime_sources() {
         let module = asma::syntax::parse_module(&source).unwrap();
-        let translated = translate_to_aarch64(&module, Ordering::Shared, &CBoundary::default())
-            .and_then(|module| asma::assemble_module(&module).map_err(|error| error.to_string()));
+        let translated = translate(
+            &module,
+            Arch::Aarch64,
+            Ordering::Shared,
+            &CBoundary::default(),
+        )
+        .and_then(|module| asma::assemble_module(&module).map_err(|error| error.to_string()));
         if let Err(error) = translated {
             failures.push(format!("{name}: {error}"));
         }
@@ -58,7 +65,7 @@ const VECTORS: usize = GENERAL + 16 * 16;
 /// Where the scratch memory and the recorded conditions of a case start.
 const MEMORY: usize = VECTORS;
 const CONDITIONS: usize = MEMORY + 128;
-const STATE: usize = CONDITIONS + 256;
+pub const STATE: usize = CONDITIONS + 256;
 
 const COMPARED: &[&str] = &[
     "b", "ae", "e", "ne", "be", "a", "s", "ns", "l", "ge", "le", "g", "o", "no",
@@ -68,7 +75,7 @@ const LOGICAL: &[&str] = &[
 ];
 const RESULT: &[&str] = &["e", "ne", "s", "ns"];
 
-struct Random(u64);
+pub struct Random(pub u64);
 
 impl Random {
     fn next(&mut self) -> u64 {
@@ -78,11 +85,11 @@ impl Random {
         self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
     }
 
-    fn below(&mut self, limit: usize) -> usize {
+    pub fn below(&mut self, limit: usize) -> usize {
         (self.next() >> 20) as usize % limit
     }
 
-    fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
+    pub fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
         items[self.below(items.len())]
     }
 
@@ -121,6 +128,8 @@ struct Case<'a> {
     random: &'a mut Random,
     conditions: usize,
     labels: usize,
+    /// How many vector registers hold more than a number.
+    wide: usize,
 }
 
 impl Case<'_> {
@@ -258,11 +267,27 @@ impl Case<'_> {
                 self.record(&["e", "ne", "s", "ns", "l", "ge", "le", "g", "o", "no"]);
             }
             9 => {
-                let (a, b) = (self.register(wide), self.register(wide));
+                let [a, b, c, d] = [0; 4].map(|_| self.register(wide));
                 let counter = self.register(0);
                 let first = self.random.pick(&["add", "cmp"]);
                 let word = self.random.pick(&["inc", "dec"]);
                 self.line(format_args!("{first} {a}, {b}"));
+                // The carry may come from here, from there, or from either.
+                match self.random.below(3) {
+                    0 => {}
+                    1 => {
+                        let then = self.random.pick(&["adc", "sbb"]);
+                        self.line(format_args!("{then} {c}, {d}"));
+                    }
+                    _ => {
+                        self.labels += 1;
+                        let label = format!(".c{}", self.labels);
+                        let then = if first == "add" { "adc" } else { "sbb" };
+                        self.line(format_args!("jae {label}"));
+                        self.line(format_args!("{then} {c}, {d}"));
+                        let _ = writeln!(self.text, "{label}:");
+                    }
+                }
                 self.line(format_args!("{word} {counter}"));
                 self.record(&["b", "ae", "e", "ne"]);
             }
@@ -448,14 +473,12 @@ impl Case<'_> {
     }
 
     fn vector(&mut self) {
-        let (a, b, c) = (
-            self.random.below(16),
-            self.random.below(16),
-            self.random.below(16),
-        );
+        let action = self.random.below(11);
+        let count = if action < 7 { 16 } else { self.wide };
+        let [a, b, c] = [0; 3].map(|_| self.random.below(count));
         let at = MEMORY + self.random.below(8) * 16;
         let general = self.random.below(2);
-        match self.random.below(11) {
+        match action {
             0 | 1 => {
                 let word = self.random.pick(&["add", "sub", "mul", "div"]);
                 let kind = self.random.pick(&["sd", "ss"]);
@@ -540,7 +563,7 @@ impl Case<'_> {
 }
 
 /// A case that loads its state, runs random instructions and stores it again.
-fn write_case(index: usize, random: &mut Random) -> String {
+pub fn write_case(index: usize, random: &mut Random, wide: usize) -> String {
     let steps = 1 + random.below(5);
     let vectors = random.below(3) == 0;
     let mut case = Case {
@@ -548,6 +571,7 @@ fn write_case(index: usize, random: &mut Random) -> String {
         random,
         conditions: 0,
         labels: 0,
+        wide,
     };
     for register in ["rbx", "rbp", "r12", "r13", "r14", "r15"] {
         case.line(format_args!("push {register}"));
@@ -556,7 +580,8 @@ fn write_case(index: usize, random: &mut Random) -> String {
     if vectors {
         for id in 0..16 {
             let at = GENERAL + id * 16;
-            case.line(format_args!("movdqu xmm{id}, [rbp + {at}]"));
+            let word = if id < wide { "movdqu" } else { "movsd" };
+            case.line(format_args!("{word} xmm{id}, [rbp + {at}]"));
         }
     }
     for (id, names) in REGISTERS.iter().enumerate() {
@@ -575,7 +600,8 @@ fn write_case(index: usize, random: &mut Random) -> String {
     if vectors {
         for id in 0..16 {
             let at = GENERAL + id * 16;
-            case.line(format_args!("movdqu [rbp + {at}], xmm{id}"));
+            let word = if id < wide { "movdqu" } else { "movsd" };
+            case.line(format_args!("{word} [rbp + {at}], xmm{id}"));
         }
     }
     for register in ["r15", "r14", "r13", "r12", "rbp", "rbx"] {
@@ -586,7 +612,7 @@ fn write_case(index: usize, random: &mut Random) -> String {
     case.text
 }
 
-fn write_state(random: &mut Random) -> Vec<u8> {
+pub fn write_state(random: &mut Random) -> Vec<u8> {
     let mut state = Vec::new();
     for _ in 0..14 {
         state.extend(random.word().to_le_bytes());
@@ -603,7 +629,7 @@ fn write_state(random: &mut Random) -> Vec<u8> {
 }
 
 /// The cases, and a function that runs each on its state.
-fn cases_module(cases: &[String], states: &[Vec<u8>]) -> Module {
+pub fn cases_module(cases: &[String], states: &[Vec<u8>]) -> Module {
     let mut source = String::from(".arch x86_64\n.abi naked\n.section .text, align=16\n");
     for case in cases {
         source.push_str(case);
@@ -630,11 +656,12 @@ fn cases_module(cases: &[String], states: &[Vec<u8>]) -> Module {
     asma::syntax::parse_module(&source).unwrap()
 }
 
-fn object(module: &Module, target: asma::target::TargetSpec) -> Vec<u8> {
-    asma::object::emit_object(&asma::assemble_module(module).unwrap(), target).unwrap()
+pub fn object(module: &Module, target: TargetSpec) -> Vec<u8> {
+    let mut module = asma::assemble_module(module).unwrap();
+    super::emit(&mut module, target).unwrap()
 }
 
-const X86_64_MAIN: &str = "
+pub const X86_64_MAIN: &str = "
 .arch x86_64
 .abi naked
 .section .text, align=16
@@ -671,8 +698,51 @@ const AARCH64_MAIN: &str = "
 }
 ";
 
+const RISCV64_MAIN: &str = "
+.export fn _start() {
+    call @fol_run_cases
+    li a7, 64
+    li a0, 1
+    la a1, @fol_states
+    li a2, LENGTH
+    ecall
+    li a7, 93
+    li a0, 0
+    ecall
+    ebreak
+}
+";
+
+/// The entry of a program with the native routines of a processor.
+fn riscv64_start(length: usize) -> Module {
+    const NATIVE: &str = include_str!("../../../../fol-runtime/src/riscv64/bits.asm");
+    let start = RISCV64_MAIN.replace("LENGTH", &length.to_string());
+    let mut module = asma::syntax::parse_module(&format!("{NATIVE}{start}")).unwrap();
+    for section in &mut module.sections {
+        section
+            .functions
+            .iter_mut()
+            .for_each(riscv64::expand_addresses);
+    }
+    module
+}
+
+fn aarch64_start(length: usize) -> Module {
+    let start = AARCH64_MAIN
+        .replace(".fn_end\n", "")
+        .replace("LOW", &(length & 0xffff).to_string())
+        .replace("HIGH", &(length >> 16).to_string());
+    asma::syntax::parse_module(&format!("{NATIVE}{start}")).unwrap()
+}
+
 /// Links objects into a static program and returns what it prints.
-fn run(dir: &Path, name: &str, linker: &str, runner: Option<&str>, objects: &[Vec<u8>]) -> Vec<u8> {
+pub fn run(
+    dir: &Path,
+    name: &str,
+    linker: &str,
+    runner: Option<&str>,
+    objects: &[Vec<u8>],
+) -> Vec<u8> {
     let program = dir.join(name);
     let mut link = Command::new(linker);
     link.args(["-static", "-nostdlib", "-o"]).arg(&program);
@@ -714,24 +784,90 @@ fn same_word(left: u64, right: u64) -> bool {
 }
 
 #[test]
-fn translated_instructions_match_the_processor() {
+fn aarch64_instructions_match_the_processor() {
+    let translate = |module: &Module| {
+        super::translate(
+            module,
+            Arch::Aarch64,
+            Ordering::Symbols,
+            &CBoundary::default(),
+        )
+        .unwrap()
+    };
+    let spec = TargetSpec::AARCH64_LINUX_ELF;
+    let compiler = fol_testkit::aarch64_c_compiler();
+    match_the_processor(
+        spec,
+        compiler,
+        "qemu-aarch64",
+        16,
+        &translate,
+        &aarch64_start,
+    );
+}
+
+#[test]
+fn riscv64_instructions_match_the_processor() {
+    // Everything that the cases use has a form for RISC-V.
+    let mut random = Random(0x9e37_79b9_7f4a_7c15);
+    let refused: std::collections::BTreeSet<String> = (0..3000)
+        .map(|index| cases_module(&[write_case(index, &mut random, 8)], &[]))
+        .filter_map(|module| {
+            let (case, _) = module.functions().next().map(|case| (case.clone(), ()))?;
+            let options = riscv64::Options {
+                ordering: Ordering::Symbols,
+                translated: &|_| true,
+                boundary: &CBoundary::default(),
+            };
+            let error = riscv64::Translator::new(&options).function(&case).err()?;
+            Some(error.split_once(": ")?.1.to_string())
+        })
+        .collect();
+    assert!(refused.is_empty(), "{refused:#?}");
+    let translate = |module: &Module| {
+        super::translate(
+            module,
+            Arch::Riscv64,
+            Ordering::Symbols,
+            &CBoundary::default(),
+        )
+        .unwrap()
+    };
+    let spec = TargetSpec::RISCV64_ELF;
+    let compiler = fol_testkit::riscv64_c_compiler();
+    match_the_processor(
+        spec,
+        compiler,
+        "qemu-riscv64",
+        8,
+        &translate,
+        &riscv64_start,
+    );
+}
+
+/// Runs random instructions on this processor, and translated ones in an emulator.
+fn match_the_processor(
+    spec: TargetSpec,
+    compiler: Option<String>,
+    emulator: &str,
+    wide: usize,
+    translate: &dyn Fn(&Module) -> Module,
+    start_of: &dyn Fn(usize) -> Module,
+) {
     let rounds: u64 = std::env::var("FOL_TRANSLATE_ROUNDS")
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(1);
-    let (Some(host), Some(target)) = (
-        fol_testkit::interop_gcc(),
-        fol_testkit::aarch64_c_compiler(),
-    ) else {
-        fol_testkit::skip("no C compilers for x86-64 and AArch64");
+    let (Some(host), Some(target)) = (fol_testkit::interop_gcc(), compiler) else {
+        fol_testkit::skip("no C compilers for both processors");
         return;
     };
-    let fixture = fol_testkit::TempFixture::new("translate_diff");
+    let fixture = fol_testkit::TempFixture::new(emulator);
     std::fs::create_dir_all(fixture.path()).unwrap();
     for round in 0..rounds {
         let mut random = Random(0x9e37_79b9_7f4a_7c15 ^ (round << 32 | round));
         let cases: Vec<String> = (0..1500)
-            .map(|index| write_case(index, &mut random))
+            .map(|index| write_case(index, &mut random, wide))
             .collect();
         let states: Vec<Vec<u8>> = cases.iter().map(|_| write_state(&mut random)).collect();
         let module = cases_module(&cases, &states);
@@ -744,60 +880,106 @@ fn translated_instructions_match_the_processor() {
             &host,
             None,
             &[
-                object(&module, asma::target::TargetSpec::X86_64_LINUX_ELF),
+                object(&module, TargetSpec::X86_64_LINUX_ELF),
                 object(
                     &asma::syntax::parse_module(&start).unwrap(),
-                    asma::target::TargetSpec::X86_64_LINUX_ELF,
+                    TargetSpec::X86_64_LINUX_ELF,
                 ),
             ],
         );
-        let translated =
-            translate_to_aarch64(&module, Ordering::Symbols, &CBoundary::default()).unwrap();
-        let start = AARCH64_MAIN
-            .replace(".fn_end\n", "")
-            .replace("LOW", &(length & 0xffff).to_string())
-            .replace("HIGH", &(length >> 16).to_string());
-        let native = asma::syntax::parse_module(&format!("{NATIVE}{start}")).unwrap();
+        let (translated, native) = (translate(&module), start_of(length));
         let found = run(
             fixture.path(),
             "translated",
             &target,
-            Some("qemu-aarch64"),
-            &[
-                object(&translated, asma::target::TargetSpec::AARCH64_LINUX_ELF),
-                object(&native, asma::target::TargetSpec::AARCH64_LINUX_ELF),
-            ],
+            Some(emulator),
+            &[object(&translated, spec), object(&native, spec)],
         );
         assert_eq!(expected.len(), length);
         assert_eq!(found.len(), length);
-        let mut wrong = Vec::new();
-        for (index, case) in cases.iter().enumerate() {
-            let body = case
-                .split_once("mov r15, [rbp + 104]\n")
-                .and_then(|(_, rest)| rest.split_once("    mov [rbp + 0], rax"))
-                .map_or(case.as_str(), |(body, _)| body);
-            let range = index * STATE..(index + 1) * STATE;
-            let words = |bytes: &[u8]| -> Vec<u64> {
-                bytes[range.clone()]
-                    .chunks(8)
-                    .map(|word| u64::from_le_bytes(word.try_into().unwrap()))
-                    .collect()
-            };
-            let (left, right) = (words(&expected), words(&found));
-            for (at, (left, right)) in left.iter().zip(&right).enumerate() {
-                if !same_word(*left, *right) {
-                    wrong.push(format!(
-                        "round {round}, word {at}: {left:#x} became {right:#x}\n{body}"
-                    ));
-                    break;
+        compare(&cases, &expected, &found, round);
+    }
+}
+
+/// Compares the states that cases left on two processors.
+pub fn compare(cases: &[String], expected: &[u8], found: &[u8], round: u64) {
+    let mut wrong = Vec::new();
+    for (index, case) in cases.iter().enumerate() {
+        let body = case
+            .split_once("mov r15, [rbp + 104]\n")
+            .and_then(|(_, rest)| rest.split_once("    mov [rbp + 0], rax"))
+            .map_or(case.as_str(), |(body, _)| body);
+        let range = index * STATE..(index + 1) * STATE;
+        let words = |bytes: &[u8]| -> Vec<u64> {
+            bytes[range.clone()]
+                .chunks(8)
+                .map(|word| u64::from_le_bytes(word.try_into().unwrap()))
+                .collect()
+        };
+        let (left, right) = (words(expected), words(found));
+        for (at, (left, right)) in left.iter().zip(&right).enumerate() {
+            if !same_word(*left, *right) {
+                wrong.push(format!(
+                    "round {round}, word {at}: {left:#x} became {right:#x}\n{body}"
+                ));
+                break;
+            }
+        }
+    }
+    // The shortest cases tell the most.
+    wrong.sort_by_key(String::len);
+    assert!(
+        wrong.is_empty(),
+        "{} cases differ; the first are\n{}",
+        wrong.len(),
+        wrong[..wrong.len().min(14)].join("\n")
+    );
+}
+
+/// Every function of the runtime has a form for RISC-V, and the assembler takes
+/// it.
+#[test]
+fn the_whole_runtime_translates_to_riscv64() {
+    let mut refused = std::collections::BTreeMap::<String, Vec<String>>::new();
+    let mut done = 0;
+    for (name, source) in crate::direct::runtime_archive::runtime_sources() {
+        if ["unwind", "x86_64/sha"].contains(name) {
+            continue;
+        }
+        let module = asma::syntax::parse_module(source).unwrap();
+        for function in module.functions() {
+            let mut alone = asma::ir::Module::new(module.arch, asma::target::CallingConv::SysV64);
+            let mut section = asma::ir::Section::text(module.arch);
+            section.functions.push(function.clone());
+            alone.sections.push(section);
+            let result = super::translate(
+                &alone,
+                Arch::Riscv64,
+                Ordering::Shared,
+                &CBoundary::default(),
+            )
+            .and_then(|module| asma::assemble_module(&module).map_err(|error| error.to_string()));
+            match result {
+                Ok(_) => done += 1,
+                Err(error) => {
+                    let error: String = error.chars().take(170).collect();
+                    let reason = error.rsplit(": ").next().unwrap_or_default().to_string();
+                    refused
+                        .entry(reason)
+                        .or_default()
+                        .push(format!("{name}/{error}"));
                 }
             }
         }
-        assert!(
-            wrong.is_empty(),
-            "{} cases differ; the first are\n{}",
-            wrong.len(),
-            wrong[..wrong.len().min(6)].join("\n")
-        );
     }
+    let count: usize = refused.values().map(Vec::len).sum();
+    let mut text = format!("{done} translate, {count} do not\n");
+    for (reason, functions) in &refused {
+        text.push_str(&format!(
+            "{} {reason} e.g. {}\n",
+            functions.len(),
+            functions[0]
+        ));
+    }
+    assert!(refused.is_empty(), "{text}");
 }

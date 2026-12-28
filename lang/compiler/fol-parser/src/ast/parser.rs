@@ -308,8 +308,8 @@ impl AstParser {
         self.ghost_depth.get() > 0
     }
 
-    pub(super) fn start_syntax_tracking(&self) {
-        let previous = self.syntax_index.replace(Some(SyntaxIndex::default()));
+    pub(super) fn start_syntax_tracking(&self, unit: usize) {
+        let previous = self.syntax_index.replace(Some(SyntaxIndex::for_unit(unit)));
         debug_assert!(
             previous.is_none(),
             "parser syntax tracking should not already be active"

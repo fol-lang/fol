@@ -192,7 +192,7 @@ fn push_program(
     else {
         return Err(FrontendError::new(
             FrontendErrorKind::Internal,
-            "direct compilation cannot select a board or browser product",
+            "direct compilation cannot select a board",
         ));
     };
     if let Some(build_dir) = build_dir {
@@ -599,18 +599,21 @@ fn compile_file_with_axioms(
                                         deny_admit: frontend_config.proof_deny_admit,
                                         record_trace: false,
                                     };
-                                    let outcome = fol_proof::front::check(
+                                    let mut outcome = fol_proof::front::check(
                                         &proofs,
                                         Some(&lowered),
                                         &proof_options,
                                     );
                                     if outcome.is_ok() {
                                         if frontend_config.proof_opt {
-                                            lowered.mark_proven_safe_workspace(
-                                                &outcome.verified_total_routines,
-                                                &outcome.verified_guarded_routines,
-                                                &outcome.verified_call_sites,
-                                            );
+                                            if let Err(error) = outcome.remove_checks(&mut lowered)
+                                            {
+                                                diagnostics.add_from(&crate::FrontendError::new(
+                                                    crate::FrontendErrorKind::Internal,
+                                                    error,
+                                                ));
+                                                return Err(());
+                                            }
                                         }
                                         axiom_lines.extend(outcome.axiom_lines());
                                         Ok(lowered)

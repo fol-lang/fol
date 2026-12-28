@@ -417,12 +417,12 @@ thm hex_encode_loop_len(k: nat):
         total == big::ofNat(str::utf8_len(text)) ->
         str::utf8_len(text) <= 1000000 ->
         rel::Forall(str::u8_is_ascii, out) ->
-        str::utf8_len(hex_encode_inner::loop0(text, total, out, i)) == lst::len(out) + 2 * big::nat_abs(total - i) = prf {
+        str::utf8_len(hex_encode_inner::loop_i(text, total, out, i)) == lst::len(out) + 2 * big::nat_abs(total - i) = prf {
     ind k {
         is zero -> { fix text, total, out, i, hk, hi0, hile, htot, hmax, hascii; exf; lia; };
         is succ(m, ih) -> {
             fix text, total, out, i, hk, hi0, hile, htot, hmax, hascii;
-            unf hex_encode_inner::loop0;
+            unf hex_encode_inner::loop_i;
             cas big::decLt(i, total) {
                 is isFalse(hdone) -> {
                     shw str::utf8_len(str::from_bytes(out)) == lst::len(out) + 2 * big::nat_abs(total - i);
@@ -559,12 +559,12 @@ thm crc32_byte_loop_range(k: nat):
         big::nat_abs(8 - bit) < k ->
         0 <= bit -> bit <= 8 ->
         (0 < bit -> 0 <= crc and crc <= 4294967295) ->
-        out::holds(crc32_byte::loop0(crc, bit), fun(r: int) => 0 <= r and r <= 4294967295) = prf {
+        out::holds(crc32_byte::loop_bit(crc, bit), fun(r: int) => 0 <= r and r <= 4294967295) = prf {
     ind k {
         is zero -> { fix crc, bit, hk, hb0, hb8, hinv; exf; lia; };
         is succ(m, ih) -> {
             fix crc, bit, hk, hb0, hb8, hinv;
-            unf crc32_byte::loop0;
+            unf crc32_byte::loop_bit;
             cas big::decLt(bit, 8) {
                 is isFalse(hdone) -> {
                     unf out::holds;
@@ -724,12 +724,12 @@ thm crc32_loop_range(k: nat):
         total == big::ofNat(str::utf8_len(text)) ->
         str::utf8_len(text) <= 1000000 ->
         0 <= crc and crc <= 4294967295 ->
-        out::holds(crc32_inner::loop0(text, total, crc, i), fun(r: int) => 0 <= r and r <= 4294967295) = prf {
+        out::holds(crc32_inner::loop_i(text, total, crc, i), fun(r: int) => 0 <= r and r <= 4294967295) = prf {
     ind k {
         is zero -> { fix text, total, crc, i, hk, hi0, hile, htot, hmax, hcrc; exf; lia; };
         is succ(m, ih) -> {
             fix text, total, crc, i, hk, hi0, hile, htot, hmax, hcrc;
-            unf crc32_inner::loop0;
+            unf crc32_inner::loop_i;
             cas big::decLt(i, total) {
                 is isFalse(hdone) -> {
                     unf int::chk;
@@ -843,11 +843,11 @@ thm crc32_hex_loop_len(n: nat):
     all value: int, all out: str, all shift: int,
         shift == big::ofNat(4 * n) - 4 ->
         n <= 8 ->
-        str::utf8_len(crc32_hex::loop0(value, out, shift)) == str::utf8_len(out) + n = prf {
+        str::utf8_len(crc32_hex::loop_shift(value, out, shift)) == str::utf8_len(out) + n = prf {
     ind n {
         is zero -> {
             fix value, out, shift, hs, hn;
-            unf crc32_hex::loop0;
+            unf crc32_hex::loop_shift;
             cas big::decLe(0, shift) {
                 is isTrue(hbad) -> { exf; lia; };
                 is isFalse(hdone) -> lia;
@@ -855,7 +855,7 @@ thm crc32_hex_loop_len(n: nat):
         };
         is succ(m, ih) -> {
             fix value, out, shift, hs, hn;
-            unf crc32_hex::loop0;
+            unf crc32_hex::loop_shift;
             cas big::decLe(0, shift) {
                 is isFalse(hbad) -> { exf; lia; };
                 is isTrue(hge0) -> {

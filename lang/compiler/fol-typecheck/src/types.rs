@@ -4,6 +4,7 @@ use std::{
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet, HashMap},
     hash::{Hash, Hasher},
+    sync::Arc,
 };
 
 use fol_resolver::SymbolId;
@@ -260,10 +261,28 @@ pub enum CheckedType {
     Routine(RoutineType),
 }
 
+/// Types with ids that follow each other.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct TypeTable {
+struct TypeRun {
     types: Vec<CheckedType>,
     canonical_ids: HashMap<CheckedType, CheckedTypeId>,
+}
+
+impl TypeRun {
+    fn push(&mut self, first: usize, ty: CheckedType) -> CheckedTypeId {
+        let id = CheckedTypeId(first + self.types.len());
+        self.types.push(ty.clone());
+        self.canonical_ids.insert(ty, id);
+        id
+    }
+}
+
+/// The types of a package. Copies share the types that they had in common.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TypeTable {
+    below: Arc<TypeRun>,
+    /// The types that came after those below.
+    own: TypeRun,
     has_channel_or_eventual: bool,
 }
 
@@ -277,20 +296,23 @@ impl TypeTable {
     }
 
     pub fn len(&self) -> usize {
-        self.types.len()
+        self.below.types.len() + self.own.types.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.types.is_empty()
+        self.len() == 0
     }
 
     pub fn get(&self, id: CheckedTypeId) -> Option<&CheckedType> {
-        self.types.get(id.0)
+        let below = &self.below.types;
+        below
+            .get(id.0)
+            .or_else(|| self.own.types.get(id.0 - below.len()))
     }
 
     pub fn intern(&mut self, ty: CheckedType) -> CheckedTypeId {
-        if let Some(id) = self.canonical_ids.get(&ty) {
-            return *id;
+        if let Some(id) = self.find(&ty) {
+            return id;
         }
         if matches!(
             ty,
@@ -302,10 +324,20 @@ impl TypeTable {
             self.has_channel_or_eventual = true;
         }
 
-        let id = CheckedTypeId(self.types.len());
-        self.types.push(ty.clone());
-        self.canonical_ids.insert(ty, id);
-        id
+        match Arc::get_mut(&mut self.below).filter(|_| self.own.types.is_empty()) {
+            Some(below) => below.push(0, ty),
+            None => self.own.push(self.below.types.len(), ty),
+        }
+    }
+
+    /// Puts the types of this copy among the others.
+    pub(crate) fn settle(&mut self) {
+        if !self.own.types.is_empty() {
+            let own = std::mem::take(&mut self.own);
+            let below = Arc::make_mut(&mut self.below);
+            below.types.extend(own.types);
+            below.canonical_ids.extend(own.canonical_ids);
+        }
     }
 
     /// The id an already-interned type has, without interning it.
@@ -314,7 +346,12 @@ impl TypeTable {
     /// id after type checking has finished, and interning there would add a
     /// type nothing was checked against.
     pub fn find(&self, ty: &CheckedType) -> Option<CheckedTypeId> {
-        self.canonical_ids.get(ty).copied()
+        let own = &self.own.canonical_ids;
+        self.below
+            .canonical_ids
+            .get(ty)
+            .or_else(|| own.get(ty))
+            .copied()
     }
 
     pub fn intern_builtin(&mut self, builtin: BuiltinType) -> CheckedTypeId {

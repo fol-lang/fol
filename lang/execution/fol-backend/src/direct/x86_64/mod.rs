@@ -1,6 +1,8 @@
 //! Direct x86_64 ELF object emitter built on `asma`.
 
 pub mod abi_export;
+pub mod assemble;
+mod constants;
 pub mod default;
 pub mod emit;
 pub mod entry;
@@ -11,10 +13,11 @@ pub mod helpers;
 pub mod hooks;
 pub mod instr;
 pub mod logic;
-mod machine;
+pub mod machine;
 mod owned;
 pub mod places;
 pub mod rows;
+mod shares;
 
 use super::eligibility::DirectEligibilityPlan;
 use super::layout::{
@@ -22,32 +25,189 @@ use super::layout::{
     ValueClass,
 };
 use super::translate::boundary::{CBoundary, CShape, CValue};
-use super::translate::{translate_to_aarch64, Ordering};
+use super::translate::{emit, translate, Ordering};
 use crate::{BackendConfig, BackendError, BackendErrorKind, BackendResult, BackendSession};
 use asma::diag::AsmaError;
 use asma::ir::{AbiParam, AbiSignature, AbiType, DataItem, Function, Module, Operand, Section};
 use asma::syntax::BodyParseContext;
 use asma::target::{Arch, CallingConv, TargetSpec};
+use constants::{Constant, Constants};
 use emit::{
     mem_base, mem_rsp, reg32, reg64, FnBuilder, R10, R11, RAX, RBX, RCX, RDX, SYSV_GPR_ARGS,
 };
 use fol_abi::{LinkedImport, LinkedImportSet};
 use fol_lower::{
     LoweredAsmArm, LoweredAsmSpec, LoweredBuiltinType, LoweredGlobal, LoweredGlobalId,
-    LoweredRoutine, LoweredRoutineId, LoweredRoutineType, LoweredType, LoweredTypeId,
-    LoweredWorkspace, SourcePlace,
+    LoweredGlobalInit, LoweredOperand, LoweredRoutine, LoweredRoutineId, LoweredRoutineType,
+    LoweredType, LoweredTypeId, LoweredWorkspace, SourcePlace,
 };
 use fol_resolver::{PackageIdentity, SymbolId};
 use fol_types::{FloatWidth, IntWidth, TargetArch};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-/// Emits the object of a workspace for x86-64, or for AArch64 by translation.
+/// Ends a program that runs without a system after a fault.
+pub const BOARD_FAULT: &str = "__fol_board_fault";
+
+/// The code of a workspace in the instructions of its processor.
+struct Emitted {
+    module: Module,
+    target: TargetSpec,
+    /// The names of the constants, by content.
+    names: HashMap<String, String>,
+    /// The files that calls come from, if the program tells places.
+    files: Option<Vec<String>>,
+    public_abi_symbols: BTreeSet<String>,
+    /// What JavaScript may call.
+    exports: super::wasm::exports::Exports,
+    boundary: CBoundary,
+}
+
+/// Emits the module of a program that runs without a system.
+pub fn emit_board_module(
+    session: &BackendSession,
+    config: &BackendConfig,
+    plan: &DirectEligibilityPlan,
+) -> BackendResult<Module> {
+    let Emitted {
+        mut module, names, ..
+    } = emit_module(session, config, plan)?;
+    name_constants(&mut module, &names);
+    Ok(module)
+}
+
+/// The module of a program whose entry takes numbers, with `fol_dispatch` to call
+/// it as often as a test likes.
+#[cfg(test)]
+pub fn emit_reference_module(
+    session: &BackendSession,
+    config: &BackendConfig,
+    plan: &DirectEligibilityPlan,
+) -> BackendResult<Module> {
+    let mut module = emit_board_module(session, config, plan)?;
+    let entry = plan.entry_routine.expect("an entry").0;
+    let start = asma::syntax::parse_module(&format!(
+        ".arch x86_64\n.abi sysv64\n.section .text, align=16\n
+.export fn[naked] fol_dispatch(a: i64, b: i64, c: i64, d: i64) -> i64 {{
+    cmp byte ptr [rip + @fol_started], 0
+    jne .Lstarted
+    mov byte ptr [rip + @fol_started], 1
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    sub rsp, 8
+    call @__fol_init_globals
+    add rsp, 8
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+.Lstarted:
+    jmp @__fol_fn_{entry}
+}}
+.export fn[naked] fol_dispatch_anew(a: i64, b: i64, c: i64, d: i64) -> i64 {{
+    mov byte ptr [rip + @fol_started], 0
+    jmp @fol_dispatch
+}}
+.section .bss, align=8
+fol_started:
+    .zero 8
+"
+    ));
+    let start = start.map_err(|error| emission_failure("assembly", &error))?;
+    super::riscv64::merge(&mut module, start);
+    Ok(module)
+}
+
+/// Emits the module of a program for WebAssembly, with the source files that its
+/// calls come from and what JavaScript may call.
+pub fn emit_wasm_module(
+    session: &BackendSession,
+    config: &BackendConfig,
+    plan: &DirectEligibilityPlan,
+) -> BackendResult<(Module, Vec<String>, super::wasm::exports::Exports)> {
+    let Emitted {
+        mut module,
+        names,
+        files,
+        exports,
+        ..
+    } = emit_module(session, config, plan)?;
+    name_constants(&mut module, &names);
+    Ok((module, files.unwrap_or_default(), exports))
+}
+
+/// Emits the module of a C library for a processor without a system, with the
+/// functions where it meets C.
+pub fn emit_small_library(
+    session: &BackendSession,
+    config: &BackendConfig,
+    plan: &DirectEligibilityPlan,
+) -> BackendResult<(Module, CBoundary)> {
+    let Emitted {
+        mut module,
+        names,
+        boundary,
+        ..
+    } = emit_module(session, config, plan)?;
+    name_constants(&mut module, &names);
+    Ok((module, boundary))
+}
+
+/// Names constants as the section that holds them does.
+fn name_constants(module: &mut Module, names: &HashMap<String, String>) {
+    let functions = module.sections.iter_mut();
+    let functions = functions.flat_map(|section| &mut section.functions);
+    for item in functions.flat_map(|function| &mut function.items) {
+        let asma::ir::FunctionItem::Inst(inst) = item else {
+            continue;
+        };
+        for operand in &mut inst.operands {
+            let symbol = match operand {
+                Operand::Symbol(symbol) => symbol,
+                Operand::Mem(mem) => match &mut mem.symbol {
+                    Some(symbol) => symbol,
+                    None => continue,
+                },
+                _ => continue,
+            };
+            if let Some(name) = names.get(&symbol.name) {
+                symbol.name.clone_from(name);
+            }
+        }
+    }
+}
+
+/// Emits the object of a workspace for x86-64, or for another processor by
+/// translation.
 pub fn emit_native_object(
     session: &BackendSession,
     config: &BackendConfig,
     plan: &DirectEligibilityPlan,
 ) -> BackendResult<Vec<u8>> {
+    let emitted = emit_module(session, config, plan)?;
+    let assemble::Assembled {
+        module: mut assembled,
+        calls,
+    } = assemble::assemble(emitted.module, &emitted.names)
+        .map_err(|error| emission_failure("assembly", &error))?;
+    if let Some(files) = emitted.files {
+        places::add_table(calls, &mut assembled, &files);
+    }
+    let mut object = emit(&mut assembled, emitted.target)
+        .map_err(|error| emission_failure("ELF emission", &error))?;
+    if !emitted.public_abi_symbols.is_empty() {
+        super::link::patch_elf64_symbol_visibility(&mut object, &emitted.public_abi_symbols)?;
+    }
+    Ok(object)
+}
+
+fn emit_module(
+    session: &BackendSession,
+    config: &BackendConfig,
+    plan: &DirectEligibilityPlan,
+) -> BackendResult<Emitted> {
     let mut workspace = plan
         .monomorphized_workspace
         .clone()
@@ -59,140 +219,48 @@ pub fn emit_native_object(
     let overflow_checks = config.build_profile != crate::BackendBuildProfile::ReleaseFast;
     let has_abi_exports = config.abi_exports.is_some();
     let mut ctx = ModuleContext::new(&workspace, &opt_plan, overflow_checks);
-    ctx.optimizes = config.build_profile.is_release() && opt_plan.arch == TargetArch::X86_64;
+    // A small processor has no room for code as it was first written.
+    let is_small = opt_plan.arch == TargetArch::ThumbV7em;
+    ctx.optimizes = is_small || config.build_profile.is_release();
     if opt_plan.arch == TargetArch::Aarch64 {
         ctx.arch = Arch::Aarch64;
     }
-    ctx.abi_trap_containment = has_abi_exports && !opt_plan.needs_runtime_archive;
-    ctx.contained_cleanup = has_abi_exports && opt_plan.needs_runtime_archive;
-    ctx.opt_hints = opt_hints;
+    if opt_plan.arch == TargetArch::Riscv64Gc {
+        ctx.arch = Arch::Riscv64;
+    }
+    let is_hosted = opt_plan.needs_runtime_archive && !is_small;
+    ctx.abi_trap_containment = has_abi_exports && !is_hosted;
+    ctx.contained_cleanup = has_abi_exports && is_hosted;
+    ctx.opt_hints = Arc::new(opt_hints);
     if let Some(linked) = &config.linked_imports {
         ctx.link_imports(linked);
     }
 
-    ctx.emit_global_bss_slots()?;
-
-    let is_library = opt_plan.entry_routine.is_none();
     let entry_pkg_routines = &workspace.entry_package().routine_decls;
+    let are_exported = opt_plan.entry_routine.is_none()
+        && !has_abi_exports
+        && opt_plan.abi_exported_routines.is_empty();
     let reachable: Vec<LoweredRoutineId> = opt_plan.reachable_routines.iter().copied().collect();
-    if ctx.optimizes {
-        ctx.inlines = inline_asm(&ctx, &reachable)?;
+    if ctx.optimizes && ctx.arch == Arch::X86_64 {
+        ctx.inlines = Arc::new(inline_asm(&ctx, &reachable)?);
     }
-    for rid in reachable {
-        let routine = ctx.routine(rid)?;
-        let export_fn = is_library
-            && !has_abi_exports
-            && opt_plan.abi_exported_routines.is_empty()
-            && entry_pkg_routines.contains_key(&rid);
-        if export_fn && classify_native_asm(routine, opt_plan.arch).is_none() {
-            let shape = routine_c_shape(&ctx.layout.routine_abi(routine)?);
-            let symbol = ctx.routine_symbol(rid)?;
-            ctx.c_boundary.add_entry(symbol, shape, true);
-        }
-        if ctx.arch == Arch::Aarch64 && emit_translated_asm(&mut ctx, rid, export_fn)? {
-            continue;
-        }
-        match classify_native_asm(routine, opt_plan.arch) {
-            Some(NativeAsmPlan::External(spec)) => {
-                let vec_bor_locs = collect_borrowed_vec_param_locs(&mut ctx, routine)?;
-                if !vec_bor_locs.is_empty() {
-                    let bridge = build_asm_vec_bridge(
-                        &ModuleContext::asm_bridge_symbol(rid),
-                        &spec.link_symbol,
-                        &vec_bor_locs,
-                    );
-                    ctx.text.functions.push(bridge);
-                }
-            }
-            Some(NativeAsmPlan::BaselineOnly(spec, arm)) => {
-                let func = build_native_asm_function(
-                    &ctx,
-                    routine,
-                    spec,
-                    arm,
-                    &spec.link_symbol,
-                    export_fn,
-                )?;
-                ctx.text.functions.push(func);
-                let vec_bor_locs = collect_borrowed_vec_param_locs(&mut ctx, routine)?;
-                if !vec_bor_locs.is_empty() {
-                    let bridge = build_asm_vec_bridge(
-                        &ModuleContext::asm_bridge_symbol(rid),
-                        &spec.link_symbol,
-                        &vec_bor_locs,
-                    );
-                    ctx.text.functions.push(bridge);
-                }
-            }
-            Some(NativeAsmPlan::Dispatched {
-                spec,
-                feature_arms,
-                baseline_arm,
-            }) => {
-                let vec_bor_locs = collect_borrowed_vec_param_locs(&mut ctx, routine)?;
-                let mut tier_entries = Vec::with_capacity(feature_arms.len());
-                for (idx, arm) in feature_arms.iter().enumerate() {
-                    let tier_sym = format!("{}__tier_{idx}", spec.link_symbol);
-                    let func =
-                        build_native_asm_function(&ctx, routine, spec, arm, &tier_sym, false)?;
-                    ctx.text.functions.push(func);
-                    tier_entries.push((tier_sym, *arm));
-                }
-                if let Some(base_arm) = baseline_arm {
-                    let base_sym = format!("{}__base", spec.link_symbol);
-                    let func =
-                        build_native_asm_function(&ctx, routine, spec, base_arm, &base_sym, false)?;
-                    ctx.text.functions.push(func);
-                    let dispatcher = build_asm_feature_dispatcher(
-                        &spec.link_symbol,
-                        export_fn,
-                        &tier_entries,
-                        &base_sym,
-                        &[],
-                    )?;
-                    ctx.text.functions.push(dispatcher);
-                    if !vec_bor_locs.is_empty() {
-                        let bridge = build_asm_vec_bridge(
-                            &ModuleContext::asm_bridge_symbol(rid),
-                            &spec.link_symbol,
-                            &vec_bor_locs,
-                        );
-                        ctx.text.functions.push(bridge);
-                    }
-                } else {
-                    let fallback_sym = format!("{}__fallback", spec.link_symbol);
-                    let mut func =
-                        instr::emit_routine_with_name(&mut ctx, rid, fallback_sym.clone())?;
-                    func.export = false;
-                    ctx.text.functions.push(func);
-                    let (dispatcher_sym, dispatcher_export) = if vec_bor_locs.is_empty() {
-                        (spec.link_symbol.clone(), export_fn)
-                    } else {
-                        (ModuleContext::asm_bridge_symbol(rid), false)
-                    };
-                    let dispatcher = build_asm_feature_dispatcher(
-                        &dispatcher_sym,
-                        dispatcher_export,
-                        &tier_entries,
-                        &fallback_sym,
-                        &vec_bor_locs,
-                    )?;
-                    ctx.text.functions.push(dispatcher);
-                }
-            }
-            None => {
-                let mut func = instr::emit_routine(&mut ctx, rid)?;
-                func.export = export_fn;
-                ctx.text.functions.push(func);
-            }
-        }
-    }
+    shares::emit_routines(&mut ctx, reachable, |rid| {
+        are_exported && entry_pkg_routines.contains_key(&rid)
+    })?;
+    let has_fixed_globals = is_small && has_abi_exports;
+    let fixed_globals = if has_fixed_globals {
+        ctx.fixed_globals()?
+    } else {
+        ctx.emit_global_bss_slots()?;
+        Vec::new()
+    };
 
     finish::finish_routines(&mut ctx);
 
     entry::emit_all_thunks(&mut ctx)?;
     logic::emit_all_logic(&mut ctx)?;
     let mut public_abi_symbols = BTreeSet::new();
+    let mut exports = super::wasm::exports::Exports::default();
     if opt_plan.entry_routine.is_some() {
         let init_fn = entry::emit_init_globals(&mut ctx)?;
         ctx.text.functions.push(init_fn);
@@ -200,8 +268,13 @@ pub fn emit_native_object(
             .add_entry("main", CShape::with_integers(2), true);
         let main_fn = entry::emit_c_main(&mut ctx)?;
         ctx.text.functions.push(main_fn);
+        if opt_plan.arch == TargetArch::Wasm {
+            let routines = super::wasm::exports::requested(&workspace, config)
+                .map_err(|error| emission_failure("export", &error))?;
+            exports = super::wasm::exports::emit(&mut ctx, &routines)?;
+        }
     } else if has_abi_exports {
-        let has_globals_init = !opt_plan.reachable_globals.is_empty();
+        let has_globals_init = !opt_plan.reachable_globals.is_empty() && !is_small;
         if has_globals_init {
             let init_fn = entry::emit_init_globals(&mut ctx)?;
             ctx.text.functions.push(init_fn);
@@ -218,6 +291,7 @@ pub fn emit_native_object(
     instr::emit_all_type_helpers(&mut ctx)?;
     finish::finish_routines(&mut ctx);
     logic::drain_logic_helpers(&mut ctx)?;
+    foreign_import::emit_resolver_caches(&mut ctx);
 
     let init = "__fol_init_globals";
     if ctx.text.functions.iter().any(|item| item.name == init) {
@@ -226,7 +300,7 @@ pub fn emit_native_object(
     let files = ctx.files.shown(&workspace);
     let mut module = Module::new(Arch::X86_64, CallingConv::SysV64);
     // Every routine ends where the next may start, for loops that are aligned.
-    if ctx.optimizes {
+    if ctx.optimizes && ctx.arch == Arch::X86_64 {
         const LEAST: u64 = 32;
         finish::follow_calls(&mut ctx.text.functions);
         let starts = ctx.text.functions.iter().skip(1).map(|function| {
@@ -245,41 +319,152 @@ pub fn emit_native_object(
         }
     }
     module.sections.push(ctx.text);
-    if !ctx.rodata.data.is_empty() {
-        module.sections.push(ctx.rodata);
+    let (constants, names) = ctx.constants.into_section();
+    if !fixed_globals.is_empty() {
+        module.sections.push(Section {
+            align: 8,
+            data: fixed_globals,
+            ..Section::rodata()
+        });
+    }
+    if !constants.data.is_empty() {
+        module.sections.push(constants);
     }
     if !ctx.bss.data.is_empty() {
         module.sections.push(ctx.bss);
     }
 
     let target = match ctx.arch {
-        Arch::Aarch64 => {
-            module = translate_to_aarch64(&module, Ordering::Symbols, &ctx.c_boundary)
+        arch @ (Arch::Aarch64 | Arch::Riscv64) => {
+            module = translate(&module, arch, Ordering::Symbols, &ctx.c_boundary)
                 .map_err(|error| emission_failure("translation", &error))?;
             if let Some(text) = module.sections.first_mut() {
                 text.functions.append(&mut ctx.native_text);
             }
-            TargetSpec::AARCH64_LINUX_ELF
+            match arch {
+                Arch::Riscv64 => TargetSpec::RISCV64_ELF,
+                _ => TargetSpec::AARCH64_LINUX_ELF,
+            }
         }
         _ => TargetSpec::X86_64_LINUX_ELF,
     };
-    let mut assembled =
-        asma::assemble_module(&module).map_err(|error| emission_failure("assembly", &error))?;
-    if ctx.arch == Arch::X86_64 {
-        rows::follow_flow(&module, &mut assembled);
-    }
-    if opt_plan.entry_routine.is_some() && opt_plan.needs_runtime_archive {
-        places::add_table(&module, &mut assembled, &files);
-    }
-    let mut obj_bytes = asma::object::emit_object(&assembled, target)
-        .map_err(|error| emission_failure("ELF emission", &error))?;
-    if !public_abi_symbols.is_empty() {
-        super::link::patch_elf64_symbol_visibility(&mut obj_bytes, &public_abi_symbols)?;
-    }
-    Ok(obj_bytes)
+    let has_table = opt_plan.entry_routine.is_some() && opt_plan.needs_runtime_archive;
+    Ok(Emitted {
+        module,
+        target,
+        names,
+        files: has_table.then_some(files),
+        public_abi_symbols,
+        boundary: ctx.c_boundary,
+        exports,
+    })
 }
 
-fn emission_failure(step: &str, error: &dyn std::fmt::Display) -> BackendError {
+/// Emits a routine that the program reaches, with what calls of it need.
+fn emit_reachable(
+    ctx: &mut ModuleContext<'_>,
+    rid: LoweredRoutineId,
+    export_fn: bool,
+) -> BackendResult<()> {
+    let routine = ctx.routine(rid)?;
+    if export_fn && classify_native_asm(routine, ctx.plan.arch).is_none() {
+        let shape = routine_c_shape(&ctx.layout.routine_abi(routine)?);
+        let symbol = ctx.routine_symbol(rid)?;
+        ctx.c_boundary.add_entry(symbol, shape, true);
+    }
+    if ctx.arch != Arch::X86_64 && emit_translated_asm(ctx, rid, export_fn)? {
+        return Ok(());
+    }
+    match classify_native_asm(routine, ctx.plan.arch) {
+        Some(NativeAsmPlan::External(spec)) => {
+            let vec_bor_locs = collect_borrowed_vec_param_locs(ctx, routine)?;
+            if !vec_bor_locs.is_empty() {
+                let bridge = build_asm_vec_bridge(
+                    &ModuleContext::asm_bridge_symbol(rid),
+                    &spec.link_symbol,
+                    &vec_bor_locs,
+                );
+                ctx.text.functions.push(bridge);
+            }
+        }
+        Some(NativeAsmPlan::BaselineOnly(spec, arm)) => {
+            let func =
+                build_native_asm_function(ctx, routine, spec, arm, &spec.link_symbol, export_fn)?;
+            ctx.text.functions.push(func);
+            let vec_bor_locs = collect_borrowed_vec_param_locs(ctx, routine)?;
+            if !vec_bor_locs.is_empty() {
+                let bridge = build_asm_vec_bridge(
+                    &ModuleContext::asm_bridge_symbol(rid),
+                    &spec.link_symbol,
+                    &vec_bor_locs,
+                );
+                ctx.text.functions.push(bridge);
+            }
+        }
+        Some(NativeAsmPlan::Dispatched {
+            spec,
+            feature_arms,
+            baseline_arm,
+        }) => {
+            let vec_bor_locs = collect_borrowed_vec_param_locs(ctx, routine)?;
+            let mut tier_entries = Vec::with_capacity(feature_arms.len());
+            for (idx, arm) in feature_arms.iter().enumerate() {
+                let tier_sym = format!("{}__tier_{idx}", spec.link_symbol);
+                let func = build_native_asm_function(ctx, routine, spec, arm, &tier_sym, false)?;
+                ctx.text.functions.push(func);
+                tier_entries.push((tier_sym, *arm));
+            }
+            if let Some(base_arm) = baseline_arm {
+                let base_sym = format!("{}__base", spec.link_symbol);
+                let func =
+                    build_native_asm_function(ctx, routine, spec, base_arm, &base_sym, false)?;
+                ctx.text.functions.push(func);
+                let dispatcher = build_asm_feature_dispatcher(
+                    &spec.link_symbol,
+                    export_fn,
+                    &tier_entries,
+                    &base_sym,
+                    &[],
+                )?;
+                ctx.text.functions.push(dispatcher);
+                if !vec_bor_locs.is_empty() {
+                    let bridge = build_asm_vec_bridge(
+                        &ModuleContext::asm_bridge_symbol(rid),
+                        &spec.link_symbol,
+                        &vec_bor_locs,
+                    );
+                    ctx.text.functions.push(bridge);
+                }
+            } else {
+                let fallback_sym = format!("{}__fallback", spec.link_symbol);
+                let mut func = instr::emit_routine_with_name(ctx, rid, fallback_sym.clone())?;
+                func.export = false;
+                ctx.text.functions.push(func);
+                let (dispatcher_sym, dispatcher_export) = if vec_bor_locs.is_empty() {
+                    (spec.link_symbol.clone(), export_fn)
+                } else {
+                    (ModuleContext::asm_bridge_symbol(rid), false)
+                };
+                let dispatcher = build_asm_feature_dispatcher(
+                    &dispatcher_sym,
+                    dispatcher_export,
+                    &tier_entries,
+                    &fallback_sym,
+                    &vec_bor_locs,
+                )?;
+                ctx.text.functions.push(dispatcher);
+            }
+        }
+        None => {
+            let mut func = instr::emit_routine(ctx, rid)?;
+            func.export = export_fn;
+            ctx.text.functions.push(func);
+        }
+    }
+    Ok(())
+}
+
+pub fn emission_failure(step: &str, error: &dyn std::fmt::Display) -> BackendError {
     BackendError::new(
         BackendErrorKind::EmissionFailure,
         format!("{step} failed: {error}"),
@@ -316,7 +501,7 @@ fn emit_translated_asm(
     export: bool,
 ) -> BackendResult<bool> {
     let routine = ctx.routine(rid)?;
-    let spec = match classify_native_asm(routine, TargetArch::Aarch64) {
+    let spec = match classify_native_asm(routine, ctx.plan.arch) {
         Some(NativeAsmPlan::External(spec)) => spec,
         Some(NativeAsmPlan::BaselineOnly(spec, arm)) => {
             let function =
@@ -338,39 +523,39 @@ fn emit_translated_asm(
     Ok(true)
 }
 
+#[derive(Clone)]
 pub struct ModuleContext<'a> {
     /// The processor the module is meant for.
     pub arch: Arch,
+    /// The number of the share that is emitted, or zero.
+    share: usize,
     pub c_boundary: CBoundary,
     /// Functions already in the code of `arch`, kept apart from `text` when that
     /// is translated.
     pub native_text: Vec<Function>,
     pub workspace: &'a LoweredWorkspace,
     pub plan: &'a DirectEligibilityPlan,
-    pub opt_hints: super::opt::DirectOptHints,
+    pub opt_hints: Arc<super::opt::DirectOptHints>,
     pub overflow_checks: bool,
     /// Whether routines are optimized after they were emitted.
     pub optimizes: bool,
     /// The routines that wait for the optimizer.
     pub unfinished: Vec<finish::Unfinished>,
     /// The assembly routines that are written into their callers, by symbol.
-    pub inlines: HashMap<String, machine::InlineBody>,
+    pub inlines: Arc<HashMap<String, machine::InlineBody>>,
     /// The source files that calls come from.
     pub files: places::Files,
     pub abi_trap_containment: bool,
     /// Whether routines link cleanup records to the attempt they run in.
     pub contained_cleanup: bool,
     pub layout: LayoutCache<'a>,
-    pub routines: HashMap<LoweredRoutineId, &'a LoweredRoutine>,
-    pub routine_packages: HashMap<LoweredRoutineId, &'a PackageIdentity>,
-    pub globals: HashMap<LoweredGlobalId, &'a LoweredGlobal>,
-    pub globals_by_symbol: HashMap<(PackageIdentity, SymbolId), LoweredGlobalId>,
+    pub routines: Arc<HashMap<LoweredRoutineId, &'a LoweredRoutine>>,
+    pub routine_packages: Arc<HashMap<LoweredRoutineId, &'a PackageIdentity>>,
+    pub globals: Arc<HashMap<LoweredGlobalId, &'a LoweredGlobal>>,
+    pub globals_by_symbol: Arc<HashMap<(PackageIdentity, SymbolId), LoweredGlobalId>>,
     pub text: Section,
-    pub rodata: Section,
+    pub constants: Constants,
     pub bss: Section,
-    rodata_strings: HashMap<Vec<u8>, String>,
-    rodata_u64s: HashMap<u64, String>,
-    next_rodata_id: usize,
     pub routine_thunks: BTreeSet<LoweredRoutineId>,
     pub closure_thunks: BTreeSet<(LoweredRoutineId, usize)>,
     pub spawn_thunks: BTreeSet<LoweredRoutineId>,
@@ -399,7 +584,7 @@ pub struct ModuleContext<'a> {
     queued_logic_row_cmps: BTreeSet<Vec<fol_logic::ColumnType>>,
     pub pending_logic_call_thunks: Vec<LoweredRoutineId>,
     queued_logic_call_thunks: BTreeSet<LoweredRoutineId>,
-    imports: HashMap<String, Arc<LinkedImport>>,
+    imports: Arc<HashMap<String, Arc<LinkedImport>>>,
     smoke_symbol: Option<String>,
     import_resolvers: BTreeSet<String>,
     next_import_symbol: usize,
@@ -432,29 +617,27 @@ impl<'a> ModuleContext<'a> {
         }
         Self {
             arch: Arch::X86_64,
+            share: 0,
             c_boundary: CBoundary::default(),
             native_text: Vec::new(),
             workspace,
             plan,
-            opt_hints: super::opt::DirectOptHints::default(),
+            opt_hints: Arc::default(),
             overflow_checks,
             abi_trap_containment: false,
             contained_cleanup: false,
             optimizes: false,
             unfinished: Vec::new(),
-            inlines: HashMap::new(),
+            inlines: Arc::default(),
             files: places::Files::default(),
             layout: LayoutCache::new(workspace),
-            routines,
-            routine_packages,
-            globals,
-            globals_by_symbol,
+            routines: Arc::new(routines),
+            routine_packages: Arc::new(routine_packages),
+            globals: Arc::new(globals),
+            globals_by_symbol: Arc::new(globals_by_symbol),
             text: Section::text(Arch::X86_64),
-            rodata: Section::rodata(),
+            constants: Constants::default(),
             bss: Section::bss(),
-            rodata_strings: HashMap::new(),
-            rodata_u64s: HashMap::new(),
-            next_rodata_id: 0,
             routine_thunks: BTreeSet::new(),
             closure_thunks: BTreeSet::new(),
             spawn_thunks: BTreeSet::new(),
@@ -481,7 +664,7 @@ impl<'a> ModuleContext<'a> {
             queued_logic_row_cmps: BTreeSet::new(),
             pending_logic_call_thunks: Vec::new(),
             queued_logic_call_thunks: BTreeSet::new(),
-            imports: HashMap::new(),
+            imports: Arc::default(),
             smoke_symbol: None,
             import_resolvers: BTreeSet::new(),
             next_import_symbol: 0,
@@ -490,11 +673,12 @@ impl<'a> ModuleContext<'a> {
 
     /// Makes the measured C imports available to foreign calls.
     pub fn link_imports(&mut self, linked: &LinkedImportSet) {
-        self.imports = linked
+        let imports = linked
             .imports
             .iter()
             .map(|import| (import.interface.alias.clone(), Arc::new(import.clone())))
             .collect();
+        self.imports = Arc::new(imports);
         self.smoke_symbol = linked.smoke_symbol.clone();
     }
 
@@ -508,12 +692,21 @@ impl<'a> ModuleContext<'a> {
     fn fresh_import_symbol(&mut self, kind: &str) -> String {
         let id = self.next_import_symbol;
         self.next_import_symbol += 1;
-        format!("__fol_import_{kind}_{id}")
+        format!("__fol_import_{kind}_{}_{id}", self.share)
+    }
+
+    /// Whether the code is for a processor without a system or room to spare.
+    pub fn is_small(&self) -> bool {
+        self.plan.arch == TargetArch::ThumbV7em
     }
 
     pub fn trap_symbol(&self, runtime_sym: &'static str) -> &'static str {
-        if self.abi_trap_containment {
+        if self.is_small() {
+            BOARD_FAULT
+        } else if self.abi_trap_containment {
             abi_export::ABI_TRAP_OR_ABORT_SYM
+        } else if self.plan.is_pure {
+            BOARD_FAULT
         } else {
             runtime_sym
         }
@@ -544,7 +737,7 @@ impl<'a> ModuleContext<'a> {
     pub fn routine_symbol(&self, id: LoweredRoutineId) -> BackendResult<String> {
         let routine = self.routine(id)?;
         if let Some(plan) = classify_native_asm(routine, self.plan.arch) {
-            if self.arch == Arch::Aarch64 || asm_routine_has_borrowed_vec_param(self, routine)? {
+            if self.arch != Arch::X86_64 || asm_routine_has_borrowed_vec_param(self, routine)? {
                 return Ok(Self::asm_bridge_symbol(id));
             }
             let spec = match plan {
@@ -729,40 +922,54 @@ impl<'a> ModuleContext<'a> {
         place.map(|place| self.files.span(place))
     }
 
+    /// The name of a text that ends with a zero byte.
     pub fn intern_str(&mut self, bytes: &[u8]) -> String {
-        if let Some(existing) = self.rodata_strings.get(bytes) {
-            return existing.clone();
-        }
-        let id = self.next_rodata_id;
-        self.next_rodata_id += 1;
-        let sym = format!("__fol_ro_str_{id}");
-        self.rodata.data.push(DataItem::Label {
-            name: sym.clone(),
-            export: false,
-        });
-        if !bytes.is_empty() {
-            self.rodata.data.push(DataItem::Bytes(bytes.to_vec()));
-        }
-        self.rodata.data.push(DataItem::U8(0));
-        self.rodata_strings.insert(bytes.to_vec(), sym.clone());
-        sym
+        self.constants.name(Constant::Text(bytes.to_vec()))
     }
 
     pub fn intern_u64(&mut self, value: u64) -> String {
-        if let Some(existing) = self.rodata_u64s.get(&value) {
-            return existing.clone();
+        self.constants.name(Constant::Number(value))
+    }
+
+    /// The globals of a library, which nothing sets up, with their values. They hold
+    /// scalar literals only.
+    fn fixed_globals(&mut self) -> BackendResult<Vec<DataItem>> {
+        let mut items = Vec::new();
+        let plan = self.plan;
+        for &id in &plan.reachable_globals {
+            let global = self.global(id)?;
+            let layout = self.layout.layout_of(global.type_id)?;
+            items.push(DataItem::Align(layout.align.max(1)));
+            items.push(DataItem::Label {
+                name: Self::global_symbol(id),
+                export: false,
+            });
+            let size = layout.size as usize;
+            let value = match &global.initializer {
+                None => 0,
+                Some(LoweredGlobalInit::Operand(operand)) => match operand {
+                    LoweredOperand::Float(bits) if size == 4 => {
+                        u128::from((f64::from_bits(*bits) as f32).to_bits())
+                    }
+                    LoweredOperand::Float(bits) => u128::from(*bits),
+                    LoweredOperand::Int(value) => *value as u128,
+                    LoweredOperand::UInt(value) => *value,
+                    LoweredOperand::Bool(value) => u128::from(*value),
+                    LoweredOperand::Char(value) => u128::from(u32::from(*value)),
+                    _ => return Err(self.no_literal(&global.name)),
+                },
+                Some(_) => return Err(self.no_literal(&global.name)),
+            };
+            items.push(DataItem::Bytes(value.to_le_bytes()[..size].to_vec()));
         }
-        let id = self.next_rodata_id;
-        self.next_rodata_id += 1;
-        let sym = format!("__fol_ro_u64_{id}");
-        self.rodata.data.push(DataItem::Align(8));
-        self.rodata.data.push(DataItem::Label {
-            name: sym.clone(),
-            export: false,
-        });
-        self.rodata.data.push(DataItem::U64(value));
-        self.rodata_u64s.insert(value, sym.clone());
-        sym
+        Ok(items)
+    }
+
+    fn no_literal(&self, name: &str) -> BackendError {
+        BackendError::new(
+            BackendErrorKind::Unsupported,
+            format!("global '{name}' is not a scalar literal"),
+        )
     }
 
     fn emit_global_bss_slots(&mut self) -> BackendResult<()> {
@@ -1634,6 +1841,7 @@ fn build_native_asm_function(
     };
     let convention = match ctx.arch {
         Arch::Aarch64 => CallingConv::Aapcs64,
+        Arch::Riscv64 => CallingConv::Lp64d,
         _ => CallingConv::SysV64,
     };
     let asma_sig = AbiSignature::new(abi_params, abi_ret, convention);

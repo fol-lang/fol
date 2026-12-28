@@ -14,6 +14,7 @@ pub mod editor;
 mod effect_analysis;
 pub mod errors;
 pub mod exprs;
+mod layered;
 mod leaving;
 mod linear_analysis;
 mod loan_analysis;
@@ -23,6 +24,7 @@ pub mod model;
 #[cfg(test)]
 mod mutex_scope_tests;
 pub mod session;
+mod shares;
 mod type_shapes;
 pub mod types;
 
@@ -66,7 +68,6 @@ pub struct Typechecker {
     config: TypecheckConfig,
     c_imports: Vec<fol_abi::ImportedInterface>,
     target_board: Option<fol_types::TargetBoard>,
-    browser_wasm: bool,
     pointer_width: u16,
 }
 
@@ -86,7 +87,6 @@ impl Typechecker {
             config,
             c_imports: Vec::new(),
             target_board: None,
-            browser_wasm: false,
             pointer_width: fol_types::IntWidth::DEFAULT_POINTER_WIDTH,
         }
     }
@@ -106,11 +106,6 @@ impl Typechecker {
         self
     }
 
-    pub fn with_browser_wasm(mut self, enabled: bool) -> Self {
-        self.browser_wasm = enabled;
-        self
-    }
-
     pub fn with_pointer_width(mut self, pointer_width: u16) -> Self {
         self.pointer_width = pointer_width;
         self
@@ -123,7 +118,6 @@ impl Typechecker {
         session::TypecheckSession::with_config(self.config)
             .with_c_imports(self.c_imports.clone())
             .with_target_board(self.target_board)
-            .with_browser_wasm(self.browser_wasm)
             .with_pointer_width(self.pointer_width)
             .check_resolved_program(resolved)
     }
@@ -135,7 +129,6 @@ impl Typechecker {
         session::TypecheckSession::with_config(self.config)
             .with_c_imports(self.c_imports.clone())
             .with_target_board(self.target_board)
-            .with_browser_wasm(self.browser_wasm)
             .with_pointer_width(self.pointer_width)
             .check_resolved_workspace(resolved)
     }

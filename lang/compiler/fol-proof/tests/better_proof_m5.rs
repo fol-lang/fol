@@ -312,7 +312,7 @@ fun[] main(): int = {
     assert!(
         out_opt
             .verified_total_routines
-            .iter()
+            .keys()
             .any(|p| p.ends_with("safe_div_mod")),
         "expected safe_div_mod in verified_total_routines: {:?}",
         out_opt.verified_total_routines
@@ -320,7 +320,7 @@ fun[] main(): int = {
     assert!(
         out_opt
             .verified_total_routines
-            .iter()
+            .keys()
             .any(|p| p.ends_with("safe_vec_rw")),
         "expected safe_vec_rw in verified_total_routines: {:?}",
         out_opt.verified_total_routines
@@ -328,7 +328,7 @@ fun[] main(): int = {
     assert!(
         !out_opt
             .verified_total_routines
-            .iter()
+            .keys()
             .any(|p| p.ends_with("cond_div")),
         "conditional theorem with Prop precondition must NOT enter verified_total_routines"
     );
@@ -345,7 +345,7 @@ fun[] main(): int = {
             _ => None,
         };
         let proven =
-            |instr: &&fol_lower::LoweredInstr| routine.proven_safe_instrs.contains(&instr.id);
+            |instr: &&fol_lower::LoweredInstr| routine.proven_safe_instrs.contains_key(&instr.id);
         routine
             .instructions
             .iter()
@@ -365,4 +365,65 @@ fun[] main(): int = {
         guarded.is_empty(),
         "cond_div (preconditioned) must stay checked: {guarded:?}"
     );
+}
+
+#[test]
+fn every_removed_check_names_an_accepted_theorem() {
+    let source = r#"
+fun[exp] safe_bump(x: int, y: int): int = {
+    if (x < y) {
+        return x + 1;
+    } else {
+        return 0;
+    };
+};
+
+thm safe_bump_total(x: int, y: int): .ret(safe_bump(x, y)) = prf {
+    unf safe_bump;
+    lia;
+};
+
+thm guessed(x: int, y: int): .ret(safe_bump(x, y)) = prf { admit; };
+
+fun[] main(n: int): int = {
+    return safe_bump(n, 9) + 1;
+};
+"#;
+    let (mut outcome, _, mut lowered) = compiled("m5_witness", source, false);
+    assert!(outcome.is_ok(), "{:?}", outcome.diagnostics);
+    let untouched = lowered.clone();
+    outcome
+        .remove_checks(&mut lowered)
+        .expect("the theorem is accepted");
+    let relied_on = lowered.theorems_relied_on();
+    let relied_on: Vec<_> = relied_on.into_iter().collect();
+    let theorem = outcome.verified_total_routines.values().next();
+    let theorem = theorem.expect("safe_bump is total").clone();
+    assert!(theorem.ends_with("::safe_bump_total"), "{theorem}");
+    assert_eq!(relied_on, [(theorem.as_str(), "safe_bump")]);
+    let shown = fol_lower::render_lowered_workspace(&lowered);
+    let unchecked: Vec<&str> = shown
+        .lines()
+        .filter(|line| line.contains("unchecked by"))
+        .collect();
+    assert_eq!(unchecked.len(), 1, "{shown}");
+    assert!(
+        unchecked[0].contains(&format!("theorem {theorem}")),
+        "{shown}"
+    );
+
+    for made_up in [
+        theorem.replace("safe_bump_total", "guessed"),
+        "no::such".to_string(),
+    ] {
+        let mut lowered = untouched.clone();
+        for known in outcome.verified_total_routines.values_mut() {
+            known.clone_from(&made_up);
+        }
+        let error = outcome.remove_checks(&mut lowered).unwrap_err();
+        assert!(
+            error.contains(&made_up) && error.contains("not proved"),
+            "{error}"
+        );
+    }
 }

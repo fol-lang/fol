@@ -8,7 +8,7 @@
   `cargo tree --workspace --all-features -e all --target all` lists only first-party packages and the four sibling crates.
 - **Every sibling crate: 0 external crates** (normal, build and dev).
 - **`Cargo.lock`: 54 → 0 registry packages.**
-- **Building a FOL program needs no Rust toolchain.** `folc` generates machine code itself, assembles it with `asma`, and links with the target's C compiler driver. Rust and Cargo are needed only to build `folc` and `fol` from source.
+- **Building a FOL program needs no Rust toolchain.** `folc` generates machine code itself, assembles it with `asma`, and links it. Only programs with C libraries, shared libraries, and programs for other Linux targets are linked with a C compiler driver. Rust and Cargo are needed only to build `folc` and `fol` from source.
 - The opt-in `tree-sitter` feature of `fol-editor` (forwarded by `fol-frontend` and the root package as `tree-sitter`) needs no crates. It compiles the vendored tree-sitter C runtime, `lang/tooling/fol-editor/tree-sitter/runtime/` (upstream tree-sitter 0.26.11, MIT, `src/` and `include/` byte-identical to the release minus `src/wasm/`), together with the generated parser, using the system C compiler. The compiler never needs the feature; it exists for grammar/query verification and the `folc tool parse|highlight|symbols` commands.
 - Release `folc`: 43.2 MB → 30.9 MB; with `--features tree-sitter`: 42.1 MB → 39.8 MB.
 

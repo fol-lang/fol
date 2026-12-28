@@ -5,6 +5,7 @@ use crate::{
     PackageBuildDefinition, PackageBuildMode, PackageIdentity, PackageMetadata, PackageSourceKind,
 };
 use fol_parser::ast::{ParsedPackage, ParsedSourceUnit, ParsedSourceUnitKind};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PreparedExportMount {
@@ -20,11 +21,11 @@ pub struct PreparedPackage {
     pub exports: Vec<PreparedExportMount>,
     pub dependency_surfaces: Option<DependencyBuildSurfaceSet>,
     pub native_surfaces: Option<NativeArtifactSet>,
-    pub syntax: ParsedPackage,
+    pub syntax: Arc<ParsedPackage>,
 }
 
 impl PreparedPackage {
-    pub fn new(identity: PackageIdentity, syntax: ParsedPackage) -> Self {
+    pub fn new(identity: PackageIdentity, syntax: impl Into<Arc<ParsedPackage>>) -> Self {
         Self {
             identity,
             metadata: None,
@@ -32,7 +33,7 @@ impl PreparedPackage {
             exports: Vec::new(),
             dependency_surfaces: None,
             native_surfaces: None,
-            syntax,
+            syntax: syntax.into(),
         }
     }
 
@@ -43,7 +44,7 @@ impl PreparedPackage {
         exports: Vec<PreparedExportMount>,
         dependency_surfaces: Option<DependencyBuildSurfaceSet>,
         native_surfaces: Option<NativeArtifactSet>,
-        syntax: ParsedPackage,
+        syntax: impl Into<Arc<ParsedPackage>>,
     ) -> Self {
         Self {
             identity,
@@ -52,7 +53,7 @@ impl PreparedPackage {
             exports,
             dependency_surfaces,
             native_surfaces,
-            syntax,
+            syntax: syntax.into(),
         }
     }
 

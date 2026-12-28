@@ -64,12 +64,14 @@ pub struct ProofOutcome {
     pub diagnostics: Vec<ProofDiagnostic>,
     /// Routines reflected for theorems, by FOL path.
     pub reflected: Vec<String>,
-    /// Reflected routines proved unconditionally total (no `out.brk` on any input)
-    /// by an accepted, axiom-free, admit-free theorem (eligible for `--proof-opt`).
-    pub verified_total_routines: BTreeSet<String>,
+    /// Reflected routines proved unconditionally total (no `out.brk` on any input),
+    /// each with an accepted, axiom-free, admit-free theorem that proves it
+    /// (eligible for `--proof-opt`).
+    pub verified_total_routines: BTreeMap<String, String>,
     /// Reflected routines proved total under their `req` preconditions (axiom-free,
-    /// admit-free) — eligible for unchecked `__fol_verified` dispatch from verified call sites.
-    pub verified_guarded_routines: BTreeSet<String>,
+    /// admit-free), each with its theorem — eligible for unchecked
+    /// `__fol_verified` dispatch from verified call sites.
+    pub verified_guarded_routines: BTreeMap<String, String>,
     /// Kernel-verified call sites (`caller_path -> call instr ids`) whose arguments
     /// satisfy the callee's `req` precondition under the caller's path condition.
     pub verified_call_sites: BTreeMap<String, BTreeSet<LoweredInstrId>>,
@@ -84,6 +86,30 @@ impl ProofOutcome {
 
     pub fn theorems(&self) -> impl Iterator<Item = &Verdict> {
         self.verdicts.iter().filter(|v| v.theorem)
+    }
+
+    /// Takes the checks out of a program that proofs make needless. Every one of
+    /// these instructions names its theorem, and each theorem is looked up among
+    /// those that the kernel accepted without an axiom.
+    pub fn remove_checks(&mut self, lowered: &mut LoweredWorkspace) -> Result<(), String> {
+        lowered.mark_proven_safe_workspace(
+            &self.verified_total_routines,
+            &self.verified_guarded_routines,
+            &self.verified_call_sites,
+        );
+        for (theorem, routine) in lowered.theorems_relied_on() {
+            let is_accepted = self
+                .theorems()
+                .any(|v| v.path == theorem && v.accepted && !v.assumed);
+            let session = self.session.as_mut();
+            let axioms = session.and_then(|session| session.axioms_of(theorem));
+            if !is_accepted || axioms.is_none_or(|axioms| !axioms.is_empty()) {
+                return Err(format!(
+                    "`{routine}` runs without checks because of `{theorem}`, which is not proved"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// One line per theorem that rests on an axiom, for the command summary.
@@ -249,8 +275,8 @@ pub fn check(
         verdicts: Vec::new(),
         diagnostics: Vec::new(),
         reflected: Vec::new(),
-        verified_total_routines: BTreeSet::new(),
-        verified_guarded_routines: BTreeSet::new(),
+        verified_total_routines: BTreeMap::new(),
+        verified_guarded_routines: BTreeMap::new(),
         verified_call_sites: BTreeMap::new(),
         trusted_asm_contracts: input.trusted_asm_contracts.clone(),
     };
@@ -610,8 +636,8 @@ fn collect_verified_routines(
     session: &mut Session,
     reflector: Option<&Reflector<'_>>,
     verdicts: &[Verdict],
-    total_out: &mut BTreeSet<String>,
-    guarded_out: &mut BTreeSet<String>,
+    total_out: &mut BTreeMap<String, String>,
+    guarded_out: &mut BTreeMap<String, String>,
 ) {
     let e = &mut session.engine;
     let holds_name = e.k.store.name("out.holds");
@@ -669,12 +695,12 @@ fn collect_verified_routines(
             });
             if !is_asm {
                 if has_precond {
-                    if !total_out.contains(&fol_path) {
-                        guarded_out.insert(fol_path);
+                    if !total_out.contains_key(&fol_path) {
+                        guarded_out.entry(fol_path).or_insert(v.path.clone());
                     }
                 } else {
                     guarded_out.remove(&fol_path);
-                    total_out.insert(fol_path);
+                    total_out.entry(fol_path).or_insert(v.path.clone());
                 }
             }
         }
@@ -741,14 +767,10 @@ fn candidates(ns: &[String], written: &str) -> Vec<String> {
     out
 }
 
-/// The routine a path names, dropping a `::loop<k>` suffix.
+/// The routine a path names, dropping the name of a loop in it.
 fn routine_of(path: &str) -> &str {
     match path.rsplit_once("::") {
-        Some((head, last))
-            if last.starts_with("loop") && last[4..].bytes().all(|b| b.is_ascii_digit()) =>
-        {
-            head
-        }
+        Some((head, last)) if crate::names::is_loop_segment(last) => head,
         _ => path,
     }
 }
@@ -964,6 +986,9 @@ pub(crate) fn reflect_routine(
     for l in &f.loops {
         fps.insert(l.fol_name.clone(), fp);
     }
+    let surface = crate::cache::fingerprint_surface(&mut s.engine, path, f.kernel);
+    let surfaces = &mut s.engine.globals.surfaces;
+    surfaces.insert(path.to_string(), surface);
     reflected.push(path.to_string());
     Ok(f)
 }

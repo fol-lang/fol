@@ -255,14 +255,14 @@ thm[exp] even_odd_complement(v: int): is_even(v) <-> not is_odd(v) = prf {
 };
 
 thm gcd_loop_nonneg(n: nat):
-    all a, b: int, big::nat_abs(b) < n -> 0 <= a -> 0 <= b -> 0 <= gcd::loop0(a, b) = prf {
+    all a, b: int, big::nat_abs(b) < n -> 0 <= a -> 0 <= b -> 0 <= gcd::loop_b(a, b) = prf {
     ind n {
         is zero -> { fix a, b, h1, h2, h3; exf; lia; };
-        is succ(k, ih) -> { fix a, b, h1, h2, h3; unf gcd::loop0; lia; };
+        is succ(k, ih) -> { fix a, b, h1, h2, h3; unf gcd::loop_b; lia; };
     };
 };
 
-thm[exp] gcd_loop_nonneg_all(a, b: int): 0 <= a -> 0 <= b -> 0 <= gcd::loop0(a, b) = prf {
+thm[exp] gcd_loop_nonneg_all(a, b: int): 0 <= a -> 0 <= b -> 0 <= gcd::loop_b(a, b) = prf {
     fix h2, h3;
     hav l = gcd_loop_nonneg(nat::succ(big::nat_abs(b)));
     lia;
@@ -294,7 +294,7 @@ thm[exp] pow_int_neg_exp(b, e: int): e < 0 -> pow_int(b, e) == 0 = prf {
 
 thm[exp] pow_int_zero(b: int): pow_int(b, 0) == 1 = prf {
     unf pow_int;
-    unf pow_int::loop0;
+    unf pow_int::loop_left;
     lia;
 };
 

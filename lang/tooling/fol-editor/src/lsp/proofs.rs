@@ -702,14 +702,14 @@ impl SemanticSnapshot {
         let matches_path = |path: &str| path == name || path.rsplit("::").next() == Some(name);
         if outcome
             .verified_total_routines
-            .iter()
+            .keys()
             .any(|p| matches_path(p))
         {
             return Some(" — verified total (proof-opt eligible)".to_string());
         }
         if outcome
             .verified_guarded_routines
-            .iter()
+            .keys()
             .any(|p| matches_path(p))
         {
             return Some(" — verified guarded contract".to_string());
@@ -734,14 +734,14 @@ impl SemanticSnapshot {
         let matches_path = |path: &str| path == name || path.rsplit("::").next() == Some(name);
         if outcome
             .verified_total_routines
-            .iter()
+            .keys()
             .any(|p| matches_path(p))
         {
             return Some("⚡ Verified Total (proof-opt)".to_string());
         }
         if outcome
             .verified_guarded_routines
-            .iter()
+            .keys()
             .any(|p| matches_path(p))
         {
             return Some("🔒 Guarded Contract".to_string());

@@ -28,12 +28,14 @@ mod pretty;
 mod process;
 pub(crate) mod progress;
 mod proof;
+mod proof_audit;
 mod result;
 mod roots;
 mod scaffold;
 #[cfg(test)]
 mod test_env;
 mod ui;
+mod verdicts;
 mod work;
 mod workspace;
 

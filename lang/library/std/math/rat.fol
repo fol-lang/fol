@@ -229,12 +229,12 @@ thm gcd_loop_spec(k: nat):
     all x, y: int,
         big::nat_abs(y) < k ->
         0 < x -> 0 <= y -> y < x ->
-        out::holds(gcd::loop0(x, y), fun(g: int) => 0 < g and g <= x and rat_divides(g, x) and rat_divides(g, y)) = prf {
+        out::holds(gcd::loop_y(x, y), fun(g: int) => 0 < g and g <= x and rat_divides(g, x) and rat_divides(g, y)) = prf {
     ind k {
         is zero -> { fix x, y, hk, hx, hy0, hyx; exf; lia; };
         is succ(m, ih) -> {
             fix x, y, hk, hx, hy0, hyx;
-            unf gcd::loop0;
+            unf gcd::loop_y;
             cas big::decEq(y, 0) {
                 is isTrue(hyz) -> {
                     shw 0 < x and x <= x and rat_divides(x, x) and rat_divides(x, y);

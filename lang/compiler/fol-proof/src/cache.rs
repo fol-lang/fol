@@ -307,6 +307,15 @@ pub fn fingerprint_contract_spec(
     h
 }
 
+/// Body-independent fingerprint of the function or theorem `name`.
+pub fn fingerprint_surface(e: &mut Engine, name: &str, kernel: NameId) -> u64 {
+    let h = fnv1a(name.as_bytes(), fnv(b"#surface"));
+    match e.find(kernel).map(|info| info.ty) {
+        Some(ty) => fnv1a(e.show(ty).as_bytes(), h),
+        None => h,
+    }
+}
+
 /// The fingerprint of `d` in namespace `ns`, given what the engine has declared.
 pub fn fingerprint_decl(e: &Engine, ns: &[String], d: &Decl) -> u64 {
     let mut h = fnv1a_debug_without_spans(&d.kind, FNV_OFFSET);
@@ -322,6 +331,8 @@ pub fn fingerprint_decl(e: &Engine, ns: &[String], d: &Decl) -> u64 {
                 .spec_fingerprints
                 .get(&qualified)
                 .or_else(|| e.globals.spec_fingerprints.get(&p))
+                .or_else(|| e.globals.surfaces.get(&qualified))
+                .or_else(|| e.globals.surfaces.get(&p))
                 .or_else(|| e.globals.fingerprints.get(&qualified))
                 .or_else(|| e.globals.fingerprints.get(&p))
                 .copied()
@@ -347,8 +358,10 @@ pub fn fingerprint_decl(e: &Engine, ns: &[String], d: &Decl) -> u64 {
             let fol_path = crate::names::fol_path(&rendered);
             let fp = e
                 .globals
-                .fingerprints
+                .surfaces
                 .get(&fol_path)
+                .or_else(|| e.globals.surfaces.get(&rendered))
+                .or_else(|| e.globals.fingerprints.get(&fol_path))
                 .or_else(|| e.globals.fingerprints.get(&rendered))
                 .copied()
                 .unwrap_or(0);

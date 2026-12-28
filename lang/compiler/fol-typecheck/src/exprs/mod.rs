@@ -15,7 +15,9 @@ pub(crate) mod recovery;
 pub mod references;
 
 use crate::{
-    decls, CheckedType, CheckedTypeId, RecoverableCallEffect, RoutineType, TypecheckError,
+    decls,
+    shares::{self, RootItem, RootKey},
+    CheckedType, CheckedTypeId, RecoverableCallEffect, RoutineType, TypecheckError,
     TypecheckErrorKind, TypecheckResult, TypedProgram,
 };
 use fol_intrinsics::{select_intrinsic, IntrinsicSurface};
@@ -138,25 +140,95 @@ pub fn type_program(typed: &mut TypedProgram) -> TypecheckResult<()> {
     let resolved = typed.shared_resolved();
     let syntax = resolved.syntax();
 
+    // The other declarations come before the routines, which can use what they
+    // infer whatever file they stand in.
+    let mut values = Vec::new();
+    let mut routines = Vec::new();
     for (source_unit_index, source_unit) in syntax.source_units.iter().enumerate() {
         if source_unit.kind == ParsedSourceUnitKind::Build {
             continue;
         }
-        let source_unit_id = SourceUnitId(source_unit_index);
-        let scope_id = match resolved
-            .source_unit(source_unit_id)
-            .map(|unit| unit.scope_id)
-        {
-            Some(scope_id) => scope_id,
-            None => {
-                return Err(vec![internal_error(
-                    "resolved source unit disappeared",
-                    None,
-                )])
+        let unit = SourceUnitId(source_unit_index);
+        for item in &source_unit.items {
+            if item.node.is_erased_declaration() {
+                continue;
             }
+            match is_routine_declaration(&item.node) {
+                true if syntax.syntax_index.left_out(item.node_id).is_some() => {}
+                true => routines.push(RootItem { unit, item }),
+                false => values.push(RootItem { unit, item }),
+            }
+        }
+    }
+    let mut found = type_root_items(typed, &values);
+    let shares = shares::split(routines, |unit| syntax.syntax_index.unit_len(unit.0));
+    found.extend(shares::check_shares(typed, shares, type_root_items));
+    found.sort_by_key(|(place, _)| *place);
+    let mut errors: Vec<TypecheckError> = Vec::new();
+    for (_, error) in found {
+        if !errors.contains(&error) {
+            errors.push(error);
+        }
+    }
+
+    if errors.is_empty() {
+        if let Err(error) = crate::channel_analysis::validate_endpoint_lifecycles(typed) {
+            errors.push(error);
+        }
+    }
+
+    if errors.is_empty() {
+        if let Err(error) = crate::linear_analysis::validate_linear_resources(typed) {
+            errors.push(error);
+        }
+    }
+
+    if errors.is_empty() {
+        let (found, facts) = crate::loan_analysis::validate_loans(typed);
+        errors.extend(found);
+        typed.set_body_facts(facts);
+    }
+
+    if errors.is_empty() {
+        errors.extend(crate::effect_analysis::validate_routine_purity(typed));
+    }
+
+    if errors.is_empty() {
+        errors.extend(crate::logic_analysis::check_logicals(typed));
+    }
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+fn is_routine_declaration(node: &AstNode) -> bool {
+    match node {
+        AstNode::Commented { node, .. } => is_routine_declaration(node),
+        AstNode::FunDecl { .. } | AstNode::ProDecl { .. } => true,
+        _ => false,
+    }
+}
+
+/// Types declarations at the root of source units, and returns the errors with
+/// the places of their declarations.
+fn type_root_items(
+    typed: &mut TypedProgram,
+    items: &[RootItem<'_>],
+) -> Vec<(RootKey, TypecheckError)> {
+    let resolved = typed.shared_resolved();
+    let mut errors = Vec::new();
+    for &RootItem { unit, item } in items {
+        let place = (unit, item.node_id.0);
+        let Some(scope_id) = resolved.source_unit(unit).map(|unit| unit.scope_id) else {
+            let error = internal_error("resolved source unit disappeared", None);
+            errors.push((place, error));
+            continue;
         };
         let context = TypeContext {
-            source_unit_id,
+            source_unit_id: unit,
             scope_id,
             routine_return_type: None,
             routine_error_type: None,
@@ -173,52 +245,15 @@ pub fn type_program(typed: &mut TypedProgram) -> TypecheckResult<()> {
             direct_binding_anonymous: false,
             discards_value: false,
         };
-        for item in &source_unit.items {
-            if item.node.is_erased_declaration() {
-                continue;
-            }
-            let first = typed.reported_error_count();
-            let outcome = type_node(typed, &resolved, context, &item.node);
-            typed.locate_reported_errors(first, |error| {
-                crate::decls::locate_at_item(&resolved, item, error)
-            });
-            if let Err(error) = outcome {
-                let error = crate::decls::locate_at_item(&resolved, item, error);
-                recovery::report_statement_error(typed, &resolved, context, &item.node, error);
-            }
+        if let Err(error) = type_node(typed, &resolved, context, &item.node) {
+            let error = crate::decls::locate_at_item(&resolved, item, error);
+            recovery::report_statement_error(typed, &resolved, context, &item.node, error);
         }
+        let reported = typed.take_reported_errors().into_iter();
+        let located = reported.map(|error| crate::decls::locate_at_item(&resolved, item, error));
+        errors.extend(located.map(|error| (place, error)));
     }
-    let mut errors = typed.take_reported_errors();
-
-    if errors.is_empty() {
-        if let Err(error) = crate::channel_analysis::validate_endpoint_lifecycles(typed) {
-            errors.push(error);
-        }
-    }
-
-    if errors.is_empty() {
-        if let Err(error) = crate::linear_analysis::validate_linear_resources(typed) {
-            errors.push(error);
-        }
-    }
-
-    if errors.is_empty() {
-        errors.extend(crate::loan_analysis::validate_loans(typed));
-    }
-
-    if errors.is_empty() {
-        errors.extend(crate::effect_analysis::validate_routine_purity(typed));
-    }
-
-    if errors.is_empty() {
-        errors.extend(crate::logic_analysis::check_logicals(typed));
-    }
-
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors)
-    }
+    errors
 }
 
 pub(crate) fn type_node(
