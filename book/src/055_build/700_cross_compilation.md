@@ -108,7 +108,8 @@ node app.js one two        # also: deno run -A app.js, bun app.js
 wasmtime run -W exceptions=y --dir . app.wasm one two
 ```
 
-`wasm32` addresses up to 4 GiB of memory and runs in every current engine.
+`wasm32` addresses up to 4 GiB of memory and runs in every current engine. Node has to
+be 22.20 or newer.
 `wasm64` addresses more, up to what the engine allows. Node, Deno, Chrome and
 Firefox know it; Bun and Safari do not, and `wasmtime` runs only `wasm32`
 programs. Both compile the same source and give the same results: `int[arch]` and

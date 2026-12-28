@@ -29,6 +29,7 @@
 - Lift shifts by zero and known divides
 - Turn jump tables into wasm switches
 - Nest loops with several entries
+- Ask older versions of Node for exceptions
 - Wait until a program can be started
 
 ### <!-- 2 -->🚜 Refactor
