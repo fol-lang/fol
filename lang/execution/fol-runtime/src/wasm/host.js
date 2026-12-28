@@ -17,12 +17,13 @@ const ROUTINES = @ROUTINES@;
 const node = globalThis.process?.versions?.node ? await outside() : null;
 
 async function outside() {
-  const [fs, path, url] = await Promise.all([
+  const [fs, path, url, v8] = await Promise.all([
     import("node:fs"),
     import("node:path"),
     import("node:url"),
+    import("node:v8"),
   ]);
-  return { fs, path, url };
+  return { fs, path, url, v8 };
 }
 
 const OK = 0;
@@ -738,14 +739,25 @@ class Host {
   }
 }
 
+// Some versions of Node know exceptions only when asked.
+async function compile(bytes) {
+  try {
+    return await WebAssembly.compile(bytes);
+  } catch (error) {
+    if (!(error instanceof WebAssembly.CompileError) || !node || globalThis.Bun) throw error;
+    node.v8.setFlagsFromString("--experimental-wasm-exnref");
+    return WebAssembly.compile(bytes);
+  }
+}
+
 async function compiled(source) {
   if (source instanceof WebAssembly.Module) return source;
-  if (source) return WebAssembly.compile(await source);
+  if (source) return compile(await source);
   const place = MODULE;
   if (node && place.protocol === "file:") {
-    return WebAssembly.compile(node.fs.readFileSync(node.url.fileURLToPath(place)));
+    return compile(node.fs.readFileSync(node.url.fileURLToPath(place)));
   }
-  return WebAssembly.compile(await (await fetch(place)).arrayBuffer());
+  return compile(await (await fetch(place)).arrayBuffer());
 }
 
 export async function load(options = {}) {

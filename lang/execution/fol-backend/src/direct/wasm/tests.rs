@@ -162,7 +162,13 @@ fn the_whole_runtime_keeps_the_convention() {
     std::fs::create_dir_all(fixture.path()).unwrap();
     std::fs::write(fixture.path().join("all.wasm"), bytes).unwrap();
     let text = "import { readFileSync } from 'node:fs';
-await WebAssembly.compile(readFileSync(new URL('all.wasm', import.meta.url)));
+const bytes = readFileSync(new URL('all.wasm', import.meta.url));
+try {
+  await WebAssembly.compile(bytes);
+} catch {
+  (await import('node:v8')).setFlagsFromString('--experimental-wasm-exnref');
+  await WebAssembly.compile(bytes);
+}
 ";
     script(text, fixture.path());
 }
