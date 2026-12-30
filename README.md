@@ -2,9 +2,6 @@
     <img alt="logo" src="./book/src/images/logo.svg" width="300px">
 </p>
 
-
-<a href="https://fol-lang.github.io/fol/" style="color: rgb(179, 128, 255)"></a><h2><p align="center" style="color: rgb(179, 128, 255)">https://fol-lang.github.io/fol/</p></h2></a>
-
 <p align="center">
   <a href="https://github.com/fol-lang/fol/blob/main/LICENSE.md"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
   <a href="https://github.com/fol-lang/fol/actions/workflows/tests.yml"><img alt="Tests" src="https://github.com/fol-lang/fol/actions/workflows/tests.yml/badge.svg?branch=main"></a>
@@ -181,7 +178,7 @@ fol self update                     # replace fol itself with the newest release
 
 Full details — dispatch mechanics, per-project versions, the release asset
 contract — are in the book's
-[Toolchain Management](https://fol-lang.github.io/fol/025_toolchain/_index.html)
+[Toolchain Management](book/src/025_toolchain/_index.md)
 chapter.
 
 ## Architecture
