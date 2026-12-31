@@ -1,9 +1,15 @@
 pub(crate) mod analysis;
+mod arms;
 mod asm;
 pub(crate) mod completion_helpers;
+mod drift;
 mod foreign;
+mod library;
+mod names;
+mod outline;
 mod proofs;
 mod rename;
+mod scheduling;
 pub(crate) mod semantic;
 mod transport;
 mod types;
@@ -244,6 +250,28 @@ fn scalar_position_for_document(
     })
 }
 
+/// The position to look up for a cursor: a cursor right behind a name, where
+/// it stands after typing, means that name unless another one starts there.
+fn name_position_for_document(
+    document: &EditorDocument,
+    position: LspPosition,
+) -> EditorResult<LspPosition> {
+    let mut position = scalar_position_for_document(document, position)?;
+    if asm::is_asm_path(document.path.as_path()) {
+        return Ok(position);
+    }
+    let is_name = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let line = document.line_slice(position.line).map(|(_, line)| line);
+    let at = position.character as usize;
+    let mut near = line.unwrap_or("").chars().skip(at.saturating_sub(1));
+    let before = near.next().filter(|_| at > 0);
+    let after = if at > 0 { near.next() } else { None };
+    if is_name(before) && !is_name(after) {
+        position.character -= 1;
+    }
+    Ok(position)
+}
+
 fn scalar_range_for_document(document: &EditorDocument, range: LspRange) -> EditorResult<LspRange> {
     crate::positions::utf16_range_to_scalar_tolerant(&document.text, range).ok_or_else(|| {
         EditorError::new(
@@ -367,7 +395,7 @@ fn selection_range_to_utf16(text: &str, selection: &mut LspSelectionRange) {
     }
 }
 
-use crate::workspace::{discover_workspace_roots, overlay_source_path};
+use crate::workspace::discover_workspace_roots;
 use completion_helpers::{completion_context_with_lsp, completion_cursor_is_protected};
 use std::collections::BTreeSet;
 use std::fs;
@@ -385,19 +413,6 @@ pub(crate) fn semantic_token_modifier_names() -> &'static [&'static str] {
 
 type DiagnosticGroups = std::collections::BTreeMap<String, Vec<crate::LspDiagnostic>>;
 
-pub(in crate::lsp) struct BackgroundProofJob {
-    pub(in crate::lsp) uri: String,
-    pub(in crate::lsp) document_version: i32,
-    pub(in crate::lsp) document_text: String,
-    pub(in crate::lsp) proof_input: fol_proof::front::ProofInput,
-    pub(in crate::lsp) proof_outcome: Arc<proofs::ProofOutcomeCache>,
-    pub(in crate::lsp) typed_workspace: Option<fol_typecheck::TypedWorkspace>,
-    pub(in crate::lsp) cache_path: Option<PathBuf>,
-    pub(in crate::lsp) analyzed_path: String,
-    pub(in crate::lsp) source_path: String,
-    pub(in crate::lsp) base_diagnostics: Vec<crate::LspDiagnostic>,
-}
-
 pub struct EditorLspServer {
     pub session: EditorSession,
     /// Last per-URI diagnostic groups contributed by each open document's
@@ -408,6 +423,24 @@ pub struct EditorLspServer {
     workspace_roots: Vec<PathBuf>,
     cancelled_requests: std::collections::BTreeSet<String>,
     completed_requests: std::collections::BTreeSet<String>,
+    client: scheduling::ClientSupport,
+    proof_states: Vec<scheduling::ProofState>,
+    /// Set while a file is written as the server already has it.
+    keeps_proofs: bool,
+    /// The last analysis of a buffer without the statement being typed. It
+    /// serves completion while that statement grows.
+    unfinished: Option<Arc<semantic::SemanticSnapshot>>,
+    /// By document, the last analysis whose proofs were checked.
+    last_proved: std::collections::BTreeMap<String, Arc<semantic::SemanticSnapshot>>,
+    proof_tasks: Vec<scheduling::ProofTask>,
+    waiting: Vec<scheduling::Waiting>,
+    traces: Arc<proofs::TraceStore>,
+    /// Responses to requests that waited, to be sent with the next ones.
+    answers: Vec<JsonRpcResponse>,
+    /// The diagnostics each document had when they were last sent or offered.
+    last_diagnostics: DiagnosticGroups,
+    /// The documents with diagnostics that were sent to a client that asks.
+    pushed: BTreeSet<String>,
 }
 
 impl EditorLspServer {
@@ -418,78 +451,22 @@ impl EditorLspServer {
             workspace_roots: Vec::new(),
             cancelled_requests: std::collections::BTreeSet::new(),
             completed_requests: std::collections::BTreeSet::new(),
+            client: scheduling::ClientSupport::default(),
+            proof_states: Vec::new(),
+            keeps_proofs: false,
+            unfinished: None,
+            last_proved: std::collections::BTreeMap::new(),
+            proof_tasks: Vec::new(),
+            waiting: Vec::new(),
+            traces: Arc::new(proofs::TraceStore::default()),
+            answers: Vec::new(),
+            last_diagnostics: DiagnosticGroups::new(),
+            pushed: BTreeSet::new(),
         }
     }
 
-    pub(in crate::lsp) fn apply_async_proof_diagnostics(
-        &mut self,
-        uri: &str,
-        version: i32,
-        diagnostics: Vec<crate::LspDiagnostic>,
-    ) {
-        let Ok(parsed_uri) = EditorDocumentUri::parse(uri) else {
-            return;
-        };
-        let is_current = self
-            .session
-            .documents
-            .get(&parsed_uri)
-            .is_some_and(|doc| doc.version == version);
-        if !is_current {
-            return;
-        }
-        let canonical = parsed_uri.as_str().to_string();
-        let deduped = dedup_lsp_diagnostics(diagnostics);
-        self.session.diagnostic_snapshots.insert(
-            canonical.clone(),
-            analysis::CachedDiagnosticSnapshot {
-                document_version: version,
-                diagnostics: deduped.clone(),
-            },
-        );
-        self.published_diagnostics_by_document
-            .entry(canonical.clone())
-            .or_default()
-            .insert(canonical, deduped);
-    }
-
-    pub(in crate::lsp) fn pending_proof_job(&self, uri: &str) -> Option<BackgroundProofJob> {
-        let cached = self.session.semantic_snapshots.get(uri)?;
-        let snapshot = &cached.snapshot;
-        let proof_input = snapshot.proof_input.clone()?;
-        snapshot.typed_workspace.as_ref()?;
-        let parsed_uri = EditorDocumentUri::parse(uri).ok()?;
-        let document = self.session.documents.get(&parsed_uri)?;
-        let analyzed_path = snapshot
-            .analyzed_path
-            .as_ref()?
-            .to_string_lossy()
-            .to_string();
-        let source_path = snapshot.source_document_path.to_string_lossy().to_string();
-        let cache_path = snapshot
-            .source_package_root
-            .as_deref()
-            .map(proofs::lsp_proof_cache_path);
-        let base_diagnostics = self
-            .session
-            .diagnostic_snapshots
-            .get(uri)
-            .map(|c| c.diagnostics.clone())
-            .unwrap_or_default();
-        Some(BackgroundProofJob {
-            uri: uri.to_string(),
-            document_version: document.version,
-            document_text: document.text.clone(),
-            proof_input,
-            proof_outcome: Arc::clone(&snapshot.proof_outcome),
-            typed_workspace: snapshot.typed_workspace.clone(),
-            cache_path,
-            analyzed_path,
-            source_path,
-            base_diagnostics,
-        })
-    }
-
+    /// Answers `request`. There is no response yet when it waits for proofs
+    /// that are still being checked.
     pub fn handle_request(
         &mut self,
         request: JsonRpcRequest,
@@ -521,8 +498,13 @@ impl EditorLspServer {
             self.completed_requests.clear();
         }
         self.completed_requests.insert(req_key);
+        self.answer_or_wait(request)
+    }
+
+    fn answer_request(&mut self, request: JsonRpcRequest) -> EditorResult<Option<JsonRpcResponse>> {
         match request.method.as_str() {
             "initialize" => {
+                self.client = scheduling::ClientSupport::of(request.params.as_ref());
                 if let Some(params) = request
                     .params
                     .and_then(|v| fol_json::from_value::<LspInitializeParams>(v).ok())
@@ -628,9 +610,11 @@ impl EditorLspServer {
                                 }),
                                 call_hierarchy_provider: Some(true),
                                 type_hierarchy_provider: Some(true),
-                                diagnostic_provider: Some(LspDiagnosticOptions {
-                                    inter_file_dependencies: true,
-                                    workspace_diagnostics: false,
+                                diagnostic_provider: self.client.pulls_diagnostics.then_some({
+                                    LspDiagnosticOptions {
+                                        inter_file_dependencies: true,
+                                        workspace_diagnostics: false,
+                                    }
                                 }),
                                 execute_command_provider: Some(LspExecuteCommandOptions {
                                     commands: vec![
@@ -658,6 +642,7 @@ impl EditorLspServer {
                 }))
             }
             "shutdown" => {
+                self.answer_waiting();
                 self.session.shutdown_requested = true;
                 Ok(Some(JsonRpcResponse {
                     jsonrpc: "2.0".to_string(),
@@ -1215,6 +1200,7 @@ impl EditorLspServer {
                 let params: LspDidCloseTextDocumentParams = from_params(notification.params)?;
                 let uri = EditorDocumentUri::parse(&params.text_document.uri)?;
                 self.session.last_good_snapshots.remove(uri.as_str());
+                self.last_proved.remove(uri.as_str());
                 let had_diagnostics = self
                     .published_diagnostics_by_document
                     .get(uri.as_str())
@@ -1236,8 +1222,15 @@ impl EditorLspServer {
                 let uri = EditorDocumentUri::parse(&params.text_document.uri)?;
                 let path = uri.to_file_path()?;
                 let remap = is_workspace_configuration(&path);
-                let open = self.session.documents.get(&uri).is_some();
-                self.refresh_analysis(open.then_some(&uri), open, &[path], remap)
+                let opened = self.session.documents.get(&uri);
+                let open = opened.is_some();
+                let saves_buffer = opened.is_some_and(
+                    |doc| matches!(fs::read_to_string(&path), Ok(disk) if disk == doc.text),
+                );
+                self.keeps_proofs = saves_buffer && !remap;
+                let result = self.refresh_analysis(open.then_some(&uri), open, &[path], remap);
+                self.keeps_proofs = false;
+                result
             }
             "workspace/didChangeWatchedFiles" => {
                 let params: types::LspWatchedFilesParams = from_params(notification.params)?;
@@ -1257,7 +1250,13 @@ impl EditorLspServer {
                 if let Some(id_val) = notification.params.as_ref().and_then(|p| p.get("id")) {
                     if let Ok(id) = fol_json::from_value::<JsonRpcId>(id_val.clone()) {
                         let key = request_id_key(&id);
-                        if !self.completed_requests.contains(&key) {
+                        if let Some(request) = self.cancel_waiting(&key) {
+                            self.answers.push(scheduling::error_response(
+                                request,
+                                -32800,
+                                "request cancelled",
+                            ));
+                        } else if !self.completed_requests.contains(&key) {
                             if self.cancelled_requests.len() > 256 {
                                 self.cancelled_requests.clear();
                             }
@@ -1323,12 +1322,17 @@ impl EditorLspServer {
         changed: &[PathBuf],
         remap: bool,
     ) -> EditorResult<Vec<LspPublishDiagnosticsParams>> {
-        let sees_change = |root: &Path| {
-            changed
-                .iter()
-                .any(|path| overlay_source_path(path, root).is_some())
-        };
+        let sees_change = |root: &Path| scheduling::sees_change(changed, root);
         let primary_key = primary.map(EditorDocumentUri::as_str).unwrap_or("");
+        let is_closing = primary.is_some() && !analyze_primary;
+        // Its own text is compared when it is used; other files are not.
+        let is_other = |known: &Arc<semantic::SemanticSnapshot>| {
+            remap
+                || changed
+                    .iter()
+                    .any(|path| *path != known.source_document_path)
+        };
+        self.unfinished = self.unfinished.take().filter(|known| !is_other(known));
         self.session.semantic_snapshots.retain(|uri, cached| {
             uri != primary_key && !sees_change(&cached.snapshot.source_analysis_root)
         });
@@ -1353,7 +1357,10 @@ impl EditorLspServer {
             owners.insert(0, primary_key.to_owned());
         }
 
-        let mut affected = BTreeSet::new();
+        let keeps_proofs = self.keeps_proofs;
+        let mut affected = self.drop_proofs(primary_key, is_closing, |root| {
+            remap || (!keeps_proofs && sees_change(root))
+        });
         if primary.is_some() {
             affected.insert(primary_key.to_owned());
         }
@@ -1408,6 +1415,7 @@ impl EditorLspServer {
                 let diagnostics = self
                     .published_diagnostics_by_document
                     .values()
+                    .chain(self.proof_states.iter().map(|state| &state.diagnostics))
                     .filter_map(|groups| groups.get(&target_uri))
                     .flat_map(|diagnostics| diagnostics.iter().cloned())
                     .collect::<Vec<_>>();
@@ -1425,7 +1433,7 @@ impl EditorLspServer {
         position: LspPosition,
     ) -> EditorResult<Option<LspHover>> {
         let document = self.open_document(uri)?.clone();
-        let position = scalar_position_for_document(&document, position)?;
+        let position = name_position_for_document(&document, position)?;
         if asm::is_asm_path(document.path.as_path()) {
             let snapshot = self.semantic_snapshot(uri, &document)?;
             let cached = snapshot.asm_snapshot.as_ref().or_else(|| {
@@ -1445,209 +1453,25 @@ impl EditorLspServer {
             return Ok(hit);
         }
         let snapshot = self.semantic_snapshot(uri, &document)?;
-        let using_last_good = snapshot.resolved_workspace.is_none()
-            && self.session.last_good_snapshots.contains_key(uri.as_str());
-        let active_snapshot = if snapshot.resolved_workspace.is_some() {
-            Arc::clone(&snapshot)
-        } else if let Some(last_good) = self.session.last_good_snapshots.get(uri.as_str()) {
-            Arc::clone(last_good)
-        } else {
-            Arc::clone(&snapshot)
-        };
-        let current_line = document
-            .text
-            .split('\n')
-            .nth(position.line as usize)
-            .map(|line| line.strip_suffix('\r').unwrap_or(line));
-        let raw_fallback_allowed =
-            !crate::source_scan::position_is_protected(&document.text, position);
-        let word_span =
-            current_line.and_then(|line| word_span_at_position(line, position.character));
-        let word_at_position = word_span.as_ref().map(|(_, _, word)| word.clone());
-        let mut hit = active_snapshot
-            .reference_at(position)
+        let mut hit = snapshot
+            .resolved_workspace
             .as_ref()
-            .filter(|reference| {
-                !using_last_good
-                    || word_at_position.as_deref().is_none_or(|word| {
-                        let tail = reference
-                            .name
-                            .rsplit("::")
-                            .next()
-                            .unwrap_or(reference.name.as_str());
-                        tail == word
-                    })
-            })
-            .and_then(|reference| active_snapshot.hover_for_reference(reference, position))
-            .or_else(|| {
-                let symbol_id = active_snapshot.method_target_symbol_at(position)?;
-                let mut h = active_snapshot.hover_for_symbol(symbol_id, position, None)?;
-                if let Some((start, end, _)) = word_span.as_ref() {
-                    h.range = Some(LspRange {
-                        start: LspPosition {
-                            line: position.line,
-                            character: *start as u32,
-                        },
-                        end: LspPosition {
-                            line: position.line,
-                            character: *end as u32,
-                        },
-                    });
-                }
-                Some(h)
-            })
-            .or_else(|| active_snapshot.hover_member_or_intrinsic_at(&document, position));
-        if hit.is_none() && raw_fallback_allowed && word_at_position.as_deref() == Some("edf") {
-            hit = Some(LspHover {
-                contents: "edf: error-only defer (runs on recoverable error exit only)".to_string(),
-                range: None,
-            });
-        }
-        if hit.is_none() && raw_fallback_allowed && word_at_position.as_deref() == Some("mux") {
-            hit = current_line
-                .zip(word_span.as_ref())
-                .and_then(|(line, role_span)| {
-                    // `name: mux[T]` (the current spelling).
-                    let (character, operand) = mux_type_operand(line, role_span)?;
-                    active_snapshot.hover_for_mutex_binding(
-                        LspPosition {
-                            line: position.line,
-                            character,
-                        },
-                        &operand,
-                    )
+            .and_then(|_| hover_in(&snapshot, &document, position));
+        let is_vague = |hit: &LspHover| hit.contents.contains(": unknown");
+        let last_good = self.session.last_good_snapshots.get(uri.as_str());
+        if let Some(last_good) = last_good.filter(|_| hit.as_ref().is_none_or(is_vague)) {
+            let old = last_good.analyzed_document(&document)?;
+            let drift = drift::Drift::between(&old.text, &document.text);
+            let before = drift
+                .to_old(position)
+                .and_then(|position| hover_in(last_good, &old, position))
+                .map(|found| LspHover {
+                    range: found.range.and_then(|range| drift.range_to_new(range)),
+                    ..found
                 });
+            hit = before.or(hit);
         }
-        if hit.is_none() && raw_fallback_allowed && word_at_position.as_deref() == Some("async") {
-            hit = current_line
-                .zip(word_span.as_ref())
-                .and_then(|(line, (start, _, _))| {
-                    identifier_positions_before(line, *start)
-                        .into_iter()
-                        .find_map(|character| {
-                            active_snapshot.hover_for_processor_pipe_stage(
-                                LspPosition {
-                                    line: position.line,
-                                    character,
-                                },
-                                "async",
-                            )
-                        })
-                })
-                .or_else(|| {
-                    Some(LspHover {
-                        contents:
-                            "| async: spawns an OS thread; yields an eventual (internal type)"
-                                .to_string(),
-                        range: None,
-                    })
-                });
-        }
-        if hit.is_none() && raw_fallback_allowed && word_at_position.as_deref() == Some("await") {
-            hit = current_line
-                .zip(word_span.as_ref())
-                .and_then(|(line, (start, _, _))| {
-                    identifier_positions_before(line, *start)
-                        .into_iter()
-                        .find_map(|character| {
-                            active_snapshot.hover_for_processor_pipe_stage(
-                                LspPosition {
-                                    line: position.line,
-                                    character,
-                                },
-                                "await",
-                            )
-                        })
-                })
-                .or_else(|| {
-                    Some(LspHover {
-                        contents: "| await: blocks for the eventual value".to_string(),
-                        range: None,
-                    })
-                });
-        }
-        let spawn_marker_at_position = current_line.is_some_and(|line| {
-            line.match_indices("[>]").any(|(byte_offset, marker)| {
-                let start = line[..byte_offset].chars().count() as u32;
-                let end = start + marker.chars().count() as u32;
-                position.character >= start && position.character <= end
-            })
-        });
-        if hit.is_none() && raw_fallback_allowed && spawn_marker_at_position {
-            hit = Some(LspHover {
-                contents: "[>]: spawns a task (joined at process exit)".to_string(),
-                range: None,
-            });
-        }
-        if hit.is_none()
-            && raw_fallback_allowed
-            && matches!(word_at_position.as_deref(), Some("tx" | "rx"))
-        {
-            let endpoint = word_at_position.as_deref().unwrap_or_default();
-            hit = current_line
-                .zip(word_span.as_ref())
-                .and_then(|(line, role_span)| {
-                    let (character, _) = bracket_role_operand(line, role_span, false)?;
-                    active_snapshot.hover_for_channel_endpoint(
-                        LspPosition {
-                            line: position.line,
-                            character,
-                        },
-                        endpoint,
-                    )
-                });
-        }
-        // The deref op is the bracket form `[drf]operand`; a hover anywhere on
-        // the `[drf]` marker resolves the dereference of the operand after `]`.
-        let deref_operand_char = current_line.and_then(|line| {
-            line.match_indices("[drf]")
-                .find_map(|(byte_offset, marker)| {
-                    let start = line[..byte_offset].chars().count() as u32;
-                    let end = start + marker.chars().count() as u32;
-                    (position.character >= start && position.character <= end).then_some(end)
-                })
-        });
-        if hit.is_none() && raw_fallback_allowed {
-            if let Some(operand_char) = deref_operand_char {
-                hit = current_line
-                    .and_then(|line| identifier_position_after(line, operand_char as usize))
-                    .and_then(|character| {
-                        active_snapshot.hover_for_dereference(LspPosition {
-                            line: position.line,
-                            character,
-                        })
-                    });
-            }
-        }
-        if hit.is_none() {
-            hit = active_snapshot.hover_inline_asm(&document, position);
-        }
-        if hit.is_none() && raw_fallback_allowed {
-            hit = active_snapshot.hover_proof_tactic_at(position);
-        }
-        if hit.is_none() && raw_fallback_allowed {
-            hit = active_snapshot.hover_for_expression_at(position);
-        }
-        let owned_type_site = current_line
-            .map(|line| {
-                let prefix = line
-                    .chars()
-                    .take(position.character as usize)
-                    .collect::<String>();
-                prefix
-                    .trim_end_matches(|character: char| {
-                        character.is_alphanumeric() || character == '_'
-                    })
-                    .ends_with('@')
-            })
-            .unwrap_or(false);
-        if raw_fallback_allowed && owned_type_site {
-            if let Some(hover) = hit.as_mut() {
-                hover
-                    .contents
-                    .push_str(" (owned heap type; allocation requires memo+)");
-            }
-        }
+        hit = hit.or_else(|| hover_in(&snapshot, &document, position));
         if let Some(range) = hit.as_mut().and_then(|hover| hover.range.as_mut()) {
             if let Some(converted) = crate::positions::scalar_range_to_utf16(&document.text, *range)
             {
@@ -1663,7 +1487,7 @@ impl EditorLspServer {
         position: LspPosition,
     ) -> EditorResult<Option<LspLocation>> {
         let document = self.open_document(uri)?.clone();
-        let position = scalar_position_for_document(&document, position)?;
+        let position = name_position_for_document(&document, position)?;
         if asm::is_asm_path(document.path.as_path()) {
             let snapshot = self.semantic_snapshot(uri, &document)?;
             let mut location =
@@ -1674,20 +1498,26 @@ impl EditorLspServer {
             return Ok(location);
         }
         let snapshot = self.semantic_snapshot(uri, &document)?;
-        let mut location = snapshot
-            .reference_at(position)
-            .as_ref()
-            .and_then(|reference| snapshot.definition_for_reference(reference))
-            .or_else(|| {
-                snapshot
-                    .method_target_symbol_at(position)
-                    .and_then(|symbol_id| snapshot.definition_for_symbol(symbol_id))
-            })
-            .or_else(|| {
-                let program = snapshot.current_program()?;
-                let analyzed_path = snapshot.analyzed_path.as_deref()?;
-                asm::definition_inline_asm_in_fol(&document, program, analyzed_path, position)
-            });
+        let mut location = definition_in(&snapshot, &document, position);
+        if let Some(last_good) = self
+            .session
+            .last_good_snapshots
+            .get(uri.as_str())
+            .filter(|_| location.is_none())
+        {
+            let old = last_good.analyzed_document(&document)?;
+            let drift = drift::Drift::between(&old.text, &document.text);
+            location = drift
+                .to_old(position)
+                .and_then(|position| definition_in(last_good, &old, position))
+                .and_then(|found| match found.uri == uri.as_str() {
+                    true => Some(LspLocation {
+                        range: drift.range_to_new(found.range)?,
+                        ..found
+                    }),
+                    false => Some(found),
+                });
+        }
         if let Some(location) = location.as_mut() {
             location_to_utf16(&self.session, location);
         }
@@ -1704,13 +1534,16 @@ impl EditorLspServer {
         let document = self.open_document(uri)?.clone();
         let position = scalar_position_for_document(&document, position)?;
         let snapshot = self.semantic_snapshot(uri, &document)?;
-        let goals = snapshot.proof_goals_at(position).or_else(|| {
-            self.session
-                .last_good_snapshots
-                .get(uri.as_str())
-                .and_then(|last| last.proof_goals_at(position))
-        });
-        Ok(goals)
+        if snapshot.proof_input.is_some() && !snapshot.has_type_errors {
+            return Ok(snapshot.proof_goals_at(position));
+        }
+        // What was proved before the code got its errors is the best answer.
+        let proved = self.last_proved.get(uri.as_str());
+        let known = proved.or_else(|| self.session.last_good_snapshots.get(uri.as_str()));
+        Ok(known.and_then(|known| {
+            let drift = drift::Drift::between(&known.document_text, &document.text);
+            known.proof_goals_at(drift.near_old(position))
+        }))
     }
 
     pub fn signature_help(
@@ -1732,13 +1565,18 @@ impl EditorLspServer {
                 &document, cached, position,
             ));
         }
-        let sig = snapshot.signature_help(&document, position).or_else(|| {
-            self.session
-                .last_good_snapshots
-                .get(uri.as_str())
-                .and_then(|last_good| last_good.signature_help(&document, position))
-        });
-        Ok(sig)
+        if let Some(found) = snapshot.signature_help(&document, position) {
+            return Ok(Some(found));
+        }
+        let repaired = self.completion_snapshot(uri, &document, position, snapshot)?;
+        if let Some(found) = repaired.signature_help(&document, position) {
+            return Ok(Some(found));
+        }
+        let last_good = self.session.last_good_snapshots.get(uri.as_str());
+        Ok(last_good.and_then(|last_good| {
+            let drift = drift::Drift::between(&last_good.document_text, &document.text);
+            last_good.signature_help_from(&document, position, drift.near_old(position))
+        }))
     }
 
     pub fn code_actions(
@@ -1763,7 +1601,9 @@ impl EditorLspServer {
             });
             asm::code_actions_asm_document(&document, cached, uri.as_str(), range)
         } else {
-            snapshot.code_actions(&document, uri.as_str(), range, &diagnostics)
+            let mut found = snapshot.code_actions(&document, uri.as_str(), range, &diagnostics);
+            found.extend(self.when_arms_code_action(&document, &snapshot, range)?);
+            found
         };
         for action in &mut actions {
             for diagnostic in &mut action.diagnostics {
@@ -1843,7 +1683,7 @@ impl EditorLspServer {
         include_declaration: bool,
     ) -> EditorResult<Vec<LspLocation>> {
         let document = self.open_document(uri)?.clone();
-        let position = scalar_position_for_document(&document, position)?;
+        let position = name_position_for_document(&document, position)?;
         if asm::is_asm_path(document.path.as_path()) {
             let snapshot = self.semantic_snapshot(uri, &document)?;
             let mut locations = asm::references_asm_document(
@@ -1858,12 +1698,23 @@ impl EditorLspServer {
             return Ok(locations);
         }
         let snapshot = self.semantic_snapshot(uri, &document)?;
-        let mut locations = if let Some(reference) = snapshot.reference_at(position) {
-            snapshot.references_for_reference(&reference, include_declaration)
-        } else if let Some(symbol_id) = snapshot.method_target_symbol_at(position) {
-            snapshot.references_for_symbol(symbol_id, include_declaration)
-        } else {
-            snapshot
+        let named = snapshot.name_at(position);
+        let mut locations = match named.map(|name| snapshot.target_of(&name.meaning)) {
+            Some(Ok(target)) => {
+                let packages = self.packages_naming(&snapshot, &document, &target)?;
+                packages
+                    .found
+                    .iter()
+                    .flat_map(|package| &package.occurrences)
+                    .filter(|(_, _, is_declaration)| include_declaration || !is_declaration)
+                    .map(|(site, length, _)| LspLocation {
+                        uri: names::uri_of(&site.file),
+                        range: names::name_range(site, *length),
+                    })
+                    .collect()
+            }
+            Some(Err(_)) => Vec::new(),
+            None => snapshot
                 .current_program()
                 .zip(snapshot.analyzed_path.as_deref())
                 .and_then(|(program, path)| {
@@ -1875,8 +1726,13 @@ impl EditorLspServer {
                         include_declaration,
                     )
                 })
-                .unwrap_or_default()
+                .unwrap_or_default(),
         };
+        locations.sort_by(|left, right| {
+            let key = |at: &LspLocation| (at.range.start.line, at.range.start.character);
+            left.uri.cmp(&right.uri).then(key(left).cmp(&key(right)))
+        });
+        locations.dedup();
         for location in &mut locations {
             location_to_utf16(&self.session, location);
         }
@@ -1890,7 +1746,7 @@ impl EditorLspServer {
         new_name: &str,
     ) -> EditorResult<LspWorkspaceEdit> {
         let document = self.open_document(uri)?.clone();
-        let position = scalar_position_for_document(&document, position)?;
+        let position = name_position_for_document(&document, position)?;
         let snapshot = self.semantic_snapshot(uri, &document)?;
         if asm::is_asm_path(document.path.as_path()) {
             let cached = snapshot.asm_snapshot.as_ref().or_else(|| {
@@ -1926,20 +1782,8 @@ impl EditorLspServer {
                 format!("cannot rename symbol to builtin type name '{new_name}'"),
             ));
         }
-        let (mut edit, old_key) = if let Some(reference) = snapshot.reference_at(position) {
-            snapshot.rename_for_reference(&reference, new_name)?
-        } else if let Some(symbol_id) = snapshot.method_target_symbol_at(position) {
-            snapshot.rename_for_symbol_id(symbol_id, new_name)?
-        } else {
-            return Err(EditorError::new(
-                EditorErrorKind::InvalidInput,
-                format!(
-                    "no rename target at {}:{}",
-                    position.line, position.character
-                ),
-            ));
-        };
-        rename::validate(self, &document, &snapshot, &edit, &old_key)?;
+        semantic::ensure_renameable_identifier(new_name)?;
+        let mut edit = rename::rename_at(self, &document, &snapshot, position, new_name)?;
         workspace_edit_to_utf16(&self.session, &mut edit);
         Ok(edit)
     }
@@ -2105,6 +1949,52 @@ impl EditorLspServer {
         Ok(documents)
     }
 
+    /// The snapshot to complete from at `position`. A statement that is still
+    /// being typed often hides every name of the package, so then the buffer
+    /// is analyzed once more without it.
+    fn completion_snapshot(
+        &mut self,
+        uri: &EditorDocumentUri,
+        document: &EditorDocument,
+        position: LspPosition,
+        snapshot: Arc<semantic::SemanticSnapshot>,
+    ) -> EditorResult<Arc<semantic::SemanticSnapshot>> {
+        let has_errors = snapshot.compiler_diagnostics.iter();
+        let has_errors = has_errors
+            .filter(|found| found.severity == fol_diagnostics::Severity::Error)
+            .count()
+            > 0;
+        let Some(without) = completion_helpers::without_statement_at(&document.text, position)
+            .filter(|_| has_errors)
+        else {
+            return Ok(snapshot);
+        };
+        if let Some(known) = &self.unfinished {
+            if known.document_text.as_ref() == without
+                && known.source_document_path == document.path.as_path()
+            {
+                return Ok(Arc::clone(known));
+            }
+        }
+        let mut repaired = document.clone();
+        repaired.text = without;
+        let mapping = self.document_mapping(document, uri)?;
+        let opened = self.session.documents.iter().map(|(_, opened)| opened);
+        let opened: Vec<_> = opened.filter(|other| other.path != document.path).collect();
+        let found = analysis::analyze_document_semantics_with_options(
+            &repaired,
+            &mapping,
+            opened.into_iter().chain([&repaired]),
+            true,
+        )?;
+        if found.resolved_workspace.is_none() {
+            return Ok(snapshot);
+        }
+        let found = Arc::new(found);
+        self.unfinished = Some(Arc::clone(&found));
+        Ok(found)
+    }
+
     pub fn completion(
         &mut self,
         uri: &EditorDocumentUri,
@@ -2159,74 +2049,44 @@ impl EditorLspServer {
                 items: items.into_iter().map(editor_completion_to_lsp).collect(),
             });
         }
-        let raw_items = if snapshot.resolved_workspace.is_none() {
-            let last_good = self.session.last_good_snapshots.get(uri.as_str()).cloned();
-            match completion_context {
-                completion_helpers::CompletionContext::DotTrigger {
-                    receiver: Some(ref receiver),
-                } => last_good
-                    .as_deref()
-                    .and_then(|lg| lg.dot_member_completion_items(&document, receiver, position))
-                    .unwrap_or_else(|| {
-                        snapshot.completion_items(
-                            &document,
-                            position,
-                            completion_context,
-                            Some(&self.session.documents),
-                        )
-                    }),
-                completion_helpers::CompletionContext::QualifiedPath { ref qualifier } => {
-                    let cached_items = last_good
-                        .as_deref()
-                        .map(|lg| lg.qualified_completion_items(qualifier))
-                        .filter(|items| !items.is_empty());
-                    cached_items.unwrap_or_else(|| {
-                        snapshot.completion_items(
-                            &document,
-                            position,
-                            completion_context,
-                            Some(&self.session.documents),
-                        )
-                    })
-                }
-                completion_helpers::CompletionContext::Plain
-                | completion_helpers::CompletionContext::PipeStage
-                | completion_helpers::CompletionContext::TypePosition
-                | completion_helpers::CompletionContext::NestedTypePosition { .. }
-                | completion_helpers::CompletionContext::PointerTypePosition { .. }
-                | completion_helpers::CompletionContext::OwnedTypePosition { .. }
-                | completion_helpers::CompletionContext::ChannelElementTypePosition => {
-                    if let Some(lg) = last_good.as_deref() {
-                        lg.completion_items(
-                            &document,
-                            position,
-                            completion_context,
-                            Some(&self.session.documents),
-                        )
-                    } else {
-                        snapshot.completion_items(
-                            &document,
-                            position,
-                            completion_context,
-                            Some(&self.session.documents),
-                        )
-                    }
-                }
-                _ => snapshot.completion_items(
-                    &document,
+        let snapshot = self.completion_snapshot(uri, &document, position, snapshot)?;
+        let mut hypotheses = Vec::new();
+        if matches!(
+            completion_context,
+            completion_helpers::CompletionContext::ProofTactic {
+                name_position: false
+            }
+        ) {
+            if let Some(proved) = self.last_proved.get(uri.as_str()) {
+                let drift = drift::Drift::between(&proved.document_text, &document.text);
+                hypotheses = proved.proof_hypothesis_completion_items(drift.near_old(position));
+            }
+        }
+        let mut raw_items = snapshot.completion_items(
+            &document,
+            position,
+            completion_context.clone(),
+            Some(&self.session.documents),
+        );
+        if !hypotheses.is_empty() {
+            raw_items.splice(0..0, hypotheses);
+            raw_items = completion_helpers::dedupe_completion_items(raw_items);
+        }
+        if snapshot.resolved_workspace.is_none() {
+            if let Some(last_good) = self.session.last_good_snapshots.get(uri.as_str()) {
+                let old = last_good.analyzed_document(&document)?;
+                let position = drift::Drift::between(&old.text, &document.text).near_old(position);
+                let known = last_good.completion_items(
+                    &old,
                     position,
                     completion_context,
                     Some(&self.session.documents),
-                ),
+                );
+                raw_items = completion_helpers::dedupe_completion_items(
+                    known.into_iter().chain(raw_items).collect(),
+                );
             }
-        } else {
-            snapshot.completion_items(
-                &document,
-                position,
-                completion_context,
-                Some(&self.session.documents),
-            )
-        };
+        }
         Ok(LspCompletionList {
             is_incomplete: false,
             items: raw_items
@@ -2246,7 +2106,7 @@ impl EditorLspServer {
         position: LspPosition,
     ) -> EditorResult<Option<LspLocation>> {
         let document = self.open_document(uri)?.clone();
-        let position = scalar_position_for_document(&document, position)?;
+        let position = name_position_for_document(&document, position)?;
         let snapshot = self.semantic_snapshot(uri, &document)?;
         let mut location = snapshot.type_definition_at(position);
         if let Some(location) = location.as_mut() {
@@ -2261,7 +2121,7 @@ impl EditorLspServer {
         position: LspPosition,
     ) -> EditorResult<Vec<LspLocation>> {
         let document = self.open_document(uri)?.clone();
-        let position = scalar_position_for_document(&document, position)?;
+        let position = name_position_for_document(&document, position)?;
         let snapshot = self.semantic_snapshot(uri, &document)?;
         let mut locations = snapshot.implementations_at(position);
         for location in &mut locations {
@@ -2276,7 +2136,7 @@ impl EditorLspServer {
         position: LspPosition,
     ) -> EditorResult<Vec<LspDocumentHighlight>> {
         let document = self.open_document(uri)?.clone();
-        let position = scalar_position_for_document(&document, position)?;
+        let position = name_position_for_document(&document, position)?;
         let snapshot = self.semantic_snapshot(uri, &document)?;
         let mut highlights = if asm::is_asm_path(document.path.as_path()) {
             let cached = snapshot.asm_snapshot.as_ref().or_else(|| {
@@ -2305,7 +2165,7 @@ impl EditorLspServer {
         position: LspPosition,
     ) -> EditorResult<Option<LspPrepareRenameResult>> {
         let document = self.open_document(uri)?.clone();
-        let position = scalar_position_for_document(&document, position)?;
+        let position = name_position_for_document(&document, position)?;
         let snapshot = self.semantic_snapshot(uri, &document)?;
         let mut result = if asm::is_asm_path(document.path.as_path()) {
             let cached = snapshot.asm_snapshot.as_ref().or_else(|| {
@@ -2316,7 +2176,7 @@ impl EditorLspServer {
             });
             asm::prepare_rename_asm_document(&document, cached, position)
         } else {
-            snapshot.prepare_rename_at(position)
+            rename::prepare(self, &document, &snapshot, position)
         };
         if let Some(result) = result.as_mut() {
             if let Some(range) =
@@ -2683,7 +2543,7 @@ impl EditorLspServer {
         position: LspPosition,
     ) -> EditorResult<Option<Vec<LspCallHierarchyItem>>> {
         let document = self.open_document(uri)?.clone();
-        let position = scalar_position_for_document(&document, position)?;
+        let position = name_position_for_document(&document, position)?;
         let snapshot = self.semantic_snapshot(uri, &document)?;
         let mut items = snapshot.prepare_call_hierarchy(position);
         if let Some(list) = items.as_mut() {
@@ -2733,7 +2593,7 @@ impl EditorLspServer {
         position: LspPosition,
     ) -> EditorResult<Option<Vec<LspTypeHierarchyItem>>> {
         let document = self.open_document(uri)?.clone();
-        let position = scalar_position_for_document(&document, position)?;
+        let position = name_position_for_document(&document, position)?;
         let snapshot = self.semantic_snapshot(uri, &document)?;
         let mut items = snapshot.prepare_type_hierarchy(position);
         if let Some(list) = items.as_mut() {
@@ -2953,7 +2813,7 @@ impl EditorLspServer {
         position: LspPosition,
     ) -> EditorResult<Option<LspLinkedEditingRanges>> {
         let document = self.open_document(uri)?.clone();
-        let position = scalar_position_for_document(&document, position)?;
+        let position = name_position_for_document(&document, position)?;
         let snapshot = self.semantic_snapshot(uri, &document)?;
         if asm::is_asm_path(document.path.as_path()) {
             let cached = snapshot.asm_snapshot.as_ref().or_else(|| {
@@ -2981,10 +2841,7 @@ impl EditorLspServer {
                 word_pattern: Some("[A-Za-z0-9_.$]+".to_string()),
             }));
         }
-        let Some(reference) = snapshot.reference_at(position) else {
-            return Ok(None);
-        };
-        let Some(symbol_id) = reference.resolved else {
+        let Some(symbol_id) = snapshot.symbol_at_position(position) else {
             return Ok(None);
         };
         let Some((_, program)) = snapshot.current_resolved_package() else {
@@ -3015,15 +2872,19 @@ impl EditorLspServer {
             return Ok(None);
         }
         let target_uri = uri.as_str();
-        let all_locs = snapshot.references_for_reference(&reference, true);
-        if all_locs.iter().any(|loc| loc.uri != target_uri) {
+        let Ok(target) = snapshot.target_of(&names::Meaning::Symbol(symbol_id)) else {
+            return Ok(None);
+        };
+        let found = snapshot.occurrences(&target);
+        let mut files = found.iter().map(|(site, _, _)| names::uri_of(&site.file));
+        if files.any(|file| file != target_uri) {
             return Ok(None);
         }
-        let ranges: Vec<LspRange> = all_locs
+        let ranges: Vec<LspRange> = found
             .into_iter()
-            .map(|loc| {
-                crate::positions::scalar_range_to_utf16(&document.text, loc.range)
-                    .unwrap_or(loc.range)
+            .map(|(site, length, _)| {
+                let range = names::name_range(&site, length);
+                crate::positions::scalar_range_to_utf16(&document.text, range).unwrap_or(range)
             })
             .collect();
         if ranges.len() < 2 {
@@ -3070,38 +2931,29 @@ impl EditorLspServer {
         previous_result_id: Option<&str>,
     ) -> EditorResult<LspDocumentDiagnosticReport> {
         let document = self.open_document(uri)?.clone();
-        let items = dedup_lsp_diagnostics(self.diagnostic_snapshot(uri, &document)?);
-        let mut related_documents = std::collections::BTreeMap::new();
-        if let Some(groups) = self.published_diagnostics_by_document.get(uri.as_str()) {
-            for (other_uri, other_diags) in groups {
-                if other_uri != uri.as_str() {
-                    let deduped = dedup_lsp_diagnostics(other_diags.clone());
-                    related_documents.insert(
-                        other_uri.clone(),
-                        LspDocumentDiagnosticReport {
-                            kind: "full".to_string(),
-                            result_id: None,
-                            items: deduped,
-                            related_documents: std::collections::BTreeMap::new(),
-                        },
-                    );
-                }
-            }
-        }
+        let mut items = self.diagnostic_snapshot(uri, &document)?;
+        self.semantic_snapshot(uri, &document)?.await_verdicts();
+        let known = self
+            .published_diagnostics_by_document
+            .iter()
+            .filter(|(owner, _)| owner.as_str() != uri.as_str())
+            .map(|(_, groups)| groups)
+            .chain(self.proof_states.iter().map(|state| &state.diagnostics))
+            .filter_map(|groups| groups.get(uri.as_str()));
+        items.extend(known.flatten().cloned());
+        let items = dedup_lsp_diagnostics(items);
         let result_id = compute_diagnostic_result_id(uri.as_str(), document.version, &items);
-        if previous_result_id == Some(result_id.as_str()) && related_documents.is_empty() {
+        if previous_result_id == Some(result_id.as_str()) {
             return Ok(LspDocumentDiagnosticReport {
                 kind: "unchanged".to_string(),
                 result_id: Some(result_id),
-                items: Vec::new(),
-                related_documents: std::collections::BTreeMap::new(),
+                items: None,
             });
         }
         Ok(LspDocumentDiagnosticReport {
             kind: "full".to_string(),
             result_id: Some(result_id),
-            items,
-            related_documents,
+            items: Some(items),
         })
     }
 
@@ -3189,16 +3041,21 @@ impl EditorLspServer {
         }
 
         let mapping = self.document_mapping(document, uri)?;
-        let snapshot = Arc::new(analysis::analyze_document_semantics_with_options(
+        let is_open = self.session.documents.get(uri).is_some();
+        let mut snapshot = analysis::analyze_document_semantics_with_options(
             document,
             &mapping,
             self.session.documents.iter().map(|(_, opened)| opened),
             self.session.config.async_proofs,
-        )?);
-        if self.session.documents.get(uri).is_some() {
-            if (snapshot.resolved_workspace.is_some() && snapshot.typed_workspace.is_some())
-                || snapshot.asm_snapshot.is_some()
-            {
+        )?;
+        if is_open {
+            self.attach_proofs(uri, &mapping, &mut snapshot);
+        }
+        let snapshot = Arc::new(snapshot);
+        if is_open {
+            self.schedule_proofs(&snapshot);
+            let is_typed = snapshot.typed_workspace.is_some() && !snapshot.has_type_errors;
+            if is_typed || snapshot.asm_snapshot.is_some() {
                 self.session
                     .last_good_snapshots
                     .insert(uri.as_str().to_string(), Arc::clone(&snapshot));
@@ -3247,6 +3104,204 @@ impl EditorLspServer {
         );
         Ok(diagnostics)
     }
+}
+
+/// The hover at `position` of `document`, which is the text that
+/// `active_snapshot` was made from.
+fn hover_in(
+    active_snapshot: &semantic::SemanticSnapshot,
+    document: &EditorDocument,
+    position: LspPosition,
+) -> Option<LspHover> {
+    let current_line = document.line_slice(position.line).map(|(_, line)| line);
+    let raw_fallback_allowed = !crate::source_scan::position_is_protected(&document.text, position);
+    let word_span = current_line.and_then(|line| word_span_at_position(line, position.character));
+    let word_at_position = word_span.as_ref().map(|(_, _, word)| word.clone());
+    let named = active_snapshot.name_at(position).and_then(|name| {
+        let hover = match &name.meaning {
+            names::Meaning::Symbol(symbol_id) => {
+                let scope = active_snapshot.scope_at_position(position);
+                let scope = scope.map(|(_, scope)| scope);
+                active_snapshot.hover_for_symbol(*symbol_id, position, scope)?
+            }
+            other => LspHover {
+                contents: active_snapshot.hover_for_meaning(other)?,
+                range: None,
+            },
+        };
+        Some(LspHover {
+            range: Some(name.range),
+            ..hover
+        })
+    });
+    let mut hit =
+        named.or_else(|| active_snapshot.hover_member_or_intrinsic_at(document, position));
+    let is_vague = |hit: &LspHover| hit.contents.contains(": unknown");
+    if raw_fallback_allowed && hit.as_ref().is_none_or(is_vague) {
+        hit = active_snapshot.build_hover_at(document, position).or(hit);
+    }
+    if hit.is_none() && raw_fallback_allowed && word_at_position.as_deref() == Some("edf") {
+        hit = Some(LspHover {
+            contents: "edf: error-only defer (runs on recoverable error exit only)".to_string(),
+            range: None,
+        });
+    }
+    if hit.is_none() && raw_fallback_allowed && word_at_position.as_deref() == Some("mux") {
+        hit = current_line
+            .zip(word_span.as_ref())
+            .and_then(|(line, role_span)| {
+                // `name: mux[T]` (the current spelling).
+                let (character, operand) = mux_type_operand(line, role_span)?;
+                active_snapshot.hover_for_mutex_binding(
+                    LspPosition {
+                        line: position.line,
+                        character,
+                    },
+                    &operand,
+                )
+            });
+    }
+    if hit.is_none() && raw_fallback_allowed && word_at_position.as_deref() == Some("async") {
+        hit = current_line
+            .zip(word_span.as_ref())
+            .and_then(|(line, (start, _, _))| {
+                identifier_positions_before(line, *start)
+                    .into_iter()
+                    .find_map(|character| {
+                        active_snapshot.hover_for_processor_pipe_stage(
+                            LspPosition {
+                                line: position.line,
+                                character,
+                            },
+                            "async",
+                        )
+                    })
+            })
+            .or_else(|| {
+                Some(LspHover {
+                    contents: "| async: spawns an OS thread; yields an eventual (internal type)"
+                        .to_string(),
+                    range: None,
+                })
+            });
+    }
+    if hit.is_none() && raw_fallback_allowed && word_at_position.as_deref() == Some("await") {
+        hit = current_line
+            .zip(word_span.as_ref())
+            .and_then(|(line, (start, _, _))| {
+                identifier_positions_before(line, *start)
+                    .into_iter()
+                    .find_map(|character| {
+                        active_snapshot.hover_for_processor_pipe_stage(
+                            LspPosition {
+                                line: position.line,
+                                character,
+                            },
+                            "await",
+                        )
+                    })
+            })
+            .or_else(|| {
+                Some(LspHover {
+                    contents: "| await: blocks for the eventual value".to_string(),
+                    range: None,
+                })
+            });
+    }
+    let spawn_marker_at_position = current_line.is_some_and(|line| {
+        line.match_indices("[>]").any(|(byte_offset, marker)| {
+            let start = line[..byte_offset].chars().count() as u32;
+            let end = start + marker.chars().count() as u32;
+            position.character >= start && position.character <= end
+        })
+    });
+    if hit.is_none() && raw_fallback_allowed && spawn_marker_at_position {
+        hit = Some(LspHover {
+            contents: "[>]: spawns a task (joined at process exit)".to_string(),
+            range: None,
+        });
+    }
+    if hit.is_none()
+        && raw_fallback_allowed
+        && matches!(word_at_position.as_deref(), Some("tx" | "rx"))
+    {
+        let endpoint = word_at_position.as_deref().unwrap_or_default();
+        hit = current_line
+            .zip(word_span.as_ref())
+            .and_then(|(line, role_span)| {
+                let (character, _) = bracket_role_operand(line, role_span, false)?;
+                active_snapshot.hover_for_channel_endpoint(
+                    LspPosition {
+                        line: position.line,
+                        character,
+                    },
+                    endpoint,
+                )
+            });
+    }
+    // The deref op is the bracket form `[drf]operand`; a hover anywhere on
+    // the `[drf]` marker resolves the dereference of the operand after `]`.
+    let deref_operand_char = current_line.and_then(|line| {
+        line.match_indices("[drf]")
+            .find_map(|(byte_offset, marker)| {
+                let start = line[..byte_offset].chars().count() as u32;
+                let end = start + marker.chars().count() as u32;
+                (position.character >= start && position.character <= end).then_some(end)
+            })
+    });
+    if hit.is_none() && raw_fallback_allowed {
+        if let Some(operand_char) = deref_operand_char {
+            hit = current_line
+                .and_then(|line| identifier_position_after(line, operand_char as usize))
+                .and_then(|character| {
+                    active_snapshot.hover_for_dereference(LspPosition {
+                        line: position.line,
+                        character,
+                    })
+                });
+        }
+    }
+    if hit.is_none() {
+        hit = active_snapshot.hover_inline_asm(document, position);
+    }
+    if hit.is_none() && raw_fallback_allowed {
+        hit = active_snapshot.hover_proof_tactic_at(position);
+    }
+    if hit.is_none() && raw_fallback_allowed {
+        hit = active_snapshot.hover_for_expression_at(position);
+    }
+    let owned_type_site = current_line
+        .map(|line| {
+            let prefix = line
+                .chars()
+                .take(position.character as usize)
+                .collect::<String>();
+            prefix
+                .trim_end_matches(|character: char| character.is_alphanumeric() || character == '_')
+                .ends_with('@')
+        })
+        .unwrap_or(false);
+    if raw_fallback_allowed && owned_type_site {
+        if let Some(hover) = hit.as_mut() {
+            hover
+                .contents
+                .push_str(" (owned heap type; allocation requires memo+)");
+        }
+    }
+    hit
+}
+
+fn definition_in(
+    snapshot: &semantic::SemanticSnapshot,
+    document: &EditorDocument,
+    position: LspPosition,
+) -> Option<LspLocation> {
+    if let Some(name) = snapshot.name_at(position) {
+        return snapshot.declaration_of(&name.meaning);
+    }
+    let program = snapshot.current_program()?;
+    let analyzed_path = snapshot.analyzed_path.as_deref()?;
+    asm::definition_inline_asm_in_fol(document, program, analyzed_path, position)
 }
 
 fn compute_diagnostic_result_id(uri: &str, version: i32, items: &[crate::LspDiagnostic]) -> String {

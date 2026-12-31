@@ -70,24 +70,11 @@ pub(super) fn analyze_asm_document(
 
     let diagnostics = compiler_diagnostics.iter().map(diagnostic_to_lsp).collect();
     SemanticSnapshot {
-        source_analysis_root: mapping.analysis_root.clone(),
-        analyzed_analysis_root: mapping.analysis_root.clone(),
-        analyzed_path: Some(mapping.document_path.clone()),
-        analyzed_package_root: mapping.package_root.clone(),
-        source_document_path: mapping.document_path.clone(),
-        source_package_root: mapping.package_root.clone(),
-        active_fol_model: mapping.active_fol_model,
-        active_internal_standard_aliases: mapping.active_internal_standard_aliases.clone(),
         fol_model_scope_unresolved: false,
         compiler_diagnostics,
         diagnostics,
-        resolved_workspace: None,
-        typed_workspace: None,
-        c_imports: Vec::new(),
-        proof_input: None,
-        proof_outcome: std::sync::Arc::new(super::proofs::ProofOutcomeCache::new()),
-        span_index: std::sync::OnceLock::new(),
         asm_snapshot,
+        ..SemanticSnapshot::of_document(document, mapping)
     }
 }
 

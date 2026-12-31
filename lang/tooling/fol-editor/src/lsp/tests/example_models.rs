@@ -2341,7 +2341,7 @@ fn lsp_server_keeps_completion_available_in_v2_safe_contexts() {
             LspPosition { line: 1, character: 16 },
             None,
             vec!["int"],
-            vec!["geo"],
+            vec!["$"],
         ),
         (
             "examples/standards_protocol_m2",

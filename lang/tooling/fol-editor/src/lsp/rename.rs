@@ -1,15 +1,22 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use fol_parser::ast::{SyntaxNodeId, SyntaxOrigin};
-use fol_resolver::{ResolvedProgram, SymbolId};
+use fol_resolver::{ResolvedProgram, SymbolId, SymbolKind};
 
 use super::{
-    analysis::analyze_document_semantics_with_options, semantic::SemanticSnapshot, EditorLspServer,
+    analysis::analyze_document_semantics_with_options,
+    collect_fol_files,
+    names::{name_range, uri_of, Meaning, Site, Target},
+    semantic::SemanticSnapshot,
+    EditorLspServer, LspPrepareRenameResult,
 };
+use crate::workspace::overlay_source_path;
 use crate::{
-    EditorDocument, EditorDocumentUri, EditorError, EditorErrorKind, EditorResult, LspWorkspaceEdit,
+    EditorDocument, EditorDocumentUri, EditorError, EditorErrorKind, EditorResult,
+    EditorWorkspaceMapping, LspPosition, LspRange, LspTextEdit, LspWorkspaceEdit,
 };
-
 #[derive(Debug)]
 struct ColumnShift {
     start: usize,
@@ -156,7 +163,7 @@ impl Rewrite {
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Site {
+struct Place {
     file: Option<String>,
     line: usize,
     column: usize,
@@ -169,24 +176,24 @@ struct View<'a> {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Declaration {
-    Source(u8, Site),
+    Source(u8, Place),
     Synthetic(u8, Option<String>, usize, String),
 }
 
-type Use = (Option<Site>, u8, Option<Declaration>);
-type DiagnosticSite = (u8, String, Option<Site>);
+type Use = (Option<Place>, u8, Option<Declaration>);
+type DiagnosticSite = (u8, String, Option<Place>);
 
 impl View<'_> {
-    fn site(&self, file: Option<&str>, line: usize, column: usize) -> EditorResult<Site> {
+    fn site(&self, file: Option<&str>, line: usize, column: usize) -> EditorResult<Place> {
         let file = file.map(|file| self.snapshot.map_analyzed_file_to_source(file));
         let (line, mut column) = (line.saturating_sub(1), column.saturating_sub(1));
         if let (Some(file), Some(rewrite)) = (&file, self.rewrite) {
             column = rewrite.column(file, line, column)?;
         }
-        Ok(Site { file, line, column })
+        Ok(Place { file, line, column })
     }
 
-    fn origin(&self, origin: &SyntaxOrigin) -> EditorResult<Site> {
+    fn origin(&self, origin: &SyntaxOrigin) -> EditorResult<Place> {
         self.site(origin.file.as_deref(), origin.line, origin.column)
     }
 
@@ -194,7 +201,7 @@ impl View<'_> {
         &self,
         program: &ResolvedProgram,
         anchor: Option<SyntaxNodeId>,
-    ) -> EditorResult<Option<Site>> {
+    ) -> EditorResult<Option<Place>> {
         anchor
             .and_then(|id| program.syntax_index().origin(id))
             .map(|origin| self.origin(origin))
@@ -247,7 +254,7 @@ impl View<'_> {
     fn method_calls(
         &self,
         typed: &fol_typecheck::TypedProgram,
-    ) -> EditorResult<Vec<(Option<Site>, Declaration)>> {
+    ) -> EditorResult<Vec<(Option<Place>, Declaration)>> {
         let mut calls = typed
             .method_call_targets()
             .map(|(anchor, id)| {
@@ -280,7 +287,242 @@ impl View<'_> {
     }
 }
 
-pub(super) fn validate(
+/// The part of the workspace that names a target.
+pub(super) struct PackagesNaming {
+    pub(super) found: Vec<PackageUses>,
+    /// Packages that seem to use the target but could not be analyzed.
+    unreadable: Vec<String>,
+}
+
+/// One package that names a target, seen from one of its documents.
+pub(super) struct PackageUses {
+    document: EditorDocument,
+    snapshot: Arc<SemanticSnapshot>,
+    pub(super) occurrences: Vec<(Site, u32, bool)>,
+}
+
+impl EditorLspServer {
+    /// Finds every package of the workspace that names `target`, starting
+    /// with the one that `document` belongs to.
+    pub(super) fn packages_naming(
+        &mut self,
+        snapshot: &Arc<SemanticSnapshot>,
+        document: &EditorDocument,
+        target: &Target,
+    ) -> EditorResult<PackagesNaming> {
+        let mapping = self.document_mapping(document, &document.uri)?;
+        let mut packages = PackagesNaming {
+            found: vec![PackageUses {
+                document: document.clone(),
+                snapshot: Arc::clone(snapshot),
+                occurrences: snapshot.occurrences(target),
+            }],
+            unreadable: Vec::new(),
+        };
+        let mut seen = vec![mapping.clone()];
+        let folders: Vec<String> = target
+            .files()
+            .filter_map(|file| {
+                let root = find_package(Path::new(file))?;
+                Some(root.file_name()?.to_str()?.to_string())
+            })
+            .collect();
+        for path in self.workspace_files(&mapping) {
+            let uri = EditorDocumentUri::from_file_path(path.clone())?;
+            let candidate = match self.session.documents.get(&uri) {
+                Some(opened) => opened.clone(),
+                None => match std::fs::read_to_string(&path) {
+                    Ok(text) => EditorDocument::new(uri.clone(), 0, text)?,
+                    Err(_) => continue,
+                },
+            };
+            if !names(&candidate.text, &target.name) || path.ends_with("build.fol") {
+                continue;
+            }
+            let theirs = self.document_mapping(&candidate, &uri)?;
+            if seen.iter().any(|known| is_same_package(known, &theirs)) {
+                continue;
+            }
+            let snapshot = self.semantic_snapshot(&uri, &candidate)?;
+            seen.push(theirs.clone());
+            if snapshot.resolved_workspace.is_none() {
+                if folders
+                    .iter()
+                    .any(|folder| imports(&candidate, &theirs, folder))
+                {
+                    let root = theirs.package_root.unwrap_or(path);
+                    packages.unreadable.push(root.display().to_string());
+                }
+                continue;
+            }
+            let occurrences = snapshot.occurrences(target);
+            if !occurrences.is_empty() {
+                packages.found.push(PackageUses {
+                    document: candidate,
+                    snapshot,
+                    occurrences,
+                });
+            }
+        }
+        Ok(packages)
+    }
+
+    /// The source files of the workspace around `mapping`.
+    fn workspace_files(&self, mapping: &EditorWorkspaceMapping) -> BTreeSet<PathBuf> {
+        let is_around = |root: &&PathBuf| {
+            mapping.analysis_root.starts_with(root) || root.starts_with(&mapping.analysis_root)
+        };
+        let opened = self.session.documents.iter();
+        let opened = opened.map(|(_, document)| document.path.as_path().to_path_buf());
+        self.workspace_roots
+            .iter()
+            .filter(is_around)
+            .chain([&mapping.analysis_root])
+            .flat_map(|root| collect_fol_files(root))
+            .chain(opened.filter(|path| path.extension().is_some_and(|ext| ext == "fol")))
+            .collect()
+    }
+}
+
+fn is_same_package(a: &EditorWorkspaceMapping, b: &EditorWorkspaceMapping) -> bool {
+    a.package_root.is_some()
+        && a.package_root == b.package_root
+        && a.artifact_source_scope == b.artifact_source_scope
+}
+
+/// The nearest folder around `file` with a build file, or its own folder.
+fn find_package(file: &Path) -> Option<&Path> {
+    let folder = file.parent()?;
+    let with_build = folder.ancestors().find(|at| at.join("build.fol").is_file());
+    Some(with_build.unwrap_or(folder))
+}
+
+/// Whether `text` has the canonical name `name` as a word.
+fn names(text: &str, name: &str) -> bool {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .any(|word| fol_types::canonical_identifier_key(word) == name)
+}
+
+/// Whether the package of `document` seems to import the folder `folder`.
+fn imports(document: &EditorDocument, mapping: &EditorWorkspaceMapping, folder: &str) -> bool {
+    let build = mapping.package_root.as_ref().map(|r| r.join("build.fol"));
+    let build = build.and_then(|path| std::fs::read_to_string(path).ok());
+    let build = build.unwrap_or_default();
+    let mut lines = document.text.lines().chain(build.lines());
+    lines.any(|line| {
+        line.contains(folder) && (line.trim_start().starts_with("use") || line.contains("add_dep"))
+    })
+}
+
+/// The name at `position` and what it stands for, when it can be renamed.
+fn renameable(
+    server: &mut EditorLspServer,
+    document: &EditorDocument,
+    snapshot: &SemanticSnapshot,
+    position: LspPosition,
+) -> EditorResult<(LspRange, Target)> {
+    let invalid = |message: String| EditorError::new(EditorErrorKind::InvalidInput, message);
+    let (line, character) = (position.line, position.character);
+    let name = snapshot
+        .name_at(position)
+        .ok_or_else(|| invalid(format!("no rename target at {line}:{character}")))?;
+    let target = snapshot
+        .target_of(&name.meaning)
+        .map_err(|reason| invalid(format!("rename refused: {reason}")))?;
+    if let Meaning::Symbol(symbol_id) = name.meaning {
+        let program = snapshot
+            .current_resolved_package()
+            .map(|(_, program)| program);
+        let kind = program.and_then(|p| p.symbol(symbol_id)).map(|s| s.kind);
+        if matches!(kind, Some(SymbolKind::Segment) | None) {
+            return Err(refused("this kind of name cannot be renamed"));
+        }
+    }
+    let mapping = server.document_mapping(document, &document.uri)?;
+    for file in target.files() {
+        let path = Path::new(file);
+        if path.ends_with("build.fol") {
+            return Err(invalid(
+                "rename does not support build entry symbols".to_string(),
+            ));
+        }
+        let is_opened = |root: &PathBuf| overlay_source_path(path, root).is_some();
+        let is_ours = is_opened(&mapping.analysis_root)
+            || server.workspace_roots.iter().any(is_opened)
+            || mapping.package_root.is_none();
+        let is_fetched = path.components().any(|part| part.as_os_str() == ".fol");
+        if !is_ours || is_fetched {
+            return Err(refused(format_args!(
+                "`{}` is declared outside the workspace, in {file}",
+                target.name
+            )));
+        }
+    }
+    Ok((name.range, target))
+}
+
+pub(super) fn prepare(
+    server: &mut EditorLspServer,
+    document: &EditorDocument,
+    snapshot: &SemanticSnapshot,
+    position: LspPosition,
+) -> Option<LspPrepareRenameResult> {
+    let (range, _) = renameable(server, document, snapshot, position).ok()?;
+    let (_, line) = document.line_slice(range.start.line)?;
+    let length = range.end.character.saturating_sub(range.start.character);
+    let name = line.chars().skip(range.start.character as usize);
+    Some(LspPrepareRenameResult {
+        range,
+        placeholder: name.take(length as usize).collect(),
+    })
+}
+
+/// Renames what stands at `position` in every package of the workspace, or
+/// says why that would break one.
+pub(super) fn rename_at(
+    server: &mut EditorLspServer,
+    document: &EditorDocument,
+    snapshot: &Arc<SemanticSnapshot>,
+    position: LspPosition,
+    new_name: &str,
+) -> EditorResult<LspWorkspaceEdit> {
+    let (_, target) = renameable(server, document, snapshot, position)?;
+    let packages = server.packages_naming(snapshot, document, &target)?;
+    if let Some(package) = packages.unreadable.first() {
+        return Err(refused(format_args!(
+            "{package} may use `{}`, but it has errors that hide its names",
+            target.name
+        )));
+    }
+    let mut places: BTreeSet<(Site, u32)> = BTreeSet::new();
+    for package in &packages.found {
+        let found = package.occurrences.iter();
+        places.extend(found.map(|(site, length, _)| (site.clone(), *length)));
+    }
+    let mut changes: BTreeMap<String, Vec<LspTextEdit>> = BTreeMap::new();
+    for (site, length) in places {
+        changes
+            .entry(uri_of(&site.file))
+            .or_default()
+            .push(LspTextEdit {
+                range: name_range(&site, length),
+                new_text: new_name.to_string(),
+            });
+    }
+    let edit = LspWorkspaceEdit { changes };
+    for package in &packages.found {
+        validate(
+            server,
+            &package.document,
+            &package.snapshot,
+            &edit,
+            &target.name,
+        )?;
+    }
+    Ok(edit)
+}
+
+fn validate(
     server: &mut EditorLspServer,
     document: &EditorDocument,
     snapshot: &SemanticSnapshot,

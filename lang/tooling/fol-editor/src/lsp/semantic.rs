@@ -25,12 +25,13 @@ use super::completion_helpers::{
     symbol_visibility_matches_namespace_root, tactic_name_completion_items, CompletionContext,
     FALLBACK_ALIAS_PREFIXES, FALLBACK_ROUTINE_PREFIXES, FALLBACK_TYPE_PREFIXES,
 };
+use super::names::{Meaning, NameIndex};
 use super::types::{
     EditorCompletionItem, LspCallHierarchyIncomingCall, LspCallHierarchyItem,
     LspCallHierarchyOutgoingCall, LspCodeLens, LspCommand, LspDocumentHighlight, LspDocumentLink,
     LspDocumentSymbol, LspFoldingRange, LspHover, LspInlayHint, LspParameterInformation,
-    LspPrepareRenameResult, LspSelectionRange, LspSignatureHelp, LspSignatureInformation,
-    LspTypeHierarchyItem, LspWorkspaceSymbol,
+    LspSelectionRange, LspSignatureHelp, LspSignatureInformation, LspTypeHierarchyItem,
+    LspWorkspaceSymbol,
 };
 
 const SEMANTIC_TOKEN_TYPES: &[&str] = &[
@@ -72,24 +73,92 @@ pub(crate) struct SemanticSnapshot {
     pub(super) analyzed_package_root: Option<PathBuf>,
     pub(super) source_document_path: PathBuf,
     pub(super) source_package_root: Option<PathBuf>,
+    /// The text of the document that was analyzed.
+    pub(super) document_text: std::sync::Arc<str>,
     pub(super) active_fol_model: Option<TypecheckCapabilityModel>,
+    pub(super) target_board: Option<fol_types::TargetBoard>,
     pub(super) active_internal_standard_aliases: Vec<String>,
     pub(super) fol_model_scope_unresolved: bool,
+    /// The bundled standard library the package was analyzed against.
+    pub(super) std_root: Option<PathBuf>,
     pub(super) compiler_diagnostics: Vec<fol_diagnostics::Diagnostic>,
     pub(super) diagnostics: Vec<LspDiagnostic>,
     pub(super) resolved_workspace: Option<fol_resolver::ResolvedWorkspace>,
+    /// The typed packages, as far as they could be typed.
     pub(super) typed_workspace: Option<fol_typecheck::TypedWorkspace>,
+    pub(super) has_type_errors: bool,
     /// The checked C-import interfaces the workspace was resolved against.
     pub(super) c_imports: Vec<fol_abi::ImportedInterface>,
     /// The proof input of the analyzed package, when it declares erased
     /// declarations; collected during analysis.
     pub(super) proof_input: Option<fol_proof::front::ProofInput>,
-    pub(super) proof_outcome: std::sync::Arc<super::proofs::ProofOutcomeCache>,
+    /// Whether another thread checks the proofs, so that nothing here may.
+    pub(super) proofs_are_deferred: bool,
+    pub(super) proofs: std::sync::Arc<super::proofs::ProofResults>,
     pub(super) span_index: std::sync::OnceLock<super::analysis::SyntaxSpanIndex>,
     pub(super) asm_snapshot: Option<super::asm::AsmSnapshot>,
+    /// The texts of the open documents that the analysis saw.
+    pub(super) open_sources: fol_stream::SourceOverlay,
+    pub(super) names: std::sync::OnceLock<NameIndex>,
+    /// The scopes of the package's other files, for those that were asked for.
+    pub(super) other_scopes:
+        std::sync::Mutex<std::collections::BTreeMap<String, super::analysis::SyntaxSpanIndex>>,
+    /// The texts of files that are not open, once they were needed.
+    pub(super) disk_texts:
+        std::sync::Mutex<std::collections::BTreeMap<String, Option<std::sync::Arc<str>>>>,
 }
 
 impl SemanticSnapshot {
+    /// A snapshot of `document` that no compiler stage has looked at yet.
+    pub(super) fn of_document(
+        document: &EditorDocument,
+        mapping: &crate::EditorWorkspaceMapping,
+    ) -> Self {
+        Self {
+            source_analysis_root: mapping.analysis_root.clone(),
+            analyzed_analysis_root: mapping.analysis_root.clone(),
+            analyzed_path: Some(mapping.document_path.clone()),
+            analyzed_package_root: mapping.package_root.clone(),
+            source_document_path: mapping.document_path.clone(),
+            source_package_root: mapping.package_root.clone(),
+            document_text: std::sync::Arc::from(document.text.as_str()),
+            active_fol_model: mapping.active_fol_model,
+            target_board: mapping.target_board,
+            active_internal_standard_aliases: mapping.active_internal_standard_aliases.clone(),
+            fol_model_scope_unresolved: mapping.fol_model_scope_unresolved,
+            std_root: None,
+            compiler_diagnostics: Vec::new(),
+            diagnostics: Vec::new(),
+            resolved_workspace: None,
+            typed_workspace: None,
+            has_type_errors: false,
+            c_imports: Vec::new(),
+            proof_input: None,
+            proofs_are_deferred: false,
+            proofs: std::sync::Arc::new(super::proofs::ProofResults::default()),
+            span_index: std::sync::OnceLock::new(),
+            asm_snapshot: None,
+            open_sources: fol_stream::SourceOverlay::new(),
+            names: std::sync::OnceLock::new(),
+            other_scopes: std::sync::Mutex::default(),
+            disk_texts: std::sync::Mutex::default(),
+        }
+    }
+
+    /// `document` as it was when this snapshot was made.
+    pub(super) fn analyzed_document(
+        &self,
+        document: &EditorDocument,
+    ) -> EditorResult<EditorDocument> {
+        EditorDocument::new(document.uri.clone(), 0, self.document_text.to_string())
+    }
+
+    /// Whether the files were analyzed where they are, not in a copy.
+    pub(super) fn is_analyzed_in_place(&self) -> bool {
+        let analyzed = self.source_analysis_root.canonicalize();
+        analyzed.is_ok_and(|root| root == self.analyzed_analysis_root)
+    }
+
     pub(super) fn map_analyzed_file_to_source(&self, file: &str) -> String {
         let analyzed = Path::new(file);
         if let Some(analyzed_pkg) = self.analyzed_package_root.as_deref() {
@@ -199,8 +268,48 @@ impl SemanticSnapshot {
         document: &EditorDocument,
         position: LspPosition,
     ) -> Option<LspSignatureHelp> {
+        self.signature_help_from(document, position, position)
+    }
+
+    /// The signature of the call around `position` of `document`, looking up
+    /// its names from `known`, a position of the analyzed text.
+    pub(super) fn signature_help_from(
+        &self,
+        document: &EditorDocument,
+        position: LspPosition,
+        known: LspPosition,
+    ) -> Option<LspSignatureHelp> {
         let cursor_offset = offset_for_position(&document.text, position)?;
-        if let Some(typed) = self.typed_workspace.as_ref() {
+        let mut help = self.positional_signature_help(document, known, cursor_offset)?;
+        // `name = value` decides by itself which parameter it is for.
+        let masked = crate::source_scan::mask_non_code(&document.text);
+        let argument = find_enclosing_call_lexically(&masked, cursor_offset)
+            .map(|(_, open)| argument_before(&masked, open, cursor_offset));
+        let named = argument.and_then(|argument| {
+            let (name, value) = argument.split_once('=')?;
+            let is_name = !name.trim().is_empty() && !value.starts_with('=');
+            is_name.then(|| fol_types::canonical_identifier_key(name.trim()))
+        });
+        if let (Some(named), Some(signature)) = (named, help.signatures.first()) {
+            let at = signature.parameters.iter().position(|parameter| {
+                let name = parameter.label.split(':').next().unwrap_or("").trim();
+                fol_types::canonical_identifier_key(name) == named
+            });
+            if let Some(at) = at {
+                help.active_parameter = Some(at as u32);
+            }
+        }
+        Some(help)
+    }
+
+    fn positional_signature_help(
+        &self,
+        document: &EditorDocument,
+        known: LspPosition,
+        cursor_offset: usize,
+    ) -> Option<LspSignatureHelp> {
+        let is_analyzed = *document.text == *self.document_text;
+        if let Some(typed) = self.typed_workspace.as_ref().filter(|_| is_analyzed) {
             if let Some((package, program)) = self.current_resolved_package() {
                 if let Some(typed_package) = typed.package(&package.identity) {
                     if let Some(call_site) =
@@ -230,7 +339,7 @@ impl SemanticSnapshot {
                 }
             }
         }
-        self.lexical_signature_help(document, position, cursor_offset)
+        self.lexical_signature_help(document, known, cursor_offset)
     }
 
     fn signature_help_for_symbol(
@@ -338,6 +447,19 @@ impl SemanticSnapshot {
             }
         }
         let without_turbofish = trimmed.split("::[").next().unwrap_or(trimmed).trim();
+        self.declared_signature_help(position, without_turbofish, active_param)
+            .or_else(|| {
+                let (qualifier, name) = without_turbofish.rsplit_once("::")?;
+                self.library_signature_help(qualifier.trim(), name.trim(), active_param)
+            })
+    }
+
+    fn declared_signature_help(
+        &self,
+        position: LspPosition,
+        without_turbofish: &str,
+        active_param: usize,
+    ) -> Option<LspSignatureHelp> {
         let (package, program) = self.current_resolved_package()?;
         let typed_package = self.typed_workspace.as_ref()?.package(&package.identity)?;
         let typed_program = &typed_package.program;
@@ -346,8 +468,29 @@ impl SemanticSnapshot {
             let method_name = method_raw.trim();
             let receiver = receiver_raw.trim();
             if !method_name.is_empty() && !receiver.is_empty() {
-                if let Some(items) = self.dot_member_completion_items(document, receiver, position)
-                {
+                let method_key = fol_types::canonical_identifier_key(method_name);
+                let scope = self.scope_at_position(position);
+                let owner = scope
+                    .and_then(|(_, scope)| self.receiver_type(receiver, scope))
+                    .and_then(|(typed, ty)| declared_symbol_of_type(typed, ty));
+                let own_method = typed_program.all_typed_symbols().find(|method| {
+                    let receiver = method.receiver_type;
+                    let named = program.symbol(method.symbol_id);
+                    owner.is_some()
+                        && receiver.and_then(|ty| declared_symbol_of_type(typed_program, ty))
+                            == owner
+                        && named.is_some_and(|symbol| symbol.canonical_name == method_key)
+                });
+                if let Some(method) = own_method {
+                    return self.signature_help_for_symbol(
+                        program,
+                        typed_program,
+                        method.symbol_id,
+                        method_name,
+                        active_param,
+                    );
+                }
+                if let Some(items) = self.dot_member_completion_items(receiver, position) {
                     if let Some(item) = items
                         .into_iter()
                         .find(|i| i.label == method_name && i.kind == 2)
@@ -361,7 +504,6 @@ impl SemanticSnapshot {
                         }
                     }
                 }
-                let method_key = fol_types::canonical_identifier_key(method_name);
                 if let Some(tsym) = typed_program.all_typed_symbols().find(|ts| {
                     ts.receiver_type.is_some()
                         && program
@@ -530,7 +672,6 @@ impl SemanticSnapshot {
         actions.extend(self.auto_import_code_actions(document, uri, range, requested_diagnostics));
         actions.extend(self.explicit_type_code_actions(document, uri, range));
         actions.extend(self.missing_standard_stub_code_actions(document, uri, range));
-        actions.extend(self.when_arms_code_actions(document, uri, range));
         actions.extend(self.mutability_toggle_code_actions(document, uri, range));
         if let Some(organize) = self.organize_imports_code_action(document, uri) {
             actions.push(organize);
@@ -646,7 +787,7 @@ impl SemanticSnapshot {
             let mut stub_text = String::new();
             for (kw, name, params, ret) in &missing_methods {
                 stub_text.push_str(&format!(
-                    "\n{kw} ({type_name}){name}({params}){ret} = {{\n    \n}};\n"
+                    "\n{kw} ({type_name}){name}({params}){ret} = {{\n    panic \"not implemented\";\n}};\n"
                 ));
             }
             let lines: Vec<&str> = document.text.split('\n').collect();
@@ -701,7 +842,7 @@ impl SemanticSnapshot {
             .typed_workspace
             .as_ref()
             .and_then(|typed| typed.package(&package.identity));
-        if typed_package.is_none() {
+        if typed_package.is_none() || self.has_type_errors {
             return self
                 .missing_standard_stub_from_resolved(document, uri, range, program, &path_text);
         }
@@ -764,7 +905,7 @@ impl SemanticSnapshot {
                         .map(|ty| format!(": {}", render_checked_type(table, ty)))
                         .unwrap_or_default();
                     stub_text.push_str(&format!(
-                        "\n{kw} ({}){}({params}){ret} = {{\n    \n}};\n",
+                        "\n{kw} ({}){}({params}){ret} = {{\n    panic \"not implemented\";\n}};\n",
                         type_sym.name, routine.name
                     ));
                 }
@@ -933,332 +1074,37 @@ impl SemanticSnapshot {
         actions
     }
 
-    fn when_arms_code_actions(
+    /// The paths by which code of the document can name the type `ty`.
+    pub(super) fn names_of_type(
         &self,
-        document: &EditorDocument,
-        uri: &str,
-        range: LspRange,
-    ) -> Vec<super::types::LspCodeAction> {
-        let lines: Vec<&str> = document
-            .text
-            .split('\n')
-            .map(|l| l.strip_suffix('\r').unwrap_or(l))
-            .collect();
-        let target_line = range.start.line as usize;
-        let Some(when_line_idx) = (0..=target_line.min(lines.len().saturating_sub(1)))
-            .rev()
-            .take(4)
-            .find(|&i| {
-                let t = lines[i].trim_start();
-                t.starts_with("when(") || t.starts_with("when (")
-            })
-        else {
+        typed: &fol_typecheck::TypedProgram,
+        ty: fol_typecheck::CheckedTypeId,
+    ) -> Vec<String> {
+        let program = self.current_program();
+        let symbol = declared_symbol_of_type(typed, ty);
+        let Some((program, symbol)) = program.zip(symbol) else {
             return Vec::new();
         };
-        let header = lines[when_line_idx];
-        let Some(when_pos) = header.find("when") else {
+        let Some(symbol) = program.symbol(symbol) else {
             return Vec::new();
         };
-        let after_when = &header[when_pos + 4..];
-        let Some(open_p) = after_when.find('(') else {
-            return Vec::new();
-        };
-        let rest_after_when = &after_when[open_p + 1..];
-        let Some(close_p) = rest_after_when.find(')') else {
-            return Vec::new();
-        };
-        let scrutinee = rest_after_when[..close_p].trim();
-        if scrutinee.is_empty() {
-            return Vec::new();
-        }
-
-        // Locate closing `}` of this `when(...) { ... }` block using comment/string masking.
-        let normalized = document.text.replace("\r\n", "\n").replace('\r', "\n");
-        let scan = crate::source_scan::scan_source(&normalized);
-        let raw_lines: Vec<&str> = normalized.split('\n').collect();
-        let masked_lines: Vec<&str> = scan.masked_code.split('\n').collect();
-        let mut depth = 0i32;
-        let mut seen_open = false;
-        let mut close_line: Option<usize> = None;
-        let mut close_byte_on_line: Option<usize> = None;
-        let mut body_text = String::new();
-        for (idx, line) in masked_lines.iter().enumerate().skip(when_line_idx) {
-            for (byte_idx, ch) in line.char_indices() {
-                if ch == '{' {
-                    depth += 1;
-                    seen_open = true;
-                } else if ch == '}' {
-                    depth -= 1;
-                    if seen_open && depth == 0 {
-                        close_line = Some(idx);
-                        close_byte_on_line = Some(byte_idx);
-                        break;
-                    }
-                }
-            }
-            if close_line.is_some() {
-                if idx == when_line_idx {
-                    if let (Some(open_b), Some(close_b)) = (line.find('{'), close_byte_on_line) {
-                        if open_b < close_b {
-                            body_text.push_str(&line[open_b + 1..close_b]);
-                        }
-                    }
-                }
-                break;
-            }
-            if idx > when_line_idx {
-                body_text.push_str(line);
-                body_text.push('\n');
+        let mut names = vec![symbol.name.clone()];
+        let own = format!("{}::", program.package_name());
+        let here = self.current_namespace().unwrap_or_default();
+        for (_, scope) in program.scopes.iter_with_ids() {
+            let fol_resolver::ScopeKind::NamespaceRoot { namespace } = &scope.kind else {
+                continue;
+            };
+            let holds = scope.symbols.iter().any(|id| {
+                let other = program.symbol(*id);
+                other.is_some_and(|other| other.id == symbol.id || other.origin == symbol.origin)
+            });
+            if holds && *namespace != here {
+                let path = namespace.strip_prefix(&own).unwrap_or(namespace);
+                names.push(format!("{path}::{}", symbol.name));
             }
         }
-        let Some(close_line) = close_line else {
-            return Vec::new();
-        };
-
-        let expected_arms =
-            self.when_expected_arms_for_scrutinee(document, scrutinee, when_line_idx);
-        if expected_arms.is_empty() {
-            return Vec::new();
-        }
-        let compact_body: String = body_text.chars().filter(|c| !c.is_whitespace()).collect();
-        let missing: Vec<String> = expected_arms
-            .into_iter()
-            .filter(|(needles, _)| {
-                !needles
-                    .iter()
-                    .any(|needle| compact_body.contains(needle.as_str()))
-            })
-            .map(|(_, arm)| arm)
-            .collect();
-        if missing.is_empty() {
-            return Vec::new();
-        }
-
-        let base_indent: String = header.chars().take_while(|c| c.is_whitespace()).collect();
-        let arm_indent = format!("{base_indent}    ");
-        let arms_block = missing
-            .into_iter()
-            .map(|arm| format!("{arm_indent}{arm}\n"))
-            .collect::<String>();
-        let (insert_pos, new_text) = if close_line == when_line_idx {
-            let close_b = close_byte_on_line.unwrap_or(0);
-            let raw_close = raw_lines.get(close_line).copied().unwrap_or("");
-            let close_col = raw_close[..close_b.min(raw_close.len())].chars().count() as u32;
-            (
-                LspPosition {
-                    line: close_line as u32,
-                    character: close_col,
-                },
-                format!("\n{arms_block}{base_indent}"),
-            )
-        } else {
-            (
-                LspPosition {
-                    line: close_line as u32,
-                    character: 0,
-                },
-                arms_block,
-            )
-        };
-        let mut changes = std::collections::BTreeMap::new();
-        changes.insert(
-            uri.to_string(),
-            vec![LspTextEdit {
-                range: LspRange {
-                    start: insert_pos,
-                    end: insert_pos,
-                },
-                new_text,
-            }],
-        );
-        vec![super::types::LspCodeAction {
-            title: "Fill missing `when` arms".to_string(),
-            kind: "refactor.rewrite".to_string(),
-            diagnostics: Vec::new(),
-            is_preferred: None,
-            edit: LspWorkspaceEdit { changes },
-        }]
-    }
-
-    fn when_expected_arms_for_scrutinee(
-        &self,
-        document: &EditorDocument,
-        scrutinee: &str,
-        when_line_idx: usize,
-    ) -> Vec<(Vec<String>, String)> {
-        let mut arms = Vec::new();
-        if let Some((package, program)) = self.current_resolved_package() {
-            if let Some(typed_pkg) = self
-                .typed_workspace
-                .as_ref()
-                .and_then(|w| w.package(&package.identity))
-            {
-                let tprog = &typed_pkg.program;
-                let table = tprog.type_table();
-                let pos = LspPosition {
-                    line: when_line_idx as u32,
-                    character: 0,
-                };
-                if let Some((_, mut scope_id)) = self.scope_at_position(pos) {
-                    let key = fol_types::canonical_identifier_key(scrutinee);
-                    let mut found_ty = None;
-                    loop {
-                        if let Some(sym) = program
-                            .symbols_named_in_scope(scope_id, &key)
-                            .into_iter()
-                            .find(|s| {
-                                matches!(
-                                    s.kind,
-                                    fol_resolver::SymbolKind::ValueBinding
-                                        | fol_resolver::SymbolKind::LabelBinding
-                                        | fol_resolver::SymbolKind::Parameter
-                                        | fol_resolver::SymbolKind::Capture
-                                )
-                            })
-                        {
-                            found_ty = tprog.typed_symbol(sym.id).and_then(|ts| ts.declared_type);
-                            break;
-                        }
-                        let Some(parent) = program.scope(scope_id).and_then(|s| s.parent) else {
-                            break;
-                        };
-                        scope_id = parent;
-                    }
-                    if let Some(ty_id) = found_ty {
-                        let declared_name = declared_type_name(tprog, ty_id);
-                        let inner = peel_ownership_type(tprog, ty_id);
-                        match table.get(inner) {
-                            Some(fol_typecheck::CheckedType::Entry { variants }) => {
-                                let qual = |vname: &str| match &declared_name {
-                                    Some(tn) => format!("{tn}::{vname}"),
-                                    None => vname.to_string(),
-                                };
-                                if let Some(layout) = tprog.entry_layout(inner) {
-                                    for v in layout {
-                                        let q = qual(&v.name);
-                                        if v.payload.is_some() {
-                                            arms.push((
-                                                vec![format!("is({q}("), format!("is({}(", v.name)],
-                                                format!("is ({q}(v)) {{ }}"),
-                                            ));
-                                        } else {
-                                            arms.push((
-                                                vec![format!("is({q})"), format!("is({})", v.name)],
-                                                format!("is ({q}) {{ }}"),
-                                            ));
-                                        }
-                                    }
-                                } else {
-                                    for (name, payload) in variants {
-                                        let q = qual(name);
-                                        if payload.is_some() {
-                                            arms.push((
-                                                vec![format!("is({q}("), format!("is({name}(")],
-                                                format!("is ({q}(v)) {{ }}"),
-                                            ));
-                                        } else {
-                                            arms.push((
-                                                vec![format!("is({q})"), format!("is({name})")],
-                                                format!("is ({q}) {{ }}"),
-                                            ));
-                                        }
-                                    }
-                                }
-                                return arms;
-                            }
-                            Some(fol_typecheck::CheckedType::Optional { .. }) => {
-                                return vec![
-                                    (vec!["on(".to_string()], "on (v) { }".to_string()),
-                                    (
-                                        vec!["*{".to_string(), "*->".to_string()],
-                                        "* { }".to_string(),
-                                    ),
-                                ];
-                            }
-                            Some(fol_typecheck::CheckedType::Error { .. }) => {
-                                return vec![
-                                    (vec!["on(".to_string()], "on (e) { }".to_string()),
-                                    (
-                                        vec!["*{".to_string(), "*->".to_string()],
-                                        "* { }".to_string(),
-                                    ),
-                                ];
-                            }
-                            Some(fol_typecheck::CheckedType::Builtin(
-                                fol_typecheck::BuiltinType::Bool,
-                            )) => {
-                                return vec![
-                                    (
-                                        vec!["is(true)".to_string(), "case(true)".to_string()],
-                                        "is (true) { }".to_string(),
-                                    ),
-                                    (
-                                        vec!["is(false)".to_string(), "case(false)".to_string()],
-                                        "is (false) { }".to_string(),
-                                    ),
-                                ];
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            }
-        }
-        // Fallback text scan when unresolved
-        let prefix = document
-            .text
-            .split('\n')
-            .take(when_line_idx + 1)
-            .collect::<Vec<_>>()
-            .join("\n");
-        if let Some(ty_expr) = fallback_binding_type_expr(&prefix, scrutinee) {
-            let trimmed = ty_expr.trim();
-            if trimmed == "bol" {
-                return vec![
-                    (
-                        vec!["is(true)".to_string(), "case(true)".to_string()],
-                        "is (true) { }".to_string(),
-                    ),
-                    (
-                        vec!["is(false)".to_string(), "case(false)".to_string()],
-                        "is (false) { }".to_string(),
-                    ),
-                ];
-            } else if trimmed.starts_with("opt[") {
-                return vec![
-                    (vec!["on(".to_string()], "on (v) { }".to_string()),
-                    (
-                        vec!["*{".to_string(), "*->".to_string()],
-                        "* { }".to_string(),
-                    ),
-                ];
-            } else if trimmed.starts_with("err[") {
-                return vec![
-                    (vec!["on(".to_string()], "on (e) { }".to_string()),
-                    (
-                        vec!["*{".to_string(), "*->".to_string()],
-                        "* { }".to_string(),
-                    ),
-                ];
-            } else {
-                let clean = strip_fallback_type_wrappers(trimmed);
-                for (name, detail) in fallback_entry_variants_for_type(&document.text, &clean) {
-                    let q = format!("{clean}::{name}");
-                    if detail == "variant" {
-                        arms.push((
-                            vec![format!("is({q})"), format!("is({name})")],
-                            format!("is ({q}) {{ }}"),
-                        ));
-                    } else {
-                        arms.push((
-                            vec![format!("is({q}("), format!("is({name}(")],
-                            format!("is ({q}(v)) {{ }}"),
-                        ));
-                    }
-                }
-            }
-        }
-        arms
+        names
     }
 
     fn mutability_toggle_code_actions(
@@ -1821,9 +1667,7 @@ impl SemanticSnapshot {
                     if let Some(items) = self.mutex_completion_items(document, receiver, position) {
                         return items;
                     }
-                    if let Some(items) =
-                        self.dot_member_completion_items(document, receiver, position)
-                    {
+                    if let Some(items) = self.dot_member_completion_items(receiver, position) {
                         return items;
                     }
                     if let Some(items) =
@@ -2205,14 +2049,14 @@ impl SemanticSnapshot {
         )
     }
 
-    pub(super) fn dot_member_completion_items(
+    /// The type of the expression `receiver`, as written before a `.`, for
+    /// code in `scope_id`.
+    pub(super) fn receiver_type(
         &self,
-        _document: &EditorDocument,
         receiver: &str,
-        position: LspPosition,
-    ) -> Option<Vec<EditorCompletionItem>> {
-        let (package, _) = self.current_resolved_package()?;
-        let (program, mut scope_id) = self.scope_at_position(position)?;
+        mut scope_id: fol_resolver::ScopeId,
+    ) -> Option<(&fol_typecheck::TypedProgram, fol_typecheck::CheckedTypeId)> {
+        let (package, program) = self.current_resolved_package()?;
         let typed_package = self.typed_workspace.as_ref()?.package(&package.identity)?;
         let typed_program = &typed_package.program;
         let table = typed_program.type_table();
@@ -2328,6 +2172,18 @@ impl SemanticSnapshot {
                 current_type = unwrap_indexed_element_type(typed_program, current_type)?;
             }
         }
+
+        Some((typed_program, current_type))
+    }
+
+    pub(super) fn dot_member_completion_items(
+        &self,
+        receiver: &str,
+        position: LspPosition,
+    ) -> Option<Vec<EditorCompletionItem>> {
+        let (program, scope_id) = self.scope_at_position(position)?;
+        let (typed_program, current_type) = self.receiver_type(receiver, scope_id)?;
+        let table = typed_program.type_table();
 
         let mut items = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
@@ -2779,9 +2635,7 @@ impl SemanticSnapshot {
             }
         });
         if locked_before {
-            if let Some(member_items) =
-                self.dot_member_completion_items(document, receiver, position)
-            {
+            if let Some(member_items) = self.dot_member_completion_items(receiver, position) {
                 items.extend(member_items);
             }
         }
@@ -2817,9 +2671,7 @@ impl SemanticSnapshot {
             }
         });
         if locked_before {
-            if let Some(member_items) =
-                self.dot_member_completion_items(document, receiver, position)
-            {
+            if let Some(member_items) = self.dot_member_completion_items(receiver, position) {
                 items.extend(member_items);
             }
         }
@@ -2889,7 +2741,7 @@ impl SemanticSnapshot {
                 )
             })
             .filter(|symbol| completion_symbol_is_root_visible(program, symbol))
-            .map(completion_item_from_symbol)
+            .map(|symbol| self.completion_item(symbol))
             .collect()
     }
 
@@ -2979,7 +2831,7 @@ impl SemanticSnapshot {
                         is_c_import_scope
                             || symbol_visibility_matches_namespace_root(symbol, imported_root)
                     })
-                    .map(completion_item_from_symbol),
+                    .map(|symbol| self.completion_item(symbol)),
             );
         }
 
@@ -2996,7 +2848,7 @@ impl SemanticSnapshot {
                         is_c_import_scope
                             || symbol_visibility_matches_namespace_root(symbol, imported_root)
                     })
-                    .map(completion_item_from_symbol),
+                    .map(|symbol| self.completion_item(symbol)),
             );
         }
 
@@ -3021,20 +2873,10 @@ impl SemanticSnapshot {
                 .iter()
                 .any(|alias| alias == qualifier)
         {
-            if let Some(std_root) = fol_package::available_bundled_std_root() {
-                if let Ok(entries) = std::fs::read_dir(&std_root) {
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        if path.is_dir() {
-                            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                                if !name.starts_with('.') && path.join("lib.fol").is_file() {
-                                    child_namespaces.insert(name.to_string());
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            let std_root = self.std_root.clone();
+            let std_root = std_root.or_else(fol_package::available_bundled_std_root);
+            let modules = std_root.and_then(|root| fol_package::std_submodule_names(&root));
+            child_namespaces.extend(modules.into_iter().flatten());
         }
         items.extend(child_namespaces.into_iter().map(completion_namespace_item));
 
@@ -3047,7 +2889,7 @@ impl SemanticSnapshot {
         editor_implemented_intrinsics()
             .iter()
             .filter(|entry| entry.surface == IntrinsicSurface::DotRootCall)
-            .filter(|entry| editor_intrinsic_available_for_board(model, None, **entry))
+            .filter(|entry| editor_intrinsic_available_for_board(model, self.target_board, **entry))
             .map(|entry| completion_intrinsic_item(entry.name))
             .collect()
     }
@@ -3088,6 +2930,73 @@ impl SemanticSnapshot {
             .filter(|info| editor_processor_keyword_available_in_model(model, **info))
             .map(|info| completion_keyword_item(info.name))
             .collect()
+    }
+
+    /// The completion of `symbol`, which is a constant when it is declared
+    /// with `con`.
+    fn completion_item(&self, symbol: &fol_resolver::ResolvedSymbol) -> EditorCompletionItem {
+        let mut item = completion_item_from_symbol(symbol);
+        let is_binding = matches!(
+            symbol.kind,
+            fol_resolver::SymbolKind::ValueBinding | fol_resolver::SymbolKind::LabelBinding
+        );
+        let origin = symbol.origin.as_ref().filter(|_| is_binding);
+        let line = origin.and_then(|origin| {
+            let text = self.text_of(origin.file.as_deref()?)?;
+            let line = text.split('\n').nth(origin.line.checked_sub(1)?)?;
+            Some(line.chars().take(origin.column.saturating_sub(1)).collect())
+        });
+        let head: String = line.unwrap_or_default();
+        if super::outline::is_constant(&crate::source_scan::mask_non_code(&head), head.len()) {
+            item.kind = 21;
+        }
+        item
+    }
+
+    /// What the build API says of the name at `position` of a build file.
+    pub(super) fn build_hover_at(
+        &self,
+        document: &EditorDocument,
+        position: LspPosition,
+    ) -> Option<LspHover> {
+        if !self.source_document_path.ends_with("build.fol") {
+            return None;
+        }
+        let range = word_range_at(&document.text, position)?;
+        let (_, line) = document.line_slice(position.line)?;
+        let (start, end) = (range.start.character as usize, range.end.character as usize);
+        let word: String = line.chars().skip(start).take(end - start).collect();
+        let before: String = line.chars().take(start).collect();
+        let contents = match before.strip_suffix('.') {
+            Some(receiver) => {
+                let is_name = |c: char| c.is_alphanumeric() || c == '_';
+                let receiver = &receiver[receiver.trim_end_matches(is_name).len()..];
+                let family = classify_build_receiver(&document.text, receiver)?;
+                let method = fol_package::canonical_build_context_method_signatures()
+                    .into_iter()
+                    .chain(fol_package::canonical_graph_method_signatures())
+                    .chain(fol_package::canonical_handle_method_signatures())
+                    .find(|known| known.receiver == family && known.name == word)?;
+                let parameters = method.params.iter();
+                let parameters: Vec<_> = parameters
+                    .map(|p| format!("{}: {:?}", p.name, p.shape).to_lowercase())
+                    .collect();
+                let returns = method.returns.map(|family| format!(": {family:?}"));
+                format!(
+                    "method {family:?}.{word}({}){}",
+                    parameters.join(", "),
+                    returns.unwrap_or_default()
+                )
+            }
+            None => {
+                let family = classify_build_receiver(&document.text, &word)?;
+                format!("binding {word}: {family:?}")
+            }
+        };
+        Some(LspHover {
+            contents,
+            range: Some(range),
+        })
     }
 
     // COMPILER-BACKED: reads from resolver scope chain
@@ -3133,7 +3042,7 @@ impl SemanticSnapshot {
                         }
                     }
                 }
-                items.push(completion_item_from_symbol(symbol));
+                items.push(self.completion_item(symbol));
             }
             cursor = program
                 .scope(current_scope_id)
@@ -3179,7 +3088,7 @@ impl SemanticSnapshot {
             .flat_map(|scope_id| program.symbols_in_scope(scope_id))
             .filter(|symbol| symbol.mounted_from.is_none())
             .filter(|symbol| keep(program, symbol))
-            .map(completion_item_from_symbol)
+            .map(|symbol| self.completion_item(symbol))
             .collect()
     }
 
@@ -3195,7 +3104,7 @@ impl SemanticSnapshot {
                 if symbol.kind != fol_resolver::SymbolKind::ImportAlias {
                     continue;
                 }
-                items.push(completion_item_from_symbol(symbol));
+                items.push(self.completion_item(symbol));
             }
             cursor = program
                 .scope(current_scope_id)
@@ -3385,6 +3294,11 @@ impl SemanticSnapshot {
                     .collect();
             }
         }
+        if let Some(items) = self.library_completion_items(qualifier) {
+            if !items.is_empty() {
+                return items;
+            }
+        }
         let mut items = self.fallback_local_namespace_items(qualifier, open_documents);
         items.extend(self.fallback_imported_package_items(qualifier, document, open_documents));
         mark_fallback_completion_items(dedupe_completion_items(items))
@@ -3541,11 +3455,16 @@ impl SemanticSnapshot {
         &self,
         program: &fol_resolver::ResolvedProgram,
     ) -> &super::analysis::SyntaxSpanIndex {
-        self.span_index
-            .get_or_init(|| super::analysis::SyntaxSpanIndex::build(program))
+        self.span_index.get_or_init(|| {
+            let document = self
+                .analyzed_path
+                .as_deref()
+                .map(|path| (path, &*self.document_text));
+            super::analysis::SyntaxSpanIndex::build(program, document)
+        })
     }
 
-    fn scope_at_position(
+    pub(super) fn scope_at_position(
         &self,
         position: LspPosition,
     ) -> Option<(&fol_resolver::ResolvedProgram, fol_resolver::ScopeId)> {
@@ -3633,7 +3552,7 @@ impl SemanticSnapshot {
             program,
             analyzed_path.as_path(),
             position,
-            Some(self.span_index(program)),
+            self.span_index(program),
         )
     }
 
@@ -3886,7 +3805,9 @@ impl SemanticSnapshot {
             .unwrap_or_default();
         let header = if matches!(
             symbol.kind,
-            fol_resolver::SymbolKind::Standard | fol_resolver::SymbolKind::ClauseLabel
+            fol_resolver::SymbolKind::Standard
+                | fol_resolver::SymbolKind::ClauseLabel
+                | fol_resolver::SymbolKind::ImportAlias
         ) && type_summary == "unknown"
         {
             format!("{kind_label} {}", symbol.name)
@@ -3911,31 +3832,6 @@ impl SemanticSnapshot {
                 })
             }),
         })
-    }
-
-    pub(super) fn hover_for_reference(
-        &self,
-        reference: &fol_resolver::ResolvedReference,
-        position: LspPosition,
-    ) -> Option<LspHover> {
-        let mut hover =
-            self.hover_for_symbol(reference.resolved?, position, Some(reference.scope))?;
-        if let (Some((_, program)), Some(syntax_id)) =
-            (self.current_resolved_package(), reference.anchor())
-        {
-            if let Some(origin) = program.syntax_index().origin(syntax_id) {
-                hover.range = Some(location_to_range(&fol_diagnostics::DiagnosticLocation {
-                    file: origin
-                        .file
-                        .as_deref()
-                        .map(|file| self.map_analyzed_file_to_source(file)),
-                    line: origin.line,
-                    column: origin.column,
-                    length: Some(origin.length),
-                }));
-            }
-        }
-        Some(hover)
     }
 
     // COMPILER-BACKED: the textual layer only locates the operand adjacent to
@@ -4301,8 +4197,7 @@ impl SemanticSnapshot {
                     .rev()
                     .collect();
                 if !recv.is_empty() {
-                    if let Some(items) = self.dot_member_completion_items(document, &recv, position)
-                    {
+                    if let Some(items) = self.dot_member_completion_items(&recv, position) {
                         if let Some(item) = items.into_iter().find(|i| i.label == word) {
                             let kind = match item.kind {
                                 5 => "field",
@@ -4322,484 +4217,54 @@ impl SemanticSnapshot {
         None
     }
 
-    pub(super) fn definition_for_reference(
+    pub(super) fn symbol_at_position(
         &self,
-        reference: &fol_resolver::ResolvedReference,
-    ) -> Option<LspLocation> {
-        self.definition_for_symbol(reference.resolved?)
+        position: LspPosition,
+    ) -> Option<fol_resolver::SymbolId> {
+        match self.name_at(position)?.meaning {
+            Meaning::Symbol(symbol_id) => Some(symbol_id),
+            _ => None,
+        }
     }
 
-    pub(super) fn references_for_reference(
-        &self,
-        reference: &fol_resolver::ResolvedReference,
-        include_declaration: bool,
-    ) -> Vec<LspLocation> {
-        let Some(symbol_id) = reference.resolved else {
-            return Vec::new();
-        };
-        self.references_for_symbol(symbol_id, include_declaration)
-    }
-
-    pub(super) fn references_for_symbol(
-        &self,
-        symbol_id: fol_resolver::SymbolId,
-        include_declaration: bool,
-    ) -> Vec<LspLocation> {
-        let Some((package, program)) = self.current_resolved_package() else {
-            return Vec::new();
-        };
-        let symbol_ids = capture_linked_symbol_ids(program, symbol_id);
-        let mut locations = Vec::new();
-
-        if include_declaration {
-            for symbol_id in &symbol_ids {
-                let Some(symbol) = program.symbol(*symbol_id) else {
-                    continue;
-                };
-                let Some(origin) = symbol.origin.as_ref() else {
-                    continue;
-                };
-                let Some(file) = origin.file.as_ref() else {
-                    continue;
-                };
-                let source_file = self.map_analyzed_file_to_source(file);
-                let loc_uri = EditorDocumentUri::from_file_path(PathBuf::from(&source_file))
-                    .map(|u| u.as_str().to_string())
-                    .unwrap_or_else(|_| format!("file://{source_file}"));
-                locations.push(LspLocation {
-                    uri: loc_uri,
-                    range: location_to_range(&fol_diagnostics::DiagnosticLocation {
-                        file: Some(source_file),
-                        line: origin.line,
-                        column: origin.column,
-                        length: Some(origin.length),
-                    }),
-                });
+    /// The hover of a name that is not a symbol of its own: a field, a
+    /// variant, a folder, or a parameter named at a call.
+    pub(super) fn hover_for_meaning(&self, meaning: &Meaning) -> Option<String> {
+        match meaning {
+            Meaning::Symbol(_) => None,
+            Meaning::Namespace(path) => Some(format!("namespace {path}")),
+            Meaning::Parameter(_) => {
+                let target = self.target_of(meaning).ok()?;
+                Some(format!("parameter {}", target.name))
             }
-        }
-
-        for hit in program
-            .all_references()
-            .filter(|hit| hit.resolved.is_some_and(|id| symbol_ids.contains(&id)))
-        {
-            let Some(syntax_id) = hit.anchor() else {
-                continue;
-            };
-            let Some(origin) = program.syntax_index().origin(syntax_id) else {
-                continue;
-            };
-            let Some(file) = origin.file.as_ref() else {
-                continue;
-            };
-            let source_file = self.map_analyzed_file_to_source(file);
-            let loc_uri = EditorDocumentUri::from_file_path(PathBuf::from(&source_file))
-                .map(|u| u.as_str().to_string())
-                .unwrap_or_else(|_| format!("file://{source_file}"));
-            locations.push(LspLocation {
-                uri: loc_uri,
-                range: location_to_range(&fol_diagnostics::DiagnosticLocation {
-                    file: Some(source_file),
-                    line: origin.line,
-                    column: origin.column,
-                    length: Some(origin.length),
-                }),
-            });
-        }
-
-        if let Some(typed_package) = self
-            .typed_workspace
-            .as_ref()
-            .and_then(|typed| typed.package(&package.identity))
-        {
-            for (syntax_id, target_id) in typed_package.program.method_call_targets() {
-                if !symbol_ids.contains(&target_id) {
-                    continue;
-                }
-                let Some(origin) = program.syntax_index().origin(syntax_id) else {
-                    continue;
-                };
-                let Some(file) = origin.file.as_ref() else {
-                    continue;
-                };
-                let source_file = self.map_analyzed_file_to_source(file);
-                let loc_uri = EditorDocumentUri::from_file_path(PathBuf::from(&source_file))
-                    .map(|u| u.as_str().to_string())
-                    .unwrap_or_else(|_| format!("file://{source_file}"));
-                locations.push(LspLocation {
-                    uri: loc_uri,
-                    range: location_to_range(&fol_diagnostics::DiagnosticLocation {
-                        file: Some(source_file),
-                        line: origin.line,
-                        column: origin.column,
-                        length: Some(origin.length),
-                    }),
-                });
-            }
-        }
-
-        locations.sort_by(|left, right| {
-            left.uri
-                .cmp(&right.uri)
-                .then(left.range.start.line.cmp(&right.range.start.line))
-                .then(left.range.start.character.cmp(&right.range.start.character))
-        });
-        locations.dedup_by(|left, right| left == right);
-        locations
-    }
-
-    pub(super) fn rename_for_reference(
-        &self,
-        reference: &fol_resolver::ResolvedReference,
-        new_name: &str,
-    ) -> EditorResult<(LspWorkspaceEdit, String)> {
-        let symbol_id = reference.resolved.ok_or_else(|| {
-            EditorError::new(EditorErrorKind::InvalidInput, "rename target is unresolved")
-        })?;
-        self.rename_for_symbol_id(symbol_id, new_name)
-    }
-
-    pub(super) fn rename_for_symbol_id(
-        &self,
-        symbol_id: fol_resolver::SymbolId,
-        new_name: &str,
-    ) -> EditorResult<(LspWorkspaceEdit, String)> {
-        ensure_renameable_identifier(new_name)?;
-        let (program, symbol) = self.validated_rename_symbol(symbol_id)?;
-        let symbol_ids = capture_linked_symbol_ids(program, symbol.id);
-
-        let mut edits = Vec::new();
-        for symbol_id in &symbol_ids {
-            let Some(symbol) = program.symbol(*symbol_id) else {
-                continue;
-            };
-            let declaration = symbol.origin.as_ref().ok_or_else(|| {
-                EditorError::new(
-                    EditorErrorKind::InvalidInput,
-                    "rename target is missing a declaration location",
-                )
-            })?;
-            let declaration_file = declaration.file.as_ref().ok_or_else(|| {
-                EditorError::new(
-                    EditorErrorKind::InvalidInput,
-                    "rename target is missing a declaration file",
-                )
-            })?;
-            edits.push((
-                self.map_analyzed_file_to_source(declaration_file),
-                LspTextEdit {
-                    range: location_to_range(&fol_diagnostics::DiagnosticLocation {
-                        file: Some(self.map_analyzed_file_to_source(declaration_file)),
-                        line: declaration.line,
-                        column: declaration.column,
-                        length: Some(declaration.length),
-                    }),
-                    new_text: new_name.to_string(),
-                },
-            ));
-        }
-
-        for hit in program
-            .all_references()
-            .filter(|hit| hit.resolved.is_some_and(|id| symbol_ids.contains(&id)))
-        {
-            let Some(syntax_id) = hit.anchor() else {
-                continue;
-            };
-            let Some(origin) = program.syntax_index().origin(syntax_id) else {
-                continue;
-            };
-            let Some(file) = origin.file.as_ref() else {
-                continue;
-            };
-            edits.push((
-                self.map_analyzed_file_to_source(file),
-                LspTextEdit {
-                    range: location_to_range(&fol_diagnostics::DiagnosticLocation {
-                        file: Some(self.map_analyzed_file_to_source(file)),
-                        line: origin.line,
-                        column: origin.column,
-                        length: Some(origin.length),
-                    }),
-                    new_text: new_name.to_string(),
-                },
-            ));
-        }
-
-        if let Some((package, _)) = self.current_resolved_package() {
-            if let Some(typed_package) = self
-                .typed_workspace
-                .as_ref()
-                .and_then(|typed| typed.package(&package.identity))
-            {
-                for (syntax_id, target_id) in typed_package.program.method_call_targets() {
-                    if !symbol_ids.contains(&target_id) {
-                        continue;
+            Meaning::Member { owner, name } => {
+                let (package, program) = self.current_resolved_package()?;
+                let typed = self.typed_workspace.as_ref()?.package(&package.identity)?;
+                let typed = &typed.program;
+                let table = typed.type_table();
+                let owner_type = typed.typed_symbol(*owner)?.declared_type?;
+                let owner_name = &program.symbol(*owner)?.name;
+                let is_it = |other: &str| fol_types::canonical_identifier_key(other) == *name;
+                let shape = table.get(peel_ownership_type(typed, owner_type))?;
+                match shape {
+                    fol_typecheck::CheckedType::Record { fields } => {
+                        let (field, ty) = fields.iter().find(|(field, _)| is_it(field))?;
+                        Some(format!(
+                            "field {field}: {}",
+                            render_checked_type(table, *ty)
+                        ))
                     }
-                    let Some(origin) = program.syntax_index().origin(syntax_id) else {
-                        continue;
-                    };
-                    let Some(file) = origin.file.as_ref() else {
-                        continue;
-                    };
-                    edits.push((
-                        self.map_analyzed_file_to_source(file),
-                        LspTextEdit {
-                            range: location_to_range(&fol_diagnostics::DiagnosticLocation {
-                                file: Some(self.map_analyzed_file_to_source(file)),
-                                line: origin.line,
-                                column: origin.column,
-                                length: Some(origin.length),
-                            }),
-                            new_text: new_name.to_string(),
-                        },
-                    ));
+                    fol_typecheck::CheckedType::Entry { variants } => {
+                        let (variant, payload) = variants.iter().find(|(name, _)| is_it(name))?;
+                        let payload = payload
+                            .map(|ty| format!(": {}", render_checked_type(table, ty)))
+                            .unwrap_or_default();
+                        Some(format!("variant {owner_name}::{variant}{payload}"))
+                    }
+                    _ => None,
                 }
             }
         }
-
-        edits.sort_by(|left, right| {
-            left.0
-                .cmp(&right.0)
-                .then(left.1.range.start.line.cmp(&right.1.range.start.line))
-                .then(
-                    left.1
-                        .range
-                        .start
-                        .character
-                        .cmp(&right.1.range.start.character),
-                )
-        });
-        edits.dedup_by(|left, right| left == right);
-        let mut changes = std::collections::BTreeMap::new();
-        for (file, edit) in edits {
-            let uri = EditorDocumentUri::from_file_path(PathBuf::from(file))?;
-            changes
-                .entry(uri.as_str().to_string())
-                .or_insert_with(Vec::new)
-                .push(edit);
-        }
-        for edits in changes.values_mut() {
-            edits.sort_by(|left, right| {
-                left.range
-                    .start
-                    .line
-                    .cmp(&right.range.start.line)
-                    .then(left.range.start.character.cmp(&right.range.start.character))
-            });
-        }
-        Ok((LspWorkspaceEdit { changes }, symbol.canonical_name.clone()))
-    }
-
-    fn validated_rename_target<'a>(
-        &'a self,
-        reference: &fol_resolver::ResolvedReference,
-    ) -> EditorResult<(
-        &'a fol_resolver::ResolvedProgram,
-        &'a fol_resolver::ResolvedSymbol,
-    )> {
-        let symbol_id = reference.resolved.ok_or_else(|| {
-            EditorError::new(EditorErrorKind::InvalidInput, "rename target is unresolved")
-        })?;
-        self.validated_rename_symbol(symbol_id)
-    }
-
-    fn validated_rename_symbol(
-        &self,
-        symbol_id: fol_resolver::SymbolId,
-    ) -> EditorResult<(
-        &fol_resolver::ResolvedProgram,
-        &fol_resolver::ResolvedSymbol,
-    )> {
-        self.resolved_workspace.as_ref().ok_or_else(|| {
-            EditorError::new(
-                EditorErrorKind::InvalidInput,
-                "rename requires a resolved workspace",
-            )
-        })?;
-        let analyzed_path = self.analyzed_path.as_ref().ok_or_else(|| {
-            EditorError::new(
-                EditorErrorKind::InvalidInput,
-                "rename target has no analyzed document path",
-            )
-        })?;
-        let analyzed_path_text = analyzed_path.to_string_lossy().to_string();
-
-        let (_, program) = self.current_resolved_package().ok_or_else(|| {
-            EditorError::new(
-                EditorErrorKind::InvalidInput,
-                "rename target symbol was not found in the resolved workspace",
-            )
-        })?;
-        let Some(symbol) = program.symbol(symbol_id) else {
-            return Err(EditorError::new(
-                EditorErrorKind::InvalidInput,
-                "rename target symbol was not found in the resolved workspace",
-            ));
-        };
-
-        if !matches!(
-            symbol.kind,
-            fol_resolver::SymbolKind::ValueBinding
-                | fol_resolver::SymbolKind::LabelBinding
-                | fol_resolver::SymbolKind::DestructureBinding
-                | fol_resolver::SymbolKind::Parameter
-                | fol_resolver::SymbolKind::GenericParameter
-                | fol_resolver::SymbolKind::Routine
-                | fol_resolver::SymbolKind::Theorem
-                | fol_resolver::SymbolKind::Type
-                | fol_resolver::SymbolKind::Alias
-                | fol_resolver::SymbolKind::Standard
-                | fol_resolver::SymbolKind::ImportAlias
-                | fol_resolver::SymbolKind::Definition
-                | fol_resolver::SymbolKind::Capture
-                | fol_resolver::SymbolKind::LoopBinder
-                | fol_resolver::SymbolKind::RollingBinder
-                | fol_resolver::SymbolKind::ClauseLabel
-        ) {
-            return Err(EditorError::new(
-                    EditorErrorKind::InvalidInput,
-                    format!(
-                        "rename currently supports same-file local and current-package top-level symbols only, not {}",
-                        render_symbol_kind(symbol.kind)
-                    ),
-                ));
-        }
-
-        let declaration = symbol.origin.as_ref().ok_or_else(|| {
-            EditorError::new(
-                EditorErrorKind::InvalidInput,
-                "rename target is missing a declaration location",
-            )
-        })?;
-        let declaration_file = declaration.file.as_ref().ok_or_else(|| {
-            EditorError::new(
-                EditorErrorKind::InvalidInput,
-                "rename target is missing a declaration file",
-            )
-        })?;
-        // Build manifests (`build.fol`) declare the build entry graph, not
-        // ordinary renameable source. The build entry routine name is a
-        // fixed contract with the build system, so rename stays outside the
-        // safe boundary for symbols declared in a build file.
-        if Path::new(declaration_file.as_ref())
-            .file_name()
-            .and_then(|name| name.to_str())
-            == Some("build.fol")
-        {
-            return Err(EditorError::new(
-                EditorErrorKind::InvalidInput,
-                "rename does not support build entry symbols",
-            ));
-        }
-        let _ = analyzed_path_text;
-        let in_current_package =
-            |file: &str| program.source_units.iter().any(|unit| unit.path == file);
-        if !in_current_package(declaration_file.as_ref()) {
-            return Err(EditorError::new(
-                EditorErrorKind::InvalidInput,
-                "rename currently supports same-file symbols only",
-            ));
-        }
-
-        for hit in program
-            .all_references()
-            .filter(|hit| hit.resolved == Some(symbol_id))
-        {
-            let Some(syntax_id) = hit.anchor() else {
-                continue;
-            };
-            let Some(origin) = program.syntax_index().origin(syntax_id) else {
-                continue;
-            };
-            let Some(file) = origin.file.as_deref() else {
-                continue;
-            };
-            if !in_current_package(file) {
-                return Err(EditorError::new(
-                    EditorErrorKind::InvalidInput,
-                    "rename currently supports same-file symbols only",
-                ));
-            }
-        }
-        Ok((program, symbol))
-    }
-
-    // COMPILER-BACKED: resolved symbols by path (no text fallback)
-    pub(super) fn document_symbols_for_current_path(&self) -> Vec<LspDocumentSymbol> {
-        let resolved = match &self.resolved_workspace {
-            Some(resolved) => resolved,
-            None => return Vec::new(),
-        };
-        let Some(analyzed_path) = &self.analyzed_path else {
-            return Vec::new();
-        };
-        let path_text = analyzed_path.to_string_lossy();
-        let mut symbols = Vec::new();
-        for package in resolved.packages() {
-            let program = &*package.program;
-            for symbol in program.all_symbols() {
-                let Some(origin) = &symbol.origin else {
-                    continue;
-                };
-                let Some(file) = origin.file.as_deref() else {
-                    continue;
-                };
-                if file != path_text.as_ref() {
-                    continue;
-                }
-                let range = location_to_range(&fol_diagnostics::DiagnosticLocation {
-                    file: Some(file.to_string()),
-                    line: origin.line,
-                    column: origin.column,
-                    length: Some(origin.length),
-                });
-                symbols.push(LspDocumentSymbol {
-                    name: symbol.name.clone(),
-                    kind: symbol_kind_code(symbol.kind),
-                    range,
-                    selection_range: range,
-                    children: Vec::new(),
-                });
-            }
-        }
-        if let Some((program, source_unit)) = self.current_syntax_source_unit() {
-            let syntax_symbols = syntax_document_symbols(program, source_unit);
-            let expanded_ranges = syntax_symbols
-                .iter()
-                .map(|symbol| (document_symbol_key(symbol), symbol.range))
-                .collect::<std::collections::BTreeMap<_, _>>();
-            for symbol in &mut symbols {
-                if let Some(expanded) = expanded_ranges.get(&document_symbol_key(symbol)) {
-                    symbol.range = *expanded;
-                }
-            }
-            let mut seen = symbols
-                .iter()
-                .map(document_symbol_key)
-                .collect::<std::collections::BTreeSet<_>>();
-            for symbol in syntax_symbols {
-                if seen.insert(document_symbol_key(&symbol)) {
-                    symbols.push(symbol);
-                }
-            }
-        }
-        symbols.sort_by(|left, right| {
-            left.range
-                .start
-                .line
-                .cmp(&right.range.start.line)
-                .then(left.range.start.character.cmp(&right.range.start.character))
-                .then(right.range.end.line.cmp(&left.range.end.line))
-                .then(right.range.end.character.cmp(&left.range.end.character))
-                .then(left.name.cmp(&right.name))
-        });
-        nest_document_symbols(symbols)
-    }
-
-    fn symbol_at_position(&self, position: LspPosition) -> Option<fol_resolver::SymbolId> {
-        self.reference_at(position)
-            .and_then(|reference| reference.resolved)
-            .or_else(|| self.method_target_symbol_at(position))
     }
 
     fn current_document_uri(&self) -> Option<String> {
@@ -4816,19 +4281,43 @@ impl SemanticSnapshot {
     pub(super) fn type_definition_at(&self, position: LspPosition) -> Option<LspLocation> {
         let (package, program) = self.current_resolved_package()?;
         let typed_package = self.typed_workspace.as_ref()?.package(&package.identity)?;
-        let type_id = self
-            .symbol_at_position(position)
-            .and_then(|symbol_id| typed_package.program.typed_symbol(symbol_id)?.declared_type)
-            .or_else(|| {
-                let syntax_id = self
-                    .span_index(program)
-                    .syntax_at_position(self.analyzed_path.as_deref()?, position)?;
-                typed_package
-                    .program
-                    .typed_node(syntax_id)
-                    .and_then(|node| node.inferred_type)
-            })?;
-        let type_symbol = declared_type_symbol(typed_package.program.type_table(), type_id)?;
+        let typed = &typed_package.program;
+        let type_of = |symbol_id| typed.typed_symbol(symbol_id)?.declared_type;
+        let type_id = match self.name_at(position).map(|name| name.meaning) {
+            Some(Meaning::Symbol(symbol_id)) => type_of(symbol_id),
+            Some(Meaning::Member { owner, name }) => {
+                let shape = peel_ownership_type(typed, type_of(owner)?);
+                let is_it = |other: &str| fol_types::canonical_identifier_key(other) == name;
+                match typed.type_table().get(shape)? {
+                    fol_typecheck::CheckedType::Record { fields } => {
+                        let mut fields = fields.iter();
+                        fields.find(|(field, _)| is_it(field)).map(|(_, ty)| *ty)
+                    }
+                    _ => type_of(owner),
+                }
+            }
+            _ => None,
+        };
+        let type_id = type_id.or_else(|| {
+            let syntax_id = self
+                .span_index(program)
+                .syntax_at_position(self.analyzed_path.as_deref()?, position)?;
+            typed.typed_node(syntax_id)?.inferred_type
+        })?;
+        let table = typed.type_table();
+        let type_symbol = declared_type_symbol(table, type_id).or_else(|| {
+            let ty = peel_ownership_type(typed, type_id);
+            let fol_typecheck::CheckedType::ForeignHandle { alias, domain, .. } = table.get(ty)?
+            else {
+                return None;
+            };
+            let mut symbols = program.all_symbols();
+            let handle = symbols.find(|symbol| {
+                let handle = program.foreign_handle(symbol.id);
+                handle.is_some_and(|h| h.alias == *alias && h.domain == *domain)
+            });
+            handle.map(|symbol| symbol.id)
+        })?;
         self.definition_for_symbol(type_symbol)
     }
 
@@ -4894,43 +4383,20 @@ impl SemanticSnapshot {
         let Some(current_uri) = self.current_document_uri() else {
             return Vec::new();
         };
-        let target_symbol_id = self
-            .reference_at(position)
-            .and_then(|r| r.resolved)
-            .or_else(|| self.method_target_symbol_at(position));
-        let Some(symbol_id) = target_symbol_id else {
+        let target = self.name_at(position);
+        let Some(target) = target.and_then(|name| self.target_of(&name.meaning).ok()) else {
             return Vec::new();
         };
-        let decl_ranges: Vec<LspRange> = self
-            .current_resolved_package()
-            .map(|(_, program)| {
-                capture_linked_symbol_ids(program, symbol_id)
-                    .into_iter()
-                    .filter_map(|id| program.symbol(id)?.origin.as_ref())
-                    .filter_map(|origin| {
-                        let file = self.map_analyzed_file_to_source(origin.file.as_deref()?);
-                        let uri = EditorDocumentUri::from_file_path(PathBuf::from(&file)).ok()?;
-                        (uri.as_str() == current_uri).then(|| {
-                            location_to_range(&fol_diagnostics::DiagnosticLocation {
-                                file: Some(file),
-                                line: origin.line,
-                                column: origin.column,
-                                length: Some(origin.length),
-                            })
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let locations = self.references_for_symbol(symbol_id, true);
-        let mut highlights = locations
+        let mut highlights = self
+            .occurrences(&target)
             .into_iter()
-            .filter(|location| location.uri == current_uri)
-            .map(|location| {
-                let is_write = decl_ranges.contains(&location.range)
-                    || highlight_range_is_assignment_target(&document.text, location.range);
+            .filter(|(site, _, _)| super::names::uri_of(&site.file) == current_uri)
+            .map(|(site, length, is_declaration)| {
+                let range = super::names::name_range(&site, length);
+                let is_write =
+                    is_declaration || highlight_range_is_assignment_target(&document.text, range);
                 LspDocumentHighlight {
-                    range: location.range,
+                    range,
                     kind: Some(if is_write { 3 } else { 2 }),
                 }
             })
@@ -4944,51 +4410,6 @@ impl SemanticSnapshot {
         });
         highlights.dedup();
         highlights
-    }
-
-    // COMPILER-BACKED: the renameable identifier range under the cursor
-    pub(super) fn prepare_rename_at(
-        &self,
-        position: LspPosition,
-    ) -> Option<LspPrepareRenameResult> {
-        if let Some(reference) = self.reference_at(position) {
-            let (program, symbol) = self.validated_rename_target(&reference).ok()?;
-            let origin = reference
-                .anchor()
-                .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
-                .or(symbol.origin.as_ref())?;
-            let file = origin.file.as_ref()?;
-            let range = location_to_range(&fol_diagnostics::DiagnosticLocation {
-                file: Some(self.map_analyzed_file_to_source(file)),
-                line: origin.line,
-                column: origin.column,
-                length: Some(origin.length),
-            });
-            return Some(LspPrepareRenameResult {
-                range,
-                placeholder: symbol.name.clone(),
-            });
-        }
-        let symbol_id = self.method_target_symbol_at(position)?;
-        let (program, symbol) = self.validated_rename_symbol(symbol_id).ok()?;
-        let syntax_id = self
-            .analyzed_path
-            .as_deref()
-            .and_then(|path| self.span_index(program).syntax_at_position(path, position));
-        let origin = syntax_id
-            .and_then(|id| program.syntax_index().origin(id))
-            .or(symbol.origin.as_ref())?;
-        let file = origin.file.as_ref()?;
-        let range = location_to_range(&fol_diagnostics::DiagnosticLocation {
-            file: Some(self.map_analyzed_file_to_source(file)),
-            line: origin.line,
-            column: origin.column,
-            length: Some(origin.length),
-        });
-        Some(LspPrepareRenameResult {
-            range,
-            placeholder: symbol.name.clone(),
-        })
     }
 
     // Structural folding of multi-line delimiters, block comments, contiguous import
@@ -5022,66 +4443,21 @@ impl SemanticSnapshot {
         ranges
     }
 
-    // Syntax-aware expand/shrink selection: word -> AST spans -> enclosing brace blocks -> file.
+    // Expand/shrink selection: word -> argument -> call -> statement -> block -> file.
     pub(super) fn selection_ranges(
         &self,
         document: &EditorDocument,
         positions: &[LspPosition],
     ) -> Vec<LspSelectionRange> {
-        let blocks = scan_brace_blocks(&document.text);
-        let doc_range = document_full_range(&document.text);
-        let ast_spans: Vec<LspRange> = self
-            .current_resolved_package()
-            .zip(self.analyzed_path.as_ref())
-            .map(|((_, program), path)| {
-                let path_str = path.to_string_lossy();
-                let index = program.syntax_index();
-                index
-                    .iter()
-                    .map(|(_, origin)| origin)
-                    .filter(|origin| origin.file.as_deref() == Some(path_str.as_ref()))
-                    .map(|origin| {
-                        location_to_range(&fol_diagnostics::DiagnosticLocation {
-                            file: Some(self.map_analyzed_file_to_source(path_str.as_ref())),
-                            line: origin.line,
-                            column: origin.column,
-                            length: Some(origin.length),
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        positions
-            .iter()
-            .map(|position| {
-                let mut ranges: Vec<LspRange> = Vec::new();
-                if let Some(word) = word_range_at(&document.text, *position) {
-                    ranges.push(word);
-                }
-                let mut enclosing: Vec<LspRange> = ast_spans
-                    .iter()
-                    .copied()
-                    .chain(blocks.iter().map(|(start, end)| LspRange {
-                        start: *start,
-                        end: LspPosition {
-                            line: end.line,
-                            character: end.character + 1,
-                        },
-                    }))
-                    .filter(|range| range_contains_position(range, *position))
-                    .collect();
-                enclosing.sort_by_key(|range| {
-                    (
-                        range.end.line.saturating_sub(range.start.line),
-                        range.end.character as i64 - range.start.character as i64,
-                    )
-                });
-                ranges.extend(enclosing);
-                ranges.push(doc_range);
-                ranges.dedup();
-                build_selection_chain(&ranges)
-            })
-            .collect()
+        let whole = document_full_range(&document.text);
+        let select = |position: &LspPosition| {
+            let mut ranges: Vec<LspRange> = Vec::new();
+            ranges.extend(word_range_at(&document.text, *position));
+            ranges.extend(super::outline::enclosing_ranges(&document.text, *position));
+            ranges.push(whole);
+            build_selection_chain(&ranges)
+        };
+        positions.iter().map(select).collect()
     }
 
     // COMPILER-BACKED: inferred-type hints for `var`/`lab`/`con` bindings that
@@ -5851,18 +5227,6 @@ impl SemanticSnapshot {
             .iter()
             .find(move |unit| unit.path == path_text)
     }
-
-    fn current_syntax_source_unit(
-        &self,
-    ) -> Option<(
-        &fol_resolver::ResolvedProgram,
-        &fol_parser::ast::ParsedSourceUnit,
-    )> {
-        let (_, program) = self.current_resolved_package()?;
-        let resolved_unit = self.current_source_unit(program)?;
-        let syntax_unit = program.syntax().source_units.get(resolved_unit.id.0)?;
-        Some((program, syntax_unit))
-    }
 }
 
 /// Which config record a `method({` prefix is inside, if any.
@@ -5995,18 +5359,27 @@ mod tests {
             analyzed_package_root: Some(root.clone()),
             source_document_path: source_path,
             source_package_root: Some(root),
+            document_text: std::sync::Arc::from(""),
             active_fol_model: None,
+            target_board: None,
             active_internal_standard_aliases: Vec::new(),
             fol_model_scope_unresolved: false,
+            std_root: None,
             compiler_diagnostics: Vec::new(),
             diagnostics: Vec::new(),
             resolved_workspace: None,
             typed_workspace: None,
+            has_type_errors: false,
             c_imports: Vec::new(),
             proof_input: None,
-            proof_outcome: std::sync::Arc::new(super::super::proofs::ProofOutcomeCache::new()),
+            proofs_are_deferred: false,
+            proofs: Default::default(),
             span_index: std::sync::OnceLock::new(),
             asm_snapshot: None,
+            open_sources: Default::default(),
+            names: Default::default(),
+            other_scopes: Default::default(),
+            disk_texts: Default::default(),
         }
     }
 
@@ -6830,7 +6203,7 @@ fn find_routine_params_in_node(
     }
 }
 
-fn call_argument_start_positions(
+pub(super) fn call_argument_start_positions(
     text: &str,
     masked: &str,
     callee_origin: &fol_parser::ast::SyntaxOrigin,
@@ -6894,7 +6267,7 @@ fn byte_offset_to_position(text: &str, offset: usize) -> LspPosition {
 /// capture list has no aliasing, so the outer binding, every capture of it,
 /// and their body uses must all carry the same name. Renaming any cluster
 /// alone would leave the program unresolvable.
-fn capture_linked_symbol_ids(
+pub(super) fn capture_linked_symbol_ids(
     program: &fol_resolver::ResolvedProgram,
     start: fol_resolver::SymbolId,
 ) -> std::collections::BTreeSet<fol_resolver::SymbolId> {
@@ -7008,15 +6381,9 @@ fn reference_at_position_in_program(
     program: &fol_resolver::ResolvedProgram,
     path: &Path,
     position: LspPosition,
-    span_index: Option<&super::analysis::SyntaxSpanIndex>,
+    span_index: &super::analysis::SyntaxSpanIndex,
 ) -> Option<fol_resolver::ResolvedReference> {
-    use super::analysis::syntax_at_position;
-
-    let hit = match span_index {
-        Some(index) => index.syntax_at_position(path, position),
-        None => syntax_at_position(program, path, position),
-    };
-    if let Some(syntax_id) = hit {
+    if let Some(syntax_id) = span_index.syntax_at_position(path, position) {
         if let Some(reference) = reference_for_syntax_id(program, syntax_id) {
             return Some(reference);
         }
@@ -7092,7 +6459,7 @@ fn reference_at_position_in_program(
 
 /// Applying a rename with an illegal identifier would write syntactically
 /// broken source; validate the new name before producing any edit.
-fn ensure_renameable_identifier(new_name: &str) -> EditorResult<()> {
+pub(super) fn ensure_renameable_identifier(new_name: &str) -> EditorResult<()> {
     let valid_shape = !new_name.is_empty()
         && new_name
             .chars()
@@ -7849,7 +7216,7 @@ fn unwrap_record_type(
     None
 }
 
-fn declared_symbol_of_type(
+pub(super) fn declared_symbol_of_type(
     typed_program: &fol_typecheck::TypedProgram,
     mut type_id: fol_typecheck::CheckedTypeId,
 ) -> Option<fol_resolver::SymbolId> {
@@ -7942,27 +7309,7 @@ fn parse_receiver_segments(receiver: &str) -> Vec<ReceiverSegment> {
     segments
 }
 
-fn declared_type_name(
-    typed_program: &fol_typecheck::TypedProgram,
-    mut type_id: fol_typecheck::CheckedTypeId,
-) -> Option<String> {
-    let table = typed_program.type_table();
-    let mut visited = std::collections::HashSet::new();
-    while visited.insert(type_id) {
-        match table.get(type_id) {
-            Some(
-                fol_typecheck::CheckedType::Owned { inner }
-                | fol_typecheck::CheckedType::Borrowed { inner, .. },
-            ) => type_id = *inner,
-            Some(fol_typecheck::CheckedType::Pointer { target, .. }) => type_id = *target,
-            Some(fol_typecheck::CheckedType::Declared { name, .. }) => return Some(name.clone()),
-            _ => return None,
-        }
-    }
-    None
-}
-
-fn peel_ownership_type(
+pub(super) fn peel_ownership_type(
     typed_program: &fol_typecheck::TypedProgram,
     mut type_id: fol_typecheck::CheckedTypeId,
 ) -> fol_typecheck::CheckedTypeId {
@@ -8787,7 +8134,7 @@ fn dot_intrinsic_signature_help(name: &str, active_parameter: usize) -> Option<L
     })
 }
 
-fn signature_help_from_detail(
+pub(super) fn signature_help_from_detail(
     name: &str,
     detail: &str,
     active_parameter: usize,
@@ -8985,6 +8332,7 @@ fn declared_type_symbol(
             .iter()
             .find_map(|member| declared_type_symbol(table, *member)),
         CheckedType::Eventual { value_type, .. } => declared_type_symbol(table, *value_type),
+        CheckedType::Routine(signature) => declared_type_symbol(table, signature.return_type?),
         _ => None,
     }
 }
@@ -9025,13 +8373,6 @@ fn document_full_range(text: &str) -> LspRange {
             character: last_line.chars().count() as u32,
         },
     }
-}
-
-fn range_contains_position(range: &LspRange, position: LspPosition) -> bool {
-    let after_start =
-        (position.line, position.character) >= (range.start.line, range.start.character);
-    let before_end = (position.line, position.character) <= (range.end.line, range.end.character);
-    after_start && before_end
 }
 
 /// The identifier word range surrounding `position`, if the cursor is on one.
@@ -9103,7 +8444,10 @@ fn build_selection_chain(ranges: &[LspRange]) -> LspSelectionRange {
     })
 }
 
-fn offset_for_origin(text: &str, origin: &fol_parser::ast::SyntaxOrigin) -> Option<usize> {
+pub(super) fn offset_for_origin(
+    text: &str,
+    origin: &fol_parser::ast::SyntaxOrigin,
+) -> Option<usize> {
     offset_for_position(
         text,
         LspPosition {
@@ -9306,130 +8650,7 @@ fn semantic_token_modifiers_for_symbol(
     bits
 }
 
-fn document_symbol_key(symbol: &LspDocumentSymbol) -> (String, u8, u32, u32) {
-    (
-        symbol.name.clone(),
-        symbol.kind,
-        symbol.selection_range.start.line,
-        symbol.selection_range.start.character,
-    )
-}
-
-fn syntax_document_symbols(
-    program: &fol_resolver::ResolvedProgram,
-    source_unit: &fol_parser::ast::ParsedSourceUnit,
-) -> Vec<LspDocumentSymbol> {
-    let mut symbols = Vec::new();
-    for item in &source_unit.items {
-        collect_syntax_document_symbols(program, &item.node, &mut symbols);
-    }
-    symbols
-}
-
-fn collect_syntax_document_symbols(
-    program: &fol_resolver::ResolvedProgram,
-    node: &AstNode,
-    symbols: &mut Vec<LspDocumentSymbol>,
-) {
-    if let Some(symbol) = syntax_document_symbol_for_node(program, node) {
-        symbols.push(symbol);
-    }
-
-    for child in node.children() {
-        collect_syntax_document_symbols(program, child, symbols);
-    }
-}
-
-fn syntax_document_symbol_for_node(
-    program: &fol_resolver::ResolvedProgram,
-    node: &AstNode,
-) -> Option<LspDocumentSymbol> {
-    let (name, kind, syntax_id) = match node {
-        AstNode::FunDecl {
-            name, syntax_id, ..
-        }
-        | AstNode::ProDecl {
-            name, syntax_id, ..
-        }
-        | AstNode::AsmDecl {
-            name, syntax_id, ..
-        }
-        | AstNode::LogDecl {
-            name, syntax_id, ..
-        }
-        | AstNode::ThmDecl {
-            name, syntax_id, ..
-        } => (name.clone(), 12, (*syntax_id)?),
-        _ => return None,
-    };
-    let selection_origin = program.syntax_index().origin(syntax_id)?.clone();
-    let selection_range = location_to_range(&fol_diagnostics::DiagnosticLocation {
-        file: selection_origin.file.as_deref().map(str::to_string),
-        line: selection_origin.line,
-        column: selection_origin.column,
-        length: Some(selection_origin.length),
-    });
-    Some(LspDocumentSymbol {
-        name,
-        kind,
-        range: expanded_node_range(program, node, &selection_origin),
-        selection_range,
-        children: Vec::new(),
-    })
-}
-
-fn expanded_node_range(
-    program: &fol_resolver::ResolvedProgram,
-    node: &AstNode,
-    origin: &fol_parser::ast::SyntaxOrigin,
-) -> LspRange {
-    let mut range = location_to_range(&fol_diagnostics::DiagnosticLocation {
-        file: origin.file.as_deref().map(str::to_string),
-        line: origin.line,
-        column: origin.column,
-        length: Some(origin.length),
-    });
-    for child in node.children() {
-        let child_range = max_range_for_node(program, child);
-        if range_end(child_range) > range_end(range) {
-            range.end = child_range.end;
-        }
-    }
-    range
-}
-
-fn max_range_for_node(program: &fol_resolver::ResolvedProgram, node: &AstNode) -> LspRange {
-    let mut best = node
-        .syntax_id()
-        .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
-        .map(|origin| {
-            location_to_range(&fol_diagnostics::DiagnosticLocation {
-                file: origin.file.as_deref().map(str::to_string),
-                line: origin.line,
-                column: origin.column,
-                length: Some(origin.length),
-            })
-        })
-        .unwrap_or(LspRange {
-            start: LspPosition {
-                line: 0,
-                character: 0,
-            },
-            end: LspPosition {
-                line: 0,
-                character: 0,
-            },
-        });
-    for child in node.children() {
-        let child_range = max_range_for_node(program, child);
-        if range_end(child_range) > range_end(best) {
-            best.end = child_range.end;
-        }
-    }
-    best
-}
-
-fn nest_document_symbols(symbols: Vec<LspDocumentSymbol>) -> Vec<LspDocumentSymbol> {
+pub(super) fn nest_document_symbols(symbols: Vec<LspDocumentSymbol>) -> Vec<LspDocumentSymbol> {
     fn insert(into: &mut Vec<LspDocumentSymbol>, symbol: LspDocumentSymbol) {
         if let Some(parent) = into
             .iter_mut()
@@ -9458,4 +8679,20 @@ fn range_contains(parent: &LspRange, child: &LspRange) -> bool {
     parent_start <= child_start
         && child_end <= parent_end
         && (parent_start != child_start || parent_end != child_end)
+}
+
+/// The argument of the call opened at `open` that the byte `cursor` is in, up
+/// to the cursor.
+fn argument_before(masked: &str, open: usize, cursor: usize) -> &str {
+    let mut depth = 0usize;
+    let mut start = open + 1;
+    for (at, c) in masked[open + 1..cursor].char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => start = open + 2 + at,
+            _ => {}
+        }
+    }
+    &masked[start..cursor]
 }

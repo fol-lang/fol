@@ -40,7 +40,7 @@ pub mod semver;
 pub mod session;
 pub mod std_prune;
 
-pub use std_prune::compute_needed_std_submodules;
+pub use std_prune::{compute_needed_std_submodules, std_submodule_names};
 
 pub use build::{
     classify_semantic_build_mode, parse_package_build, parse_package_build_mode,
