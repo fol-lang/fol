@@ -18,6 +18,7 @@ pub struct PackageGitSelector {
     pub branch: Option<String>,
     pub tag: Option<String>,
     pub rev: Option<String>,
+    pub semver: Option<String>,
     pub hash: Option<String>,
 }
 
@@ -448,8 +449,13 @@ fn unsupported_remote_locator(raw: &str) -> PackageError {
     )
 }
 
-fn normalize_git_repository_identity(raw: &str) -> String {
-    let trimmed = raw.trim().trim_end_matches('/');
+pub fn normalize_git_repository_identity(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let trimmed = trimmed
+        .strip_prefix("git+")
+        .unwrap_or(trimmed)
+        .trim()
+        .trim_end_matches('/');
     let normalized = if let Some(rest) = trimmed
         .strip_prefix("https://")
         .or_else(|| trimmed.strip_prefix("http://"))
@@ -551,6 +557,7 @@ mod tests {
                 branch: Some("main".to_string()),
                 tag: None,
                 rev: None,
+                semver: None,
                 hash: None,
             },
         );

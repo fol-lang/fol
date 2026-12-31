@@ -385,14 +385,33 @@ impl ResolverSession {
         match dep.source_kind {
             PackageDependencySourceKind::Local => {
                 let target_path = Path::new(&dep.target);
-                let dep_root = if target_path.is_absolute() {
+                let direct_root = if target_path.is_absolute() {
                     target_path.to_path_buf()
                 } else {
                     active.canonical_root.join(target_path)
                 };
-                if !dep_root.join("build.fol").is_file() {
-                    return None;
-                }
+                let dep_root = store_root
+                    .as_deref()
+                    .filter(|_| !fol_package::is_unsafe_path_segment(alias))
+                    .and_then(|store| {
+                        active
+                            .package_name
+                            .as_deref()
+                            .map(|parent_name| {
+                                store.join(scoped_store_slot_name(parent_name, alias))
+                            })
+                            .filter(|scoped| scoped.join("build.fol").is_file())
+                            .or_else(|| {
+                                let unscoped = store.join(alias);
+                                unscoped.join("build.fol").is_file().then_some(unscoped)
+                            })
+                    })
+                    .or_else(|| {
+                        direct_root
+                            .join("build.fol")
+                            .is_file()
+                            .then_some(direct_root)
+                    })?;
                 let result = self
                     .package_session
                     .load_formal_package_directory(&dep_root, store_root.as_deref())

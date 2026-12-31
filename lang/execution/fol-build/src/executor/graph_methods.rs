@@ -733,6 +733,7 @@ impl BuildBodyExecutor {
                         evaluation_mode,
                         git_version: None,
                         git_hash: None,
+                        follows: std::collections::BTreeMap::new(),
                         surface: None,
                     }),
                 });

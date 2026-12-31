@@ -3,7 +3,10 @@ use crate::{
     WorkspaceRoot,
 };
 use fol_package::available_bundled_std_root;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+pub const WORKSPACE_LOCAL_FILE_NAME: &str = "fol.work.local.yaml";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FrontendWorkspaceConfig {
@@ -14,6 +17,7 @@ pub struct FrontendWorkspaceConfig {
     pub cache_root_override: Option<PathBuf>,
     pub git_cache_root_override: Option<PathBuf>,
     pub install_prefix_override: Option<PathBuf>,
+    pub overrides: BTreeMap<String, PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,12 +199,71 @@ pub fn enumerate_member_packages(
 pub fn load_workspace_config(
     workspace_root: &WorkspaceRoot,
 ) -> FrontendResult<FrontendWorkspaceConfig> {
-    let raw = std::fs::read_to_string(&workspace_root.config_file).map_err(|error| {
+    let mut config = parse_workspace_config_file(&workspace_root.config_file, false)?;
+    let local_file = workspace_root.root.join(WORKSPACE_LOCAL_FILE_NAME);
+    if local_file.is_file() {
+        let local_config = parse_workspace_config_file(&local_file, true)?;
+        for (target, path) in local_config.overrides {
+            let local_norm = fol_package::normalize_git_repository_identity(&target);
+            config.overrides.retain(|existing, _| {
+                existing != &target
+                    && (local_norm.is_empty()
+                        || fol_package::normalize_git_repository_identity(existing) != local_norm)
+            });
+            config.overrides.insert(target, path);
+        }
+    }
+    Ok(config)
+}
+
+/// Returns workspace overrides in precedence order (`fol.work.yaml` then `fol.work.local.yaml`).
+pub fn load_workspace_overrides(
+    workspace: &FrontendWorkspace,
+) -> FrontendResult<Vec<(String, PathBuf)>> {
+    let mut ordered = Vec::new();
+    if workspace.root.config_file.is_file() {
+        let config = parse_workspace_config_file(&workspace.root.config_file, false)?;
+        for (target, path) in config.overrides {
+            ordered.push((target, absolute_member_root(&workspace.root.root, &path)));
+        }
+    }
+    let local_file = workspace.root.root.join(WORKSPACE_LOCAL_FILE_NAME);
+    if local_file.is_file() {
+        let local_config = parse_workspace_config_file(&local_file, true)?;
+        for (target, path) in local_config.overrides {
+            ordered.push((target, absolute_member_root(&workspace.root.root, &path)));
+        }
+    }
+    Ok(ordered)
+}
+
+fn parse_workspace_override_entry(trimmed: &str) -> Option<(String, String)> {
+    let first = trimmed.as_bytes().first().copied()?;
+    if first == b'"' || first == b'\'' {
+        let quote = first as char;
+        let rest = &trimmed[1..];
+        let close = rest.find(quote)?;
+        let key = rest[..close].trim().to_string();
+        let after = rest[close + 1..].trim_start().strip_prefix(':')?.trim();
+        let value = strip_quotes(after).trim().to_string();
+        return (!key.is_empty() && !value.is_empty()).then_some((key, value));
+    }
+    let (raw_key, raw_value) = trimmed.rsplit_once(": ")?;
+    let key = strip_quotes(raw_key.trim()).trim().to_string();
+    let value = strip_quotes(raw_value.trim()).trim().to_string();
+    (!key.is_empty() && !value.is_empty()).then_some((key, value))
+}
+
+fn parse_workspace_config_file(
+    config_file: &Path,
+    local_only: bool,
+) -> FrontendResult<FrontendWorkspaceConfig> {
+    let raw = std::fs::read_to_string(config_file).map_err(|error| {
         FrontendError::new(
             FrontendErrorKind::CommandFailed,
             format!(
                 "could not read workspace config '{}': {}",
-                workspace_root.config_file.display(),
+                config_file.display(),
                 error
             ),
         )
@@ -208,6 +271,7 @@ pub fn load_workspace_config(
 
     let mut config = FrontendWorkspaceConfig::default();
     let mut in_members = false;
+    let mut in_overrides = false;
     let mut declared_members = false;
 
     for line in raw.lines() {
@@ -215,6 +279,7 @@ pub fn load_workspace_config(
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
+        let indented = line.starts_with(' ') || line.starts_with('\t');
 
         if in_members && trimmed.starts_with('-') {
             let member = trimmed.trim_start_matches('-').trim();
@@ -223,7 +288,7 @@ pub fn load_workspace_config(
                     FrontendErrorKind::InvalidInput,
                     format!(
                         "workspace config '{}' has an empty member entry",
-                        workspace_root.config_file.display()
+                        config_file.display()
                     ),
                 ));
             }
@@ -231,13 +296,29 @@ pub fn load_workspace_config(
             continue;
         }
 
+        if in_overrides && indented {
+            let Some((target, path)) = parse_workspace_override_entry(trimmed) else {
+                return Err(FrontendError::new(
+                    FrontendErrorKind::InvalidInput,
+                    format!(
+                        "workspace config '{}' has invalid override entry '{}'; expected '<target>: <local_path>'",
+                        config_file.display(),
+                        trimmed
+                    ),
+                ));
+            };
+            config.overrides.insert(target, PathBuf::from(path));
+            continue;
+        }
+
         in_members = false;
+        in_overrides = false;
         let Some((key, value)) = trimmed.split_once(':') else {
             return Err(FrontendError::new(
                 FrontendErrorKind::InvalidInput,
                 format!(
                     "workspace config '{}' must use 'key: value' lines",
-                    workspace_root.config_file.display()
+                    config_file.display()
                 ),
             ));
         };
@@ -246,29 +327,47 @@ pub fn load_workspace_config(
         let value = value.trim();
 
         match key {
-            "members" => {
+            "members" if !local_only => {
                 if !value.is_empty() {
                     return Err(FrontendError::new(
                         FrontendErrorKind::InvalidInput,
                         format!(
                             "workspace config '{}' must declare members as a list",
-                            workspace_root.config_file.display()
+                            config_file.display()
                         ),
                     ));
                 }
                 in_members = true;
                 declared_members = true;
             }
-            "std_root" => config.std_root_override = Some(PathBuf::from(strip_quotes(value))),
-            "package_store_root" => {
+            "overrides" => {
+                if !value.is_empty() {
+                    return Err(FrontendError::new(
+                        FrontendErrorKind::InvalidInput,
+                        format!(
+                            "workspace config '{}' must declare overrides as a mapping",
+                            config_file.display()
+                        ),
+                    ));
+                }
+                in_overrides = true;
+            }
+            "std_root" if !local_only => {
+                config.std_root_override = Some(PathBuf::from(strip_quotes(value)))
+            }
+            "package_store_root" if !local_only => {
                 config.package_store_root_override = Some(PathBuf::from(strip_quotes(value)))
             }
-            "build_root" => config.build_root_override = Some(PathBuf::from(strip_quotes(value))),
-            "cache_root" => config.cache_root_override = Some(PathBuf::from(strip_quotes(value))),
-            "git_cache_root" => {
+            "build_root" if !local_only => {
+                config.build_root_override = Some(PathBuf::from(strip_quotes(value)))
+            }
+            "cache_root" if !local_only => {
+                config.cache_root_override = Some(PathBuf::from(strip_quotes(value)))
+            }
+            "git_cache_root" if !local_only => {
                 config.git_cache_root_override = Some(PathBuf::from(strip_quotes(value)))
             }
-            "install_prefix" => {
+            "install_prefix" if !local_only => {
                 config.install_prefix_override = Some(PathBuf::from(strip_quotes(value)))
             }
             _ => {
@@ -276,7 +375,7 @@ pub fn load_workspace_config(
                     FrontendErrorKind::InvalidInput,
                     format!(
                         "workspace config '{}' has unsupported field '{}'",
-                        workspace_root.config_file.display(),
+                        config_file.display(),
                         key
                     ),
                 ))
@@ -289,7 +388,7 @@ pub fn load_workspace_config(
             FrontendErrorKind::InvalidInput,
             format!(
                 "workspace config '{}' declares 'members:' but lists none; add at least one member",
-                workspace_root.config_file.display()
+                config_file.display()
             ),
         ));
     }
@@ -687,6 +786,54 @@ mod tests {
         assert_eq!(workspace.build_root, root.join(".artifacts/build"));
         assert_eq!(workspace.cache_root, root.join(".artifacts/cache"));
         assert_eq!(workspace.git_cache_root, root.join(".artifacts/git-cache"));
+
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn workspace_config_merges_overrides_with_local_yaml_precedence() {
+        let root = fol_testkit::TempFixture::new("fol_frontend_work_overrides");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join("fol.work.yaml"),
+            concat!(
+                "members:\n",
+                "  - app\n",
+                "overrides:\n",
+                "  git+https://github.com/fol-libs/libcolr.git: ../shared_colr\n",
+                "  \"https://github.com/fol-libs/libsafe.git\": \"../libsafe\"\n",
+            ),
+        )
+        .unwrap();
+        fs::write(
+            root.join("fol.work.local.yaml"),
+            concat!(
+                "overrides:\n",
+                "  git+https://github.com/fol-libs/libcolr.git: ../my_colr\n",
+            ),
+        )
+        .unwrap();
+
+        let config = load_workspace_config(&WorkspaceRoot::new(root.to_path_buf())).unwrap();
+        assert_eq!(
+            config
+                .overrides
+                .get("git+https://github.com/fol-libs/libcolr.git"),
+            Some(&PathBuf::from("../my_colr"))
+        );
+        assert_eq!(
+            config
+                .overrides
+                .get("https://github.com/fol-libs/libsafe.git"),
+            Some(&PathBuf::from("../libsafe"))
+        );
+
+        let workspace = FrontendWorkspace::new(WorkspaceRoot::new(root.to_path_buf()));
+        let resolved = super::load_workspace_overrides(&workspace).unwrap();
+        assert!(resolved.iter().any(|(target, path)| {
+            target == "git+https://github.com/fol-libs/libcolr.git"
+                && path == &root.join("../my_colr")
+        }));
 
         fs::remove_dir_all(root).ok();
     }

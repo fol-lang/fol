@@ -1,8 +1,9 @@
 use super::capabilities::{BuildEvaluationBoundary, BuildRuntimeCapabilityModel};
 use crate::api::{
-    BuildCImportRequest, CopyFileRequest, DependencyRequest, ExecutableRequest, InstallDirRequest,
-    InstallFileRequest, SharedLibraryRequest, StandardOptimizeRequest, StandardTargetRequest,
-    StaticLibraryRequest, TestArtifactRequest, UserOptionRequest, WriteFileRequest,
+    BuildCImportRequest, CopyFileRequest, DependencyOverrideRequest, DependencyRequest,
+    ExecutableRequest, InstallDirRequest, InstallFileRequest, SharedLibraryRequest,
+    StandardOptimizeRequest, StandardTargetRequest, StaticLibraryRequest, TestArtifactRequest,
+    UserOptionRequest, WriteFileRequest,
 };
 use crate::codegen::{CodegenRequest, SystemToolRequest};
 use crate::graph::BuildGraph;
@@ -189,6 +190,7 @@ pub enum BuildEvaluationOperationKind {
     Codegen(CodegenRequest),
     CodegenDir(CodegenRequest),
     Dependency(DependencyRequest),
+    DependencyOverride(DependencyOverrideRequest),
     ArtifactLink {
         artifact: String,
         linked: String,

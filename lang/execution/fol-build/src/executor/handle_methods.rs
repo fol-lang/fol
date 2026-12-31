@@ -1,5 +1,6 @@
 use crate::api::{
-    BuildCImportRequest, DependencyRequest, PathHandleClass, PathHandleProvenance, SourceFileHandle,
+    BuildCImportRequest, DependencyOverrideRequest, DependencyRequest, PathHandleClass,
+    PathHandleProvenance, SourceFileHandle,
 };
 use crate::eval::{
     BuildEvaluationError, BuildEvaluationOperation, BuildEvaluationOperationKind,
@@ -1041,7 +1042,7 @@ impl BuildBodyExecutor {
                                     self.invalid_config(
                                         method,
                                         format!(
-                                            "dependency 'version' must be one of: branch:<name>, tag:<name>, commit:<sha> (got '{}')",
+                                            "dependency 'version' must be one of: branch:<name>, tag:<name>, commit:<sha>, semver:<constraint> (got '{}')",
                                             version
                                         ),
                                     )
@@ -1082,6 +1083,41 @@ impl BuildBodyExecutor {
                     None => crate::DependencyBuildEvaluationMode::Eager,
                 };
                 let args = self.resolve_dependency_args(fields)?.unwrap_or_default();
+                let mut follows = std::collections::BTreeMap::new();
+                if let Some(follows_field) = fields.iter().find(|field| field.name == "follows") {
+                    for entry in
+                        self.resolve_record_entries(method, &follows_field.value, "follows")?
+                    {
+                        if !super::core::is_valid_identifier(&entry.name) {
+                            return Err(self.invalid_config(
+                                method,
+                                format!(
+                                    "dependency follows key '{}' must match [a-z][a-z0-9_-]*",
+                                    entry.name
+                                ),
+                            ));
+                        }
+                        let target_alias = self.resolve_string(&entry.value).ok_or_else(|| {
+                            self.invalid_config(
+                                method,
+                                format!(
+                                    "dependency follows '{}' value must be a string",
+                                    entry.name
+                                ),
+                            )
+                        })?;
+                        if !super::core::is_valid_identifier(&target_alias) {
+                            return Err(self.invalid_config(
+                                method,
+                                format!(
+                                    "dependency follows target '{}' must match [a-z][a-z0-9_-]*",
+                                    target_alias
+                                ),
+                            ));
+                        }
+                        follows.insert(entry.name.clone(), target_alias);
+                    }
+                }
                 self.output.operations.push(BuildEvaluationOperation {
                     origin: self.current_origin.clone(),
                     kind: BuildEvaluationOperationKind::Dependency(DependencyRequest {
@@ -1098,10 +1134,118 @@ impl BuildBodyExecutor {
                         evaluation_mode: Some(evaluation_mode),
                         git_version,
                         git_hash,
+                        follows,
                         surface: None,
                     }),
                 });
                 Ok(Some(ExecValue::Dependency { alias }))
+            }
+            ExecValue::Build if method == "override_dep" => {
+                let [AstNode::RecordInit { fields, .. }] = args else {
+                    return Err(self.unsupported(method));
+                };
+                let match_target = self
+                    .resolve_field_string(fields, "match_target")
+                    .ok_or_else(|| {
+                        self.invalid_config(
+                            method,
+                            "build.override_dep requires string field 'match_target'",
+                        )
+                    })?;
+                if match_target.trim().is_empty() {
+                    return Err(self.invalid_config(
+                        method,
+                        "build.override_dep 'match_target' must not be empty",
+                    ));
+                }
+                let source = self.resolve_field_string(fields, "source").ok_or_else(|| {
+                    self.invalid_config(method, "build.override_dep requires string field 'source'")
+                })?;
+                if !matches!(source.as_str(), "loc" | "pkg" | "git" | "internal") {
+                    return Err(self.invalid_config(
+                        method,
+                        format!(
+                            "override_dep source must be one of: loc, pkg, git, internal (got '{}')",
+                            source
+                        ),
+                    ));
+                }
+                let target = self.resolve_field_string(fields, "target").ok_or_else(|| {
+                    self.invalid_config(method, "build.override_dep requires string field 'target'")
+                })?;
+                if target.trim().is_empty() {
+                    return Err(
+                        self.invalid_config(method, "override_dep 'target' must not be empty")
+                    );
+                }
+                if source == "internal" && target != "standard" {
+                    return Err(self.invalid_config(
+                        method,
+                        format!(
+                            "override_dep source 'internal' requires target = 'standard' (got '{}')",
+                            target
+                        ),
+                    ));
+                }
+                let git_version = match self.resolve_field_string(fields, "version") {
+                    Some(version) => {
+                        if source != "git" {
+                            return Err(self.invalid_config(
+                                method,
+                                "override_dep field 'version' is only valid for git sources",
+                            ));
+                        }
+                        Some(
+                            crate::GitDependencyVersionSelector::parse(version.as_str()).ok_or_else(
+                                || {
+                                    self.invalid_config(
+                                        method,
+                                        format!(
+                                            "override_dep 'version' must be one of: branch:<name>, tag:<name>, commit:<sha>, semver:<constraint> (got '{}')",
+                                            version
+                                        ),
+                                    )
+                                },
+                            )?,
+                        )
+                    }
+                    None => None,
+                };
+                let git_hash = match self.resolve_field_string(fields, "hash") {
+                    Some(hash) => {
+                        if source != "git" {
+                            return Err(self.invalid_config(
+                                method,
+                                "override_dep field 'hash' is only valid for git sources",
+                            ));
+                        }
+                        if hash.trim().is_empty() {
+                            return Err(self
+                                .invalid_config(method, "override_dep 'hash' must not be empty"));
+                        }
+                        Some(hash)
+                    }
+                    None => None,
+                };
+                self.output.operations.push(BuildEvaluationOperation {
+                    origin: self.current_origin.clone(),
+                    kind: BuildEvaluationOperationKind::DependencyOverride(
+                        DependencyOverrideRequest {
+                            match_target,
+                            source_kind: match source.as_str() {
+                                "loc" => crate::api::DependencySourceKind::Local,
+                                "pkg" => crate::api::DependencySourceKind::PackageStore,
+                                "git" => crate::api::DependencySourceKind::Git,
+                                "internal" => crate::api::DependencySourceKind::Internal,
+                                _ => unreachable!("validated override source"),
+                            },
+                            target,
+                            git_version,
+                            git_hash,
+                        },
+                    ),
+                });
+                Ok(Some(receiver))
             }
             ExecValue::Build
                 if matches!(

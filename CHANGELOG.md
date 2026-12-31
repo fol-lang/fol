@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.3] - 2026-12-31
+
+### <!-- 0 -->⛰️  Features
+
+- Add mvs, overrides, portable lock
+
 ## [0.9.2] - 2026-12-31
 
 ### <!-- 0 -->⛰️  Features

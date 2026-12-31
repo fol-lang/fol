@@ -645,6 +645,7 @@ pub fn evaluate_build_plan(
                 api.dependency(operation_request.clone())
                     .map_err(|error| evaluation_api_error(error, operation.origin.clone()))?;
             }
+            BuildEvaluationOperationKind::DependencyOverride(_) => {}
             BuildEvaluationOperationKind::AddModule(operation_request) => {
                 let handle = api
                     .add_module(operation_request.clone())

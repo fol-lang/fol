@@ -134,6 +134,7 @@ fn build_evaluator_replays_graph_building_operations_into_a_validated_graph() {
                     evaluation_mode: None,
                     git_version: None,
                     git_hash: None,
+                    follows: std::collections::BTreeMap::new(),
                     surface: None,
                 }),
             },

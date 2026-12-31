@@ -473,14 +473,38 @@ impl PackageSession {
                     } else {
                         canonical_root.join(target_path)
                     };
-                    let candidate = if direct_root.join("build.fol").is_file() {
-                        Some((direct_root, true))
-                    } else {
-                        store_root
-                            .map(|store| store.join(&dependency.alias))
-                            .filter(|path| path.join("build.fol").is_file())
-                            .map(|path| (path, false))
-                    };
+                    let store_candidate = store_root
+                        .filter(|_| !crate::is_unsafe_path_segment(&dependency.alias))
+                        .and_then(|store| {
+                            let sanitized_parent: String = metadata
+                                .name
+                                .chars()
+                                .map(|ch| {
+                                    if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-') {
+                                        ch
+                                    } else {
+                                        '_'
+                                    }
+                                })
+                                .collect();
+                            let scoped =
+                                store.join(format!("{sanitized_parent}__{}", dependency.alias));
+                            if scoped.join("build.fol").is_file() {
+                                Some((scoped, false))
+                            } else {
+                                let unscoped = store.join(&dependency.alias);
+                                unscoped
+                                    .join("build.fol")
+                                    .is_file()
+                                    .then_some((unscoped, false))
+                            }
+                        });
+                    let candidate = store_candidate.or_else(|| {
+                        direct_root
+                            .join("build.fol")
+                            .is_file()
+                            .then_some((direct_root, true))
+                    });
                     let Some((dep_root, from_direct_target)) = candidate else {
                         return Err(PackageError::new(
                             PackageErrorKind::InvalidInput,
@@ -512,12 +536,29 @@ impl PackageSession {
                         canonical_dep_str,
                         PackageSourceKind::Package,
                         store_root,
-                        confined_to_root,
+                        confined_to_root && from_direct_target,
                     )?;
                 }
                 PackageDependencySourceKind::Git => {
                     if let Some(store_root) = store_root {
-                        let alias_root = store_root.join(&dependency.alias);
+                        let sanitized_parent: String = metadata
+                            .name
+                            .chars()
+                            .map(|ch| {
+                                if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-') {
+                                    ch
+                                } else {
+                                    '_'
+                                }
+                            })
+                            .collect();
+                        let scoped_root =
+                            store_root.join(format!("{sanitized_parent}__{}", dependency.alias));
+                        let alias_root = if scoped_root.join("build.fol").is_file() {
+                            scoped_root
+                        } else {
+                            store_root.join(&dependency.alias)
+                        };
                         if alias_root.join("build.fol").is_file() {
                             let canonical_dep =
                                 canonical_directory_root(&alias_root, PackageSourceKind::Package)?;
@@ -527,7 +568,7 @@ impl PackageSession {
                                 canonical_dep_str,
                                 PackageSourceKind::Package,
                                 Some(store_root),
-                                true,
+                                false,
                             )?;
                         }
                     }

@@ -753,6 +753,7 @@ fn build_api_dependency_creates_an_imported_module_placeholder() {
             evaluation_mode: Some(DependencyBuildEvaluationMode::Lazy),
             git_version: None,
             git_hash: None,
+            follows: std::collections::BTreeMap::new(),
             surface: Some(DependencyBuildSurface {
                 alias: "logtiny".to_string(),
                 exposure: crate::DependencyBuildExposure::default(),

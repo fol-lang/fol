@@ -1094,14 +1094,23 @@ pub(crate) fn merge_recoverable_effects(
                     describe_type(typed, existing.error_type),
                     describe_type(typed, effect.error_type),
                 );
-                return Err(match origin.clone() {
+                let mut error = match origin.clone() {
                     Some(origin) => TypecheckError::with_origin(
                         TypecheckErrorKind::IncompatibleType,
                         message,
                         origin,
                     ),
                     None => TypecheckError::new(TypecheckErrorKind::IncompatibleType, message),
-                });
+                };
+                if let Some((note, related)) =
+                    diamond_version_split_note(typed, existing.error_type, effect.error_type)
+                {
+                    error = error.with_note(&note);
+                    for (rel_origin, label) in related {
+                        error = error.with_related_origin(rel_origin, label);
+                    }
+                }
+                return Err(error);
             }
         }
     }
@@ -1468,12 +1477,209 @@ pub(crate) fn ensure_assignable(
         describe_type(typed, expected),
         describe_type(typed, actual)
     );
-    Err(match origin.into_origin() {
+    let mut error = match origin.into_origin() {
         Some(origin) => {
             TypecheckError::with_origin(TypecheckErrorKind::IncompatibleType, message, origin)
         }
         None => TypecheckError::new(TypecheckErrorKind::IncompatibleType, message),
-    })
+    };
+    if let Some((note, related)) = diamond_version_split_note(typed, expected, actual) {
+        error = error.with_note(&note);
+        for (rel_origin, label) in related {
+            error = error.with_related_origin(rel_origin, label);
+        }
+    }
+    Err(error)
+}
+
+fn peel_declared_alias(typed: &TypedProgram, mut id: CheckedTypeId) -> CheckedTypeId {
+    let mut seen = BTreeSet::new();
+    while seen.insert(id) {
+        if let Some(CheckedType::Declared {
+            symbol,
+            kind: crate::DeclaredTypeKind::Alias,
+            ..
+        }) = typed.type_table().get(id)
+        {
+            if let Some(underlying) = typed
+                .apparent_type_override(id)
+                .or_else(|| typed.typed_symbol(*symbol).and_then(|s| s.declared_type))
+            {
+                id = underlying;
+                continue;
+            }
+        }
+        break;
+    }
+    id
+}
+
+fn find_diamond_split_symbols(
+    typed: &TypedProgram,
+    expected: CheckedTypeId,
+    actual: CheckedTypeId,
+    visited: &mut BTreeSet<(CheckedTypeId, CheckedTypeId)>,
+) -> Option<(SymbolId, SymbolId, String)> {
+    let expected = peel_declared_alias(typed, expected);
+    let actual = peel_declared_alias(typed, actual);
+    if expected == actual || !visited.insert((expected, actual)) {
+        return None;
+    }
+    let left = typed.type_table().get(expected)?;
+    let right = typed.type_table().get(actual)?;
+    match (left, right) {
+        (
+            CheckedType::Declared {
+                symbol: sym_a,
+                name: name_a,
+                args: args_a,
+                ..
+            },
+            CheckedType::Declared {
+                symbol: sym_b,
+                name: name_b,
+                args: args_b,
+                ..
+            },
+        ) => {
+            if sym_a != sym_b && name_a == name_b {
+                return Some((*sym_a, *sym_b, name_a.clone()));
+            }
+            if sym_a == sym_b && args_a.len() == args_b.len() {
+                for (&a, &b) in args_a.iter().zip(args_b.iter()) {
+                    if let Some(found) = find_diamond_split_symbols(typed, a, b, visited) {
+                        return Some(found);
+                    }
+                }
+            }
+            None
+        }
+        (CheckedType::Owned { inner: a }, CheckedType::Owned { inner: b })
+        | (CheckedType::Borrowed { inner: a, .. }, CheckedType::Borrowed { inner: b, .. })
+        | (CheckedType::Optional { inner: a }, CheckedType::Optional { inner: b })
+        | (CheckedType::Pointer { target: a, .. }, CheckedType::Pointer { target: b, .. })
+        | (
+            CheckedType::Array {
+                element_type: a, ..
+            },
+            CheckedType::Array {
+                element_type: b, ..
+            },
+        )
+        | (CheckedType::Vector { element_type: a }, CheckedType::Vector { element_type: b })
+        | (CheckedType::Sequence { element_type: a }, CheckedType::Sequence { element_type: b })
+        | (CheckedType::Channel { element_type: a }, CheckedType::Channel { element_type: b })
+        | (
+            CheckedType::ChannelSender { element_type: a },
+            CheckedType::ChannelSender { element_type: b },
+        )
+        | (
+            CheckedType::ChannelReceiver { element_type: a },
+            CheckedType::ChannelReceiver { element_type: b },
+        )
+        | (CheckedType::Error { inner: Some(a) }, CheckedType::Error { inner: Some(b) }) => {
+            find_diamond_split_symbols(typed, *a, *b, visited)
+        }
+        (CheckedType::Set { member_types: a }, CheckedType::Set { member_types: b })
+        | (CheckedType::Relation { columns: a }, CheckedType::Relation { columns: b }) => a
+            .iter()
+            .zip(b.iter())
+            .find_map(|(&la, &rb)| find_diamond_split_symbols(typed, la, rb, visited)),
+        (
+            CheckedType::Eventual {
+                value_type: va,
+                error_type: ea,
+            },
+            CheckedType::Eventual {
+                value_type: vb,
+                error_type: eb,
+            },
+        ) => find_diamond_split_symbols(typed, *va, *vb, visited).or_else(|| match (ea, eb) {
+            (Some(la), Some(rb)) => find_diamond_split_symbols(typed, *la, *rb, visited),
+            _ => None,
+        }),
+        (CheckedType::Routine(ra), CheckedType::Routine(rb)) => ra
+            .params
+            .iter()
+            .zip(rb.params.iter())
+            .find_map(|(&pa, &pb)| find_diamond_split_symbols(typed, pa, pb, visited))
+            .or_else(|| match (ra.return_type, rb.return_type) {
+                (Some(a), Some(b)) => find_diamond_split_symbols(typed, a, b, visited),
+                _ => None,
+            })
+            .or_else(|| match (ra.error_type, rb.error_type) {
+                (Some(a), Some(b)) => find_diamond_split_symbols(typed, a, b, visited),
+                _ => None,
+            }),
+        (
+            CheckedType::Map {
+                key_type: ka,
+                value_type: va,
+            },
+            CheckedType::Map {
+                key_type: kb,
+                value_type: vb,
+            },
+        ) => find_diamond_split_symbols(typed, *ka, *kb, visited)
+            .or_else(|| find_diamond_split_symbols(typed, *va, *vb, visited)),
+        (CheckedType::Owned { inner: a }, _)
+        | (CheckedType::Borrowed { inner: a, .. }, _)
+        | (CheckedType::Optional { inner: a }, _)
+        | (CheckedType::Error { inner: Some(a) }, _) => {
+            find_diamond_split_symbols(typed, *a, actual, visited)
+        }
+        (_, CheckedType::Owned { inner: b }) | (_, CheckedType::Borrowed { inner: b, .. }) => {
+            find_diamond_split_symbols(typed, expected, *b, visited)
+        }
+        _ => None,
+    }
+}
+
+fn diamond_version_split_note(
+    typed: &TypedProgram,
+    expected: CheckedTypeId,
+    actual: CheckedTypeId,
+) -> Option<(String, Vec<(SyntaxOrigin, String)>)> {
+    let (sym_a, sym_b, type_name) =
+        find_diamond_split_symbols(typed, expected, actual, &mut BTreeSet::new())?;
+    let pkg_a = &typed.declaration_origin(sym_a)?.package_identity;
+    let pkg_b = &typed.declaration_origin(sym_b)?.package_identity;
+    if pkg_a.display_name != pkg_b.display_name || pkg_a.canonical_root == pkg_b.canonical_root {
+        return None;
+    }
+    let display = &pkg_a.display_name;
+    let note = format!(
+        "; note: both types are '{display}::{type_name}' from two different package roots ('{}' vs '{}'); align their dependency versions or unify them with 'follows' or 'override_dep' in root build.fol",
+        pkg_a.canonical_root, pkg_b.canonical_root
+    );
+    let mut related = Vec::new();
+    if let Some(origin) = typed
+        .resolved()
+        .symbol(sym_a)
+        .and_then(|symbol| symbol.origin.clone())
+    {
+        related.push((
+            origin,
+            format!(
+                "expected '{display}::{type_name}' from '{}'",
+                pkg_a.canonical_root
+            ),
+        ));
+    }
+    if let Some(origin) = typed
+        .resolved()
+        .symbol(sym_b)
+        .and_then(|symbol| symbol.origin.clone())
+    {
+        related.push((
+            origin,
+            format!(
+                "found '{display}::{type_name}' from '{}'",
+                pkg_b.canonical_root
+            ),
+        ));
+    }
+    Some((note, related))
 }
 
 pub(crate) fn is_v1_assignable(

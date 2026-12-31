@@ -99,8 +99,9 @@ pub use scaffold::{
 pub use ui::FrontendOutput;
 pub use work::{work_deps, work_info, work_list, work_status};
 pub use workspace::{
-    enumerate_member_packages, load_frontend_workspace, load_workspace_config, FrontendWorkspace,
-    FrontendWorkspaceConfig,
+    enumerate_member_packages, load_frontend_workspace, load_workspace_config,
+    load_workspace_overrides, FrontendWorkspace, FrontendWorkspaceConfig,
+    WORKSPACE_LOCAL_FILE_NAME,
 };
 
 use std::io::Write;

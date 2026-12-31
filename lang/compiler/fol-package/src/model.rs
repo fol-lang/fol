@@ -193,7 +193,9 @@ mod tests {
                     evaluation_mode: fol_build::DependencyBuildEvaluationMode::Eager,
                     git_version: None,
                     git_hash: None,
+                    follows: std::collections::BTreeMap::new(),
                 }],
+                overrides: Vec::new(),
             },
             PackageBuildDefinition {
                 mode: PackageBuildMode::ModernOnly,

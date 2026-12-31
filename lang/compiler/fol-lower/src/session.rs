@@ -1458,6 +1458,7 @@ mod tests {
                 description: None,
                 license: None,
                 dependencies: Vec::new(),
+                overrides: Vec::new(),
             },
             PackageBuildDefinition {
                 mode: PackageBuildMode::ModernOnly,

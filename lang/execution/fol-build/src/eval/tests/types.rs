@@ -194,6 +194,7 @@ fn build_evaluation_result_keeps_declared_dependency_requests() {
         evaluation_mode: Some(crate::DependencyBuildEvaluationMode::Lazy),
         git_version: None,
         git_hash: None,
+        follows: std::collections::BTreeMap::new(),
         surface: None,
     }];
     let result = BuildEvaluationResult::new(
