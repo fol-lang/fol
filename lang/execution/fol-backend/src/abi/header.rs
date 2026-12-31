@@ -104,11 +104,28 @@ fn render_span_definitions(surface: &ResolvedAbiSurface) -> String {
             _ => continue,
         };
         let name = c_type(table, id);
-        out.push_str(&format!(
-            "/* {text} */\ntypedef struct {{\n    {element} *ptr;\n    size_t len;\n}} {name};\n\n"
-        ));
+        let definition = format!(
+            "/* {text} */\ntypedef struct {{\n    {element} *ptr;\n    size_t len;\n}} {name};\n"
+        );
+        let holds_record = match ty {
+            AbiType::BorrowedSlice { element, .. } | AbiType::OwnedSlice { element } => {
+                matches!(table.get(*element), Some(AbiType::Record { .. }))
+            }
+            _ => false,
+        };
+        out.push_str(&match holds_record {
+            true => format!("{definition}\n"),
+            false => shared_definition(&name, &definition),
+        });
     }
     out
+}
+
+/// A type that every FOL header spells the same, defined by the first header
+/// of a program that needs it.
+fn shared_definition(name: &str, definition: &str) -> String {
+    let guard = format!("{}_DEFINED", name.to_uppercase());
+    format!("#ifndef {guard}\n#define {guard}\n{definition}#endif\n\n")
 }
 
 /// The routines that take back what the library allocated.
@@ -191,7 +208,7 @@ fn c_tag_constant(entry: &str, variant: &str) -> String {
 /// numbering: section 12.2 requires that reordering the declaration cannot
 /// renumber a tag, and only explicit values give that.
 fn escape_c_ident(name: &str) -> String {
-    if fol_abi::compat::is_c_or_cpp_keyword(name) {
+    if fol_abi::compat::is_c_keyword(name) {
         format!("{name}_")
     } else {
         name.to_string()
@@ -355,7 +372,6 @@ pub fn render_header(surface: &ResolvedAbiSurface) -> String {
              #endif\n\n",
         );
     }
-    out.push_str("#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
 
     if freestanding {
         out.push_str(
@@ -385,9 +401,10 @@ pub fn render_header(surface: &ResolvedAbiSurface) -> String {
          * `ptr` may be NULL only when `len` is 0. The bytes must be valid UTF-8;\n \
          * they are validated on entry and the call is refused if they are not. */\n",
     );
-    out.push_str(
-        "typedef struct {\n    const uint8_t *ptr;\n    size_t len;\n} fol_str_view_t;\n\n",
-    );
+    out.push_str(&shared_definition(
+        "fol_str_view_t",
+        "typedef struct {\n    const uint8_t *ptr;\n    size_t len;\n} fol_str_view_t;\n",
+    ));
 
     for (name, value, description) in fol_abi::STATUS_VALUES {
         // Negative macros are parenthesized: `x == -1` and `x == (-1)` differ
@@ -514,7 +531,6 @@ pub fn render_header(surface: &ResolvedAbiSurface) -> String {
     }
 
     out.push_str(&render_releases(surface));
-    out.push_str("#ifdef __cplusplus\n} /* extern \"C\" */\n#endif\n\n");
     out.push_str(&format!("#endif /* {guard} */\n"));
     out
 }

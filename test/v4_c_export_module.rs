@@ -28,6 +28,9 @@ const BY_HAND: &str = r#"
     lib.add_abi_export({ routine = "text::length", symbol = "fol_mod_text_length" });
 "#;
 
+/// A file of a package, a text in it, and what replaces that text.
+type Change = (&'static str, &'static str, &'static str);
+
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -224,7 +227,7 @@ fn check_refuses_what_c_cannot_have() {
     const LIB: &str = "abi/lib.fol";
     const BUILD: &str = "build.fol";
     let more = |text: &'static str| (LIB, "// Not `[exp]`, so it stays inside.", text);
-    let cases: [(&str, (&str, &str, &str), &[&str]); 12] = [
+    let cases: [(&str, Change, &[&str]); 12] = [
         (
             "a map",
             more("fun[exp] table(): map[int, int] = {\n    return {};\n};\n"),

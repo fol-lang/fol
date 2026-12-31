@@ -259,11 +259,11 @@ fn is_plain(candidate: &CandidateType) -> bool {
 }
 
 fn check_c_member_name(name: &str, role: &str) -> Option<AbiRejection> {
-    if crate::compat::is_c_or_cpp_keyword(name) {
+    if crate::compat::is_c_keyword(name) {
         return Some(AbiRejection::InvalidExternalSymbol {
             symbol: name.to_string(),
             reason: format!(
-                "it is a C or C++ keyword, so the generated header could not declare the {role}"
+                "it is a C keyword, so the generated header could not declare the {role}"
             ),
         });
     }
@@ -614,7 +614,7 @@ mod code_tests {
         assert!(!verify_type_at("ret", &nested_cb, AbiPosition::Result).is_empty());
 
         let kw_record = CandidateType::Record {
-            name: Some("class".to_string()),
+            name: Some("struct".to_string()),
             fields: vec![("x".to_string(), i32_ty.clone())],
         };
         assert!(!verify_type("r", &kw_record).is_empty());
@@ -638,10 +638,10 @@ mod code_tests {
         assert!(!verify_type("e", &dup_entry).is_empty());
 
         let kw_variant = CandidateType::Entry {
-            name: Some("template".to_string()),
+            name: Some("switch".to_string()),
             variants: vec![
-                ("operator".to_string(), Some(0), None),
-                ("operator".to_string(), Some(1), None),
+                ("default".to_string(), Some(0), None),
+                ("default".to_string(), Some(1), None),
             ],
         };
         assert!(verify_type("e", &kw_variant).len() >= 3);
@@ -663,9 +663,9 @@ mod code_tests {
             kw_errors.iter().any(|item| matches!(
                 &item.rejection,
                 AbiRejection::InvalidExternalSymbol { symbol, reason }
-                    if symbol == "long" && reason.contains("C or C++ keyword")
+                    if symbol == "long" && reason.contains("C keyword")
             )),
-            "C keyword field 'long' should report C or C++ keyword reason: {kw_errors:?}"
+            "C keyword field 'long' should report C keyword reason: {kw_errors:?}"
         );
     }
 }

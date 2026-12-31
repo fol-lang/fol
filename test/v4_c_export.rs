@@ -328,8 +328,9 @@ fn c_owns_a_fol_handle_through_a_shared_library() {
         );
     }
 
+    let loaded = prefix.join("lib/libv4_c_export_handle.so.1");
     let moved = prefix.join("lib/libv4_c_export_handle.so.moved");
-    std::fs::rename(&library, &moved).expect("the shared library should move");
+    std::fs::rename(&loaded, &moved).expect("the shared library should move");
     let run = Command::new(fixture.path().join("consumer_shared"))
         .env_remove("LD_LIBRARY_PATH")
         .output()
@@ -1365,7 +1366,7 @@ fn an_exported_record_field_named_for_a_c_keyword_is_refused() {
         "the export must be refused:\n{text}"
     );
     assert!(
-        text.contains("'long'") && text.contains("C or C++ keyword"),
+        text.contains("'long'") && text.contains("C keyword"),
         "the refusal must name the field and why:\n{text}"
     );
 }

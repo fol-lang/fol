@@ -61,7 +61,7 @@ fn surface(routines: Vec<ForeignRoutine>, types: AbiTypeTable) -> ResolvedAbiSur
 }
 
 #[test]
-fn arch_entry_tag_and_cpp_keyword_fields_render_valid_c() {
+fn arch_entry_tag_and_keyword_fields_render_valid_c() {
     let mut table = AbiTypeTable::new();
     let i32_id = table.intern(AbiType::Scalar(AbiScalar::Int(fol_types::IntWidth::I32)));
     let entry_id = table.intern(AbiType::Entry {
@@ -74,7 +74,7 @@ fn arch_entry_tag_and_cpp_keyword_fields_render_valid_c() {
                 payload: Some(i32_id),
             },
             AbiVariant {
-                name: "class".to_string(),
+                name: "switch".to_string(),
                 discriminant: 1,
                 payload: None,
             },
@@ -84,7 +84,7 @@ fn arch_entry_tag_and_cpp_keyword_fields_render_valid_c() {
         name: "Item".to_string(),
         fields: vec![
             AbiField {
-                name: "class".to_string(),
+                name: "switch".to_string(),
                 type_id: i32_id,
             },
             AbiField {
@@ -99,8 +99,8 @@ fn arch_entry_tag_and_cpp_keyword_fields_render_valid_c() {
     let hdr = header::render_header(&surface(Vec::new(), table));
     assert!(hdr.contains("sizeof(((fol_kind_t *)0)->tag) == 8"));
     assert!(hdr.contains("int32_t default_;"));
-    assert!(hdr.contains("int32_t class_;"));
-    assert!(hdr.contains("offsetof(fol_item_t, class_)"));
+    assert!(hdr.contains("int32_t switch_;"));
+    assert!(hdr.contains("offsetof(fol_item_t, switch_)"));
     assert!(hdr.contains("offsetof(fol_item_t, default_)"));
 }
 
@@ -187,7 +187,6 @@ fn the_header_matches_the_frozen_shape() {
     assert!(rendered.contains("typedef uint32_t fol_char_t;"));
     assert!(rendered.contains("#define FOL_STATUS_OK 0"));
     assert!(rendered.contains("#define FOL_STATUS_INVALID_ARGUMENT (-1)"));
-    assert!(rendered.contains("extern \"C\" {"));
     assert!(rendered.contains("fol_status_t fol_demo_add(int64_t value, int64_t *out_result);"));
     assert!(rendered.ends_with("#endif /* FOL_DEMO_H */\n"));
 }
@@ -299,10 +298,9 @@ fn a_borrowed_string_cannot_outlive_the_call() {
     }
 }
 
-/// The generated header must compile as C11 and be includable from C++.
+/// The generated header must compile as C11.
 ///
-/// Section 4.16 freezes the shape; this proves a compiler accepts it. The C++
-/// side is an `extern "C"` smoke test only -- it is not C++ ABI support.
+/// Section 4.16 freezes the shape; this proves a compiler accepts it.
 mod compiles {
     use super::*;
     use std::process::Command;
@@ -445,40 +443,6 @@ mod compiles {
              }\n",
             "probe.c",
             "-std=c11",
-        );
-    }
-
-    #[test]
-    fn the_generated_header_is_includable_from_cxx() {
-        let Some(cc) = compiler() else {
-            fol_testkit::skip("no C compiler on PATH");
-            return;
-        };
-        // Only the final name changes: a Nix store path contains `clang` and
-        // `gcc` in its directory too, and rewriting those finds nothing.
-        let cxx = if let Some(stem) = cc.strip_suffix("clang") {
-            format!("{stem}clang++")
-        } else if let Some(stem) = cc.strip_suffix("gcc") {
-            format!("{stem}g++")
-        } else {
-            "c++".to_string()
-        };
-        if Command::new(&cxx).arg("--version").output().is_err() {
-            fol_testkit::skip("no C++ compiler on PATH");
-            return;
-        }
-        let fixture = fol_testkit::TempFixture::new("fol_generated_header_cxx");
-        write_header(fixture.path());
-        compile(
-            &cxx,
-            fixture.path(),
-            "#include \"demo.h\"\n\
-             int probe() {\n\
-             \x20   int64_t out = 0;\n\
-             \x20   return fol_demo_i64(21, &out) == FOL_STATUS_OK ? (int)out : 1;\n\
-             }\n",
-            "probe.cpp",
-            "-std=c++17",
         );
     }
 }

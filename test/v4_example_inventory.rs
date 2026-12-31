@@ -197,7 +197,7 @@ const V4_EXAMPLES: &[V4Example] = &[
     row("examples/v4_c_zlib", Positive, "test/v4_c_zlib.rs",
         "fol_calls_real_zlib_and_agrees_with_it", "test-v4-c-zlib"),
     row("examples/v4_contract_header", Positive, "test/v4_boundary_freeze.rs",
-        "v4_contract_header_compiles_as_c_and_cxx", "test"),
+        "v4_contract_header_compiles_as_c", "test"),
     row("examples/v4_linear_handle", Positive, LINEAR,
         "a_linear_handle_is_released_by_a_call_or_by_an_explicit_discard", "test-v4-linear"),
 ];
