@@ -697,7 +697,14 @@ impl SemanticSnapshot {
             let symbol = program.symbol(id).ok_or_else(gone)?;
             let origin = symbol.origin.as_ref().and_then(Site::of).ok_or_else(|| {
                 let kind = super::completion_helpers::render_symbol_kind(symbol.kind);
-                format!("{kind} `{}` is not declared in FOL source", symbol.name)
+                let header = self.foreign_definition(program, id);
+                let header = header.and_then(|at| EditorDocumentUri::parse(&at.uri).ok());
+                let header = header.and_then(|uri| uri.to_file_path().ok());
+                let place = match header {
+                    Some(path) => format!("declared in C, in {}", path.display()),
+                    None => "not declared in FOL source".to_string(),
+                };
+                format!("{kind} `{}` is {place}", symbol.name)
             })?;
             Ok::<_, String>((self.in_source(origin), symbol))
         };

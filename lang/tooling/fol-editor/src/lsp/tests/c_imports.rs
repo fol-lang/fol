@@ -1,6 +1,6 @@
 use super::super::{
     EditorLspServer, JsonRpcId, JsonRpcRequest, LspHover, LspHoverParams, LspPosition,
-    LspTextDocumentIdentifier,
+    LspRenameParams, LspTextDocumentIdentifier,
 };
 use super::helpers::{copied_example_package_root, open_document};
 use crate::EditorConfig;
@@ -383,5 +383,44 @@ fn completion_after_c_import_qualifier_lists_routines_records_and_typedefs() {
         list.items
     );
 
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_refused_rename_says_where_the_name_is_declared() {
+    let (root, mut server, uri, text) = open_example("examples/v4_c_opaque_handle");
+    let mut rename = |needle: &str| {
+        let request = JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(1),
+            method: "textDocument/rename".to_string(),
+            params: Some(
+                fol_json::to_value(LspRenameParams {
+                    text_document: LspTextDocumentIdentifier { uri: uri.clone() },
+                    position: position_of(&text, needle, 1),
+                    new_name: "renamed".to_string(),
+                })
+                .unwrap(),
+            ),
+        };
+        server.handle_request(request).map(|_| ())
+    };
+    for (needle, name) in [
+        ("widget_new(21)", "`widget_new` is declared in C, in "),
+        ("Widget = wid", "`Widget` is declared in C, in "),
+    ] {
+        let refusal = rename(needle).unwrap_err().to_string();
+        assert!(
+            refusal.contains(name) && refusal.ends_with("native/widget.h"),
+            "{refusal}"
+        );
+    }
+    let refusal = rename("echo_int(marker)").unwrap_err().to_string();
+    assert!(
+        refusal.contains("`echo_int` is declared outside the workspace, in ")
+            && refusal.ends_with("std/io/lib.fol"),
+        "{refusal}"
+    );
+    rename("wid::widget_new(21)").expect("the alias of a C import is a name of this file");
     fs::remove_dir_all(root).ok();
 }
