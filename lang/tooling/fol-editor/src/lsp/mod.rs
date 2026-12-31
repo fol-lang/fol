@@ -2881,9 +2881,8 @@ impl EditorLspServer {
             ));
         }
         let start_line = if ch == "}" {
-            let normalized = document.text.replace("\r\n", "\n").replace('\r', "\n");
-            let scan = crate::source_scan::scan_source(&normalized);
-            let raw_lines: Vec<&str> = normalized.split('\n').collect();
+            let scan = crate::source_scan::scan_source(&document.text);
+            let raw_lines: Vec<&str> = document.text.split('\n').collect();
             let masked_lines: Vec<&str> = scan.masked_code.split('\n').collect();
             let raw_cursor_line = raw_lines.get(position.line as usize).copied().unwrap_or("");
             let cursor_line = masked_lines

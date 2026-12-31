@@ -16,6 +16,7 @@ pub(crate) struct BraceEvent {
 pub(crate) struct LineProtection {
     pub starts_protected: bool,
     pub ends_protected: bool,
+    pub ends_quoted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +46,10 @@ impl ScanState {
             self,
             Self::CookedQuote | Self::RawQuote | Self::BacktickComment | Self::SlashBlockComment
         )
+    }
+
+    fn is_quote(self) -> bool {
+        matches!(self, Self::CookedQuote | Self::RawQuote)
     }
 
     fn protects_cursor(self) -> bool {
@@ -183,6 +188,7 @@ pub(crate) fn scan_source(text: &str) -> SourceScan {
             lines.push(LineProtection {
                 starts_protected: line_start_state.protects_line_content(),
                 ends_protected: state.protects_line_content(),
+                ends_quoted: state.is_quote(),
             });
             if state == ScanState::SlashLineComment {
                 state = ScanState::Code;
@@ -199,6 +205,7 @@ pub(crate) fn scan_source(text: &str) -> SourceScan {
     lines.push(LineProtection {
         starts_protected: line_start_state.protects_line_content(),
         ends_protected: state.protects_line_content(),
+        ends_quoted: state.is_quote(),
     });
 
     let terminal_protected = state.protects_cursor();
@@ -412,30 +419,37 @@ mod tests {
                 LineProtection {
                     starts_protected: false,
                     ends_protected: true,
+                    ends_quoted: true,
                 },
                 LineProtection {
                     starts_protected: true,
                     ends_protected: false,
+                    ends_quoted: false,
                 },
                 LineProtection {
                     starts_protected: false,
                     ends_protected: true,
+                    ends_quoted: false,
                 },
                 LineProtection {
                     starts_protected: true,
                     ends_protected: false,
+                    ends_quoted: false,
                 },
                 LineProtection {
                     starts_protected: false,
                     ends_protected: true,
+                    ends_quoted: false,
                 },
                 LineProtection {
                     starts_protected: true,
                     ends_protected: false,
+                    ends_quoted: false,
                 },
                 LineProtection {
                     starts_protected: false,
                     ends_protected: false,
+                    ends_quoted: false,
                 },
             ]
         );
