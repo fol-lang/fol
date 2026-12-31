@@ -77,7 +77,7 @@ releases nothing.
 | a record | a `struct` with the fields in the same order |
 | `arr[T, N]` in a record | `T name[N]` |
 | an `ent` with written tags | a tag and a `union` |
-| `name: str` | `fol_str_view_t`: an address and a length |
+| `name: str` | `fol_str_view_t`: an address and a length, or `const char *` |
 | `data[bor]: vec[T]` | `fol_slice_T_t`: a borrowed list, read in C's own memory |
 | `data[mut, bor]: vec[T]` | `fol_slice_mut_T_t`: the same, changed when the call succeeds |
 | `value[bor]: T` | `const T *`: a borrowed value, by address |
@@ -145,6 +145,38 @@ fol_status_t foo_to_hex(fol_slice_u8_t data,
 `out_length` always tells how many elements there are. When they do not fit, the
 status is `FOL_STATUS_BUFFER_TOO_SMALL` and nothing is written, so a capacity of 0
 asks for the length. The routine itself still makes its text or list first.
+
+### Plain C strings
+
+`c_string` names the text parameters that are a `const char *` with a zero at the
+end. A null address and text that is not UTF-8 are refused.
+
+<!-- fol: fragment -->
+```fol
+lib.add_abi_export({ routine = "greet", symbol = "foo_greet", c_string = { "name" } });
+```
+
+```c
+fol_status_t foo_greet(const char *name, fol_owned_str_t *out_result);
+```
+
+### Constants
+
+`add_abi_const` puts a constant into the header as a `#define`, which C can also
+use in an `#if`:
+
+<!-- fol: fragment -->
+```fol
+lib.add_abi_const({ constant = "LIMIT", symbol = "FOO_LIMIT" });
+```
+
+```c
+#define FOO_LIMIT INT32_C(40)
+```
+
+It takes a number, a flag, a character or text. The ABI description records the
+value. A new value is a compatible change; another type or a missing constant
+breaks the ABI.
 
 ## What is installed
 
