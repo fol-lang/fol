@@ -1,0 +1,265 @@
+//! A whole folder of FOL routines offered to C: `export_abi_module` names the
+//! symbols, `add_abi_handles` the types that C holds without seeing them.
+//!
+//! Run by `make test-v4-c`.
+
+use fol_testkit::{c_compiler, copy_tree, strip_ansi, TempFixture};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const EXAMPLE: &str = "v4_c_export_module";
+
+/// The same surface, one export at a time.
+const BY_HAND: &str = r#"
+    lib.add_abi_export({ routine = "ledger_new", symbol = "fol_mod_ledger_new",
+        handle = "Ledger", handle_role = "produces", destroy = "fol_mod_ledger_free" });
+    lib.add_abi_export({ routine = "ledger_book", symbol = "fol_mod_ledger_book" });
+    lib.add_abi_export({ routine = "ledger_close", symbol = "fol_mod_ledger_close" });
+    lib.add_abi_export({ routine = "ledger_free", symbol = "fol_mod_ledger_free",
+        handle = "Ledger", handle_role = "consumes" });
+    lib.add_abi_export({ routine = "tally_new", symbol = "fol_mod_tally_new",
+        handle = "Tally", handle_role = "produces", destroy = "fol_mod_tally_free" });
+    lib.add_abi_export({ routine = "tally_add", symbol = "fol_mod_tally_add",
+        handle = "Tally", handle_role = "borrows" });
+    lib.add_abi_export({ routine = "tally_total", symbol = "fol_mod_tally_total",
+        handle = "Tally", handle_role = "borrows" });
+    lib.add_abi_export({ routine = "tally_free", symbol = "fol_mod_tally_free",
+        handle = "Tally", handle_role = "consumes" });
+    lib.add_abi_export({ routine = "text::length", symbol = "fol_mod_text_length" });
+"#;
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn copied(fixture: &TempFixture, name: &str) -> PathBuf {
+    let root = fixture.path().join(name).join(EXAMPLE);
+    copy_tree(&repo_root().join("examples").join(EXAMPLE), &root);
+    root
+}
+
+fn folc(root: &Path, command: &str) -> (bool, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_folc"))
+        .args(["code", command, "--package-store-root"])
+        .arg(repo_root().join("lang/library"))
+        .current_dir(root)
+        .output()
+        .expect("folc should run");
+    let text = strip_ansi(&format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    ));
+    (output.status.success(), text)
+}
+
+fn change(path: &Path, from: &str, to: &str) {
+    let text = std::fs::read_to_string(path).unwrap();
+    assert!(text.contains(from), "{} has no '{from}'", path.display());
+    std::fs::write(path, text.replacen(from, to, 1)).unwrap();
+}
+
+fn append(path: &Path, more: &str) {
+    let text = std::fs::read_to_string(path).unwrap();
+    std::fs::write(path, text + more).unwrap();
+}
+
+fn installed(root: &Path, relative: &str) -> String {
+    let path = root.join(".fol/install").join(relative);
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+#[test]
+fn c_uses_a_whole_module_with_handles_of_two_domains() {
+    let Some(cc) = c_compiler() else {
+        fol_testkit::skip("no C compiler on PATH");
+        return;
+    };
+    let fixture = TempFixture::new("fol_v4_module");
+    let root = fixture.path().join(EXAMPLE);
+    copy_tree(&repo_root().join("examples/v4_c_export_module"), &root);
+    let (ok, text) = folc(&root, "build");
+    assert!(ok, "{text}");
+
+    let binary = fixture.path().join("consumer");
+    let built = Command::new(&cc)
+        .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-I"])
+        .arg(root.join(".fol/install/include"))
+        .arg(root.join("consumer.c"))
+        .arg(root.join(".fol/install/lib/libv4_c_export_module.a"))
+        .args(["-lpthread", "-ldl", "-lm", "-o"])
+        .arg(&binary)
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&built.stderr);
+    assert!(built.status.success(), "{errors}");
+    let run = Command::new(&binary).output().unwrap();
+    let text = String::from_utf8_lossy(&run.stdout);
+    assert!(run.status.success(), "{text}");
+    assert!(text.contains("all module checks passed"), "{text}");
+}
+
+#[test]
+fn a_module_offers_its_own_exported_routines_and_nothing_else() {
+    let fixture = TempFixture::new("fol_v4_module_names");
+    let root = copied(&fixture, "names");
+    let (ok, text) = folc(&root, "build");
+    assert!(ok, "{text}");
+    let symbols = installed(&root, "share/fol/abi/v4_c_export_module.symbols");
+    let symbols: Vec<&str> = symbols.lines().collect();
+    assert_eq!(
+        symbols,
+        [
+            "fol_mod_ledger_book",
+            "fol_mod_ledger_close",
+            "fol_mod_ledger_free",
+            "fol_mod_ledger_new",
+            "fol_mod_tally_add",
+            "fol_mod_tally_free",
+            "fol_mod_tally_new",
+            "fol_mod_tally_total",
+            "fol_mod_text_length",
+            "fol_module_version",
+        ]
+    );
+}
+
+#[test]
+fn a_module_and_single_exports_give_the_same_files() {
+    let fixture = TempFixture::new("fol_v4_module_same");
+    let module = copied(&fixture, "module");
+    let single = copied(&fixture, "single");
+    let build = single.join("build.fol");
+    let text = std::fs::read_to_string(&build).unwrap();
+    let start = text.find("    lib.add_abi_handles(").unwrap();
+    let end = text.find("    lib.add_abi_export(").unwrap();
+    std::fs::write(
+        &build,
+        format!("{}{BY_HAND}{}", &text[..start], &text[end..]),
+    )
+    .unwrap();
+    for root in [&module, &single] {
+        let (ok, text) = folc(root, "build");
+        assert!(ok, "{text}");
+    }
+    for file in [
+        "include/v4_c_export_module.h",
+        "share/fol/abi/v4_c_export_module.folabi.json",
+        "share/fol/abi/v4_c_export_module.symbols",
+    ] {
+        assert_eq!(installed(&module, file), installed(&single, file), "{file}");
+    }
+}
+
+/// Each change makes the surface impossible, and `check` says so with the place.
+#[test]
+fn check_refuses_what_c_cannot_have() {
+    const LIB: &str = "abi/lib.fol";
+    const BUILD: &str = "build.fol";
+    let more = |text: &'static str| (LIB, "// Not `[exp]`, so it stays inside.", text);
+    let cases: [(&str, (&str, &str, &str), &[&str]); 12] = [
+        (
+            "a map",
+            more("fun[exp] table(): map[int, int] = {\n    return {};\n};\n"),
+            &["A1001", "table.<result>", "abi/lib.fol:"],
+        ),
+        (
+            "a generic routine",
+            more("fun[exp] same(T)(value: T): T = {\n    return value;\n};\n"),
+            &["'same' is generic", "abi/lib.fol:"],
+        ),
+        (
+            "a method",
+            more("fun[exp] (Ledger)size(): int[64] = {\n    return self.entries;\n};\n"),
+            &["'size' is a method", "abi/lib.fol:"],
+        ),
+        (
+            "two released values of one domain",
+            more(
+                "fun[exp] join(left: Ledger, right: Ledger): int[64] = {\n    \
+                 return left.entries + right.entries;\n};\n",
+            ),
+            &["takes two owned values of handle domain 'Ledger'"],
+        ),
+        (
+            "a symbol that two routines share",
+            more("fun[exp] text_length(): int[32] = {\n    return 1;\n};\n"),
+            &["fol_mod_text_length"],
+        ),
+        (
+            "a symbol that C reserves",
+            (BUILD, "prefix = \"fol_mod_\"", "prefix = \"__fol_\""),
+            &["__fol_"],
+        ),
+        (
+            "a name to leave out that is not there",
+            (BUILD, "\"internal_total\"", "\"internal_total\", \"lost\""),
+            &["excludes 'lost'"],
+        ),
+        (
+            "a module that is not there",
+            (
+                BUILD,
+                "prefix = \"fol_mod_\",",
+                "prefix = \"fol_mod_\", module = \"lost\",",
+            ),
+            &["excludes 'internal_total'"],
+        ),
+        (
+            "a type that is not there",
+            (BUILD, "type = \"Ledger\"", "type = \"Lost\""),
+            &["names type 'Lost', which is not declared here"],
+        ),
+        (
+            "a release that is not there",
+            (BUILD, "destroy = \"ledger_free\"", "destroy = \"lost\""),
+            &["released by 'lost', which is not an exported routine"],
+        ),
+        (
+            "a release that releases nothing",
+            (BUILD, "destroy = \"ledger_free\"", "destroy = \"version\""),
+            &["destroy for handle domain 'Ledger'"],
+        ),
+        (
+            "an unknown field of a handle",
+            (
+                BUILD,
+                "type = \"Ledger\",",
+                "type = \"Ledger\", role = \"x\",",
+            ),
+            &["unknown field 'role' of handle 'Ledger'"],
+        ),
+    ];
+    let fixture = TempFixture::new("fol_v4_module_refused");
+    for (index, (what, (file, from, to), expected)) in cases.into_iter().enumerate() {
+        let root = copied(&fixture, &index.to_string());
+        change(&root.join(file), from, to);
+        for command in ["check", "build"] {
+            let (ok, text) = folc(&root, command);
+            assert!(!ok, "{command} accepts {what}:\n{text}");
+            for part in expected {
+                assert!(
+                    text.contains(part),
+                    "{command} of {what} misses '{part}':\n{text}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_single_export_replaces_the_one_of_its_module() {
+    let fixture = TempFixture::new("fol_v4_module_replaced");
+    let root = copied(&fixture, "replaced");
+    append(
+        &root.join("abi/lib.fol"),
+        "\nfun[exp] second(): int[32] = {\n    return 2;\n};\n",
+    );
+    let more = "    lib.add_abi_export({ routine = \"second\", symbol = \"other_name\" });\n    graph.install(lib);";
+    change(&root.join("build.fol"), "    graph.install(lib);", more);
+    let (ok, text) = folc(&root, "build");
+    assert!(ok, "{text}");
+    let symbols = installed(&root, "share/fol/abi/v4_c_export_module.symbols");
+    assert!(symbols.contains("other_name"), "{symbols}");
+    assert!(!symbols.contains("fol_mod_second"), "{symbols}");
+}

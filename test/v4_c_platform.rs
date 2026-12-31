@@ -658,7 +658,7 @@ fn c_supplies_a_callback_that_fol_invokes() {
     // The canonical shape: the pointer's own first argument is the context,
     // and the context travels beside it as its own parameter.
     assert!(
-        header.contains("int32_t (*arg2)(void *, int32_t, int32_t), void *arg2_context"),
+        header.contains("int32_t (*step)(void *, int32_t, int32_t), void *step_context"),
         "the callback should declare the canonical shape:\n{header}"
     );
 

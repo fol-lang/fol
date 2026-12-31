@@ -1,0 +1,60 @@
+// What C sees. `export_abi_module` offers every `[exp]` routine of this folder
+// under the prefix that build.fol names. `add_abi_handles` names the types that
+// C holds without seeing them, and each signature says the rest: a result is
+// made, a loan is borrowed, and an owned value is released.
+use inner: loc = {"../src"};
+
+typ[exp] Ledger: rec = {
+    var entries: int[64];
+};
+
+fun[exp] tally_new(): inner::Tally = {
+    return inner::tally_new();
+};
+
+pro[exp] tally_add(tally[mut, bor]: inner::Tally, value: int[64]): non = {
+    inner::tally_add([mut, bor]tally, value);
+    return;
+};
+
+fun[exp] tally_total(tally[bor]: inner::Tally): int[64] = {
+    return tally.total;
+};
+
+fun[exp] tally_free(tally: inner::Tally): int[64] = {
+    return tally.total;
+};
+
+fun[exp] ledger_new(): Ledger = {
+    return { entries = 0 };
+};
+
+// Borrows two handles of two domains, one of them to change it.
+pro[exp] ledger_book(ledger[mut, bor]: Ledger, tally[bor]: inner::Tally): int[64] = {
+    ledger.entries = ledger.entries + tally.count;
+    return ledger.entries;
+};
+
+// Releases one handle and changes another in the same call.
+pro[exp] ledger_close(ledger[mut, bor]: Ledger, tally: inner::Tally): int[64] = {
+    ledger.entries = ledger.entries + tally.count;
+    return tally.total;
+};
+
+pro[exp] ledger_free(ledger: Ledger): non = {
+    return;
+};
+
+fun[exp] version(): int[32] = {
+    return 7;
+};
+
+// build.fol leaves this one out.
+fun[exp] internal_total(): int[32] = {
+    return helper();
+};
+
+// Not `[exp]`, so it stays inside.
+fun helper(): int[32] = {
+    return 1;
+};

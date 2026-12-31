@@ -108,6 +108,7 @@
   - [Tasks, Channels, and Mutexes](./900_processor/200_corutines.md)
 - [Proofs](./925_proofs/_index.md)
 - [Interop Toolchain Boundary](./950_interop/_index.md)
+  - [C Libraries from FOL](./950_interop/100_export.md)
 - [Native Assembly](./960_asm/_index.md)
 - [Design Records](./990_records/_index.md)
   - [V2 Full Contract](./990_records/100_v2_full_contract.md)

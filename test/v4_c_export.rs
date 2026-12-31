@@ -1062,7 +1062,7 @@ fn borrowed_text_crosses_inbound_and_bad_views_are_refused() {
         "the view is a pointer and a length, not a NUL-terminated string:\n{header}"
     );
     assert!(
-        header.contains("fol_str_view_t arg0"),
+        header.contains("fol_str_view_t text"),
         "a `str` parameter crosses as a view:\n{header}"
     );
 
@@ -1171,11 +1171,11 @@ fn abi_inspect_reads_an_installed_manifest() {
         "the summary should lead the report:\n{text}"
     );
     assert!(
-        text.contains("fol_slice_checked_div <- checked_div (int64_t arg0, int64_t arg1) -> int64_t [recoverable(int64_t)]"),
+        text.contains("fol_slice_checked_div <- checked_div (int64_t numerator, int64_t denominator) -> int64_t [recoverable(int64_t)]"),
         "a recoverable routine should report its error contract:\n{text}"
     );
     assert!(
-        text.contains("fol_slice_touch <- touch (int64_t arg0) -> void [infallible]"),
+        text.contains("fol_slice_touch <- touch (int64_t value) -> void [infallible]"),
         "a no-value routine should report void:\n{text}"
     );
     assert!(

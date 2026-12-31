@@ -156,6 +156,8 @@ const V4_EXAMPLES: &[V4Example] = &[
         "an_entry_crosses_with_the_tags_its_variants_state", "test-v4-c-platform"),
     row("examples/v4_c_export_handle", Positive, PLATFORM,
         "c_owns_a_fol_handle_and_releases_it_once", "test-v4-c-platform"),
+    row("examples/v4_c_export_module", Positive, "test/v4_c_export_module.rs",
+        "c_uses_a_whole_module_with_handles_of_two_domains", "test-v4-c"),
     row("examples/v4_c_export_scalar", Positive, "test/v4_c_sanitize.rs",
         "the_scalar_export_surface_is_clean_under_sanitizers", "test-v4-sanitize-export"),
     row("examples/v4_c_handle_array", Positive, HANDLE,

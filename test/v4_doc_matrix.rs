@@ -34,6 +34,7 @@ const DOCUMENTS: &[&str] = &[
     "README.md",
     "ARCHITECTURE.md",
     "book/src/950_interop/_index.md",
+    "book/src/950_interop/100_export.md",
 ];
 
 #[derive(PartialEq)]
@@ -232,6 +233,12 @@ const SHAPES: &[Shape] = &[
         ],
     },
     Shape {
+        example: "v4_c_export_module",
+        kind: Kind::Crossing,
+        documented_as: &["a whole module offered to C, with a `fol_<domain>_t *` for each type"],
+        retired: &[],
+    },
+    Shape {
         example: "v4_c_export_callback",
         kind: Kind::Crossing,
         documented_as: &["a C function pointer plus its own `void *` context"],
@@ -353,7 +360,8 @@ fn every_matrix_row_names_a_real_example() {
 /// A shape that crosses is described as crossing.
 #[test]
 fn every_crossing_shape_is_in_the_interop_chapter() {
-    let chapter = read("book/src/950_interop/_index.md");
+    let chapter =
+        read("book/src/950_interop/_index.md") + &read("book/src/950_interop/100_export.md");
     for shape in SHAPES {
         if shape.kind != Kind::Crossing {
             continue;
