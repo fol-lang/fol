@@ -22,10 +22,14 @@ impl Default for FormatOptions {
 impl FormatOptions {
     fn indent_text(&self, indent: Indent) -> String {
         if self.insert_spaces {
-            " ".repeat(indent.depth * self.tab_size.max(1) + indent.pad)
+            " ".repeat(self.width(indent))
         } else {
             "\t".repeat(indent.depth) + &" ".repeat(indent.pad)
         }
+    }
+
+    fn width(&self, indent: Indent) -> usize {
+        indent.depth * self.tab_size.max(1) + indent.pad
     }
 
     fn written_column(&self, line: &str) -> usize {
@@ -412,7 +416,14 @@ fn layout_document(lines: &[&str], scan: &SourceScan, options: FormatOptions) ->
             };
             let aligned = top.aligned.filter(|(written, _)| *written == column);
             if let Some((_, indent)) = aligned {
-                indent
+                let regular = top.continue_at(column);
+                if options.width(regular) == options.width(indent) {
+                    regular
+                } else {
+                    top.levels.pop();
+                    top.levels.push((Some(column), indent));
+                    indent
+                }
             } else if !continues {
                 top.inner
             } else if top.options_only || leading_run(code, is_word_char) == "else" {
@@ -526,13 +537,13 @@ fn layout_document(lines: &[&str], scan: &SourceScan, options: FormatOptions) ->
             if !inside.trim().is_empty() {
                 let text_at = at + 1 + inside.len() - inside.trim_start().len();
                 let chars = code[..text_at].chars().count();
-                opened.aligned = Some((
-                    column + chars,
-                    Indent {
-                        pad: line_indent.pad + chars,
-                        ..line_indent
-                    },
-                ));
+                let aligned = Indent {
+                    pad: line_indent.pad + chars,
+                    ..line_indent
+                };
+                if options.width(aligned) > options.width(opened.inner) {
+                    opened.aligned = Some((column + chars, aligned));
+                }
             }
             if ch == '{' && (in_asm_item || in_asm_arm) {
                 opened.asm_arms = in_asm_item && holds_asm_arms(&shape[line_offset + at + 1..]);

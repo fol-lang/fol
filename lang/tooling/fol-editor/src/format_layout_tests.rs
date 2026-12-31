@@ -1,6 +1,6 @@
 use crate::format::{
-    format_document, format_unified_diff, on_type_newline_edits, range_formatting_edits,
-    FormatOptions, FormatResult,
+    format_document, format_document_with_options, format_unified_diff, on_type_newline_edits,
+    range_formatting_edits, FormatOptions, FormatResult,
 };
 use crate::source_scan::scan_source;
 use crate::{LspPosition, LspRange};
@@ -499,4 +499,19 @@ fn diffs_apply_to_the_source_they_describe() {
         changed: true,
     };
     assert_eq!(result.changed_line_count(), 1);
+}
+
+#[test]
+fn aligned_text_is_stable_when_it_meets_a_tab_stop() {
+    let options = FormatOptions {
+        tab_size: 8,
+        insert_spaces: false,
+    };
+    let source = "fun[] f(): vec[int] = {\nreturn {1, 2,\n3, 4};\n};\n";
+    let once = format_document_with_options(source, options);
+    assert_eq!(
+        once,
+        "fun[] f(): vec[int] = {\n\treturn {1, 2,\n\t\t3, 4};\n};\n"
+    );
+    assert_eq!(format_document_with_options(&once, options), once);
 }
