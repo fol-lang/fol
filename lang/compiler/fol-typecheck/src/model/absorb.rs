@@ -23,6 +23,7 @@ impl TypedProgram {
             conformances: _,
             apparent_type_overrides,
             external_declarations: _,
+            external_declaration_origins: _,
             method_call_targets,
             call_signatures,
             routine_exit_types,

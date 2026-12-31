@@ -30,10 +30,11 @@ impl SemverVersion {
         else {
             return None;
         };
-        if [major, minor, patch]
-            .iter()
-            .any(|part| part.is_empty() || !part.chars().all(|ch| ch.is_ascii_digit()))
-        {
+        if [major, minor, patch].iter().any(|part| {
+            part.is_empty()
+                || (part.len() > 1 && part.starts_with('0'))
+                || !part.chars().all(|ch| ch.is_ascii_digit())
+        }) {
             return None;
         }
         Some(Self {
@@ -138,6 +139,100 @@ pub fn select_mvs_tag(
         .map(|(version, _, tag)| (tag, version))
 }
 
+/// Resolves all SemVer constraints for one repository into compatibility buckets,
+/// folding unbounded `>=` constraints into the lowest compatible active bucket.
+pub fn resolve_repo_mvs_buckets(
+    repo_id: &str,
+    reqs: &[SemverReq],
+    tags: &[String],
+) -> Result<std::collections::BTreeMap<SemverCompatBucket, (String, SemverVersion)>, crate::PackageError>
+{
+    let mut bounded: std::collections::BTreeMap<
+        SemverCompatBucket,
+        std::collections::BTreeSet<SemverReq>,
+    > = std::collections::BTreeMap::new();
+    let mut gtes: std::collections::BTreeSet<SemverReq> = std::collections::BTreeSet::new();
+    for &req in reqs {
+        match req {
+            SemverReq::Gte(_) => {
+                gtes.insert(req);
+            }
+            other => {
+                bounded.entry(other.compat_bucket()).or_default().insert(other);
+            }
+        }
+    }
+
+    let mut unfolded_gtes: Vec<SemverReq> = Vec::new();
+    for gte in gtes {
+        let mut folded = false;
+        let candidate_buckets: Vec<SemverCompatBucket> = bounded.keys().copied().collect();
+        for bucket in candidate_buckets {
+            let mut combined: Vec<SemverReq> = bounded[&bucket].iter().copied().collect();
+            combined.push(gte);
+            if select_mvs_tag(&combined, tags).is_some() {
+                bounded.entry(bucket).or_default().insert(gte);
+                folded = true;
+                break;
+            }
+        }
+        if !folded {
+            unfolded_gtes.push(gte);
+        }
+    }
+
+    let mut resolved = std::collections::BTreeMap::new();
+    for (bucket, req_set) in &bounded {
+        let list: Vec<SemverReq> = req_set.iter().copied().collect();
+        let Some(chosen) = select_mvs_tag(&list, tags) else {
+            return Err(crate::PackageError::new(
+                crate::PackageErrorKind::InvalidInput,
+                format!("no tag in '{repo_id}' satisfies semver constraints {list:?}"),
+            ));
+        };
+        resolved.insert(*bucket, chosen);
+    }
+
+    if !unfolded_gtes.is_empty() {
+        let Some(chosen) = select_mvs_tag(&unfolded_gtes, tags) else {
+            return Err(crate::PackageError::new(
+                crate::PackageErrorKind::InvalidInput,
+                format!(
+                    "no tag in '{repo_id}' satisfies semver constraints {unfolded_gtes:?}"
+                ),
+            ));
+        };
+        let bucket = chosen.1.compat_bucket();
+        if resolved.contains_key(&bucket) {
+            return Err(crate::PackageError::new(
+                crate::PackageErrorKind::InvalidInput,
+                format!(
+                    "conflicting semver constraints in '{repo_id}' for bucket {bucket:?}: {reqs:?}"
+                ),
+            ));
+        }
+        resolved.insert(bucket, chosen);
+    }
+
+    Ok(resolved)
+}
+
+/// Looks up the selected `(tag, version)` for a single requirement from a resolved map.
+pub fn select_mvs_for_req(
+    selected: &MvsSelectionMap,
+    repo_id: &str,
+    req: SemverReq,
+) -> Option<(String, SemverVersion)> {
+    match req {
+        SemverReq::Gte(_) => selected
+            .iter()
+            .filter(|((id, _), (_, ver))| id == repo_id && req.matches(*ver))
+            .map(|(_, val)| val.clone())
+            .min_by_key(|(_, ver)| *ver),
+        other => selected.get(&(repo_id.to_string(), other.compat_bucket())).cloned(),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MvsGraphEdge {
     pub repo_id: String,
@@ -151,11 +246,8 @@ struct MvsGraphPass<'a, F> {
     tags_by_repo: &'a std::collections::BTreeMap<String, Vec<String>>,
     edges_for: F,
     selected: MvsSelectionMap,
-    iter_constraints: std::collections::BTreeMap<
-        (String, SemverCompatBucket),
-        std::collections::BTreeSet<SemverReq>,
-    >,
-    stack: Vec<String>,
+    iter_constraints: std::collections::BTreeMap<String, std::collections::BTreeSet<SemverReq>>,
+    stack: Vec<(String, Option<SemverVersion>)>,
     visited: std::collections::BTreeSet<(String, Option<SemverVersion>)>,
 }
 
@@ -168,8 +260,13 @@ where
         node: &str,
         version: Option<SemverVersion>,
     ) -> Result<(), crate::PackageError> {
-        if self.stack.iter().any(|active| active == node) {
-            let mut cycle = self.stack.clone();
+        let state = (node.to_string(), version);
+        if self.stack.iter().any(|active| active == &state) {
+            let mut cycle: Vec<String> = self
+                .stack
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect();
             cycle.push(node.to_string());
             return Err(crate::PackageError::new(
                 crate::PackageErrorKind::ImportCycle,
@@ -179,34 +276,34 @@ where
                 ),
             ));
         }
-        if !self.visited.insert((node.to_string(), version)) {
+        if !self.visited.insert(state.clone()) {
             return Ok(());
         }
-        self.stack.push(node.to_string());
+        self.stack.push(state);
         let edges = (self.edges_for)(node, version);
         for edge in edges {
-            let bucket = edge.requirement.compat_bucket();
-            let key = (edge.repo_id.clone(), bucket);
             self.iter_constraints
-                .entry(key.clone())
+                .entry(edge.repo_id.clone())
                 .or_default()
                 .insert(edge.requirement);
-            let chosen = if let Some(existing) = self.selected.get(&key) {
-                existing.clone()
+            let chosen = if let Some(existing) =
+                select_mvs_for_req(&self.selected, &edge.repo_id, edge.requirement)
+            {
+                existing
             } else {
-                let reqs: Vec<SemverReq> = self.iter_constraints[&key].iter().copied().collect();
                 let tags = self
                     .tags_by_repo
                     .get(&edge.repo_id)
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
-                let Some(picked) = select_mvs_tag(&reqs, tags) else {
+                let Some(picked) = select_mvs_tag(&[edge.requirement], tags) else {
                     self.stack.pop();
                     return Err(crate::PackageError::new(
                         crate::PackageErrorKind::InvalidInput,
                         format!(
                             "no tag in '{}' satisfies semver constraints {:?}",
-                            edge.repo_id, reqs
+                            edge.repo_id,
+                            vec![edge.requirement]
                         ),
                     ));
                 };
@@ -247,23 +344,16 @@ where
         }
 
         let mut next_selected = MvsSelectionMap::new();
-        for (key, req_set) in &pass.iter_constraints {
+        for (repo_id, req_set) in &pass.iter_constraints {
             let reqs: Vec<SemverReq> = req_set.iter().copied().collect();
             let tags = pass
                 .tags_by_repo
-                .get(&key.0)
+                .get(repo_id)
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
-            let Some(chosen) = select_mvs_tag(&reqs, tags) else {
-                return Err(crate::PackageError::new(
-                    crate::PackageErrorKind::InvalidInput,
-                    format!(
-                        "no tag in '{}' satisfies semver constraints {:?}",
-                        key.0, reqs
-                    ),
-                ));
-            };
-            next_selected.insert(key.clone(), chosen);
+            for (bucket, chosen) in resolve_repo_mvs_buckets(repo_id, &reqs, tags)? {
+                next_selected.insert((repo_id.clone(), bucket), chosen);
+            }
         }
 
         if next_selected == pass.selected {
@@ -496,5 +586,91 @@ mod tests {
         .expect_err("cycles must be rejected");
         assert_eq!(error.kind(), crate::PackageErrorKind::ImportCycle);
         assert!(error.message().contains("a -> b -> a"));
+    }
+
+    #[test]
+    fn semver_rejects_leading_zeroes_and_mvs_folds_gte_into_compatible_buckets() {
+        assert_eq!(SemverVersion::parse("v01.2.3"), None);
+        assert_eq!(SemverVersion::parse("0.01.0"), None);
+        assert_eq!(SemverVersion::parse("0.1.00"), None);
+
+        let tags = BTreeMap::from([(
+            "leaf".to_string(),
+            vec![
+                "v0.1.0".to_string(),
+                "v0.2.0".to_string(),
+                "v2.0.0".to_string(),
+                "v2.1.0".to_string(),
+            ],
+        )]);
+
+        let gte_and_caret = resolve_mvs_graph(&["root".to_string()], &tags, |node, _| match node {
+            "root" => vec![
+                MvsGraphEdge {
+                    repo_id: "leaf".to_string(),
+                    requirement: SemverReq::parse(">=0.1.0").unwrap(),
+                },
+                MvsGraphEdge {
+                    repo_id: "leaf".to_string(),
+                    requirement: SemverReq::parse("^0.2.0").unwrap(),
+                },
+            ],
+            _ => Vec::new(),
+        })
+        .expect(">=0.1.0 + ^0.2.0 should unify cleanly");
+        assert_eq!(gte_and_caret.len(), 1);
+        assert_eq!(
+            gte_and_caret[&("leaf".to_string(), SemverCompatBucket::ZeroMinor(2))].0,
+            "v0.2.0"
+        );
+
+        let gte_major = resolve_mvs_graph(&["root".to_string()], &tags, |node, _| match node {
+            "root" => vec![
+                MvsGraphEdge {
+                    repo_id: "leaf".to_string(),
+                    requirement: SemverReq::parse(">=1.0.0").unwrap(),
+                },
+                MvsGraphEdge {
+                    repo_id: "leaf".to_string(),
+                    requirement: SemverReq::parse("^2.1.0").unwrap(),
+                },
+            ],
+            _ => Vec::new(),
+        })
+        .expect(">=1.0.0 + ^2.1.0 should unify cleanly");
+        assert_eq!(gte_major.len(), 1);
+        assert_eq!(
+            gte_major[&("leaf".to_string(), SemverCompatBucket::Major(2))].0,
+            "v2.1.0"
+        );
+    }
+
+    #[test]
+    fn mvs_graph_allows_multi_version_self_dependency_across_major_buckets() {
+        let tags = BTreeMap::from([(
+            "foo".to_string(),
+            vec!["v1.0.0".to_string(), "v2.0.0".to_string()],
+        )]);
+        let resolved =
+            resolve_mvs_graph(&["root".to_string()], &tags, |node, ver| match (node, ver) {
+                ("root", None) => vec![MvsGraphEdge {
+                    repo_id: "foo".to_string(),
+                    requirement: SemverReq::parse("^2.0.0").unwrap(),
+                }],
+                (
+                    "foo",
+                    Some(SemverVersion {
+                        major: 2,
+                        minor: 0,
+                        patch: 0,
+                    }),
+                ) => vec![MvsGraphEdge {
+                    repo_id: "foo".to_string(),
+                    requirement: SemverReq::parse("^1.0.0").unwrap(),
+                }],
+                _ => Vec::new(),
+            })
+            .expect("foo@v2 -> foo@v1 should not be treated as a cycle");
+        assert_eq!(resolved.len(), 2);
     }
 }

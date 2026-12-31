@@ -237,20 +237,48 @@ pub fn load_workspace_overrides(
     Ok(ordered)
 }
 
+fn strip_unquoted_yaml_comment(raw: &str) -> &str {
+    let bytes = raw.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if q == b'"' && b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        } else if b == b'#' && (idx == 0 || bytes[idx - 1].is_ascii_whitespace()) {
+            return raw[..idx].trim_end();
+        }
+    }
+    raw.trim_end()
+}
+
 fn parse_workspace_override_entry(trimmed: &str) -> Option<(String, String)> {
-    let first = trimmed.as_bytes().first().copied()?;
+    let cleaned = strip_unquoted_yaml_comment(trimmed).trim();
+    let first = cleaned.as_bytes().first().copied()?;
     if first == b'"' || first == b'\'' {
         let quote = first as char;
-        let rest = &trimmed[1..];
+        let rest = &cleaned[1..];
         let close = rest.find(quote)?;
         let key = rest[..close].trim().to_string();
         let after = rest[close + 1..].trim_start().strip_prefix(':')?.trim();
         let value = strip_quotes(after).trim().to_string();
         return (!key.is_empty() && !value.is_empty()).then_some((key, value));
     }
-    let (raw_key, raw_value) = trimmed.rsplit_once(": ")?;
-    let key = strip_quotes(raw_key.trim()).trim().to_string();
-    let value = strip_quotes(raw_value.trim()).trim().to_string();
+    let bytes = cleaned.as_bytes();
+    let split_idx = bytes
+        .windows(2)
+        .position(|w| w[0] == b':' && (w[1] == b' ' || w[1] == b'\t'))?;
+    let key = strip_quotes(cleaned[..split_idx].trim()).trim().to_string();
+    let value = strip_quotes(cleaned[split_idx + 1..].trim())
+        .trim()
+        .to_string();
     (!key.is_empty() && !value.is_empty()).then_some((key, value))
 }
 

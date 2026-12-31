@@ -1653,11 +1653,7 @@ fn diamond_version_split_note(
         pkg_a.canonical_root, pkg_b.canonical_root
     );
     let mut related = Vec::new();
-    if let Some(origin) = typed
-        .resolved()
-        .symbol(sym_a)
-        .and_then(|symbol| symbol.origin.clone())
-    {
+    if let Some(origin) = typed.declaration_syntax_origin(sym_a) {
         related.push((
             origin,
             format!(
@@ -1666,11 +1662,7 @@ fn diamond_version_split_note(
             ),
         ));
     }
-    if let Some(origin) = typed
-        .resolved()
-        .symbol(sym_b)
-        .and_then(|symbol| symbol.origin.clone())
-    {
+    if let Some(origin) = typed.declaration_syntax_origin(sym_b) {
         related.push((
             origin,
             format!(

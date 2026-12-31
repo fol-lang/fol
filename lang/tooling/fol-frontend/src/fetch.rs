@@ -325,35 +325,77 @@ pub(crate) fn missing_std_root(path: &Path) -> FrontendError {
         .with_diagnostics(&[diagnostic])
 }
 
+fn enforce_local_confinement(
+    confined: bool,
+    redirected_by_root: bool,
+    parent_id: &str,
+    alias: &str,
+    target: &str,
+    canonical_parent: &Path,
+    dep_root: &Path,
+) -> FrontendResult<()> {
+    if !confined || redirected_by_root {
+        return Ok(());
+    }
+    if Path::new(target).is_absolute() {
+        return Err(FrontendError::new(
+            crate::FrontendErrorKind::InvalidInput,
+            format!(
+                "remote or store package '{}' cannot declare absolute local dependency '{}' -> '{}'",
+                parent_id, alias, target
+            ),
+        ));
+    }
+    let canonical_dep = std::fs::canonicalize(dep_root).unwrap_or_else(|_| dep_root.to_path_buf());
+    if !canonical_dep.starts_with(canonical_parent) {
+        return Err(FrontendError::new(
+            crate::FrontendErrorKind::InvalidInput,
+            format!(
+                "remote or store package '{}' local dependency '{}' escapes package root '{}'",
+                parent_id,
+                alias,
+                canonical_parent.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn sync_local_dependencies_with_config(
     workspace: &FrontendWorkspace,
     config: &FrontendConfig,
 ) -> FrontendResult<()> {
-    if config.package_store_root_override.is_some()
-        || workspace.package_store_root_override.is_some()
-    {
+    if config.package_store_root_override.is_some() {
         return Ok(());
+    }
+    if workspace.package_store_root_override.is_some() {
+        let has_overrides = !config.locked_fetch
+            && !crate::workspace::load_workspace_overrides(workspace)?.is_empty();
+        if !has_overrides {
+            return Ok(());
+        }
     }
     let store_root = select_package_store_root(config, workspace);
     let root_overrides = collect_root_resolution_overrides(workspace, config)?;
-    let mut queued: Vec<(PathBuf, PathBuf, bool, BTreeMap<String, String>)> = workspace
+    let mut queued: Vec<(PathBuf, PathBuf, bool, bool, BTreeMap<String, String>)> = workspace
         .members
         .iter()
         .map(|member| {
             let canonical =
                 std::fs::canonicalize(&member.root).unwrap_or_else(|_| member.root.clone());
-            (canonical.clone(), canonical, true, BTreeMap::new())
+            (canonical.clone(), canonical, true, false, BTreeMap::new())
         })
         .collect();
     let mut seen = BTreeSet::new();
     let mut alias_owners: BTreeMap<String, AliasOwner> = BTreeMap::new();
     let mut internal_std_aliases: Vec<(String, String)> = Vec::new();
 
-    while let Some((root, origin_root, is_root, active_follows)) = queued.pop() {
+    while let Some((root, origin_root, is_root, confined, active_follows)) = queued.pop() {
         let canonical = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
         let key = (
             canonical.to_string_lossy().to_string(),
             origin_root.to_string_lossy().to_string(),
+            confined,
             active_follows.clone(),
         );
         if !seen.insert(key) {
@@ -368,19 +410,29 @@ pub(crate) fn sync_local_dependencies_with_config(
         };
         let parent_id = metadata.name.clone();
         for dep in metadata.dependencies {
-            let (base_dir, effective, child_follows) = resolve_effective_dependency(
-                &root_overrides,
-                &origin_root,
-                &active_follows,
-                is_root,
-                &canonical,
-                &dep,
-            )?;
+            let (base_dir, effective, child_follows, redirected_by_root) =
+                resolve_effective_dependency(
+                    &root_overrides,
+                    &origin_root,
+                    &active_follows,
+                    is_root,
+                    &canonical,
+                    &dep,
+                )?;
             let was_overridden =
                 dep.source_kind != effective.source_kind || dep.target != effective.target;
             match effective.source_kind {
                 PackageDependencySourceKind::Local => {
                     let dep_root = absolute_dependency_root(&base_dir, &effective.target);
+                    enforce_local_confinement(
+                        confined,
+                        redirected_by_root,
+                        &parent_id,
+                        &effective.alias,
+                        &effective.target,
+                        &canonical,
+                        &dep_root,
+                    )?;
                     if dep_root.join("build.fol").is_file() {
                         let label = dep_root.display().to_string();
                         project_scoped_store_alias(
@@ -392,7 +444,13 @@ pub(crate) fn sync_local_dependencies_with_config(
                             &label,
                             ProjectionMode::Link,
                         )?;
-                        queued.push((dep_root, origin_root.clone(), false, child_follows));
+                        queued.push((
+                            dep_root,
+                            origin_root.clone(),
+                            false,
+                            confined && !redirected_by_root,
+                            child_follows,
+                        ));
                     } else if was_overridden {
                         return Err(FrontendError::new(
                             crate::FrontendErrorKind::InvalidInput,
@@ -407,14 +465,48 @@ pub(crate) fn sync_local_dependencies_with_config(
                 PackageDependencySourceKind::Git => {
                     let scoped =
                         store_root.join(scoped_store_slot_name(&parent_id, &effective.alias));
+                    let unscoped = store_root.join(&effective.alias);
                     let dep_slot = if scoped.join("build.fol").is_file() {
-                        Some(scoped)
+                        Some((scoped, true))
+                    } else if unscoped.join("build.fol").is_file() {
+                        Some((unscoped, false))
                     } else {
-                        let unscoped = store_root.join(&effective.alias);
-                        unscoped.join("build.fol").is_file().then_some(unscoped)
+                        None
                     };
-                    if let Some(dep_root) = dep_slot {
-                        queued.push((dep_root, origin_root.clone(), false, child_follows));
+                    if let Some((dep_root, was_scoped)) = dep_slot {
+                        let canonical_slot =
+                            std::fs::canonicalize(&dep_root).unwrap_or_else(|_| dep_root.clone());
+                        let label = canonical_slot.display().to_string();
+                        match alias_owners.get_mut(&effective.alias) {
+                            None => {
+                                alias_owners.insert(
+                                    effective.alias.clone(),
+                                    AliasOwner {
+                                        parents: vec![parent_id.clone()],
+                                        parent_labels: vec![(parent_id.clone(), label)],
+                                        target: canonical_slot,
+                                        mode: ProjectionMode::Copy,
+                                        collided: was_scoped,
+                                    },
+                                );
+                            }
+                            Some(owner) => {
+                                if owner.target != canonical_slot {
+                                    owner.collided = true;
+                                }
+                                if !owner.parents.iter().any(|p| p == &parent_id) {
+                                    owner.parents.push(parent_id.clone());
+                                    owner.parent_labels.push((parent_id.clone(), label));
+                                }
+                            }
+                        }
+                        queued.push((
+                            dep_root,
+                            origin_root.clone(),
+                            false,
+                            true,
+                            child_follows,
+                        ));
                     }
                 }
                 PackageDependencySourceKind::Internal if effective.target == "standard" => {
@@ -492,48 +584,71 @@ struct EffectiveOverride {
 }
 
 #[derive(Debug, Default)]
-struct RootResolutionOverrides {
-    by_target: BTreeMap<String, EffectiveOverride>,
-    root_deps_by_member: BTreeMap<(PathBuf, String), (PathBuf, fol_package::PackageDependencyDecl)>,
-    root_deps: BTreeMap<String, (PathBuf, fol_package::PackageDependencyDecl)>,
+struct OverrideTable {
+    by_exact: BTreeMap<String, EffectiveOverride>,
+    by_git_identity: BTreeMap<String, EffectiveOverride>,
 }
 
-impl RootResolutionOverrides {
-    fn insert_override(&mut self, match_target: &str, rule: EffectiveOverride) {
-        self.by_target
-            .insert(match_target.to_string(), rule.clone());
+impl OverrideTable {
+    fn insert(&mut self, match_target: &str, rule: EffectiveOverride) {
+        let mut git_identities = BTreeSet::new();
         if let Ok(locator) = fol_package::parse_package_locator(match_target) {
             if let Some(identity) = locator.normalized_git_identity() {
-                self.by_target.insert(identity, rule.clone());
+                git_identities.insert(identity);
             }
         }
         let normalized = fol_package::normalize_git_repository_identity(match_target);
         if !normalized.is_empty() {
-            self.by_target.insert(normalized, rule);
+            git_identities.insert(normalized);
         }
+        if !git_identities.is_empty() {
+            self.by_exact.retain(|existing, _| {
+                let existing_norm = fol_package::normalize_git_repository_identity(existing);
+                existing != match_target && !git_identities.contains(&existing_norm)
+            });
+            for identity in git_identities {
+                self.by_git_identity.insert(identity, rule.clone());
+            }
+        }
+        self.by_exact.insert(match_target.to_string(), rule);
     }
 
-    fn match_override(
-        &self,
-        dependency: &fol_package::PackageDependencyDecl,
-    ) -> Option<&EffectiveOverride> {
-        if let Some(found) = self.by_target.get(&dependency.target) {
-            return Some(found);
-        }
+    fn get(&self, dependency: &fol_package::PackageDependencyDecl) -> Option<&EffectiveOverride> {
         if dependency.source_kind == PackageDependencySourceKind::Git {
             if let Ok(locator) = fol_package::parse_package_locator(&dependency.target) {
                 if let Some(identity) = locator.normalized_git_identity() {
-                    if let Some(found) = self.by_target.get(&identity) {
+                    if let Some(found) = self.by_git_identity.get(&identity) {
                         return Some(found);
                     }
                 }
             }
             let normalized = fol_package::normalize_git_repository_identity(&dependency.target);
-            if let Some(found) = self.by_target.get(&normalized) {
+            if let Some(found) = self.by_git_identity.get(&normalized) {
                 return Some(found);
             }
         }
-        None
+        self.by_exact.get(&dependency.target)
+    }
+}
+
+#[derive(Debug, Default)]
+struct RootResolutionOverrides {
+    workspace_overrides: OverrideTable,
+    member_overrides: BTreeMap<PathBuf, OverrideTable>,
+    root_deps_by_member: BTreeMap<(PathBuf, String), (PathBuf, fol_package::PackageDependencyDecl)>,
+}
+
+impl RootResolutionOverrides {
+    fn match_override(
+        &self,
+        origin_root: &Path,
+        dependency: &fol_package::PackageDependencyDecl,
+    ) -> Option<&EffectiveOverride> {
+        self.workspace_overrides.get(dependency).or_else(|| {
+            self.member_overrides
+                .get(origin_root)
+                .and_then(|table| table.get(dependency))
+        })
     }
 }
 
@@ -548,35 +663,46 @@ fn collect_root_resolution_overrides(
         if !build_path.is_file() {
             continue;
         }
-        let Ok(metadata) = fol_package::parse_package_metadata_from_build(&build_path) else {
-            continue;
+        let metadata = match fol_package::parse_package_metadata_from_build(&build_path) {
+            Ok(metadata) => metadata,
+            Err(err) => {
+                let declares_meta = std::fs::read_to_string(&build_path)
+                    .is_ok_and(|src| src.contains(".meta(") || src.contains(".override_dep("));
+                if declares_meta {
+                    return Err(FrontendError::from(err));
+                }
+                continue;
+            }
         };
         for dep in metadata.dependencies {
             collected.root_deps_by_member.insert(
                 (canonical.clone(), dep.alias.clone()),
-                (canonical.clone(), dep.clone()),
+                (canonical.clone(), dep),
             );
-            collected
-                .root_deps
-                .insert(dep.alias.clone(), (canonical.clone(), dep));
         }
-        for ov in metadata.overrides {
-            collected.insert_override(
-                &ov.match_target,
-                EffectiveOverride {
-                    base_dir: canonical.clone(),
-                    source_kind: ov.source_kind,
-                    target: ov.target,
-                    git_version: ov.git_version,
-                    git_hash: ov.git_hash,
-                },
-            );
+        if !metadata.overrides.is_empty() {
+            let member_table = collected
+                .member_overrides
+                .entry(canonical.clone())
+                .or_default();
+            for ov in metadata.overrides {
+                member_table.insert(
+                    &ov.match_target,
+                    EffectiveOverride {
+                        base_dir: canonical.clone(),
+                        source_kind: ov.source_kind,
+                        target: ov.target,
+                        git_version: ov.git_version,
+                        git_hash: ov.git_hash,
+                    },
+                );
+            }
         }
     }
     if !config.locked_fetch {
         let workspace_overrides = crate::workspace::load_workspace_overrides(workspace)?;
         for (match_target, local_path) in workspace_overrides {
-            collected.insert_override(
+            collected.workspace_overrides.insert(
                 &match_target,
                 EffectiveOverride {
                     base_dir: workspace.root.root.clone(),
@@ -602,6 +728,7 @@ fn resolve_effective_dependency(
     PathBuf,
     fol_package::PackageDependencyDecl,
     BTreeMap<String, String>,
+    bool,
 )> {
     let mut base_dir = package_root.to_path_buf();
     let mut effective = dependency.clone();
@@ -610,13 +737,13 @@ fn resolve_effective_dependency(
     } else {
         active_follows.clone()
     };
+    let mut redirected_by_root = false;
 
     if !is_root {
         if let Some(root_alias) = active_follows.get(&dependency.alias) {
             let Some((root_base, root_dep)) = overrides
                 .root_deps_by_member
                 .get(&(origin_root.to_path_buf(), root_alias.clone()))
-                .or_else(|| overrides.root_deps.get(root_alias))
             else {
                 return Err(FrontendError::new(
                     crate::FrontendErrorKind::InvalidInput,
@@ -631,21 +758,21 @@ fn resolve_effective_dependency(
             effective.target = root_dep.target.clone();
             effective.git_version = root_dep.git_version.clone();
             effective.git_hash = root_dep.git_hash.clone();
-            for (k, v) in &root_dep.follows {
-                child_follows.insert(k.clone(), v.clone());
-            }
+            child_follows = root_dep.follows.clone();
+            redirected_by_root = true;
         }
     }
 
-    if let Some(ov) = overrides.match_override(&effective) {
+    if let Some(ov) = overrides.match_override(origin_root, &effective) {
         base_dir = ov.base_dir.clone();
         effective.source_kind = ov.source_kind;
         effective.target = ov.target.clone();
         effective.git_version = ov.git_version.clone();
         effective.git_hash = ov.git_hash.clone();
+        redirected_by_root = true;
     }
 
-    Ok((base_dir, effective, child_follows))
+    Ok((base_dir, effective, child_follows, redirected_by_root))
 }
 
 fn materialize_into_store_slot(
@@ -1047,8 +1174,32 @@ pub fn update_workspace(workspace: &FrontendWorkspace) -> FrontendResult<Fronten
 }
 
 struct MvsResolvedGraph {
-    semver_selections: BTreeMap<(String, fol_package::SemverCompatBucket), (String, String)>,
+    semver_selections: BTreeMap<
+        (String, fol_package::SemverCompatBucket),
+        (String, fol_package::SemverVersion, String),
+    >,
     pinned_non_semver: BTreeMap<String, String>,
+}
+
+impl MvsResolvedGraph {
+    fn select_for_req(
+        &self,
+        repo_id: &str,
+        req: fol_package::SemverReq,
+    ) -> Option<(String, String)> {
+        match req {
+            fol_package::SemverReq::Gte(_) => self
+                .semver_selections
+                .iter()
+                .filter(|((id, _), (_, ver, _))| id == repo_id && req.matches(*ver))
+                .min_by_key(|(_, (_, ver, _))| *ver)
+                .map(|(_, (tag, _, sha))| (tag.clone(), sha.clone())),
+            other => self
+                .semver_selections
+                .get(&(repo_id.to_string(), other.compat_bucket()))
+                .map(|(tag, _, sha)| (tag.clone(), sha.clone())),
+        }
+    }
 }
 
 struct MvsFetchContext<'a> {
@@ -1063,10 +1214,9 @@ struct MvsFetchContext<'a> {
         (String, fol_package::SemverCompatBucket),
         (String, fol_package::SemverVersion, String),
     >,
-    iter_constraints:
-        BTreeMap<(String, fol_package::SemverCompatBucket), BTreeSet<fol_package::SemverReq>>,
+    iter_constraints: BTreeMap<String, BTreeSet<fol_package::SemverReq>>,
     active_stack: Vec<PathBuf>,
-    visited: BTreeSet<(PathBuf, PathBuf, BTreeMap<String, String>)>,
+    visited: BTreeSet<(PathBuf, PathBuf, bool, BTreeMap<String, String>)>,
 }
 
 impl MvsFetchContext<'_> {
@@ -1103,6 +1253,7 @@ impl MvsFetchContext<'_> {
         root: &Path,
         origin_root: &Path,
         is_root: bool,
+        confined: bool,
         active_follows: &BTreeMap<String, String>,
     ) -> FrontendResult<()> {
         let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
@@ -1126,6 +1277,7 @@ impl MvsFetchContext<'_> {
         if !self.visited.insert((
             canonical_root.clone(),
             origin_root.to_path_buf(),
+            confined,
             active_follows.clone(),
         )) {
             return Ok(());
@@ -1136,22 +1288,39 @@ impl MvsFetchContext<'_> {
         }
         let metadata = fol_package::parse_package_metadata_from_build(&build_path)
             .map_err(FrontendError::from)?;
+        let parent_id = metadata.name.clone();
         self.active_stack.push(canonical_root.clone());
 
         for dependency in metadata.dependencies {
-            let (base_dir, effective, child_follows) = resolve_effective_dependency(
-                self.root_overrides,
-                origin_root,
-                active_follows,
-                is_root,
-                &canonical_root,
-                &dependency,
-            )?;
+            let (base_dir, effective, child_follows, redirected_by_root) =
+                resolve_effective_dependency(
+                    self.root_overrides,
+                    origin_root,
+                    active_follows,
+                    is_root,
+                    &canonical_root,
+                    &dependency,
+                )?;
             match effective.source_kind {
                 PackageDependencySourceKind::Local => {
                     let dep_root = absolute_dependency_root(&base_dir, &effective.target);
+                    enforce_local_confinement(
+                        confined,
+                        redirected_by_root,
+                        &parent_id,
+                        &effective.alias,
+                        &effective.target,
+                        &canonical_root,
+                        &dep_root,
+                    )?;
                     if dep_root.join("build.fol").is_file() {
-                        self.visit(&dep_root, origin_root, false, &child_follows)?;
+                        self.visit(
+                            &dep_root,
+                            origin_root,
+                            false,
+                            confined && !redirected_by_root,
+                            &child_follows,
+                        )?;
                     }
                 }
                 PackageDependencySourceKind::PackageStore => {
@@ -1161,7 +1330,7 @@ impl MvsFetchContext<'_> {
                             &locator_use_path_segments(&locator),
                         ) {
                             let dep_root = PathBuf::from(loaded.identity.canonical_root);
-                            self.visit(&dep_root, origin_root, false, &child_follows)?;
+                            self.visit(&dep_root, origin_root, false, true, &child_follows)?;
                         }
                     }
                 }
@@ -1182,27 +1351,38 @@ impl MvsFetchContext<'_> {
                                 ),
                             )
                         })?;
-                        let bucket = req.compat_bucket();
-                        let key = (repo_id.clone(), bucket);
                         self.iter_constraints
-                            .entry(key.clone())
+                            .entry(repo_id.clone())
                             .or_default()
                             .insert(req);
                         let (cache_root, tags) =
                             self.ensure_repo_cache_and_tags(&repo_id, &locator)?;
-                        let sha = if let Some((_, _, existing_sha)) = self.selected.get(&key) {
-                            existing_sha.clone()
+                        let existing_sha = match req {
+                            fol_package::SemverReq::Gte(_) => self
+                                .selected
+                                .iter()
+                                .filter(|((id, _), (_, ver, _))| {
+                                    id == &repo_id && req.matches(*ver)
+                                })
+                                .min_by_key(|(_, (_, ver, _))| *ver)
+                                .map(|(_, (_, _, sha))| sha.clone()),
+                            other => self
+                                .selected
+                                .get(&(repo_id.clone(), other.compat_bucket()))
+                                .map(|(_, _, sha)| sha.clone()),
+                        };
+                        let sha = if let Some(existing_sha) = existing_sha {
+                            existing_sha
                         } else {
-                            let constraints: Vec<fol_package::SemverReq> =
-                                self.iter_constraints[&key].iter().copied().collect();
-                            let Some((tag, _)) = fol_package::select_mvs_tag(&constraints, &tags)
-                            else {
+                            let Some((tag, _)) = fol_package::select_mvs_tag(&[req], &tags) else {
                                 self.active_stack.pop();
                                 return Err(FrontendError::new(
                                     crate::FrontendErrorKind::InvalidInput,
                                     format!(
                                         "git dependency '{}' ({}) has no tag satisfying semver constraints {:?}",
-                                        effective.alias, repo_id, constraints
+                                        effective.alias,
+                                        repo_id,
+                                        vec![req]
                                     ),
                                 ));
                             };
@@ -1222,6 +1402,7 @@ impl MvsFetchContext<'_> {
                             &materialization.store_root,
                             origin_root,
                             false,
+                            true,
                             &child_follows,
                         )?;
                     } else {
@@ -1249,7 +1430,7 @@ impl MvsFetchContext<'_> {
                                 .insert(dep_key, (sha, materialization.store_root.clone()));
                             materialization.store_root
                         };
-                        self.visit(&store_root, origin_root, false, &child_follows)?;
+                        self.visit(&store_root, origin_root, false, true, &child_follows)?;
                     }
                 }
                 PackageDependencySourceKind::Internal => {}
@@ -1291,50 +1472,40 @@ fn resolve_mvs_selections(
         for package in &preparation.packages {
             let canonical =
                 std::fs::canonicalize(&package.root).unwrap_or_else(|_| package.root.clone());
-            ctx.visit(&canonical, &canonical, true, &BTreeMap::new())?;
+            ctx.visit(&canonical, &canonical, true, false, &BTreeMap::new())?;
         }
 
         let mut next_selected = BTreeMap::new();
-        for (key, req_set) in &ctx.iter_constraints {
+        for (repo_id, req_set) in &ctx.iter_constraints {
             let constraints: Vec<fol_package::SemverReq> = req_set.iter().copied().collect();
-            let Some((cache_root, tags)) = ctx.repo_tags_cache.get(&key.0) else {
+            let Some((cache_root, tags)) = ctx.repo_tags_cache.get(repo_id) else {
                 continue;
             };
-            let Some((tag, version)) = fol_package::select_mvs_tag(&constraints, tags) else {
-                return Err(FrontendError::new(
-                    crate::FrontendErrorKind::InvalidInput,
-                    format!(
-                        "git dependency '{}' has no tag satisfying semver constraints {:?}",
-                        key.0, constraints
-                    ),
-                ));
-            };
+            let buckets = fol_package::resolve_repo_mvs_buckets(repo_id, &constraints, tags)
+                .map_err(FrontendError::from)?;
             let locator = fol_package::PackageLocator::git(
-                key.0.clone(),
+                repo_id.clone(),
                 fol_package::PackageGitTransport::Git,
-                key.0.clone(),
+                repo_id.clone(),
                 fol_package::PackageGitSelector::default(),
             );
-            let sha = ctx
-                .git_session
-                .resolve_tag_revision(&locator, cache_root, &tag)
-                .map_err(FrontendError::from)?;
-            next_selected.insert(key.clone(), (tag, version, sha));
+            for (bucket, (tag, version)) in buckets {
+                let sha = ctx
+                    .git_session
+                    .resolve_tag_revision(&locator, cache_root, &tag)
+                    .map_err(FrontendError::from)?;
+                next_selected.insert((repo_id.clone(), bucket), (tag, version, sha));
+            }
         }
 
         if next_selected == ctx.selected {
-            let semver_selections = ctx
-                .selected
-                .into_iter()
-                .map(|(key, (tag, _, sha))| (key, (tag, sha)))
-                .collect();
             let pinned_non_semver = ctx
                 .resolved_non_semver
                 .into_iter()
                 .map(|(key, (sha, _))| (key, sha))
                 .collect();
             return Ok(MvsResolvedGraph {
-                semver_selections,
+                semver_selections: ctx.selected,
                 pinned_non_semver,
             });
         }
@@ -1358,7 +1529,7 @@ struct ProjectionPass<'a> {
     mvs_graph: &'a MvsResolvedGraph,
     fetch_options: fol_package::PackageGitFetchOptions,
     active_stack: Vec<PathBuf>,
-    seen_visits: BTreeSet<(String, PathBuf, BTreeMap<String, String>)>,
+    seen_visits: BTreeSet<(String, PathBuf, bool, BTreeMap<String, String>)>,
     seen_resolved_packages: BTreeSet<String>,
     resolved_packages: Vec<ResolvedDependencyPackage>,
     resolved_dependencies: Vec<ResolvedDependencyPackage>,
@@ -1376,6 +1547,7 @@ impl ProjectionPass<'_> {
         root: &Path,
         origin_root: &Path,
         is_root: bool,
+        confined: bool,
         active_follows: &BTreeMap<String, String>,
     ) -> FrontendResult<()> {
         let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
@@ -1400,6 +1572,7 @@ impl ProjectionPass<'_> {
         if !self.seen_visits.insert((
             canonical_key.clone(),
             origin_root.to_path_buf(),
+            confined,
             active_follows.clone(),
         )) {
             return Ok(());
@@ -1439,17 +1612,27 @@ impl ProjectionPass<'_> {
                     dependency.alias, metadata.name
                 ));
             }
-            let (base_dir, effective, child_follows) = resolve_effective_dependency(
-                self.root_overrides,
-                origin_root,
-                active_follows,
-                is_root,
-                &canonical_root,
-                &dependency,
-            )?;
+            let (base_dir, effective, child_follows, redirected_by_root) =
+                resolve_effective_dependency(
+                    self.root_overrides,
+                    origin_root,
+                    active_follows,
+                    is_root,
+                    &canonical_root,
+                    &dependency,
+                )?;
             match effective.source_kind {
                 fol_package::PackageDependencySourceKind::Local => {
                     let dependency_root = absolute_dependency_root(&base_dir, &effective.target);
+                    enforce_local_confinement(
+                        confined,
+                        redirected_by_root,
+                        &parent_id,
+                        &effective.alias,
+                        &effective.target,
+                        &canonical_root,
+                        &dependency_root,
+                    )?;
                     let dependency_build = dependency_root.join("build.fol");
                     fol_package::parse_package_metadata_from_build(&dependency_build)
                         .map_err(FrontendError::from)?;
@@ -1473,7 +1656,13 @@ impl ProjectionPass<'_> {
                         source_kind: PackageDependencySourceKind::Local,
                         evaluation_mode: effective.evaluation_mode,
                     });
-                    self.visit(&dependency_root, origin_root, false, &child_follows)?;
+                    self.visit(
+                        &dependency_root,
+                        origin_root,
+                        false,
+                        confined && !redirected_by_root,
+                        &child_follows,
+                    )?;
                 }
                 fol_package::PackageDependencySourceKind::PackageStore => {
                     let locator = fol_package::parse_package_locator(&effective.target)
@@ -1494,7 +1683,7 @@ impl ProjectionPass<'_> {
                         source_kind: PackageDependencySourceKind::PackageStore,
                         evaluation_mode: effective.evaluation_mode,
                     });
-                    self.visit(&dep_root, origin_root, false, &child_follows)?;
+                    self.visit(&dep_root, origin_root, false, true, &child_follows)?;
                 }
                 fol_package::PackageDependencySourceKind::Git => {
                     let locator = dependency_git_locator(&effective)?;
@@ -1506,7 +1695,20 @@ impl ProjectionPass<'_> {
                         let entry = lockfile
                             .entries
                             .iter()
-                            .find(|entry| entry.alias == scoped_alias)
+                            .find(|entry| {
+                                entry.alias == scoped_alias && entry.locator == dep_locator
+                            })
+                            .or_else(|| {
+                                lockfile
+                                    .entries
+                                    .iter()
+                                    .find(|entry| entry.alias == scoped_alias)
+                            })
+                            .or_else(|| {
+                                lockfile.entries.iter().find(|entry| {
+                                    entry.alias == effective.alias && entry.locator == dep_locator
+                                })
+                            })
                             .or_else(|| {
                                 lockfile
                                     .entries
@@ -1564,9 +1766,7 @@ impl ProjectionPass<'_> {
                             .unwrap_or_else(|| locator.raw.clone());
                         let (tag, sha) = self
                             .mvs_graph
-                            .semver_selections
-                            .get(&(repo_id.clone(), req.compat_bucket()))
-                            .cloned()
+                            .select_for_req(&repo_id, req)
                             .ok_or_else(|| {
                                 FrontendError::new(
                                     crate::FrontendErrorKind::InvalidInput,
@@ -1637,7 +1837,7 @@ impl ProjectionPass<'_> {
                         source_kind: PackageDependencySourceKind::Git,
                         evaluation_mode: effective.evaluation_mode,
                     });
-                    self.visit(&dep_root, origin_root, false, &child_follows)?;
+                    self.visit(&dep_root, origin_root, false, true, &child_follows)?;
 
                     let lock_key = (
                         parent_id.clone(),
@@ -1704,7 +1904,7 @@ impl ProjectionPass<'_> {
                         source_kind: PackageDependencySourceKind::Internal,
                         evaluation_mode: effective.evaluation_mode,
                     });
-                    self.visit(&dep_root, origin_root, false, &child_follows)?;
+                    self.visit(&dep_root, origin_root, false, true, &child_follows)?;
                 }
             }
         }
@@ -1777,7 +1977,7 @@ fn resolve_workspace_fetch(
     for package in &preparation.packages {
         let canonical =
             std::fs::canonicalize(&package.root).unwrap_or_else(|_| package.root.clone());
-        pass.visit(&canonical, &canonical, true, &BTreeMap::new())?;
+        pass.visit(&canonical, &canonical, true, false, &BTreeMap::new())?;
     }
 
     let mut collision_warnings = Vec::new();
@@ -1957,7 +2157,12 @@ fn prune_stale_git_materializations(
                 .unwrap_or_default();
             if file_name.starts_with("rev_") {
                 let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-                if !live_roots.contains(&canonical) {
+                if live_roots
+                    .iter()
+                    .any(|live| live != &canonical && live.starts_with(&canonical))
+                {
+                    stack.push(path);
+                } else if !live_roots.contains(&canonical) {
                     std::fs::remove_dir_all(&path).map_err(FrontendError::from)?;
                     removed += 1;
                 }

@@ -430,6 +430,61 @@ impl PackageSession {
             return Ok(cached);
         }
 
+        if confined_to_root {
+            for dependency in metadata
+                .dependencies
+                .iter()
+                .filter(|d| d.source_kind == PackageDependencySourceKind::Local)
+            {
+                let target_path = Path::new(&dependency.target);
+                if target_path.is_absolute() {
+                    return Err(PackageError::new(
+                        PackageErrorKind::InvalidInput,
+                        format!(
+                            "remote or store package '{}' cannot declare absolute local dependency '{}' -> '{}'",
+                            metadata.name, dependency.alias, dependency.target
+                        ),
+                    ));
+                }
+                let direct_root = canonical_root.join(target_path);
+                let has_store_slot = store_root
+                    .filter(|_| !crate::is_unsafe_path_segment(&dependency.alias))
+                    .is_some_and(|store| {
+                        let sanitized_parent: String = metadata
+                            .name
+                            .chars()
+                            .map(|ch| {
+                                if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-') {
+                                    ch
+                                } else {
+                                    '_'
+                                }
+                            })
+                            .collect();
+                        store
+                            .join(format!("{sanitized_parent}__{}", dependency.alias))
+                            .join("build.fol")
+                            .is_file()
+                            || store.join(&dependency.alias).join("build.fol").is_file()
+                    });
+                if !has_store_slot && direct_root.exists() {
+                    let canonical_dep =
+                        canonical_directory_root(&direct_root, PackageSourceKind::Package)?;
+                    if !canonical_dep.starts_with(canonical_root) {
+                        return Err(PackageError::new(
+                            PackageErrorKind::InvalidInput,
+                            format!(
+                                "remote or store package '{}' local dependency '{}' escapes package root '{}'",
+                                metadata.name,
+                                dependency.alias,
+                                canonical_root.display()
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+
         for dependency in metadata.dependencies.iter().filter(|dependency| {
             dependency.evaluation_mode == fol_build::DependencyBuildEvaluationMode::Eager
         }) {
@@ -540,7 +595,9 @@ impl PackageSession {
                     )?;
                 }
                 PackageDependencySourceKind::Git => {
-                    if let Some(store_root) = store_root {
+                    if let Some(store_root) =
+                        store_root.filter(|_| !crate::is_unsafe_path_segment(&dependency.alias))
+                    {
                         let sanitized_parent: String = metadata
                             .name
                             .chars()

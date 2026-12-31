@@ -1536,5 +1536,204 @@ fn diamond_typecheck_split_diagnostic_covers_wrapped_and_aliased_types() {
         }),
         "wrapped/aliased split diagnostic should fire, got: {diag_messages:?}"
     );
+    let split_diag = error
+        .diagnostics()
+        .iter()
+        .find(|d| d.message.contains("both types are 'libzzz::Value'"))
+        .expect("split diagnostic should exist");
+    assert!(
+        split_diag.labels.len() >= 3,
+        "diamond split diagnostic should include primary + expected + found spans: {:?}",
+        split_diag.labels
+    );
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn remote_git_package_cannot_escape_root_via_lazy_loc_dependency() {
+    let root = temp_root("remote_lazy_loc_escape");
+    let host_secret = root.join("host_secret");
+    fs::create_dir_all(host_secret.join("src")).unwrap();
+    fs::write(host_secret.join("build.fol"), semantic_lib_build("secret")).unwrap();
+    fs::write(host_secret.join("src/lib.fol"), "var[exp] leaked: int = 1;\n").unwrap();
+
+    let evil_repo = root.join("evil_repo");
+    fs::create_dir_all(evil_repo.join("src")).unwrap();
+    fs::write(
+        evil_repo.join("build.fol"),
+        format!(
+            concat!(
+                "pro[] build(): non = {{\n",
+                "    var build = .build();\n",
+                "    build.meta({{ name = \"evil\", version = \"0.1.0\" }});\n",
+                "    build.add_dep({{ alias = \"stolen\", source = \"loc\", target = \"{secret}\", mode = \"lazy\" }});\n",
+                "    var graph = build.graph();\n",
+                "    var lib = graph.add_static_lib({{ name = \"evil\", root = \"src/lib.fol\" }});\n",
+                "    graph.install(lib);\n",
+                "}};\n",
+            ),
+            secret = host_secret.display(),
+        ),
+    )
+    .unwrap();
+    fs::write(evil_repo.join("src/lib.fol"), "var[exp] ok: int = 1;\n").unwrap();
+    git(&evil_repo, &["init", "-b", "main"]);
+    git(&evil_repo, &["config", "user.name", "FOL"]);
+    git(&evil_repo, &["config", "user.email", "fol@example.com"]);
+    git(&evil_repo, &["add", "."]);
+    git(&evil_repo, &["commit", "-m", "initial"]);
+    git(&evil_repo, &["tag", "v0.1.0"]);
+
+    let app = root.join("app");
+    fs::create_dir_all(app.join("src")).unwrap();
+    fs::write(
+        app.join("build.fol"),
+        format!(
+            concat!(
+                "pro[] build(): non = {{\n",
+                "    var build = .build();\n",
+                "    build.meta({{ name = \"app\", version = \"0.1.0\" }});\n",
+                "    build.add_dep({{ alias = \"evil\", source = \"git\", target = \"git+file://{evil}\", version = \"tag:v0.1.0\" }});\n",
+                "    var graph = build.graph();\n",
+                "    var exe = graph.add_exe({{ name = \"app\", root = \"src/main.fol\" }});\n",
+                "    graph.install(exe);\n",
+                "}};\n",
+            ),
+            evil = evil_repo.display(),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        app.join("src/main.fol"),
+        "use evil: pkg = {\"evil\"};\nfun[] main(): int = { return evil::ok; };\n",
+    )
+    .unwrap();
+
+    let workspace = git_dep_workspace(&root, &app);
+    let err = fetch_workspace(&workspace).expect_err("remote lazy loc escape must be rejected");
+    assert!(
+        err.message().contains("absolute local dependency")
+            || err.message().contains("escapes package root"),
+        "expected confinement error, got: {}",
+        err.message()
+    );
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn locked_fetch_succeeds_without_remote_when_materialized_and_rev_repo_survives_prune() {
+    let root = temp_root("locked_offline_and_rev_repo");
+    let rev_repo = root.join("rev_tools");
+    fs::create_dir_all(rev_repo.join("src")).unwrap();
+    fs::write(rev_repo.join("build.fol"), semantic_lib_build("rev_tools")).unwrap();
+    fs::write(rev_repo.join("src/lib.fol"), "fun[exp] val(): int = { return 7; };\n").unwrap();
+    git(&rev_repo, &["init", "-b", "main"]);
+    git(&rev_repo, &["config", "user.name", "FOL"]);
+    git(&rev_repo, &["config", "user.email", "fol@example.com"]);
+    git(&rev_repo, &["add", "."]);
+    git(&rev_repo, &["commit", "-m", "initial"]);
+    git(&rev_repo, &["tag", "v0.1.0"]);
+
+    let app = root.join("app");
+    fs::create_dir_all(app.join("src")).unwrap();
+    fs::write(
+        app.join("build.fol"),
+        format!(
+            concat!(
+                "pro[] build(): non = {{\n",
+                "    var build = .build();\n",
+                "    build.meta({{ name = \"app\", version = \"0.1.0\" }});\n",
+                "    build.add_dep({{ alias = \"tools\", source = \"git\", target = \"git+file://{repo}\", version = \"tag:v0.1.0\" }});\n",
+                "    var graph = build.graph();\n",
+                "    var exe = graph.add_exe({{ name = \"app\", root = \"src/main.fol\" }});\n",
+                "    graph.install(exe);\n",
+                "}};\n",
+            ),
+            repo = rev_repo.display(),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        app.join("src/main.fol"),
+        "use tools: pkg = {\"tools\"};\nfun[] main(): int = { return tools::val(); };\n",
+    )
+    .unwrap();
+
+    let workspace = git_dep_workspace(&root, &app);
+    fetch_workspace(&workspace).expect("initial fetch should succeed");
+    check_workspace(&workspace).expect("rev_tools checkout must survive pruning");
+
+    // Remove the remote repository completely and verify --locked still succeeds without network
+    fs::remove_dir_all(&rev_repo).unwrap();
+    let locked_cfg = FrontendConfig {
+        locked_fetch: true,
+        ..FrontendConfig::default()
+    };
+    fol_frontend::fetch_workspace_with_config(&workspace, &locked_cfg)
+        .expect("--locked fetch must use materialized checkout without hitting remote");
+    fol_frontend::check_workspace_with_config(&workspace, &locked_cfg)
+        .expect("--locked check must succeed without remote");
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn workspace_local_override_beats_base_yaml_during_actual_fetch_with_yaml_comments() {
+    let root = temp_root("local_override_actual_fetch");
+    let base_pkg = root.join("base_pkg");
+    let local_pkg = root.join("local_pkg");
+    let app = root.join("app");
+    for dir in [&base_pkg, &local_pkg, &app] {
+        fs::create_dir_all(dir.join("src")).unwrap();
+    }
+    fs::write(base_pkg.join("build.fol"), semantic_lib_build("colr")).unwrap();
+    fs::write(base_pkg.join("src/lib.fol"), "fun[exp] from_base(): int = { return 1; };\n").unwrap();
+    fs::write(local_pkg.join("build.fol"), semantic_lib_build("colr")).unwrap();
+    fs::write(
+        local_pkg.join("src/lib.fol"),
+        "fun[exp] from_local(): int = { return 2; };\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("build.fol"),
+        concat!(
+            "pro[] build(): non = {\n",
+            "    var build = .build();\n",
+            "    build.meta({ name = \"app\", version = \"0.1.0\" });\n",
+            "    build.add_dep({ alias = \"colr\", source = \"git\", target = \"https://github.com/fol-libs/libcolr.git\", version = \"tag:v0.1.0\" });\n",
+            "    var graph = build.graph();\n",
+            "    var exe = graph.add_exe({ name = \"app\", root = \"src/main.fol\" });\n",
+            "    graph.install(exe);\n",
+            "};\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        app.join("src/main.fol"),
+        "use colr: pkg = {\"colr\"};\nfun[] main(): int = { return colr::from_local(); };\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("fol.work.yaml"),
+        concat!(
+            "members:\n",
+            "  - app\n",
+            "overrides:\n",
+            "  https://github.com/fol-libs/libcolr.git: base_pkg # base: comment\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("fol.work.local.yaml"),
+        "overrides:\n  git+https://github.com/fol-libs/libcolr.git:\tlocal_pkg # local override\n",
+    )
+    .unwrap();
+
+    let config = fol_frontend::load_workspace_config(&WorkspaceRoot::new(root.to_path_buf()))
+        .expect("workspace config should load");
+    let workspace = FrontendWorkspace::from_config(WorkspaceRoot::new(root.to_path_buf()), &config)
+        .expect("workspace should construct");
+    fetch_workspace(&workspace).expect("fetch should honor fol.work.local.yaml");
+    check_workspace(&workspace)
+        .expect("typecheck must resolve colr::from_local from fol.work.local.yaml");
     fs::remove_dir_all(root).ok();
 }
