@@ -1,5 +1,5 @@
-// Values that C lends by address, values that may be missing, and a handle
-// that may not be made.
+// Values that C lends by address, values that may be missing, a handle that may
+// not be made, constants, and text as a plain C string.
 
 typ[exp] Body: rec = {
     var x: f64;
@@ -101,4 +101,19 @@ pro[exp] reader_next(reader[mut, bor]: Reader): opt[i64] = {
 
 pro[exp] reader_free(reader: Reader): non = {
     return;
+};
+
+con[exp] LIMIT: i32 = 40;
+con[exp] SAME: i32 = LIMIT;
+con[exp] LOWEST: i64 = -9223372036854775808;
+con[exp] HIGHEST: u64 = 18446744073709551615;
+con[exp] STEP: f64 = -0.25;
+con[exp] SHORT: f32 = 0.1;
+con[exp] READY: bol = true;
+con[exp] MARK: chr = 'é';
+con[exp] TITLE: str = "a \"b\" é??=\n7";
+
+// Takes a plain `const char *`, as its export in build.fol says.
+fun[exp] shout(name: str, mark[bor]: str): str = {
+    return name + mark;
 };

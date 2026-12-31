@@ -159,6 +159,61 @@ fn check_refuses_values_that_c_cannot_hold() {
     }
 }
 
+/// Constants and C strings that a build program asks for in vain.
+#[test]
+fn check_refuses_constants_and_c_strings_that_do_not_exist() {
+    let cases = [
+        (
+            "constant = \"LIMIT\"",
+            "constant = \"LOST\"",
+            "no constant has this name",
+        ),
+        (
+            "constant = \"LIMIT\"",
+            "constant = \"NOTHING\"",
+            "not a number, a flag",
+        ),
+        ("constant = \"LIMIT\"", "constant = \"HUGE\"", "i128"),
+        (
+            "constant = \"LIMIT\"",
+            "constant = \"CUT\"",
+            "its text has a zero inside",
+        ),
+        (
+            "\"VAL_SAME\"",
+            "\"VAL_LIMIT\"",
+            "the library uses this name already",
+        ),
+        (
+            "\"VAL_SAME\"",
+            "\"val_free_str\"",
+            "the library uses this name already",
+        ),
+        ("\"VAL_SAME\"", "\"int\"", "it is reserved in C"),
+        (
+            "{ \"name\", \"mark\" }",
+            "{ \"lost\" }",
+            "names 'lost', which is no text parameter",
+        ),
+        (
+            "constant = \"LIMIT\",",
+            "constant = \"LIMIT\", kind = \"x\",",
+            "unknown field 'kind'",
+        ),
+    ];
+    let more = "con[exp] NOTHING: opt[i32] = nil;\ncon[exp] HUGE: i128 = 1;\n\
+                con[exp] CUT: str = \"a\\0b\";\n";
+    let fixture = TempFixture::new("fol_v4_constants_refused");
+    for (index, (from, to, expected)) in cases.into_iter().enumerate() {
+        let root = fixture.path().join(index.to_string());
+        copy_tree(&repo_root().join("examples/v4_c_export_values"), &root);
+        append(&root.join("abi/lib.fol"), more);
+        change(&root.join("build.fol"), from, to);
+        let (ok, text) = folc(&root, "check");
+        assert!(!ok && text.contains(expected), "{to}\n{text}");
+    }
+}
+
 /// Lists that have no C form are refused with the reason.
 #[test]
 fn check_refuses_lists_that_c_cannot_read() {

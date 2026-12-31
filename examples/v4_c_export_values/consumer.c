@@ -1,5 +1,5 @@
-/* Structs by address, values that may be missing, and a handle that may not be
- * made. */
+/* Values by address, values that may be missing, a handle that may not be made,
+ * constants and plain C strings. */
 #include "v4_c_export_values.h"
 #include <stdio.h>
 #include <string.h>
@@ -85,6 +85,24 @@ int main(void) {
     CHECK(val_reader_next(reader, &place) == FOL_STATUS_OK && !place.has_value);
     CHECK(val_reader_free(reader) == FOL_STATUS_OK);
     CHECK(val_reader_open(view(""), &reader) == FOL_STATUS_OK && reader == NULL);
+
+    /* Constants also work where the compiler itself needs a number. */
+#if VAL_LIMIT != 40 || VAL_SAME != 40 || !VAL_READY || VAL_MARK != 233
+#error "the constants differ"
+#endif
+    _Static_assert(VAL_LOWEST == INT64_MIN && VAL_HIGHEST == UINT64_MAX, "the widest numbers");
+    _Static_assert(sizeof(VAL_SHORT) == sizeof(float), "a short number stays short");
+    CHECK(VAL_STEP == -0.25 && VAL_SHORT == 0.1f);
+    CHECK(strcmp(VAL_TITLE, "a \"b\" \xc3\xa9?" "?=\n7") == 0);
+
+    /* Plain C strings. */
+    CHECK(val_shout("hey", "!", &text) == FOL_STATUS_OK);
+    CHECK(strcmp((const char *)text.ptr, "hey!") == 0 && val_free_str(text) == FOL_STATUS_OK);
+    CHECK(val_shout("", "", &text) == FOL_STATUS_OK && text.len == 0);
+    CHECK(val_free_str(text) == FOL_STATUS_OK);
+    CHECK(val_shout(NULL, "!", &text) == FOL_STATUS_INVALID_ARGUMENT);
+    CHECK(val_shout("hey", NULL, &text) == FOL_STATUS_INVALID_ARGUMENT);
+    CHECK(val_shout("\xc3", "!", &text) == FOL_STATUS_INVALID_ARGUMENT);
     puts("all value checks passed");
     return 0;
 }

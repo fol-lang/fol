@@ -2,7 +2,7 @@ pro[] build(): non = {
     var build = .build();
     build.meta({
         name = "v4_c_export_values", version = "0.1.0", kind = "lib",
-        description = "records by address, optional values and optional handles for C",
+        description = "values by address, optional values, constants and C strings for C",
         license = "MIT",
     });
     var graph = build.graph();
@@ -15,6 +15,18 @@ pro[] build(): non = {
         Reader = { type = "Reader", destroy = "reader_free" },
     });
     lib.export_abi_module({ prefix = "val_" });
+    lib.add_abi_export({
+        routine = "shout", symbol = "val_shout", c_string = { "name", "mark" },
+    });
+    lib.add_abi_const({ constant = "LIMIT", symbol = "VAL_LIMIT" });
+    lib.add_abi_const({ constant = "SAME", symbol = "VAL_SAME" });
+    lib.add_abi_const({ constant = "LOWEST", symbol = "VAL_LOWEST" });
+    lib.add_abi_const({ constant = "HIGHEST", symbol = "VAL_HIGHEST" });
+    lib.add_abi_const({ constant = "STEP", symbol = "VAL_STEP" });
+    lib.add_abi_const({ constant = "SHORT", symbol = "VAL_SHORT" });
+    lib.add_abi_const({ constant = "READY", symbol = "VAL_READY" });
+    lib.add_abi_const({ constant = "MARK", symbol = "VAL_MARK" });
+    lib.add_abi_const({ constant = "TITLE", symbol = "VAL_TITLE" });
     graph.install(lib);
     return;
 };
