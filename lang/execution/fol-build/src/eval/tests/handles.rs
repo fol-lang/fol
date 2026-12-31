@@ -2377,3 +2377,56 @@ fn build_source_evaluator_supports_export_c_import_and_use_c_import_forms() {
         3
     );
 }
+
+#[test]
+fn build_source_evaluator_keeps_the_module_and_handles_offered_to_c() {
+    let source = |more: &str| {
+        format!(
+            "pro[] build(): non = {{\n    var graph = .build().graph();\n    var lib = \
+             graph.add_static_lib({{ name = \"hash\", root = \"abi/lib.fol\" }});\n    {more}\n    \
+             return;\n}};\n"
+        )
+    };
+    let evaluate = |more: &str| {
+        let source = source(more);
+        let (_root, build_path) = temp_build_package(&source);
+        let request = BuildEvaluationRequest {
+            package_root: build_path.parent().unwrap().display().to_string(),
+            ..BuildEvaluationRequest::default()
+        };
+        evaluate_build_source(&request, &build_path, &source)
+    };
+    let found = evaluate(
+        "lib.add_abi_handles({ Hasher = { type = \"Hasher\", destroy = \"hasher_free\" } });\n    \
+         lib.export_abi_module({ prefix = \"h_\", module = \"sha\", exclude = { \"probe\" } });",
+    )
+    .expect("the build program should evaluate")
+    .expect("a build program is there");
+    let artifact = &found.result.graph.artifacts()[0];
+    let offered = &artifact.c_surface;
+    assert!(!offered.is_empty());
+    assert_eq!(offered.handles[0].domain, "Hasher");
+    assert_eq!(offered.handles[0].destroy, "hasher_free");
+    assert_eq!(offered.modules[0].prefix, "h_");
+    assert_eq!(offered.modules[0].module.as_deref(), Some("sha"));
+    assert_eq!(offered.modules[0].exclude, ["probe"]);
+
+    for (more, expected) in [
+        (
+            "lib.export_abi_module({ module = \"sha\" });",
+            "missing string field 'prefix'",
+        ),
+        (
+            "lib.export_abi_module({ prefix = \"h_\", only = \"x\" });",
+            "unknown field 'only'",
+        ),
+        (
+            "lib.add_abi_handles({ H = { type = \"H\" } });",
+            "handle 'H' needs a string 'destroy'",
+        ),
+        ("lib.add_abi_handles(\"H\");", "must be a record"),
+    ] {
+        let error = evaluate(more).expect_err(more).to_string();
+        assert!(error.contains(expected), "{more}: {error}");
+    }
+}

@@ -350,7 +350,7 @@ impl BuildBodyExecutor {
             .collect()
     }
 
-    fn resolve_record_entries<'a>(
+    pub(super) fn resolve_record_entries<'a>(
         &self,
         method: &str,
         node: &'a AstNode,
@@ -2048,47 +2048,21 @@ impl BuildBodyExecutor {
                 Ok(Some(receiver))
             }
 
-            ExecValue::Artifact(artifact) if method == "set_abi_version" => {
-                let [AstNode::RecordInit { fields, .. }] = args else {
+            ExecValue::Artifact(artifact)
+                if matches!(
+                    method,
+                    "set_abi_version" | "add_abi_export" | "add_abi_handles" | "export_abi_module"
+                ) =>
+            {
+                let [config] = args else {
                     return Err(self.invalid_config(method, "expected one config record"));
                 };
-                self.reject_unknown_config_fields(method, fields)?;
-                let major = self.resolve_field_u32(method, fields, "major")?;
-                let minor = self.resolve_field_u32(method, fields, "minor")?;
+                let part = self.resolve_c_surface_part(method, config)?;
                 self.output.operations.push(BuildEvaluationOperation {
                     origin: self.current_origin.clone(),
-                    kind: BuildEvaluationOperationKind::ArtifactSetAbiVersion {
+                    kind: BuildEvaluationOperationKind::ArtifactOfferToC {
                         artifact: artifact.reference(),
-                        major,
-                        minor,
-                    },
-                });
-                Ok(Some(receiver))
-            }
-
-            ExecValue::Artifact(artifact) if method == "add_abi_export" => {
-                let [AstNode::RecordInit { fields, .. }] = args else {
-                    return Err(self.invalid_config(method, "expected one config record"));
-                };
-                self.reject_unknown_config_fields(method, fields)?;
-                let routine = self
-                    .resolve_field_string(fields, "routine")
-                    .ok_or_else(|| self.invalid_config(method, "missing string field 'routine'"))?;
-                let symbol = self
-                    .resolve_field_string(fields, "symbol")
-                    .ok_or_else(|| self.invalid_config(method, "missing string field 'symbol'"))?;
-                let handle = self.resolve_field_string(fields, "handle");
-                let handle_role = self.resolve_field_string(fields, "handle_role");
-                let destroy = self.resolve_field_string(fields, "destroy");
-                self.output.operations.push(BuildEvaluationOperation {
-                    origin: self.current_origin.clone(),
-                    kind: BuildEvaluationOperationKind::ArtifactAddAbiExport {
-                        artifact: artifact.reference(),
-                        routine,
-                        symbol,
-                        handle,
-                        handle_role,
-                        destroy,
+                        part,
                     },
                 });
                 Ok(Some(receiver))

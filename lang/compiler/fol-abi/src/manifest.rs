@@ -826,10 +826,11 @@ fn read_routine(entry: &JsonValue, types: &AbiTypeTable) -> Result<ForeignRoutin
                 "in" => crate::interface::AbiDirection::In,
                 "out" => crate::interface::AbiDirection::Out,
                 "inout" => crate::interface::AbiDirection::InOut,
+                "take" => crate::interface::AbiDirection::Take,
                 _ => {
                     return Err(ManifestError::Json(JsonError::WrongType {
                         field: "direction".to_string(),
-                        expected: "\"in\", \"out\", or \"inout\"",
+                        expected: "\"in\", \"out\", \"inout\", or \"take\"",
                     }))
                 }
             },

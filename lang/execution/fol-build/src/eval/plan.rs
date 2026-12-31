@@ -832,48 +832,16 @@ pub fn evaluate_build_plan(
                 api.add_c_import(artifact_id, c_import)
                     .map_err(|error| evaluation_api_error(error, operation.origin.clone()))?;
             }
-            BuildEvaluationOperationKind::ArtifactSetAbiVersion {
-                artifact,
-                major,
-                minor,
-            } => {
+            BuildEvaluationOperationKind::ArtifactOfferToC { artifact, part } => {
                 let artifact_id = declared
                     .find(
                         artifact,
                         "unknown artifact",
-                        " in artifact.set_abi_version",
+                        " in the C surface of an artifact",
                         &operation.origin,
                     )?
                     .artifact_id;
-                api.graph_mut()
-                    .set_artifact_abi_version(artifact_id, *major, *minor);
-            }
-            BuildEvaluationOperationKind::ArtifactAddAbiExport {
-                artifact,
-                routine,
-                symbol,
-                handle: handle_domain,
-                handle_role,
-                destroy,
-            } => {
-                let artifact_id = declared
-                    .find(
-                        artifact,
-                        "unknown artifact",
-                        " in artifact.add_abi_export",
-                        &operation.origin,
-                    )?
-                    .artifact_id;
-                api.graph_mut().add_artifact_abi_export(
-                    artifact_id,
-                    crate::graph::BuildAbiExport {
-                        routine: routine.clone(),
-                        symbol: symbol.clone(),
-                        handle: handle_domain.clone(),
-                        handle_role: handle_role.clone(),
-                        destroy: destroy.clone(),
-                    },
-                );
+                api.graph_mut().offer_to_c(artifact_id, part.clone());
             }
             BuildEvaluationOperationKind::RunAddArg {
                 run_name,

@@ -1,3 +1,4 @@
+mod c_surface;
 mod core;
 mod eval_expr;
 mod graph_methods;

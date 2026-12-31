@@ -7,6 +7,7 @@
 
 pub mod annotation;
 pub mod compat;
+pub mod declare;
 pub mod import;
 pub mod import_manifest;
 pub mod interface;
@@ -28,6 +29,9 @@ pub use annotation::{
 pub use compat::{
     classify_duplicate_symbols, classify_external_symbol, is_reserved_c_identifier,
     AbiClassification, AbiRejection,
+};
+pub use declare::{
+    ExportHandle, ExportRequest, HandleDeclaration, ModuleDeclaration, SurfaceDeclaration,
 };
 pub use import::{
     scalar_for_measured_float, scalar_for_measured_integer, verify_effects, verify_status_mapping,

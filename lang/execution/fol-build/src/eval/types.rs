@@ -215,18 +215,9 @@ pub enum BuildEvaluationOperationKind {
         artifact: BuildArtifactRef,
         request: BuildCImportRequest,
     },
-    ArtifactSetAbiVersion {
+    ArtifactOfferToC {
         artifact: BuildArtifactRef,
-        major: u32,
-        minor: u32,
-    },
-    ArtifactAddAbiExport {
-        artifact: BuildArtifactRef,
-        routine: String,
-        symbol: String,
-        handle: Option<String>,
-        handle_role: Option<String>,
-        destroy: Option<String>,
+        part: fol_abi::SurfaceDeclaration,
     },
     RunAddArg {
         run_name: String,

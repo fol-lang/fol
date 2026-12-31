@@ -1441,9 +1441,7 @@ fn check_workspace_eligibility(
         let surface = crate::abi::surface::resolve_surface(
             session,
             artifact_name,
-            export_set.major,
-            export_set.minor,
-            &export_set.exports,
+            export_set,
             config.machine_target.clone(),
         )
         .map_err(|error| DirectIneligibleReason::new("abi-exports-surface", error.to_string()))?;
@@ -1601,9 +1599,8 @@ fn validate_direct_abi_export_surface(
                 &mut HashSet::new(),
             )?;
         }
-        let (_, fol_routine) =
-            crate::abi::surface::find_exported_routine_in_workspace(workspace, &routine.fol_path)
-                .ok_or_else(|| {
+        let (_, fol_routine) = fol_lower::abi::find_exported_routine(workspace, &routine.fol_path)
+            .ok_or_else(|| {
                 DirectIneligibleReason::new(
                     "abi-exports-missing-routine",
                     format!("exported routine '{}' not found", routine.fol_path),

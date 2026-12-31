@@ -33,6 +33,8 @@ pub enum AbiDirection {
     In,
     Out,
     InOut,
+    /// The callee keeps the value: a handle that the call releases.
+    Take,
 }
 
 impl AbiDirection {
@@ -41,6 +43,7 @@ impl AbiDirection {
             Self::In => "in",
             Self::Out => "out",
             Self::InOut => "inout",
+            Self::Take => "take",
         }
     }
 }

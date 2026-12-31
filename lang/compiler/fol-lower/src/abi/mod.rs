@@ -5,57 +5,19 @@
 //! projected is reported here, with the path to the offending piece, so the
 //! backend never has to decide whether a shape is legal.
 
+mod expand;
+mod surface;
+
+pub use expand::{expand_exports, AbiProblem, ExportSet};
+pub use surface::{find_exported_routine, project_surface};
+
 use crate::ids::LoweredTypeId;
 use crate::types::{LoweredBuiltinType, LoweredType, LoweredTypeTable};
 use fol_abi::{
     AbiClassification, AbiDirection, AbiEffects, AbiErrorContract, AbiFacing, AbiParameter,
     AbiRejection, AbiScalar, AbiSourceOrigin, AbiType, AbiTypeId, AbiTypeTable, CandidateType,
-    ExportSelection, ForeignInterfaceTemplate, ForeignRoutine,
+    ExportRequest, ExportSelection, ForeignInterfaceTemplate, ForeignRoutine, HandleRole,
 };
-
-/// One entry of the export allowlist, as the build program wrote it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AbiExportRequest {
-    pub routine: String,
-    pub symbol: String,
-    /// The handle domain this routine produces, borrows, or consumes.
-    pub handle: Option<AbiExportHandle>,
-}
-
-/// How one exported routine relates to a handle domain.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AbiExportHandle {
-    pub domain: String,
-    pub role: AbiExportHandleRole,
-    /// On the producing routine, the symbol that releases what it made.
-    pub destroy: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AbiExportHandleRole {
-    Produces,
-    Borrows,
-    Consumes,
-}
-
-impl AbiExportHandleRole {
-    pub fn from_keyword(word: &str) -> Option<Self> {
-        match word {
-            "produces" => Some(Self::Produces),
-            "borrows" => Some(Self::Borrows),
-            "consumes" => Some(Self::Consumes),
-            _ => None,
-        }
-    }
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Produces => "produces",
-            Self::Borrows => "borrows",
-            Self::Consumes => "consumes",
-        }
-    }
-}
 
 /// What the projection produced, or why it could not.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,31 +76,71 @@ fn peel_loan(table: &LoweredTypeTable, id: LoweredTypeId) -> LoweredTypeId {
     }
 }
 
-/// Where a handle sits in one exported routine's signature.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-struct ExportHandlePositions {
-    /// The result is the handle.
-    result: bool,
-    /// The index of the parameter carrying the handle.
-    parameter: Option<usize>,
+/// A FOL type that C holds as an opaque handle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AbiHandleDomain {
+    pub domain: String,
+    pub type_id: LoweredTypeId,
+    /// The symbol that releases a handle.
+    pub destroy: String,
 }
 
-/// Decide which positions carry the handle, or say why none does.
-///
-/// Never by position: a producer's handle is its result, and a borrower's or
-/// consumer's is the single parameter whose FOL type is the domain's. Anything
-/// else is ambiguous, and guessing would hand C an address into the wrong
-/// value.
+/// What a value of a handle domain does in one position of a signature.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AbiHandlePosition {
+    pub domain: String,
+    pub role: HandleRole,
+}
+
+/// The handles in one exported routine's signature.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct AbiHandlePositions {
+    pub result: Option<String>,
+    /// One entry for each parameter.
+    pub parameters: Vec<Option<AbiHandlePosition>>,
+}
+
+impl AbiHandlePositions {
+    fn touches(&self, domain: &str, role: HandleRole) -> bool {
+        if role == HandleRole::Produces {
+            return self.result.as_deref() == Some(domain);
+        }
+        let mut positions = self.parameters.iter().flatten();
+        positions.any(|position| position.domain == domain && position.role == role)
+    }
+
+    /// The one handle that names the routine's purpose: what it makes, else
+    /// what it releases, else what it borrows.
+    fn main_use(&self) -> Option<fol_abi::HandleUse> {
+        let of_role = |role| {
+            let mut positions = self.parameters.iter().flatten();
+            positions.find(move |position| position.role == role)
+        };
+        let (domain, role) = match &self.result {
+            Some(domain) => (domain, HandleRole::Produces),
+            None => of_role(HandleRole::Consumes)
+                .map(|position| (&position.domain, HandleRole::Consumes))
+                .or_else(|| {
+                    of_role(HandleRole::Borrows)
+                        .map(|position| (&position.domain, HandleRole::Borrows))
+                })?,
+        };
+        Some(fol_abi::HandleUse {
+            domain: domain.clone(),
+            role,
+        })
+    }
+}
+
+/// Finds the handles of a signature by their FOL types: a result is made, a
+/// loan is borrowed, and an owned value is released.
 fn handle_positions(
     table: &LoweredTypeTable,
-    request: &AbiExportRequest,
+    request: &ExportRequest,
     params: &[(String, LoweredTypeId)],
     result: Option<LoweredTypeId>,
-    domain_types: &std::collections::BTreeMap<String, LoweredTypeId>,
-) -> Result<ExportHandlePositions, AbiClassification> {
-    let Some(handle) = &request.handle else {
-        return Ok(ExportHandlePositions::default());
-    };
+    domains: &std::collections::BTreeMap<String, LoweredTypeId>,
+) -> Result<AbiHandlePositions, AbiClassification> {
     let reject = |reason: String| {
         AbiClassification::new(
             vec![request.routine.clone()],
@@ -148,110 +150,107 @@ fn handle_positions(
             },
         )
     };
+    let domain_of = |type_id: LoweredTypeId| {
+        let mut found = domains.iter().filter(|(_, held)| **held == type_id);
+        found.next().map(|(domain, _)| domain.clone())
+    };
+    let positions = AbiHandlePositions {
+        result: result.and_then(domain_of),
+        parameters: params
+            .iter()
+            .map(|(_, type_id)| {
+                let lent = matches!(table.get(*type_id), Some(LoweredType::Borrowed { .. }));
+                Some(AbiHandlePosition {
+                    domain: domain_of(peel_loan(table, *type_id))?,
+                    role: match lent {
+                        true => HandleRole::Borrows,
+                        false => HandleRole::Consumes,
+                    },
+                })
+            })
+            .collect(),
+    };
 
-    if handle.role == AbiExportHandleRole::Produces {
-        if result.is_none() {
+    let mut released = std::collections::BTreeSet::new();
+    for position in positions.parameters.iter().flatten() {
+        if position.role == HandleRole::Consumes && !released.insert(&position.domain) {
             return Err(reject(format!(
-                "produces handle domain '{}' but returns nothing",
-                handle.domain
+                "takes two owned values of handle domain '{}'; a call releases at most one of \
+                 each domain",
+                position.domain
             )));
         }
-        return Ok(ExportHandlePositions {
-            result: true,
-            parameter: None,
-        });
     }
 
-    let Some(domain_type) = domain_types.get(&handle.domain) else {
-        return Err(reject(format!(
-            "names handle domain '{}', which no exported routine produces",
-            handle.domain
-        )));
+    let Some(declared) = &request.handle else {
+        return Ok(positions);
     };
-    // A borrower writes `Session[bor]`, so the loan is peeled before the
-    // comparison: it is the same domain either way, and the role is what says
-    // whether the wrapper lends or takes back.
-    let carrying: Vec<usize> = params
-        .iter()
-        .enumerate()
-        .filter(|(_, (_, type_id))| peel_loan(table, *type_id) == *domain_type)
-        .map(|(index, _)| index)
-        .collect();
-    let [index] = carrying[..] else {
-        return Err(reject(format!(
-            "takes {} parameters of handle domain '{}'; a borrower or consumer takes exactly one",
-            carrying.len(),
-            handle.domain
-        )));
-    };
-    let loan = matches!(
-        table.get(params[index].1),
-        Some(LoweredType::Borrowed { .. })
-    );
-    if loan != (handle.role == AbiExportHandleRole::Borrows) {
-        return Err(reject(match handle.role {
-            AbiExportHandleRole::Borrows => format!(
-                "borrower of '{}' must receive a loan of that type",
-                handle.domain
-            ),
-            _ => format!(
-                "consumer of '{}' must receive an owned value",
-                handle.domain
-            ),
-        }));
+    let domain = &declared.domain;
+    if positions.touches(domain, declared.role) {
+        return Ok(positions);
     }
-    Ok(ExportHandlePositions {
-        result: false,
-        parameter: Some(index),
-    })
+    Err(reject(match declared.role {
+        HandleRole::Produces => {
+            format!("produces handle domain '{domain}' but does not return its type")
+        }
+        _ if !domains.contains_key(domain) => {
+            format!("names handle domain '{domain}', which no exported routine produces")
+        }
+        HandleRole::Borrows if positions.touches(domain, HandleRole::Consumes) => {
+            format!("borrower of '{domain}' must receive a loan of that type")
+        }
+        HandleRole::Consumes if positions.touches(domain, HandleRole::Borrows) => {
+            format!("consumer of '{domain}' must receive an owned value")
+        }
+        _ => format!("has no parameter of handle domain '{domain}'"),
+    }))
 }
 
 /// Every rule a handle domain owes, checked across the whole allowlist.
 ///
-/// The same shape the import overlay enforces, for the same reason: a resource
-/// C can only hold as an address needs exactly one routine that makes it and
-/// exactly one that releases it, and C itself can state neither.
-fn verify_handle_pairing(requests: &[AbiExportRequest]) -> Option<Vec<AbiClassification>> {
+/// A resource C can only hold as an address needs a routine that makes it and
+/// a routine that releases it, and C itself can state neither.
+fn verify_handle_pairing(
+    requests: &[(&ExportRequest, AbiHandlePositions)],
+    declared: &[AbiHandleDomain],
+) -> Vec<AbiClassification> {
     let mut rejections = Vec::new();
-    let mut producers: std::collections::BTreeMap<&str, &AbiExportRequest> =
-        std::collections::BTreeMap::new();
-    let mut consumers: std::collections::BTreeMap<&str, Vec<&AbiExportRequest>> =
-        std::collections::BTreeMap::new();
+    let mut destroys: std::collections::BTreeMap<&str, (String, &str)> = declared
+        .iter()
+        .map(|handle| {
+            (
+                handle.domain.as_str(),
+                (handle.domain.clone(), handle.destroy.as_str()),
+            )
+        })
+        .collect();
+    let mut producers = std::collections::BTreeSet::new();
 
-    for request in requests {
+    for (request, _) in requests {
         let Some(handle) = &request.handle else {
             continue;
         };
-        match handle.role {
-            AbiExportHandleRole::Produces => {
-                if producers.insert(handle.domain.as_str(), request).is_some() {
-                    rejections.push(AbiClassification::new(
-                        vec![request.routine.clone()],
-                        AbiRejection::InvalidExternalSymbol {
-                            symbol: request.symbol.clone(),
-                            reason: format!(
-                                "handle domain '{}' already has a producing routine; a domain \
-                                 has exactly one",
-                                handle.domain
-                            ),
-                        },
-                    ));
-                }
-            }
-            AbiExportHandleRole::Consumes => {
-                consumers
-                    .entry(handle.domain.as_str())
-                    .or_default()
-                    .push(request);
-            }
-            AbiExportHandleRole::Borrows => {}
+        if handle.role != HandleRole::Produces {
+            continue;
         }
-    }
-
-    for (domain, producer) in &producers {
-        let Some(destroy) = producer.handle.as_ref().and_then(|h| h.destroy.as_deref()) else {
+        let domain = handle.domain.as_str();
+        if !producers.insert(domain) {
             rejections.push(AbiClassification::new(
-                vec![producer.routine.clone()],
+                vec![request.routine.clone()],
+                AbiRejection::InvalidExternalSymbol {
+                    symbol: request.symbol.clone(),
+                    reason: format!(
+                        "handle domain '{domain}' already has a producing routine; a domain has \
+                         exactly one"
+                    ),
+                },
+            ));
+        }
+        if let Some(destroy) = handle.destroy.as_deref() {
+            destroys.insert(domain, (request.routine.clone(), destroy));
+        } else if !destroys.contains_key(domain) {
+            rejections.push(AbiClassification::new(
+                vec![request.routine.clone()],
                 AbiRejection::IncompletePointerContract {
                     missing: format!(
                         "a destroy symbol for handle domain '{domain}': a consumer that receives \
@@ -259,15 +258,16 @@ fn verify_handle_pairing(requests: &[AbiExportRequest]) -> Option<Vec<AbiClassif
                     ),
                 },
             ));
-            continue;
-        };
-        let released = consumers
-            .get(domain)
-            .map(|found| found.iter().any(|request| request.symbol == destroy))
-            .unwrap_or(false);
-        if !released {
+        }
+    }
+
+    for (domain, (owner, destroy)) in &destroys {
+        let mut releasing = requests
+            .iter()
+            .filter(|(_, positions)| positions.touches(domain, HandleRole::Consumes));
+        if !releasing.any(|(request, _)| request.symbol == *destroy) {
             rejections.push(AbiClassification::new(
-                vec![producer.routine.clone()],
+                vec![owner.clone()],
                 AbiRejection::InvalidExternalSymbol {
                     symbol: destroy.to_string(),
                     reason: format!(
@@ -277,27 +277,20 @@ fn verify_handle_pairing(requests: &[AbiExportRequest]) -> Option<Vec<AbiClassif
                 },
             ));
         }
-    }
-
-    // A consumer with no producer would release something this library never
-    // made, which is a different provider's resource or none at all.
-    for (domain, found) in &consumers {
-        if !producers.contains_key(domain) {
-            for request in found {
-                rejections.push(AbiClassification::new(
-                    vec![request.routine.clone()],
-                    AbiRejection::InvalidExternalSymbol {
-                        symbol: request.symbol.clone(),
-                        reason: format!(
-                            "consumes handle domain '{domain}', which no exported routine produces"
-                        ),
-                    },
-                ));
-            }
+        let made = requests
+            .iter()
+            .any(|(_, positions)| positions.touches(domain, HandleRole::Produces));
+        if !made {
+            rejections.push(AbiClassification::new(
+                vec![owner.clone()],
+                AbiRejection::InvalidExternalSymbol {
+                    symbol: destroy.to_string(),
+                    reason: format!("no exported routine produces handle domain '{domain}'"),
+                },
+            ));
         }
     }
-
-    (!rejections.is_empty()).then_some(rejections)
+    rejections
 }
 
 /// Describe a lowered type for the classifier.
@@ -543,39 +536,28 @@ pub type LoweredSignature = (
 pub fn project_exports(
     table: &LoweredTypeTable,
     records: &AbiRecordMap,
-    requests: &[AbiExportRequest],
-    mut resolve: impl FnMut(
-        &str,
-    ) -> Option<(
-        Vec<(String, LoweredTypeId)>,
-        Option<LoweredTypeId>,
-        Option<LoweredTypeId>,
-    )>,
+    requests: &[ExportRequest],
+    declared: &[AbiHandleDomain],
+    resolve: impl Fn(&str) -> Option<LoweredSignature>,
 ) -> AbiProjection {
     let mut template = ForeignInterfaceTemplate::new();
     let mut rejections = Vec::new();
 
-    // Which FOL type each handle domain *is*, taken from the routine that
-    // produces it. A borrower and a consumer name the same domain, and their
-    // handle parameter is the one carrying that type -- C sees an address
-    // either way, so nothing in the signature could say which otherwise.
-    let mut domain_types: std::collections::BTreeMap<String, LoweredTypeId> =
-        std::collections::BTreeMap::new();
+    // The FOL type of each handle domain: declared, or the result of the
+    // routine that is said to produce it.
+    let mut domains: std::collections::BTreeMap<String, LoweredTypeId> = declared
+        .iter()
+        .map(|handle| (handle.domain.clone(), handle.type_id))
+        .collect();
     for request in requests {
-        let Some(handle) = &request.handle else {
-            continue;
-        };
-        if handle.role != AbiExportHandleRole::Produces {
-            continue;
+        let made = request.handle.as_ref();
+        let made = made.filter(|handle| handle.role == HandleRole::Produces);
+        if let (Some(handle), Some((_, Some(result), _))) = (made, resolve(&request.routine)) {
+            domains.insert(handle.domain.clone(), result);
         }
-        if let Some((_, Some(result), _)) = resolve(&request.routine) {
-            domain_types.insert(handle.domain.clone(), result);
-        }
-    }
-    if let Some(found) = verify_handle_pairing(requests) {
-        rejections.extend(found);
     }
 
+    let mut placed = Vec::with_capacity(requests.len());
     for request in requests {
         if let Some(rejection) = fol_abi::classify_external_symbol(&request.symbol) {
             rejections.push(AbiClassification::new(
@@ -599,24 +581,23 @@ pub fn project_exports(
             continue;
         };
 
-        // Which positions carry the handle, decided before any type is
-        // verified. A handle's FOL type is an ordinary FOL value that C may not
-        // look inside, so verifying it would refuse the one shape the build
-        // program just declared legal.
-        let handle_positions =
-            match handle_positions(table, request, &params, result, &domain_types) {
-                Ok(found) => found,
-                Err(rejection) => {
-                    rejections.push(rejection);
-                    continue;
-                }
-            };
+        // Which positions carry a handle, decided before any type is verified.
+        // A handle's FOL type is an ordinary FOL value that C may not look
+        // inside, so verifying it would refuse a shape that is legal.
+        let handles = match handle_positions(table, request, &params, result, &domains) {
+            Ok(found) => found,
+            Err(rejection) => {
+                rejections.push(rejection);
+                continue;
+            }
+        };
+        placed.push((request, handles.clone()));
 
         // Verify every type before interning any of them, so a rejected export
         // leaves no partial entry in the table.
         let mut clean = true;
         for (index, (name, type_id)) in params.iter().enumerate() {
-            if handle_positions.parameter == Some(index) {
+            if handles.parameters[index].is_some() {
                 continue;
             }
             let found = fol_abi::verify_type_at(
@@ -627,7 +608,7 @@ pub fn project_exports(
             clean &= found.is_empty();
             rejections.extend(found);
         }
-        if let Some(result) = result.filter(|_| !handle_positions.result) {
+        if let Some(result) = result.filter(|_| handles.result.is_none()) {
             let found = fol_abi::verify_type_at(
                 &format!("{}.<result>", request.routine),
                 &describe(table, records, result),
@@ -660,20 +641,18 @@ pub fn project_exports(
             // The handle position is a name, not a shape: C receives an address
             // and may only hand it back, so nothing about the FOL value behind
             // it is described.
-            if handle_positions.parameter == Some(index) {
-                let domain = request
-                    .handle
-                    .as_ref()
-                    .expect("a handle position implies a declared domain")
-                    .domain
-                    .clone();
+            if let Some(handle) = &handles.parameters[index] {
+                let name_of = handle.domain.clone();
                 parameters.push(AbiParameter {
                     name: name.clone(),
                     type_id: template
                         .types
-                        .intern(AbiType::OpaqueHandle { name: domain }),
-                    direction: match table.get(*type_id) {
-                        Some(LoweredType::Borrowed { mutable: true, .. }) => AbiDirection::InOut,
+                        .intern(AbiType::OpaqueHandle { name: name_of }),
+                    direction: match (handle.role, table.get(*type_id)) {
+                        (HandleRole::Consumes, _) => AbiDirection::Take,
+                        (_, Some(LoweredType::Borrowed { mutable: true, .. })) => {
+                            AbiDirection::InOut
+                        }
                         _ => AbiDirection::In,
                     },
                 });
@@ -699,16 +678,10 @@ pub fn project_exports(
                 }
             }
         }
-        let result_id = if handle_positions.result {
-            let domain = request
-                .handle
-                .as_ref()
-                .expect("a handle result implies a declared domain")
-                .domain
-                .clone();
-            template
-                .types
-                .intern(AbiType::OpaqueHandle { name: domain })
+        let result_id = if let Some(domain) = &handles.result {
+            template.types.intern(AbiType::OpaqueHandle {
+                name: domain.clone(),
+            })
         } else {
             match result {
                 Some(id) => match intern(&mut template.types, table, records, id) {
@@ -740,14 +713,7 @@ pub fn project_exports(
             };
 
         template.push_routine(ForeignRoutine {
-            handle: request.handle.as_ref().map(|handle| fol_abi::HandleUse {
-                domain: handle.domain.clone(),
-                role: match handle.role {
-                    AbiExportHandleRole::Produces => fol_abi::HandleRole::Produces,
-                    AbiExportHandleRole::Borrows => fol_abi::HandleRole::Borrows,
-                    AbiExportHandleRole::Consumes => fol_abi::HandleRole::Consumes,
-                },
-            }),
+            handle: handles.main_use(),
             fol_path: request.routine.clone(),
             symbol: request.symbol.clone(),
             facing: AbiFacing::Export,
@@ -766,6 +732,10 @@ pub fn project_exports(
             },
             origin: AbiSourceOrigin::default(),
         });
+    }
+
+    if rejections.is_empty() {
+        rejections.extend(verify_handle_pairing(&placed, declared));
     }
 
     // Duplicates are checked across the whole set rather than per entry.

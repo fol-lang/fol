@@ -546,14 +546,15 @@ fn portable_backends_reject_attached_asm_sources() {
         machine_target: c_target.clone(),
         fol_model: crate::BackendFolModel::Core,
         build_profile: crate::BackendBuildProfile::Debug,
-        abi_exports: Some(crate::AbiExportRequestSet {
+        abi_exports: Some(fol_lower::abi::ExportSet {
             major: 1,
             minor: 0,
-            exports: vec![fol_lower::abi::AbiExportRequest {
+            exports: vec![fol_abi::ExportRequest {
                 routine: "api::ping".to_string(),
                 symbol: "fol_demo_ping".to_string(),
-                handle: None,
+                ..Default::default()
             }],
+            handles: Vec::new(),
         }),
         artifact_plan: Some(make_plan(
             c_target.clone(),

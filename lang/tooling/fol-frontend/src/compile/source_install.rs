@@ -135,7 +135,7 @@ pub(super) fn plan(
             .graph
             .artifacts()
             .iter()
-            .any(|artifact| !artifact.abi_exports.is_empty())
+            .any(|artifact| !artifact.c_surface.is_empty())
         {
             reserved.insert(prefix.join("include"));
             reserved.insert(prefix.join("share/fol/abi"));

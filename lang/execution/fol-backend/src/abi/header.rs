@@ -355,6 +355,14 @@ pub fn render_header(surface: &ResolvedAbiSurface) -> String {
                  \x20* poisoned handle reclaims it, returning FOL_STATUS_PANIC without outputs. */\n",
             );
         }
+        for parameter in &routine.parameters {
+            if parameter.direction == fol_abi::AbiDirection::Take {
+                out.push_str(&format!(
+                    "/* Releases `{}`, unless the call is refused. */\n",
+                    escape_c_ident(&parameter.name)
+                ));
+            }
+        }
         let mut params: Vec<String> = routine
             .parameters
             .iter()

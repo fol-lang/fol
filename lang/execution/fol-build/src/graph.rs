@@ -249,10 +249,8 @@ pub struct BuildArtifact {
     pub library_paths: Vec<NativeLibraryPath>,
     pub link_inputs: Vec<NativeLinkDirective>,
     pub asm_sources: Vec<String>,
-    /// The declared ABI major/minor, when the artifact declares one.
-    pub abi_version: Option<(u32, u32)>,
-    /// The export allowlist, in declaration order.
-    pub abi_exports: Vec<BuildAbiExport>,
+    /// What the artifact offers to C.
+    pub c_surface: fol_abi::SurfaceDeclaration,
 }
 
 impl BuildArtifact {
@@ -432,29 +430,6 @@ pub struct BuildModule {
     pub id: BuildModuleId,
     pub kind: BuildModuleKind,
     pub name: String,
-}
-
-/// One entry of a library artifact's ABI export allowlist.
-///
-/// `[exp]` makes a routine selectable and never exports a native symbol on its
-/// own (section 4.10), so this is the second half: the artifact naming exactly
-/// which routines become C symbols, and under exactly which names.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct BuildAbiExport {
-    /// Fully qualified FOL routine, e.g. `api::add`.
-    pub routine: String,
-    /// The exact external C symbol. Never mangled, never inferred.
-    pub symbol: String,
-    /// The handle domain this routine produces, borrows, or consumes.
-    ///
-    /// C sees an address and nothing else, so which routine creates one and
-    /// which releases it are facts C cannot state -- exactly as on the import
-    /// side, where the annotation overlay carries them.
-    pub handle: Option<String>,
-    /// `produces`, `borrows`, or `consumes`.
-    pub handle_role: Option<String>,
-    /// On the producing routine: the symbol that releases what it made.
-    pub destroy: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -675,8 +650,7 @@ impl BuildGraph {
             library_paths: Vec::new(),
             link_inputs: Vec::new(),
             asm_sources: Vec::new(),
-            abi_version: None,
-            abi_exports: Vec::new(),
+            c_surface: Default::default(),
         });
         id
     }
@@ -871,17 +845,10 @@ impl BuildGraph {
         }
     }
 
-    /// Declare the artifact's ABI major/minor.
-    pub fn set_artifact_abi_version(&mut self, artifact: BuildArtifactId, major: u32, minor: u32) {
+    /// Add a part of what an artifact offers to C.
+    pub fn offer_to_c(&mut self, artifact: BuildArtifactId, part: fol_abi::SurfaceDeclaration) {
         if let Some(artifact) = self.artifact_mut(artifact) {
-            artifact.abi_version = Some((major, minor));
-        }
-    }
-
-    /// Add one entry to the artifact's export allowlist.
-    pub fn add_artifact_abi_export(&mut self, artifact: BuildArtifactId, export: BuildAbiExport) {
-        if let Some(artifact) = self.artifact_mut(artifact) {
-            artifact.abi_exports.push(export);
+            artifact.c_surface.add(part);
         }
     }
 

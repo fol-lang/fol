@@ -14,7 +14,7 @@ use crate::{BackendConfig, BackendError, BackendErrorKind, BackendResult, Backen
 use asma::ir::{DataItem, Function, Operand};
 use fol_abi::{
     AbiDirection, AbiErrorContract, AbiFacing, AbiScalar, AbiType, AbiTypeId, AbiTypeTable,
-    ForeignRoutine, HandleRole,
+    ForeignRoutine,
 };
 use fol_lower::{LoweredRoutineId, LoweredRoutineType, LoweredType, LoweredTypeId};
 use fol_types::IntWidth;
@@ -66,9 +66,7 @@ pub fn emit_abi_exports(
     let surface = crate::abi::surface::resolve_surface(
         session,
         artifact_name,
-        export_set.major,
-        export_set.minor,
-        &export_set.exports,
+        export_set,
         config.machine_target.clone(),
     )?;
 
@@ -87,16 +85,15 @@ pub fn emit_abi_exports(
     let table = &surface.interface.types;
     let mut public_symbols = BTreeSet::new();
     for (export_idx, routine) in surface.interface.facing(AbiFacing::Export).enumerate() {
-        let (_, fol_routine) = crate::abi::surface::find_exported_routine_in_workspace(
-            ctx.workspace,
-            &routine.fol_path,
-        )
-        .ok_or_else(|| {
-            BackendError::new(
-                BackendErrorKind::InvalidInput,
-                format!("C ABI export '{}' routine not found", routine.fol_path),
-            )
-        })?;
+        let (_, fol_routine) =
+            fol_lower::abi::find_exported_routine(ctx.workspace, &routine.fol_path).ok_or_else(
+                || {
+                    BackendError::new(
+                        BackendErrorKind::InvalidInput,
+                        format!("C ABI export '{}' routine not found", routine.fol_path),
+                    )
+                },
+            )?;
         let fol_rid = fol_routine.id;
         let thunk_sym = format!("__fol_abi_thunk_{export_idx}");
         let (wrapper_fn, thunk_fn, cb_thunks) = emit_export_wrapper_pair(
@@ -791,37 +788,23 @@ fn emit_export_wrapper_pair(
         _ => None,
     };
     let call_ctx_rbp_off = alloc_frame_slot(&mut cursor, call_ctx.size, call_ctx.align.max(8))?;
-    let handle_role = routine
-        .handle
-        .as_ref()
-        .map(|u| u.role)
-        .unwrap_or(HandleRole::Borrows);
-    let has_consumed_handle = handle_role == HandleRole::Consumes
-        && routine
-            .parameters
-            .iter()
-            .any(|p| matches!(table.get(p.type_id), Some(AbiType::OpaqueHandle { .. })));
-    let poisoned_slot = if has_consumed_handle {
-        Some(alloc_frame_slot(&mut cursor, 8, 8)?)
-    } else {
-        None
-    };
-    let consumed_handle_indices: Vec<(usize, u64, i64)> = if handle_role == HandleRole::Consumes {
-        routine
-            .parameters
-            .iter()
-            .enumerate()
-            .filter_map(
-                |(idx, p)| match (table.get(p.type_id), c_param_rbp_offs[idx]) {
-                    (Some(AbiType::OpaqueHandle { name }), Some(c_off)) => {
-                        Some((idx, abi_handle_domain_id(artifact_name, name), c_off))
-                    }
-                    _ => None,
-                },
-            )
-            .collect()
-    } else {
-        Vec::new()
+    let consumed_handle_indices: Vec<(usize, u64, i64)> = routine
+        .parameters
+        .iter()
+        .enumerate()
+        .filter(|(_, param)| param.direction == AbiDirection::Take)
+        .filter_map(
+            |(idx, param)| match (table.get(param.type_id), c_param_rbp_offs[idx]) {
+                (Some(AbiType::OpaqueHandle { name }), Some(c_off)) => {
+                    Some((idx, abi_handle_domain_id(artifact_name, name), c_off))
+                }
+                _ => None,
+            },
+        )
+        .collect();
+    let poisoned_slot = match consumed_handle_indices.is_empty() {
+        true => None,
+        false => Some(alloc_frame_slot(&mut cursor, 8, 8)?),
     };
     let mut multi_consume_valid_slots: Vec<i64> = Vec::new();
     if consumed_handle_indices.len() > 1 {
@@ -1086,7 +1069,11 @@ fn emit_export_wrapper_pair(
     };
     let mut taken_slots: Vec<(i64, LoweredTypeId)> = Vec::new();
 
-    for (idx, param) in routine.parameters.iter().enumerate() {
+    // Loans come first: a refused loan then leaves every other handle to the caller.
+    let handle_order = (0..routine.parameters.len()).map(|idx| (idx, &routine.parameters[idx]));
+    let (taken, lent): (Vec<_>, Vec<_>) =
+        handle_order.partition(|(_, param)| param.direction == AbiDirection::Take);
+    for (idx, param) in lent.into_iter().chain(taken) {
         let Some(c_off) = c_param_rbp_offs[idx] else {
             continue;
         };
@@ -1095,7 +1082,7 @@ fn emit_export_wrapper_pair(
         };
         let domain_id = abi_handle_domain_id(artifact_name, name);
         let fol_off = call_ctx_rbp_off + call_ctx.param_offsets[idx] as i64;
-        if handle_role == HandleRole::Consumes {
+        if param.direction == AbiDirection::Take {
             if let Some(pos) = held_multi_guards.iter().position(|&(pi, _, _)| pi == idx) {
                 let (_, g_dom, g_off) = held_multi_guards.remove(pos);
                 b.mov_ri(RDI, g_dom as i64);

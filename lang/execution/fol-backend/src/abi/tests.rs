@@ -121,18 +121,21 @@ fn nested_namespace_abi_export_names_one_routine() {
 
     let lowered = crate::testing::lowered_workspace_from_entry_path(&app_root);
     let session = crate::BackendSession::new(lowered);
-    let export = fol_lower::abi::AbiExportRequest {
+    let export = fol_abi::ExportRequest {
         routine: "fmt::math::answer".to_string(),
         symbol: "fol_fmt_math_answer".to_string(),
-        handle: None,
+        ..Default::default()
     };
-    super::surface::resolve_surface(&session, "nested", 1, 0, &[export], target())
+    let set = fol_lower::abi::ExportSet {
+        major: 1,
+        exports: vec![export],
+        ..Default::default()
+    };
+    super::surface::resolve_surface(&session, "nested", &set, target())
         .expect("nested namespace export resolves");
-    let (package, routine) = super::surface::find_exported_routine_in_workspace(
-        session.workspace(),
-        "fmt::math::answer",
-    )
-    .expect("the routine is found");
+    let (package, routine) =
+        fol_lower::abi::find_exported_routine(session.workspace(), "fmt::math::answer")
+            .expect("the routine is found");
     let unit = package
         .source_units
         .iter()

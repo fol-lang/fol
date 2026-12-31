@@ -11,7 +11,7 @@ use crate::direct::x86_64::instr::type_needs_drop;
 use crate::direct::x86_64::{make_asma_function, ModuleContext};
 use crate::{BackendConfig, BackendError, BackendErrorKind, BackendResult};
 use asma::ir::{DataItem, Operand};
-use fol_lower::abi::{AbiExportHandle, AbiExportHandleRole};
+use fol_abi::{ExportHandle, HandleRole};
 use fol_lower::{
     LoweredBuiltinType, LoweredRoutineId, LoweredRoutineType, LoweredType, LoweredTypeId,
 };
@@ -40,7 +40,7 @@ pub struct Wanted {
     pub id: LoweredRoutineId,
     pub name: String,
     /// How it deals with values that JavaScript holds without seeing them.
-    handle: Option<AbiExportHandle>,
+    handle: Option<ExportHandle>,
 }
 
 /// The routines that a configuration exports.
@@ -64,7 +64,7 @@ pub fn requested(
             own.filter(|routine| routine.name == one.routine && routine.receiver_type.is_none());
         let routine = match (own.next(), own.next()) {
             (Some(routine), None) => Some(routine),
-            _ => crate::abi::surface::find_exported_routine_in_workspace(workspace, &one.routine)
+            _ => fol_lower::abi::find_exported_routine(workspace, &one.routine)
                 .map(|(_, routine)| routine),
         };
         let routine =
@@ -182,7 +182,7 @@ fn domains(
     let mut domains = BTreeMap::new();
     for Wanted { id, name, handle } in routines {
         let Some(handle) = handle else { continue };
-        if handle.role != AbiExportHandleRole::Produces {
+        if handle.role != HandleRole::Produces {
             continue;
         }
         let made = signature_of(ctx, *id)?.return_type;
@@ -199,7 +199,7 @@ fn domains(
 /// How a routine gets a handle: as a loan or for good. `None` for other values.
 fn describe_handle(
     ctx: &ModuleContext<'_>,
-    handle: &AbiExportHandle,
+    handle: &ExportHandle,
     domains: &BTreeMap<String, LoweredTypeId>,
     ty: LoweredTypeId,
 ) -> BackendResult<Option<String>> {
@@ -213,8 +213,8 @@ fn describe_handle(
         _ => None,
     };
     let kind = match handle.role {
-        AbiExportHandleRole::Borrows if inner == Some(held) => "loan",
-        AbiExportHandleRole::Consumes if resolved == held => "give",
+        HandleRole::Borrows if inner == Some(held) => "loan",
+        HandleRole::Consumes if resolved == held => "give",
         _ => return Ok(None),
     };
     let domain = quoted(&handle.domain);
@@ -283,7 +283,7 @@ pub fn emit(ctx: &mut ModuleContext<'_>, routines: &[Wanted]) -> BackendResult<E
             .map(|one| at + one.payload_offset);
         if let Some(ty) = signature.return_type {
             let made = handle.as_ref();
-            let made = made.filter(|one| one.role == AbiExportHandleRole::Produces);
+            let made = made.filter(|one| one.role == HandleRole::Produces);
             let of = match made {
                 Some(handle) => {
                     let layout = ctx.layout.layout_of(ty)?;
