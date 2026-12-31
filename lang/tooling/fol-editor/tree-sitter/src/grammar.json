@@ -2084,6 +2084,15 @@
           "name": "keyword_name"
         },
         {
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "declared_word"
+          },
+          "named": true,
+          "value": "keyword_name"
+        },
+        {
           "type": "STRING",
           "value": "?"
         },
@@ -2598,8 +2607,22 @@
           "type": "FIELD",
           "name": "name",
           "content": {
-            "type": "SYMBOL",
-            "name": "_any_name"
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "_ident_or_quoted"
+              },
+              {
+                "type": "ALIAS",
+                "content": {
+                  "type": "SYMBOL",
+                  "name": "declared_word"
+                },
+                "named": true,
+                "value": "keyword_name"
+              }
+            ]
           }
         },
         {
@@ -2615,8 +2638,22 @@
                 "type": "FIELD",
                 "name": "name",
                 "content": {
-                  "type": "SYMBOL",
-                  "name": "_any_name"
+                  "type": "CHOICE",
+                  "members": [
+                    {
+                      "type": "SYMBOL",
+                      "name": "_ident_or_quoted"
+                    },
+                    {
+                      "type": "ALIAS",
+                      "content": {
+                        "type": "SYMBOL",
+                        "name": "declared_word"
+                      },
+                      "named": true,
+                      "value": "keyword_name"
+                    }
+                  ]
                 }
               }
             ]
@@ -8259,6 +8296,15 @@
                   "name": "keyword_name"
                 },
                 {
+                  "type": "ALIAS",
+                  "content": {
+                    "type": "SYMBOL",
+                    "name": "declared_word"
+                  },
+                  "named": true,
+                  "value": "keyword_name"
+                },
+                {
                   "type": "SYMBOL",
                   "name": "string_literal"
                 },
@@ -9606,6 +9652,15 @@
           "name": "keyword_name"
         },
         {
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "declared_word"
+          },
+          "named": true,
+          "value": "keyword_name"
+        },
+        {
           "type": "SYMBOL",
           "name": "char_literal"
         }
@@ -10578,15 +10633,20 @@
         },
         {
           "type": "STRING",
+          "value": "log"
+        }
+      ]
+    },
+    "declared_word": {
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "STRING",
           "value": "seg"
         },
         {
           "type": "STRING",
           "value": "def"
-        },
-        {
-          "type": "STRING",
-          "value": "log"
         }
       ]
     },

@@ -120,6 +120,12 @@ fn lhs_expr() -> Rule {
     choice([sym("expr_atom"), sym("unary_expr"), sym("ownership_op")])
 }
 
+/// `seg` or `def` as the name of something that is declared. A parameter takes
+/// no other keyword: the next declaration then ends an unclosed list.
+fn declared_word() -> Rule {
+    alias(sym("declared_word"), "keyword_name")
+}
+
 /// A declaration word that is an ordinary name where a value is read.
 fn contextual_name() -> Rule {
     alias(sym("contextual_name"), "identifier")
@@ -204,6 +210,7 @@ fn add_shared_helpers(g: &mut GrammarSpec) {
             sym("string_literal"),
             sym("raw_string_literal"),
             sym("keyword_name"),
+            declared_word(),
             sym("char_literal"),
         ]),
     );
@@ -839,6 +846,7 @@ fn add_declaration_rules(g: &mut GrammarSpec) {
             s("+"),
             s("-"),
             sym("keyword_name"),
+            declared_word(),
             s("?"),
             s("!"),
         ]),
@@ -934,7 +942,10 @@ fn add_declaration_rules(g: &mut GrammarSpec) {
     g.rule("params", seq([s("("), opt(sym("_param_list")), s(")")]));
     g.rule(
         "_param_names",
-        sep1(field("name", sym("_any_name")), s(",")),
+        sep1(
+            field("name", choice([sym("_ident_or_quoted"), declared_word()])),
+            s(","),
+        ),
     );
     g.rule(
         "_param_default",
@@ -2181,6 +2192,7 @@ fn add_expression_rules(g: &mut GrammarSpec) {
                         sym("identifier"),
                         sym("field_access"),
                         sym("keyword_name"),
+                        declared_word(),
                         sym("string_literal"),
                         sym("raw_string_literal"),
                         sym("char_literal"),
@@ -2509,8 +2521,9 @@ fn add_token_rules(g: &mut GrammarSpec) {
     );
     g.rule(
         "keyword_name",
-        choice([s("get"), s("do"), s("use"), s("seg"), s("def"), s("log")]),
+        choice([s("get"), s("do"), s("use"), s("log")]),
     );
+    g.rule("declared_word", choice([s("seg"), s("def")]));
     g.rule("identifier", pat("[A-Za-z_][A-Za-z0-9_]*"));
     g.rule("float_literal", pat("[0-9][0-9_]*\\.[0-9][0-9_]*"));
     g.rule(
