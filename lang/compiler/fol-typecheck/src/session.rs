@@ -17,6 +17,9 @@ pub struct TypecheckSession {
     c_imports: Vec<fol_abi::ImportedInterface>,
     target_board: Option<fol_types::TargetBoard>,
     pointer_width: u16,
+    /// What was learned of the packages that did not check, for tooling that
+    /// keeps working on code with errors.
+    partial_packages: BTreeMap<PackageIdentity, TypedPackage>,
 }
 
 impl Default for TypecheckSession {
@@ -36,6 +39,7 @@ impl TypecheckSession {
             c_imports: Vec::new(),
             target_board: None,
             pointer_width: fol_types::IntWidth::DEFAULT_POINTER_WIDTH,
+            partial_packages: BTreeMap::new(),
         }
     }
 
@@ -79,6 +83,21 @@ impl TypecheckSession {
         &mut self,
         resolved: fol_resolver::ResolvedWorkspace,
     ) -> TypecheckResult<TypedWorkspace> {
+        let (typed, errors) = self.check_resolved_workspace_partially(resolved);
+        if errors.is_empty() {
+            Ok(typed)
+        } else {
+            Err(errors)
+        }
+    }
+
+    /// Checks `resolved` and returns whatever was typed together with the
+    /// errors. A package with errors is present as far as it could be typed,
+    /// so its program is for reading only, never for lowering.
+    pub fn check_resolved_workspace_partially(
+        &mut self,
+        resolved: fol_resolver::ResolvedWorkspace,
+    ) -> (TypedWorkspace, Vec<TypecheckError>) {
         let (entry_identity, mut packages) = resolved.into_parts();
         let mut typed_packages = BTreeMap::new();
         let mut in_progress = BTreeSet::new();
@@ -99,16 +118,17 @@ impl TypecheckSession {
             }
         }
 
-        if errors.is_empty() {
-            Ok(TypedWorkspace::new(
-                self.config.capability_model,
-                self.pointer_width,
-                entry_identity,
-                typed_packages,
-            ))
-        } else {
-            Err(errors)
+        let partial = std::mem::take(&mut self.partial_packages);
+        for (identity, package) in partial {
+            typed_packages.entry(identity).or_insert(package);
         }
+        let typed = TypedWorkspace::new(
+            self.config.capability_model,
+            self.pointer_width,
+            entry_identity,
+            typed_packages,
+        );
+        (typed, errors)
     }
 
     fn check_workspace_package(
@@ -226,20 +246,20 @@ impl TypecheckSession {
                 let t_exprs_0 = std::time::Instant::now();
                 if let Err(mut package_errors) = exprs::type_program(&mut typed) {
                     errors.append(&mut package_errors);
-                } else {
-                    if std::env::var_os("FOL_TIMINGS").is_some() {
-                        eprintln!(
-                            "[fol-timings] typecheck pkg={} decls={:.1}ms bodies={:.1}ms",
-                            identity.display_name,
-                            t_decls.as_secs_f64() * 1000.0,
-                            t_exprs_0.elapsed().as_secs_f64() * 1000.0
-                        );
-                    }
-                    typed_packages.insert(
-                        identity.clone(),
-                        TypedPackage::new(identity.clone(), export_mounts, typed),
+                } else if std::env::var_os("FOL_TIMINGS").is_some() {
+                    eprintln!(
+                        "[fol-timings] typecheck pkg={} decls={:.1}ms bodies={:.1}ms",
+                        identity.display_name,
+                        t_decls.as_secs_f64() * 1000.0,
+                        t_exprs_0.elapsed().as_secs_f64() * 1000.0
                     );
                 }
+            }
+            let typed = TypedPackage::new(identity.clone(), export_mounts, typed);
+            if errors.is_empty() {
+                typed_packages.insert(identity.clone(), typed);
+            } else {
+                self.partial_packages.insert(identity.clone(), typed);
             }
         }
 

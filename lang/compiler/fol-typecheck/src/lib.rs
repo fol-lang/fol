@@ -116,22 +116,30 @@ impl Typechecker {
         &mut self,
         resolved: fol_resolver::ResolvedProgram,
     ) -> TypecheckResult<TypedProgram> {
-        session::TypecheckSession::with_config(self.config)
-            .with_c_imports(self.c_imports.clone())
-            .with_target_board(self.target_board)
-            .with_pointer_width(self.pointer_width)
-            .check_resolved_program(resolved)
+        self.session().check_resolved_program(resolved)
     }
 
     pub fn check_resolved_workspace(
         &mut self,
         resolved: fol_resolver::ResolvedWorkspace,
     ) -> TypecheckResult<TypedWorkspace> {
+        self.session().check_resolved_workspace(resolved)
+    }
+
+    /// Checks `resolved` for tooling: everything that could be typed, and the
+    /// errors that were found on the way.
+    pub fn check_resolved_workspace_partially(
+        &mut self,
+        resolved: fol_resolver::ResolvedWorkspace,
+    ) -> (TypedWorkspace, Vec<TypecheckError>) {
+        self.session().check_resolved_workspace_partially(resolved)
+    }
+
+    fn session(&self) -> session::TypecheckSession {
         session::TypecheckSession::with_config(self.config)
             .with_c_imports(self.c_imports.clone())
             .with_target_board(self.target_board)
             .with_pointer_width(self.pointer_width)
-            .check_resolved_workspace(resolved)
     }
 }
 
