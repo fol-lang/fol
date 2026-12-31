@@ -109,11 +109,20 @@ impl PackageGitSourceSession {
                     "--atomic",
                     "--tags",
                     "--prune",
+                    "--prune-tags",
                     "origin",
                     "+refs/heads/*:refs/remotes/origin/*",
                     FETCH_DEFAULT_HEAD,
                 ];
-                let selected_fetch = ["fetch", "--all", "--tags", "--prune"];
+                let selected_fetch = [
+                    "fetch",
+                    "--tags",
+                    "--prune",
+                    "--prune-tags",
+                    "origin",
+                    "+refs/heads/*:refs/remotes/origin/*",
+                    FETCH_DEFAULT_HEAD,
+                ];
                 run_git(
                     Some(&cache_root),
                     if uses_default {
@@ -313,13 +322,49 @@ impl PackageGitSourceSession {
         revision: &str,
         options: PackageGitFetchOptions,
     ) -> Result<PackageGitMaterialization, PackageError> {
-        let cache_root = self.sync_source_cache_with_options(locator, options)?;
-        let selected_revision = if revision.trim().is_empty() {
-            self.resolve_revision(locator, &cache_root)?
+        let trimmed_rev = revision.trim();
+        let (cache_root, selected_revision) = if !trimmed_rev.is_empty() && !options.refresh {
+            validate_git_ref_arg("revision", trimmed_rev, locator)?;
+            self.verify_selected_revision(locator, trimmed_rev)?;
+            let fast = PackageGitMaterialization::new(
+                &self.cache_base_root,
+                &self.store_base_root,
+                locator.clone(),
+                trimmed_rev.to_string(),
+            );
+            if fast.store_root.is_dir() {
+                return Ok(fast);
+            }
+            let local_cache = git_cache_path(&self.cache_base_root, locator);
+            let commit_spec = format!("{trimmed_rev}^{{commit}}");
+            let cache_has_rev = local_cache.is_dir()
+                && run_git_capture(
+                    Some(&local_cache),
+                    &[
+                        "rev-parse",
+                        "--verify",
+                        "--end-of-options",
+                        commit_spec.as_str(),
+                    ],
+                    locator,
+                    "check cached revision",
+                )
+                .is_ok();
+            let cache_root = if cache_has_rev {
+                local_cache
+            } else {
+                self.sync_source_cache_with_options(locator, options)?
+            };
+            (cache_root, trimmed_rev.to_string())
         } else {
-            let trimmed = revision.trim();
-            validate_git_ref_arg("revision", trimmed, locator)?;
-            trimmed.to_string()
+            let cache_root = self.sync_source_cache_with_options(locator, options)?;
+            let selected_revision = if trimmed_rev.is_empty() {
+                self.resolve_revision(locator, &cache_root)?
+            } else {
+                validate_git_ref_arg("revision", trimmed_rev, locator)?;
+                trimmed_rev.to_string()
+            };
+            (cache_root, selected_revision)
         };
         self.verify_selected_revision(locator, &selected_revision)?;
         let materialization = PackageGitMaterialization::new(

@@ -390,6 +390,7 @@ pub(crate) enum HostedValueType {
     Str,
     VecInt,
     VecU8,
+    MutBorrowVecU8,
     VecStr,
 }
 
@@ -401,7 +402,7 @@ pub(crate) struct HostedHookSpec {
 }
 
 pub(crate) fn hosted_hook_spec(name: &str) -> Option<HostedHookSpec> {
-    use HostedValueType::{Bool, Int, Str, VecInt, VecStr, VecU8};
+    use HostedValueType::{Bool, Int, MutBorrowVecU8, Str, VecInt, VecStr, VecU8};
     const fn spec(
         symbol: &'static str,
         params: &'static [HostedValueType],
@@ -616,7 +617,7 @@ pub(crate) fn hosted_hook_spec(name: &str) -> Option<HostedHookSpec> {
             Int,
         ),
         "atomic_free" => spec("fol_rt_atomic_free", &[Int], Int),
-        "bytes_zero" => spec("fol_rt_bytes_zero", &[VecU8], Int),
+        "bytes_zero" => spec("fol_rt_bytes_zero", &[MutBorrowVecU8], Int),
         "file_datasync" => spec("fol_rt_file_datasync", &[Int], Int),
         "file_open_flags" => spec("fol_rt_file_open_flags", &[Str, Int, Int], Int),
         "create_dir_exclusive" => spec("fol_rt_create_dir_exclusive", &[Str, Int], Int),
@@ -4407,7 +4408,7 @@ impl<'a> EligibilityChecker<'a> {
         expected: HostedValueType,
         peel: bool,
     ) -> Result<bool, DirectIneligibleReason> {
-        let resolved = if peel {
+        let resolved = if peel && !matches!(expected, HostedValueType::MutBorrowVecU8) {
             self.peel_wrappers(type_id)?
         } else {
             self.resolve_type_id(type_id)?
@@ -4444,6 +4445,26 @@ impl<'a> EligibilityChecker<'a> {
                         .get(self.resolve_type_id(*element_type)?),
                     Some(LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::U8)))
                 ),
+                _ => false,
+            },
+            HostedValueType::MutBorrowVecU8 => match ty {
+                LoweredType::Borrowed {
+                    inner,
+                    mutable: true,
+                    ..
+                } => match self
+                    .workspace
+                    .type_table()
+                    .get(self.resolve_type_id(*inner)?)
+                {
+                    Some(LoweredType::Vector { element_type }) => matches!(
+                        self.workspace
+                            .type_table()
+                            .get(self.resolve_type_id(*element_type)?),
+                        Some(LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::U8)))
+                    ),
+                    _ => false,
+                },
                 _ => false,
             },
             HostedValueType::VecStr => match ty {

@@ -175,8 +175,8 @@ pub use metadata::{
 pub use model::{PreparedExportMount, PreparedPackage};
 pub use paths::{git_cache_path, git_store_path};
 pub use semver::{
-    resolve_mvs_graph, select_mvs_tag, MvsGraphEdge, MvsSelectionMap, SemverCompatBucket,
-    SemverReq, SemverVersion,
+    resolve_mvs_graph, resolve_repo_mvs_buckets, select_mvs_for_req, select_mvs_tag, MvsGraphEdge,
+    MvsSelectionMap, SemverCompatBucket, SemverReq, SemverVersion,
 };
 pub use session::{
     canonical_directory_root, infer_package_root, parse_directory_package_syntax,

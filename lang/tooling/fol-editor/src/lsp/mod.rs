@@ -438,18 +438,19 @@ impl EditorLspServer {
         if !is_current {
             return;
         }
+        let canonical = parsed_uri.as_str().to_string();
         let deduped = dedup_lsp_diagnostics(diagnostics);
         self.session.diagnostic_snapshots.insert(
-            uri.to_string(),
+            canonical.clone(),
             analysis::CachedDiagnosticSnapshot {
                 document_version: version,
                 diagnostics: deduped.clone(),
             },
         );
         self.published_diagnostics_by_document
-            .entry(uri.to_string())
+            .entry(canonical.clone())
             .or_default()
-            .insert(uri.to_string(), deduped);
+            .insert(canonical, deduped);
     }
 
     pub(in crate::lsp) fn pending_proof_job(&self, uri: &str) -> Option<BackgroundProofJob> {
@@ -1444,6 +1445,8 @@ impl EditorLspServer {
             return Ok(hit);
         }
         let snapshot = self.semantic_snapshot(uri, &document)?;
+        let using_last_good = snapshot.resolved_workspace.is_none()
+            && self.session.last_good_snapshots.contains_key(uri.as_str());
         let active_snapshot = if snapshot.resolved_workspace.is_some() {
             Arc::clone(&snapshot)
         } else if let Some(last_good) = self.session.last_good_snapshots.get(uri.as_str()) {
@@ -1451,35 +1454,6 @@ impl EditorLspServer {
         } else {
             Arc::clone(&snapshot)
         };
-        let mut hit = active_snapshot
-            .reference_at(position)
-            .as_ref()
-            .and_then(|reference| active_snapshot.hover_for_reference(reference, position))
-            .or_else(|| {
-                let symbol_id = active_snapshot.method_target_symbol_at(position)?;
-                let mut h = active_snapshot.hover_for_symbol(symbol_id, position, None)?;
-                let line = document
-                    .text
-                    .split('\n')
-                    .nth(position.line as usize)
-                    .map(|l| l.strip_suffix('\r').unwrap_or(l));
-                if let Some((start, end, _)) =
-                    line.and_then(|l| word_span_at_position(l, position.character))
-                {
-                    h.range = Some(LspRange {
-                        start: LspPosition {
-                            line: position.line,
-                            character: start as u32,
-                        },
-                        end: LspPosition {
-                            line: position.line,
-                            character: end as u32,
-                        },
-                    });
-                }
-                Some(h)
-            })
-            .or_else(|| active_snapshot.hover_member_or_intrinsic_at(&document, position));
         let current_line = document
             .text
             .split('\n')
@@ -1490,6 +1464,39 @@ impl EditorLspServer {
         let word_span =
             current_line.and_then(|line| word_span_at_position(line, position.character));
         let word_at_position = word_span.as_ref().map(|(_, _, word)| word.clone());
+        let mut hit = active_snapshot
+            .reference_at(position)
+            .as_ref()
+            .filter(|reference| {
+                !using_last_good
+                    || word_at_position.as_deref().is_none_or(|word| {
+                        let tail = reference
+                            .name
+                            .rsplit("::")
+                            .next()
+                            .unwrap_or(reference.name.as_str());
+                        tail == word
+                    })
+            })
+            .and_then(|reference| active_snapshot.hover_for_reference(reference, position))
+            .or_else(|| {
+                let symbol_id = active_snapshot.method_target_symbol_at(position)?;
+                let mut h = active_snapshot.hover_for_symbol(symbol_id, position, None)?;
+                if let Some((start, end, _)) = word_span.as_ref() {
+                    h.range = Some(LspRange {
+                        start: LspPosition {
+                            line: position.line,
+                            character: *start as u32,
+                        },
+                        end: LspPosition {
+                            line: position.line,
+                            character: *end as u32,
+                        },
+                    });
+                }
+                Some(h)
+            })
+            .or_else(|| active_snapshot.hover_member_or_intrinsic_at(&document, position));
         if hit.is_none() && raw_fallback_allowed && word_at_position.as_deref() == Some("edf") {
             hit = Some(LspHover {
                 contents: "edf: error-only defer (runs on recoverable error exit only)".to_string(),
@@ -1502,7 +1509,7 @@ impl EditorLspServer {
                 .and_then(|(line, role_span)| {
                     // `name: mux[T]` (the current spelling).
                     let (character, operand) = mux_type_operand(line, role_span)?;
-                    snapshot.hover_for_mutex_binding(
+                    active_snapshot.hover_for_mutex_binding(
                         LspPosition {
                             line: position.line,
                             character,
@@ -1518,7 +1525,7 @@ impl EditorLspServer {
                     identifier_positions_before(line, *start)
                         .into_iter()
                         .find_map(|character| {
-                            snapshot.hover_for_processor_pipe_stage(
+                            active_snapshot.hover_for_processor_pipe_stage(
                                 LspPosition {
                                     line: position.line,
                                     character,
@@ -1543,7 +1550,7 @@ impl EditorLspServer {
                     identifier_positions_before(line, *start)
                         .into_iter()
                         .find_map(|character| {
-                            snapshot.hover_for_processor_pipe_stage(
+                            active_snapshot.hover_for_processor_pipe_stage(
                                 LspPosition {
                                     line: position.line,
                                     character,
@@ -1581,7 +1588,7 @@ impl EditorLspServer {
                 .zip(word_span.as_ref())
                 .and_then(|(line, role_span)| {
                     let (character, _) = bracket_role_operand(line, role_span, false)?;
-                    snapshot.hover_for_channel_endpoint(
+                    active_snapshot.hover_for_channel_endpoint(
                         LspPosition {
                             line: position.line,
                             character,
@@ -1605,7 +1612,7 @@ impl EditorLspServer {
                 hit = current_line
                     .and_then(|line| identifier_position_after(line, operand_char as usize))
                     .and_then(|character| {
-                        snapshot.hover_for_dereference(LspPosition {
+                        active_snapshot.hover_for_dereference(LspPosition {
                             line: position.line,
                             character,
                         })
@@ -1613,13 +1620,13 @@ impl EditorLspServer {
             }
         }
         if hit.is_none() {
-            hit = snapshot.hover_inline_asm(&document, position);
+            hit = active_snapshot.hover_inline_asm(&document, position);
         }
         if hit.is_none() && raw_fallback_allowed {
-            hit = snapshot.hover_proof_tactic_at(position);
+            hit = active_snapshot.hover_proof_tactic_at(position);
         }
         if hit.is_none() && raw_fallback_allowed {
-            hit = snapshot.hover_for_expression_at(position);
+            hit = active_snapshot.hover_for_expression_at(position);
         }
         let owned_type_site = current_line
             .map(|line| {
@@ -2532,9 +2539,16 @@ impl EditorLspServer {
                 let Some((package, program)) = snapshot.current_resolved_package() else {
                     return Ok(fol_json::Value::Null);
                 };
+                let target_file = snapshot
+                    .analyzed_path
+                    .as_deref()
+                    .map(|p| p.to_string_lossy().to_string());
                 let target_sym = program.all_symbols().find(|s| {
                     s.kind == fol_resolver::SymbolKind::Routine
                         && name_arg.is_none_or(|n| s.name == n)
+                        && target_file.as_deref().is_none_or(|f| {
+                            s.origin.as_ref().and_then(|o| o.file.as_deref()) == Some(f)
+                        })
                 });
                 let status = target_sym
                     .and_then(|s| snapshot.routine_contract_code_lens_title(s))
@@ -2869,17 +2883,24 @@ impl EditorLspServer {
         let start_line = if ch == "}" {
             let normalized = document.text.replace("\r\n", "\n").replace('\r', "\n");
             let scan = crate::source_scan::scan_source(&normalized);
+            let raw_lines: Vec<&str> = normalized.split('\n').collect();
             let masked_lines: Vec<&str> = scan.masked_code.split('\n').collect();
+            let raw_cursor_line = raw_lines.get(position.line as usize).copied().unwrap_or("");
             let cursor_line = masked_lines
                 .get(position.line as usize)
                 .copied()
                 .unwrap_or("");
-            let line_chars: Vec<char> = cursor_line.chars().collect();
-            let col = (position.character as usize).min(line_chars.len());
-            let close_col = if col > 0 && line_chars[col - 1] == '}' {
-                col - 1
-            } else if col < line_chars.len() && line_chars[col] == '}' {
-                col
+            let cursor_bytes = cursor_line.as_bytes();
+            let byte_col = raw_cursor_line
+                .char_indices()
+                .nth(position.character as usize)
+                .map(|(b, _)| b)
+                .unwrap_or(raw_cursor_line.len())
+                .min(cursor_bytes.len());
+            let close_byte = if byte_col > 0 && cursor_bytes[byte_col - 1] == b'}' {
+                byte_col - 1
+            } else if byte_col < cursor_bytes.len() && cursor_bytes[byte_col] == b'}' {
+                byte_col
             } else {
                 return Ok(Vec::new());
             };
@@ -2887,16 +2908,16 @@ impl EditorLspServer {
             let mut open_line = position.line;
             for l in (0..=position.line as usize).rev() {
                 if let Some(masked) = masked_lines.get(l) {
-                    let chars: Vec<char> = masked.chars().collect();
+                    let bytes = masked.as_bytes();
                     let limit = if l == position.line as usize {
-                        (close_col + 1).min(chars.len())
+                        (close_byte + 1).min(bytes.len())
                     } else {
-                        chars.len()
+                        bytes.len()
                     };
-                    for &c in chars[..limit].iter().rev() {
-                        if c == '}' {
+                    for &b in bytes[..limit].iter().rev() {
+                        if b == b'}' {
                             depth += 1;
-                        } else if c == '{' {
+                        } else if b == b'{' {
                             depth -= 1;
                             if depth <= 0 {
                                 open_line = l as u32;
@@ -3015,10 +3036,19 @@ impl EditorLspServer {
             .end
             .character
             .saturating_sub(ranges[0].start.character);
-        if ranges
-            .iter()
-            .any(|r| r.end.character.saturating_sub(r.start.character) != first_len)
+        if first_len == 0
+            || ranges
+                .iter()
+                .any(|r| r.end.character.saturating_sub(r.start.character) != first_len)
         {
+            return Ok(None);
+        }
+        let mut sorted = ranges.clone();
+        sorted.sort_by_key(|r| (r.start.line, r.start.character));
+        if sorted.windows(2).any(|w| {
+            w[0].end.line > w[1].start.line
+                || (w[0].end.line == w[1].start.line && w[0].end.character > w[1].start.character)
+        }) {
             return Ok(None);
         }
         Ok(Some(LspLinkedEditingRanges {

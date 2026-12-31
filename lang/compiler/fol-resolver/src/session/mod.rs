@@ -385,12 +385,17 @@ impl ResolverSession {
         match dep.source_kind {
             PackageDependencySourceKind::Local => {
                 let target_path = Path::new(&dep.target);
+                let confined_to_root = store_root.as_deref().is_some_and(|store| {
+                    let canon_store =
+                        std::fs::canonicalize(store).unwrap_or_else(|_| store.to_path_buf());
+                    active.canonical_root.starts_with(&canon_store)
+                });
                 let direct_root = if target_path.is_absolute() {
                     target_path.to_path_buf()
                 } else {
                     active.canonical_root.join(target_path)
                 };
-                let dep_root = store_root
+                let store_candidate = store_root
                     .as_deref()
                     .filter(|_| !fol_package::is_unsafe_path_segment(alias))
                     .and_then(|store| {
@@ -405,13 +410,37 @@ impl ResolverSession {
                                 let unscoped = store.join(alias);
                                 unscoped.join("build.fol").is_file().then_some(unscoped)
                             })
-                    })
-                    .or_else(|| {
-                        direct_root
-                            .join("build.fol")
-                            .is_file()
-                            .then_some(direct_root)
-                    })?;
+                            .map(|path| (path, false))
+                    });
+                let (dep_root, from_direct_target) = store_candidate.or_else(|| {
+                    direct_root
+                        .join("build.fol")
+                        .is_file()
+                        .then_some((direct_root, true))
+                })?;
+                if confined_to_root && from_direct_target {
+                    if target_path.is_absolute() {
+                        return Some(Err(ResolverError::new(
+                            crate::ResolverErrorKind::InvalidInput,
+                            format!(
+                                "remote or store package local dependency '{}' cannot use absolute path '{}'",
+                                alias, dep.target
+                            ),
+                        )));
+                    }
+                    let canonical_dep =
+                        std::fs::canonicalize(&dep_root).unwrap_or_else(|_| dep_root.clone());
+                    if !canonical_dep.starts_with(&active.canonical_root) {
+                        return Some(Err(ResolverError::new(
+                            crate::ResolverErrorKind::InvalidInput,
+                            format!(
+                                "remote or store package local dependency '{}' escapes package root '{}'",
+                                alias,
+                                active.canonical_root.display()
+                            ),
+                        )));
+                    }
+                }
                 let result = self
                     .package_session
                     .load_formal_package_directory(&dep_root, store_root.as_deref())

@@ -257,12 +257,13 @@ grammar = "fol"
 name = "fol"
 source = { git = "https://github.com/fol-lang/tree-sitter-fol", rev = "main" }
 
-# Attach fol-lsp to .asm only inside FOL packages/workspaces (never unrelated .git repos).
-[[language]]
-name = "asm"
-roots = ["build.fol", "fol.work.yaml"]
-comment-token = "//"
-language-servers = ["fol-lsp"]
+# Optional: attach fol-lsp to .asm files when working on FOL inline/external assembly.
+# Uncomment if you want fol-lsp on .asm files (overrides Helix's default asm settings):
+# [[language]]
+# name = "asm"
+# roots = ["build.fol", "fol.work.yaml"]
+# comment-token = "//"
+# language-servers = ["fol-lsp"]
 "#;
 
 const ZED_EXTENSION_TOML: &str = concat!(
@@ -441,7 +442,7 @@ pub fn editor_setup_command_with_options(
             let existing: Vec<String> = files
                 .iter()
                 .map(|(rel, _)| dir.join(rel))
-                .filter(|target| target.exists())
+                .filter(|target| std::fs::symlink_metadata(target).is_ok())
                 .map(|target| target.display().to_string())
                 .collect();
             if !existing.is_empty() {

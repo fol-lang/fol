@@ -4,8 +4,26 @@ use strn: loc = {"../strn"};
 
 con QUOTE: str = "\"";
 
+fun match_sep_at(bytes[bor]: vec[u8], pos: int, sep_bytes[bor]: vec[u8]): bol = {
+    var slen: int = .len(sep_bytes);
+    if (slen == 0 or pos + slen > .len(bytes)) {
+        return false;
+    } else {
+    };
+    var[mut] k: int = 0;
+    loop (k < slen) {
+        if (bytes[pos + k] != sep_bytes[k]) {
+            return false;
+        } else {
+        };
+        k = k + 1;
+    };
+    return true;
+};
+
 fun[exp] parse_row_sep(line: str, sep: chr): vec[str] = {
-    var sep_code: int = .chr_to_int(sep);
+    var sep_bytes: vec[u8] = .str_bytes(.chr_to_str(sep));
+    var sep_len: int = .len(sep_bytes);
     var[mut] fields: vec[str] = {};
     var[mut] current: vec[u8] = {};
     var bytes: vec[u8] = .str_bytes(line);
@@ -32,10 +50,11 @@ fun[exp] parse_row_sep(line: str, sep: chr): vec[str] = {
                 quoted = true;
                 in_field = true;
             } else {
-                if (b == sep_code) {
+                if (match_sep_at([bor]bytes, i, [bor]sep_bytes)) {
                     fields.push(.str_from_bytes(current));
                     current = {};
                     in_field = false;
+                    i = i + sep_len - 1;
                 } else {
                     current.push(byte);
                     in_field = true;
@@ -53,14 +72,14 @@ fun[exp] parse_row(line: str): vec[str] = {
 };
 
 fun encode_field_sep(value: str, sep: chr): str = {
-    var sep_code: int = .chr_to_int(sep);
+    var sep_bytes: vec[u8] = .str_bytes(.chr_to_str(sep));
     var bytes: vec[u8] = .str_bytes(value);
     var[mut] needs_quote: bol = false;
     var[mut] i: int = 0;
     var total: int = .len(bytes);
     loop (i < total and needs_quote == false) {
         var b: int = .widen(bytes[i]);
-        if (b == sep_code or b == 34 or b == 10 or b == 13) {
+        if (b == 34 or b == 10 or b == 13 or match_sep_at([bor]bytes, i, [bor]sep_bytes)) {
             needs_quote = true;
         } else {
         };
@@ -103,7 +122,8 @@ fun[exp] encode_row(fields[bor]: vec[str]): str = {
 };
 
 fun[exp] parse_sep(text: str, sep: chr): vec[vec[str]] = {
-    var sep_code: int = .chr_to_int(sep);
+    var sep_bytes: vec[u8] = .str_bytes(.chr_to_str(sep));
+    var sep_len: int = .len(sep_bytes);
     var bytes: vec[u8] = .str_bytes(text);
     var total: int = .len(bytes);
     var[mut] out: vec[vec[str]] = {};
@@ -135,10 +155,11 @@ fun[exp] parse_sep(text: str, sep: chr): vec[vec[str]] = {
                 quoted = true;
                 in_field = true;
             } else {
-                if (b == sep_code) {
+                if (match_sep_at([bor]bytes, i, [bor]sep_bytes)) {
                     row.push(.str_from_bytes(current));
                     current = {};
                     in_field = false;
+                    i = i + sep_len - 1;
                 } else {
                     if (b == 13 or b == 10) {
                         if (b == 13 and i + 1 < total and bytes[i + 1] == 10) {

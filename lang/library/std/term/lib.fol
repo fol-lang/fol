@@ -56,7 +56,7 @@ pro[exp] rows(): int = {
 
 pro[exp] pty_open(cols: int, rows: int, xpixel: int, ypixel: int): vec[int] / Error = {
     var pair: vec[int] = .pty_open(cols, rows, xpixel, ypixel);
-    if (.len(pair) < 2) {
+    if (.len(pair) < 2 or pair[0] < 0 or pair[1] < 0) {
         report os::last_error();
     } else {
     };

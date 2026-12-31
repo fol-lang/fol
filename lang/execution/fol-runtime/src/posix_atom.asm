@@ -67,7 +67,8 @@ fn cell_find(handle: i64) -> ptr {
     mov rcx, [rax + 8]
     mov [rip + @cell_free], rcx
     mov [rax], r12
-    mov qword ptr [rax + 8], -1
+    mov rcx, -1
+    xchg [rax + 8], rcx
     lea rdi, [rip + @cell_lock]
     call @__fol_rt_unlock
     mov rax, rbx
@@ -94,7 +95,8 @@ fn cell_find(handle: i64) -> ptr {
 .store:
     add rax, r14
     mov [rax], r12
-    mov qword ptr [rax + 8], -1
+    mov rcx, -1
+    xchg [rax + 8], rcx
     lea rdi, [rip + @cell_lock]
     call @__fol_rt_unlock
     mov rax, rbx
@@ -123,9 +125,9 @@ fn cell_find(handle: i64) -> ptr {
     add rax, rdx
     cmp qword ptr [rax + 8], -1
     jne .unlock
-    mov qword ptr [rax], 0
     mov rcx, [rip + @cell_free]
-    mov [rax + 8], rcx
+    xchg [rax + 8], rcx
+    mov qword ptr [rax], 0
     mov [rip + @cell_free], rbx
     xor r12d, r12d
 .unlock:

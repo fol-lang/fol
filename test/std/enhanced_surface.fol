@@ -300,11 +300,61 @@ pro[] test_collections_text_data(): non = {
     return;
 };
 
+pro[] test_hardening(): non = {
+    var base: str = std::path::join(std::fs::temp_dir() || "/tmp", "fol_harden_" + .int_to_str(std::os::process_id()));
+    var _rm0: bol = check(std::fs::remove_dir_all(base));
+    check_ok("fs_create_dir_excl_ok", not check(std::fs::create_dir_exclusive(base, 493)));
+    check_ok("fs_create_dir_excl_dup", check(std::fs::create_dir_exclusive(base, 493)) and std::os::error_kind() == std::os::ERR_EXISTS);
+
+    var fpath: str = std::path::join(base, "flags.txt");
+    var[mut] fh: std::fs::File = std::fs::open_flags(fpath, 194, 420) || std::fs::file_from_handle(0 - 1);
+    check_ok("fs_open_flags", std::fs::file_handle([bor]fh) >= 100);
+    var _fw: int = std::fs::write_text([bor]fh, "flags-ok") || (0 - 1);
+    check_ok("fs_datasync", not check(std::fs::datasync([bor]fh)));
+    var _fc: bol = check(std::fs::close([mut, bor]fh));
+    check_ok("fs_open_flags_read", (std::fs::read_file(fpath) || "") == "flags-ok");
+    var _rm1: bol = check(std::fs::remove_dir_all(base));
+
+    var[mut] secret: vec[u8] = { 11, 22, 33, 44 };
+    std::hash::secure_zero([mut, bor]secret);
+    check_ok("hash_secure_zero_inplace", .len(secret) == 4 and secret[0] == 0 and secret[1] == 0 and secret[2] == 0 and secret[3] == 0);
+
+    check_ok("math_round_to_large", std::math::round_to(10000000000.0, 10) == 10000000000.0);
+
+    var sep_rows: vec[vec[str]] = std::csv::parse_sep("a§b\nc§\"d§e\"\n", '§');
+    check_ok("csv_non_ascii_sep", .len(sep_rows) == 2 and sep_rows[0][0] == "a" and sep_rows[0][1] == "b" and sep_rows[1][1] == "d§e");
+
+    var big_in: str = std::strn::repeat("0123456789abcdef", 4608);
+    var[mut] c_big: std::os::Command = std::os::command("/bin/sh");
+    c_big = std::os::cmd_arg(c_big, "-c");
+    c_big = std::os::cmd_arg(c_big, "cat");
+    c_big = std::os::cmd_env(c_big, "BIG_IO=1");
+    var fail_out: std::os::Output = { status = 0 - 1, stdout = "", stderr = "" };
+    var big_out: std::os::Output = std::os::cmd_input([bor]c_big, big_in) || fail_out;
+    check_ok("os_cmd_large_stdin", big_out.status == 0 and .len(big_out.stdout) == .len(big_in));
+
+    var[mut] ib: std::unix::IoBuf = std::unix::iobuf_alloc(16) || std::unix::iobuf_from_handle(0 - 1);
+    var _f1: bol = check(std::unix::iobuf_free([mut, bor]ib));
+    check_ok("unix_iobuf_double_free_err", check(std::unix::iobuf_free([mut, bor]ib)));
+    var _bad_ib: bol = check(std::unix::iobuf_len([bor]ib));
+    check_ok("unix_iobuf_err_msg", std::os::error() == "unknown iobuf handle");
+
+    var[mut] ring: std::unix::IoUring = std::unix::uring_open(4) || std::unix::uring_from_handle(0 - 1);
+    if (std::unix::uring_handle([bor]ring) > 0) {
+        check_ok("unix_uring_max_events_bound", check(std::unix::uring_wait([bor]ring, 0, 999999)));
+        var _rc: bol = check(std::unix::uring_close([mut, bor]ring));
+    } else {
+        check_ok("unix_uring_max_events_bound", true);
+    };
+    return;
+};
+
 pro[] main(): int = {
     test_io_and_fs();
     test_os_command();
     test_net_and_unix();
     test_math_rand_time_sync();
     test_collections_text_data();
+    test_hardening();
     return 0;
 };

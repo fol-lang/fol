@@ -590,9 +590,10 @@ fn clamp_byte(value: i64) -> u64 {
 // Puts the terminal on standard input into raw mode, or restores it. Returns
 // whether raw mode is held.
 .export fn fol_rt_raw_mode(enable: u8) -> u8 {
-    push rbx; push r12
-    sub rsp, 72
+    push rbx; push r12; push r13
+    sub rsp, 64
     mov r12d, edi
+    xor r13d, r13d
     mov edi, 4
     call @__fol_rt_shared_lock
     mov rbx, [rip + @raw_endpoint]
@@ -604,7 +605,10 @@ fn clamp_byte(value: i64) -> u64 {
     mov esi, 3
     call @__fol_rt_dup
     test rax, rax
-    js .done
+    jns .dup_ok
+    mov r13, rax
+    jmp .done
+.dup_ok:
     mov r12, rax
     mov edi, eax
     mov esi, 0x5401
@@ -634,6 +638,7 @@ fn clamp_byte(value: i64) -> u64 {
     lea rbx, [r12 + 1]
     jmp .remember
 .refuse:
+    mov r13, rax
     mov edi, r12d
     call @__fol_rt_close
     jmp .done
@@ -645,7 +650,10 @@ fn clamp_byte(value: i64) -> u64 {
     lea rdx, [rip + @raw_saved]
     call @control
     test rax, rax
-    js .done
+    jns .restored
+    mov r13, rax
+    jmp .done
+.restored:
     lea edi, [rbx - 1]
     call @__fol_rt_close
     xor ebx, ebx
@@ -654,11 +662,13 @@ fn clamp_byte(value: i64) -> u64 {
 .done:
     mov edi, 4
     call @__fol_rt_shared_unlock
+    mov rdi, r13
+    call @__fol_rt_finish
     xor eax, eax
     test rbx, rbx
     setne al
-    add rsp, 72
-    pop r12; pop rbx
+    add rsp, 64
+    pop r13; pop r12; pop rbx
     ret
 }
 

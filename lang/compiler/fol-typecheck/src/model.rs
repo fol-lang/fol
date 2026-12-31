@@ -423,6 +423,7 @@ pub struct TypedProgram {
     conformances: BTreeMap<SymbolId, TypedConformance>,
     apparent_type_overrides: BTreeMap<CheckedTypeId, CheckedTypeId>,
     external_declarations: BTreeMap<SymbolId, MountedSymbolProvenance>,
+    external_declaration_origins: BTreeMap<SymbolId, SyntaxOrigin>,
     method_call_targets: BTreeMap<SyntaxNodeId, SymbolId>,
     /// Fully instantiated signatures at direct call sites. Processor boundary
     /// validation needs the concrete parameter types after generic inference,
@@ -1605,6 +1606,7 @@ impl TypedProgram {
             conformances: BTreeMap::new(),
             apparent_type_overrides: BTreeMap::new(),
             external_declarations: BTreeMap::new(),
+            external_declaration_origins: BTreeMap::new(),
             active_instantiations: std::collections::BTreeSet::new(),
             method_call_targets: BTreeMap::new(),
             call_signatures: BTreeMap::new(),
@@ -2213,16 +2215,25 @@ impl TypedProgram {
     pub(crate) fn intern_external_declaration(
         &mut self,
         provenance: MountedSymbolProvenance,
+        syntax_origin: Option<SyntaxOrigin>,
     ) -> SymbolId {
         if let Some((&symbol, _)) = self
             .external_declarations
             .iter()
             .find(|(_, existing)| **existing == provenance)
         {
+            if let Some(origin) = syntax_origin {
+                self.external_declaration_origins
+                    .entry(symbol)
+                    .or_insert(origin);
+            }
             return symbol;
         }
         let symbol = SymbolId(self.resolved.symbols.len() + self.external_declarations.len());
         self.external_declarations.insert(symbol, provenance);
+        if let Some(origin) = syntax_origin {
+            self.external_declaration_origins.insert(symbol, origin);
+        }
         symbol
     }
 
@@ -2236,6 +2247,13 @@ impl TypedProgram {
                 .symbol(symbol)
                 .and_then(|resolved| resolved.mounted_from.as_ref())
         })
+    }
+
+    pub fn declaration_syntax_origin(&self, symbol: SymbolId) -> Option<SyntaxOrigin> {
+        self.resolved()
+            .symbol(symbol)
+            .and_then(|resolved| resolved.origin.clone())
+            .or_else(|| self.external_declaration_origins.get(&symbol).cloned())
     }
 }
 

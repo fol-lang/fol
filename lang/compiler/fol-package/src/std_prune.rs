@@ -196,7 +196,12 @@ pub fn compute_needed_std_submodules(
             let file_dir = file_path.parent().unwrap_or(&canonical_pkg_root);
             for raw_line in text.lines() {
                 let line = raw_line.trim();
-                if let Some(rest) = line.strip_prefix("use ") {
+                let use_rest = line.strip_prefix("use ").or_else(|| {
+                    let after_use = line.strip_prefix("use[")?;
+                    let close = after_use.find(']')?;
+                    after_use[close + 1..].strip_prefix(' ')
+                });
+                if let Some(rest) = use_rest {
                     if let Some(colon) = rest.find(':') {
                         let alias = rest[..colon].trim();
                         let rhs = rest[colon + 1..].trim();

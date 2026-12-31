@@ -755,13 +755,15 @@ fn prep_rw(
     call @acquire_sqe
     test rax, rax
     js .fail_sqe
-    // Record accepted socket kind from listener kind (TCP 2/3->3, Unix 6->6, else 16).
+    // Record accepted socket kind from listener kind (TCP 2/3->3, Unix 5/6->6, else 16).
     mov ecx, [r15 + 12]
     mov r8d, 16
     cmp ecx, 2
     je .kind_tcp
     cmp ecx, 3
     je .kind_tcp
+    cmp ecx, 5
+    je .kind_unix
     cmp ecx, 6
     je .kind_unix
     jmp .store_kind
@@ -827,38 +829,14 @@ fn prep_rw(
     mov rbp, rax
     test rax, rax
     jnz .addr_ok
-    // Fall back to AF_UNIX path ('/') or abstract socket ('@') fitting in 107 bytes
-    mov rax, -22
-    cmp r14, 1
-    jb .finish
-    cmp r14, 107
-    ja .finish
-    cmp byte ptr [r13], 64
-    je .unix_abstract
-    cmp byte ptr [r13], 47
-    jne .finish
-    mov rdi, rsp
-    mov esi, 110
-    call @__fol_rt_zero
-    mov word ptr [rsp], 1
-    lea rdi, [rsp + 2]
-    mov rsi, r13
-    mov rdx, r14
-    call @__fol_rt_memcpy
-    lea rbp, [r14 + 3]
-    jmp .addr_ok
-.unix_abstract:
-    cmp r14, 2
-    jb .finish
-    mov rdi, rsp
-    mov esi, 110
-    call @__fol_rt_zero
-    mov word ptr [rsp], 1
-    lea rdi, [rsp + 3]
-    lea rsi, [r13 + 1]
-    lea rdx, [r14 - 1]
-    call @__fol_rt_memcpy
-    lea rbp, [r14 + 2]
+    // Fall back to AF_UNIX path (absolute, relative, or abstract)
+    mov rdi, r13
+    mov rsi, r14
+    mov rdx, rsp
+    call @__fol_rt_unix_address
+    test rax, rax
+    js .finish
+    mov rbp, rax
 .addr_ok:
     mov rdi, [rsp + 128]
     call @ring_get
@@ -974,20 +952,32 @@ fn prep_rw(
 
 .export fn fol_rt_uring_prep_close(ring: i64, fd: i64, user_data: i64) -> i64 {
     push rbx; push r12; push r13; push r14
-    sub rsp, 8
+    sub rsp, 24
+    mov qword ptr [rsp], 0
     mov r12, rsi
     mov r13, rdx
     call @ring_get
     test rax, rax
     js .finish
     mov rbx, rax
+    lea rdi, [rbx + 16]
+    call @__fol_rt_lock
+    // Verify SQE and pin slot availability before detaching the handle
+    lock or qword ptr [rsp], 0
+    mov rax, [rbx + 72]
+    mov eax, [rax]
+    mov ecx, [rbx + 140]
+    sub ecx, eax
+    mov rax, -16
+    cmp ecx, [rbx + 92]
+    jae .unlock
+    cmp dword ptr [rbx + 156], 0
+    js .unlock
     mov rdi, r12
     call @__fol_rt_fd_take_raw
     test rax, rax
-    js .put_ring
+    js .unlock
     mov r14, rax
-    lea rdi, [rbx + 16]
-    call @__fol_rt_lock
     mov rdi, rbx
     mov rsi, r13
     xor edx, edx
@@ -1018,7 +1008,7 @@ fn prep_rw(
 .finish:
     mov rdi, rax
     call @__fol_rt_finish
-    add rsp, 8
+    add rsp, 24
     pop r14; pop r13; pop r12; pop rbx
     ret
 }
@@ -1036,7 +1026,6 @@ fn prep_rw(
     jz .zero
     mov rdi, rbx
     call @publish_sq_tail
-    mov dword ptr [rbx + 136], 0
 .retry:
     // io_uring_enter(fd, to_submit, 0, 0, NULL, 0) = syscall 426
     mov edi, [rbx + 8]
@@ -1050,6 +1039,12 @@ fn prep_rw(
     cmp rax, -4
     je .retry
     mov r13, rax
+    test rax, rax
+    js .unlock
+    mov ecx, r12d
+    cmp eax, ecx
+    cmova eax, ecx
+    sub [rbx + 136], eax
     jmp .unlock
 .zero:
     xor r13d, r13d
@@ -1079,8 +1074,13 @@ fn prep_rw(
     mov r13, rdx
     test r12, r12
     js .invalid
+    mov rax, 0x7fffffff
+    cmp r12, rax
+    ja .invalid
     test r13, r13
     jle .invalid
+    cmp r13, 65536
+    ja .invalid
     mov [rsp + 16], r13
     call @ring_get
     test rax, rax
@@ -1094,7 +1094,6 @@ fn prep_rw(
     jz .check_enter
     mov rdi, rbx
     call @publish_sq_tail
-    mov dword ptr [rbx + 136], 0
 .check_enter:
     xor r10d, r10d
     test r12, r12
@@ -1120,6 +1119,12 @@ fn prep_rw(
     je .enter_retry
     test rax, rax
     js .enter_err
+    test r14d, r14d
+    jz .reap
+    mov ecx, r14d
+    cmp eax, ecx
+    cmova eax, ecx
+    sub [rbx + 136], eax
 .reap:
     // Allocate temporary word array of max_events * 3 qwords
     mov rdi, [rsp + 16]
@@ -1152,7 +1157,8 @@ fn prep_rw(
     test rbp, rbp
     jz .emit_cqe
     dec rbp
-    cmp rbp, [rbx + 152]
+    mov eax, [rbx + 152]
+    cmp rbp, rax
     jae .emit_cqe
     mov rax, rbp
     imul rax, rax, 192

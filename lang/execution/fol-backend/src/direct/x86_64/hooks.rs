@@ -1101,7 +1101,10 @@ fn emit_flat_c_hook_call(
                 slots.push(FlatSlot::StrPtr(arg_id));
                 slots.push(FlatSlot::StrLen(arg_id));
             }
-            HostedValueType::VecInt | HostedValueType::VecU8 | HostedValueType::VecStr => {
+            HostedValueType::VecInt
+            | HostedValueType::VecU8
+            | HostedValueType::MutBorrowVecU8
+            | HostedValueType::VecStr => {
                 slots.push(FlatSlot::Addr(arg_id));
             }
         }
@@ -1113,7 +1116,10 @@ fn emit_flat_c_hook_call(
                 emit_flat_slots_call(ctx, em, spec.symbol, &slots)
             })
         }
-        HostedValueType::VecInt | HostedValueType::VecU8 | HostedValueType::VecStr => {
+        HostedValueType::VecInt
+        | HostedValueType::VecU8
+        | HostedValueType::MutBorrowVecU8
+        | HostedValueType::VecStr => {
             slots.push(FlatSlot::OutPtr(res));
             emit_flat_slots_call(ctx, em, spec.symbol, &slots)
         }

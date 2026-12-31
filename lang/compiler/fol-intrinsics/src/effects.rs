@@ -60,7 +60,7 @@ pub const fn intrinsic_effect(entry: &IntrinsicEntry) -> Option<IntrinsicEffect>
         8 | 57 | 75 => TerminalOutput,
         58 | 68 | 102 | 103 => TerminalInput,
         59 | 62 | 63 | 306 | 308..=313 | 341..=342 => TerminalControl,
-        61 | 146 | 147 | 220 | 279..=281 | 358 => Clock,
+        61 | 146 | 147 | 220 | 279..=281 | 358 | 372 => Clock,
         60 | 148 | 188 => Sleep,
         69 | 73 | 74 | 114 | 159..=164 | 187 | 189 | 226..=227 | 325 | 345..=350 => Environment,
         70
@@ -96,7 +96,6 @@ pub const fn intrinsic_effect(entry: &IntrinsicEntry) -> Option<IntrinsicEffect>
         | 361
         | 363..=365
         | 368..=370
-        | 372
         | 388..=410 => Filesystem,
         121..=127 | 178..=186 | 233 | 239..=243 | 261..=262 | 285..=291 | 343..=344 | 374..=387 => {
             Network

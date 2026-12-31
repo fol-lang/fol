@@ -596,17 +596,30 @@ fn collect_dependency_overrides(
                         _ => {}
                     }
                 }
-                if let (Some(match_target), Some(source), Some(target)) =
-                    (match_target, source, target)
-                {
-                    overrides.push(ExtractedPackageDependencyOverride {
-                        match_target,
-                        source,
-                        target,
-                        git_version,
-                        git_hash,
-                        origin,
-                    });
+                match (match_target, source, target) {
+                    (Some(match_target), Some(source), Some(target)) => {
+                        overrides.push(ExtractedPackageDependencyOverride {
+                            match_target,
+                            source,
+                            target,
+                            git_version,
+                            git_hash,
+                            origin,
+                        });
+                    }
+                    _ => {
+                        let message =
+                            "build.override_dep requires string fields 'match_target', 'source', and 'target'"
+                                .to_string();
+                        return Err(match origin {
+                            Some(origin) => PackageError::with_origin(
+                                PackageErrorKind::InvalidInput,
+                                message,
+                                origin,
+                            ),
+                            None => PackageError::new(PackageErrorKind::InvalidInput, message),
+                        });
+                    }
                 }
             }
             AstNode::When { cases, default, .. } => {

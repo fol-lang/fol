@@ -1179,7 +1179,14 @@ fn type_terminal_intrinsic(
             "child_wait_info" => (vec![int_, typed.builtin_types().bool_], ints),
             "sys_uname" => (Vec::new(), strs),
             "hash_bytes" => (vec![bytes], int_),
-            "bytes_zero" => (vec![bytes], int_),
+            "bytes_zero" => {
+                let mut_bor_bytes = typed.type_table_mut().intern(CheckedType::Borrowed {
+                    inner: bytes,
+                    lifetime: None,
+                    mutable: true,
+                });
+                (vec![mut_bor_bytes], int_)
+            }
             "process_execve" => (vec![str_, strs, strs], int_),
             "udp_try_recv_from" => (vec![int_, int_], bytes),
             "udp_try_send_to" => (vec![int_, str_, bytes], int_),

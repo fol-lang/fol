@@ -615,27 +615,62 @@ impl SemanticSnapshot {
                     .chars()
                     .take_while(|c| c.is_whitespace())
                     .collect();
-                let insert_pos = LspPosition {
-                    line: diag.range.start.line,
-                    character: indent.chars().count() as u32,
-                };
-                let replace_end = if line_text.trim().ends_with(';') {
-                    LspPosition {
-                        line: diag.range.start.line,
-                        character: line_text.chars().count() as u32,
-                    }
+                let indent_cols = indent.chars().count() as u32;
+                let prefix_has_code = line_text
+                    .chars()
+                    .take(diag.range.start.character as usize)
+                    .any(|c| !c.is_whitespace());
+                if prefix_has_code {
+                    let start_byte = line_text
+                        .char_indices()
+                        .nth(diag.range.start.character as usize)
+                        .map(|(b, _)| b)
+                        .unwrap_or(line_text.len());
+                    let masked_tail = crate::source_scan::mask_non_code(&line_text[start_byte..]);
+                    let end_col = masked_tail
+                        .find(';')
+                        .map(|rel| line_text[..start_byte + rel + 1].chars().count() as u32)
+                        .unwrap_or_else(|| {
+                            diag.range
+                                .end
+                                .character
+                                .max(diag.range.start.character)
+                                .min(line_text.chars().count() as u32)
+                        });
+                    (
+                        crate::LspRange {
+                            start: diag.range.start,
+                            end: LspPosition {
+                                line: diag.range.start.line,
+                                character: end_col,
+                            },
+                        },
+                        String::new(),
+                        false,
+                    )
                 } else {
-                    insert_pos
-                };
-                let needs_nl = replace_end == insert_pos;
-                (
-                    crate::LspRange {
-                        start: insert_pos,
-                        end: replace_end,
-                    },
-                    indent,
-                    needs_nl,
-                )
+                    let insert_pos = LspPosition {
+                        line: diag.range.start.line,
+                        character: indent_cols,
+                    };
+                    let replace_end = if line_text.trim().ends_with(';') {
+                        LspPosition {
+                            line: diag.range.start.line,
+                            character: line_text.chars().count() as u32,
+                        }
+                    } else {
+                        insert_pos
+                    };
+                    let needs_nl = replace_end == insert_pos;
+                    (
+                        crate::LspRange {
+                            start: insert_pos,
+                            end: replace_end,
+                        },
+                        indent,
+                        needs_nl,
+                    )
+                }
             };
 
             let indent_multiline = |snippet: &str| -> String {
@@ -1228,15 +1263,34 @@ fn format_goal_summary(goals: &[fol_proof::tactic::GoalView]) -> String {
     }
 }
 
+fn find_keyword_byte(masked_line: &str, keyword: &str) -> Option<usize> {
+    let bytes = masked_line.as_bytes();
+    let klen = keyword.len();
+    for (idx, _) in masked_line.match_indices(keyword) {
+        let before_ok =
+            idx == 0 || !(bytes[idx - 1].is_ascii_alphanumeric() || bytes[idx - 1] == b'_');
+        let after_idx = idx + klen;
+        let after_ok = after_idx >= bytes.len()
+            || !(bytes[after_idx].is_ascii_alphanumeric() || bytes[after_idx] == b'_');
+        if before_ok && after_ok {
+            return Some(idx);
+        }
+    }
+    None
+}
+
 fn find_prf_body_insert(
     lines: &[&str],
     diag_line: usize,
 ) -> Option<(crate::LspRange, String, bool)> {
     let start = diag_line.min(lines.len().saturating_sub(1));
     let end = (start + 8).min(lines.len());
+    let mut seen_prf = false;
     for (idx, line) in lines.iter().enumerate().take(end).skip(start) {
-        if let Some(prf_idx) = line.find("prf") {
-            let after_prf = &line[prf_idx + 3..];
+        let masked = crate::source_scan::mask_non_code(line);
+        if let Some(prf_idx) = find_keyword_byte(&masked, "prf") {
+            seen_prf = true;
+            let after_prf = &masked[prf_idx + 3..];
             if let Some(brace_rel) = after_prf.find('{') {
                 let brace_byte = prf_idx + 3 + brace_rel;
                 let char_col = line[..brace_byte].chars().count() as u32 + 1;
@@ -1255,9 +1309,8 @@ fn find_prf_body_insert(
                     false,
                 ));
             }
-        }
-        if let Some(brace_byte) = line.find('{') {
-            if idx > start {
+        } else if seen_prf {
+            if let Some(brace_byte) = masked.find('{') {
                 let char_col = line[..brace_byte].chars().count() as u32 + 1;
                 let base_indent: String = line.chars().take_while(|c| c.is_whitespace()).collect();
                 let inner_indent = format!("{base_indent}    ");
@@ -1287,14 +1340,17 @@ fn find_v1005_limit_edit(
     let lo = start.saturating_sub(6);
     for idx in (lo..=start).rev() {
         let line = lines[idx];
-        let Some(thm_byte) = line.find("thm") else {
+        let masked = crate::source_scan::mask_non_code(line);
+        let Some(thm_byte) = find_keyword_byte(&masked, "thm") else {
             continue;
         };
-        let rest = &line[thm_byte + 3..];
-        if let Some(open_rel) = rest.find('[') {
+        let rest = &masked[thm_byte + 3..];
+        let trimmed_rest = rest.trim_start();
+        if trimmed_rest.starts_with('[') {
+            let open_rel = rest.len() - trimmed_rest.len();
             if let Some(close_rel) = rest[open_rel..].find(']') {
                 let opts = &rest[open_rel + 1..open_rel + close_rel];
-                if let Some(lim_rel) = opts.find("lim") {
+                if let Some(lim_rel) = find_keyword_byte(opts, "lim") {
                     let after_lim = &opts[lim_rel + 3..];
                     if let Some(eq_rel) = after_lim.find('=') {
                         let num_slice = after_lim[eq_rel + 1..].trim_start();

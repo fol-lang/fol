@@ -87,7 +87,7 @@ pro[exp] dup(handle: int): int / Error = {
 };
 
 pro[exp] dup2(from: int, to_fd: int): non / Error = {
-    if (.fd_dup2(from, to_fd) != 0) {
+    if (.fd_dup2(from, to_fd) < 0) {
         report os::last_error();
     } else {
     };
@@ -298,7 +298,7 @@ pro[exp] accept_nb(listener: int): opt[int] / Error = {
 
 pro[exp] socketpair(kind: int): vec[int] / Error = {
     var pair: vec[int] = .unix_socketpair(kind);
-    if (.len(pair) < 2) {
+    if (.len(pair) < 2 or pair[0] < 0 or pair[1] < 0) {
         report os::last_error();
     } else {
     };
@@ -399,7 +399,7 @@ pro[exp] mmap_open(fd: int, offset: int, length: int, prot: int, shared: bol): M
 
 pro[exp] mmap_close(mapping[mut, bor]: Mmap): non / Error = {
     if (mapping.handle <= 0) {
-        return;
+        report os::make_error(os::ERR_INVALID_INPUT, "mmap handle is not open");
     } else {
     };
     var h: int = mapping.handle;
@@ -464,7 +464,7 @@ pro[exp] mmap_write_u32(mapping[bor]: Mmap, byte_offset: int, value: int): non /
 };
 
 pro[exp] mmap_fill_u32(mapping[bor]: Mmap, byte_offset: int, count: int, value: int): non / Error = {
-    if (.mmap_fill_u32(mapping.handle, byte_offset, count, value) != 0) {
+    if (.mmap_fill_u32(mapping.handle, byte_offset, count, value) < 0) {
         report os::last_error();
     } else {
     };
@@ -480,7 +480,7 @@ pro[exp] mmap_fill_rect_u32(
     h: int,
     color: int,
 ): non / Error = {
-    if (.mmap_fill_rect_u32(mapping.handle, stride_px, x, y, w, h, color) != 0) {
+    if (.mmap_fill_rect_u32(mapping.handle, stride_px, x, y, w, h, color) < 0) {
         report os::last_error();
     } else {
     };
@@ -498,7 +498,7 @@ pro[exp] mmap_blit_alpha(
     fg_rgb: int,
     bg_rgb: int,
 ): non / Error = {
-    if (.mmap_blit_alpha(mapping.handle, stride_px, x, y, w, h, [cln]alpha, fg_rgb, bg_rgb) != 0) {
+    if (.mmap_blit_alpha(mapping.handle, stride_px, x, y, w, h, [cln]alpha, fg_rgb, bg_rgb) < 0) {
         report os::last_error();
     } else {
     };
@@ -537,7 +537,7 @@ pro[exp] iobuf_alloc(length: int): IoBuf / Error = {
 
 pro[exp] iobuf_free(buf[mut, bor]: IoBuf): non / Error = {
     if (buf.handle <= 0) {
-        return;
+        report os::make_error(os::ERR_INVALID_INPUT, "iobuf handle is not open");
     } else {
     };
     var h: int = buf.handle;
@@ -632,7 +632,7 @@ pro[exp] uring_open(entries: int): IoUring / Error = {
 
 pro[exp] uring_close(ring[mut, bor]: IoUring): non / Error = {
     if (ring.handle <= 0) {
-        return;
+        report os::make_error(os::ERR_INVALID_INPUT, "uring handle is not open");
     } else {
     };
     var h: int = ring.handle;

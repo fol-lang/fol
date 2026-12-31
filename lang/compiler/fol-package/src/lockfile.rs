@@ -53,7 +53,10 @@ impl PackageLockfile {
             fnv1a_str(&mut hash, &entry.locator);
             fnv1a_str(&mut hash, &entry.selected_revision);
             if let Some(tag) = &entry.selected_tag {
+                fnv1a_bytes(&mut hash, &[1u8]);
                 fnv1a_str(&mut hash, tag);
+            } else {
+                fnv1a_bytes(&mut hash, &[0u8]);
             }
         }
         format!("{hash:016x}")

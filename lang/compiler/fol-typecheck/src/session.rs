@@ -739,8 +739,10 @@ impl TypecheckSession {
                         });
                     let key = (origin.package_identity.clone(), origin.foreign_symbol);
                     let mounted = mounted_symbol_map.get(&key).copied();
-                    let local_symbol = mounted
-                        .unwrap_or_else(|| target_program.intern_external_declaration(origin));
+                    let syntax_origin = source_program.declaration_syntax_origin(symbol);
+                    let local_symbol = mounted.unwrap_or_else(|| {
+                        target_program.intern_external_declaration(origin, syntax_origin)
+                    });
                     if let Some(capabilities) = source_program.capability_claims(symbol) {
                         for capability in capabilities.clone() {
                             target_program.record_capability_claim(local_symbol, capability);
@@ -1254,10 +1256,11 @@ fn translate_symbol_id(
             foreign_symbol: symbol,
         });
     let key = (origin.package_identity.clone(), origin.foreign_symbol);
+    let syntax_origin = source_program.declaration_syntax_origin(symbol);
     mounted_symbol_map
         .get(&key)
         .copied()
-        .unwrap_or_else(|| target_program.intern_external_declaration(origin))
+        .unwrap_or_else(|| target_program.intern_external_declaration(origin, syntax_origin))
 }
 
 fn validate_implicit_closure_captures(

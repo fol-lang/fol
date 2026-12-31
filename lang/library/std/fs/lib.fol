@@ -335,7 +335,7 @@ pro[exp] temp_path_in(dir: str, prefix: str): str / Error = {
 // Streaming File handle operations.
 pro[exp] pipe(): vec[int] / Error = {
     var fds: vec[int] = .pipe_open();
-    if (.len(fds) < 2) {
+    if (.len(fds) < 2 or fds[0] < 0 or fds[1] < 0) {
         report os::last_error();
     } else {
     };
@@ -675,23 +675,42 @@ pro[exp] read_lines(target: str): vec[str] / Error = {
     return lines;
 };
 
-pro write_scratch(scratch: str, contents: str): non / Error = {
-    var[mut] file: File = open_write(scratch) || report;
+pro write_scratch_err(scratch: str, contents: str): opt[Error] = {
+    var h: int = .file_open(scratch, MODE_WRITE);
+    if (h < 0) {
+        return os::last_error();
+    } else {
+    };
     var bytes: vec[u8] = .str_bytes(contents);
     var total: int = .len(bytes);
     var[mut] written_total: int = 0;
     loop (written_total < total) {
         var chunk: vec[u8] = vecs::slice([bor]bytes, written_total, total - written_total);
-        var written: int = write_chunk([bor]file, [bor]chunk) || report;
-        if (written <= 0) {
-            report os::make_error(os::ERR_WRITE_ZERO, "zero-byte write");
+        var written: int = .file_write(h, [mov]chunk);
+        if (written < 0) {
+            var e: Error = os::last_error();
+            .file_close(h);
+            return e;
+        } else {
+        };
+        if (written == 0) {
+            .file_close(h);
+            return os::make_error(os::ERR_WRITE_ZERO, "zero-byte write");
         } else {
         };
         written_total = written_total + written;
     };
-    sync([bor]file) || report;
-    close([mut, bor]file) || report;
-    return;
+    if (.file_sync(h) != 0) {
+        var e_sync: Error = os::last_error();
+        .file_close(h);
+        return e_sync;
+    } else {
+    };
+    if (.file_close(h) != 0) {
+        return os::last_error();
+    } else {
+    };
+    return nil;
 };
 
 pro[exp] write_atomic(target: str, contents: str): non / Error = {
@@ -707,11 +726,13 @@ pro[exp] write_atomic(target: str, contents: str): non / Error = {
     } else {
     };
     var scratch: str = temp_path_in(dir, "fol-atomic-") || report;
-    if (check(write_scratch(scratch, contents))) {
-        var e: Error = os::last_error();
-        .remove_file(scratch);
-        report e;
-    } else {
+    var write_err: opt[Error] = write_scratch_err(scratch, contents);
+    when(write_err) {
+        on(e) {
+            .remove_file(scratch);
+            report e;
+        }
+        * { }
     };
     if (.rename_file(scratch, target) != 0) {
         var e2: Error = os::last_error();

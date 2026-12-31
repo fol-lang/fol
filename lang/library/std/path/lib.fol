@@ -169,6 +169,10 @@ fun[exp] relative_to(target: str, base: str): str = {
     loop (common < t_len and common < b_len and t_parts[common] == b_parts[common]) {
         common = common + 1;
     };
+    if (common < b_len and b_parts[common] == UP) {
+        return norm_target;
+    } else {
+    };
     var[mut] out: vec[str] = {};
     var[mut] up_idx: int = common;
     loop (up_idx < b_len) {

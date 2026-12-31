@@ -28,6 +28,7 @@ fn is_valid_semver_requirement(raw: &str) -> bool {
     };
     [major, minor, patch].iter().all(|part| {
         !part.is_empty()
+            && (part.len() == 1 || !part.starts_with('0'))
             && part.chars().all(|ch| ch.is_ascii_digit())
             && part.parse::<u64>().is_ok()
     })
@@ -36,7 +37,11 @@ fn is_valid_semver_requirement(raw: &str) -> bool {
 impl GitDependencyVersionSelector {
     pub fn parse(raw: &str) -> Option<Self> {
         let trimmed = raw.trim();
-        if trimmed.starts_with('^') || trimmed.starts_with('~') || trimmed.starts_with(">=") {
+        if trimmed.starts_with('^')
+            || trimmed.starts_with('~')
+            || trimmed.starts_with(">=")
+            || trimmed.starts_with('=')
+        {
             return is_valid_semver_requirement(trimmed).then(|| Self::Semver(trimmed.to_string()));
         }
         let (kind, value) = trimmed.split_once(':')?;

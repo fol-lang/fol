@@ -139,7 +139,7 @@ fn unix_handle(type: i64) -> u64 {
 
 // Builds the kernel address for a path in the 110 bytes at out. "@name" and a
 // leading NUL mean an abstract name. Returns the size or a failure code.
-fn unix_address(p: ptr, len: u64, out: ptr) -> i64 {
+.export fn __fol_rt_unix_address(p: ptr, len: u64, out: ptr) -> i64 {
     push rbx; push r12; push r13
     sub rsp, 32
     mov r12, rdx
@@ -218,7 +218,7 @@ fn unix_open(p: ptr, len: u64, kind: i64, attach: u32, backlog: i64) -> i64 {
     mov rdi, r12
     mov rsi, rbx
     mov rdx, rsp
-    call @unix_address
+    call @__fol_rt_unix_address
     test rax, rax
     js .finish
     mov r12, rax
@@ -310,7 +310,7 @@ fn unix_open(p: ptr, len: u64, kind: i64, attach: u32, backlog: i64) -> i64 {
     mov rdi, r12
     mov rsi, rbx
     mov rdx, rsp
-    call @unix_address
+    call @__fol_rt_unix_address
     test rax, rax
     js .finish
     mov r12, rax

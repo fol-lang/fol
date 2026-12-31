@@ -33,7 +33,7 @@ pro[exp] echo_str(value: str): str
 pro[exp] echo_bool(value: bol): bol
 pro[exp] echo_chr(value: chr): chr
 
-typ[exp] BufReader: rec = { handle: int, buf: vec[u8], pos: int, chunk_size: int, eof: bol };
+typ[exp] BufReader: rec = { handle: int, buf: vec[u8], pos: int, eof: bol, chunk_size: int };
 fun[exp] buf_reader(handle: int, chunk_size: int): BufReader
 pro[exp] buf_read_line(reader[mut, bor]: BufReader): opt[str] / Error
 pro[exp] buf_read_bytes(reader[mut, bor]: BufReader, count: int): vec[u8] / Error

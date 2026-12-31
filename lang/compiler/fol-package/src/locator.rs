@@ -82,7 +82,11 @@ impl PackageGitLocator {
 /// the root it is joined onto.
 pub fn is_unsafe_path_segment(segment: &str) -> bool {
     let segment = segment.trim();
-    segment == "." || segment == ".." || segment.contains('\\') || segment.contains('\0')
+    segment == "."
+        || segment == ".."
+        || segment.contains('/')
+        || segment.contains('\\')
+        || segment.contains('\0')
 }
 
 fn reject_unsafe_segments<'a>(

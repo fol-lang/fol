@@ -975,13 +975,15 @@ impl SemanticSnapshot {
         // Locate closing `}` of this `when(...) { ... }` block using comment/string masking.
         let normalized = document.text.replace("\r\n", "\n").replace('\r', "\n");
         let scan = crate::source_scan::scan_source(&normalized);
+        let raw_lines: Vec<&str> = normalized.split('\n').collect();
         let masked_lines: Vec<&str> = scan.masked_code.split('\n').collect();
         let mut depth = 0i32;
         let mut seen_open = false;
         let mut close_line: Option<usize> = None;
+        let mut close_byte_on_line: Option<usize> = None;
         let mut body_text = String::new();
         for (idx, line) in masked_lines.iter().enumerate().skip(when_line_idx) {
-            for ch in line.chars() {
+            for (byte_idx, ch) in line.char_indices() {
                 if ch == '{' {
                     depth += 1;
                     seen_open = true;
@@ -989,11 +991,19 @@ impl SemanticSnapshot {
                     depth -= 1;
                     if seen_open && depth == 0 {
                         close_line = Some(idx);
+                        close_byte_on_line = Some(byte_idx);
                         break;
                     }
                 }
             }
             if close_line.is_some() {
+                if idx == when_line_idx {
+                    if let (Some(open_b), Some(close_b)) = (line.find('{'), close_byte_on_line) {
+                        if open_b < close_b {
+                            body_text.push_str(&line[open_b + 1..close_b]);
+                        }
+                    }
+                }
                 break;
             }
             if idx > when_line_idx {
@@ -1026,23 +1036,37 @@ impl SemanticSnapshot {
 
         let base_indent: String = header.chars().take_while(|c| c.is_whitespace()).collect();
         let arm_indent = format!("{base_indent}    ");
-        let new_text = missing
+        let arms_block = missing
             .into_iter()
             .map(|arm| format!("{arm_indent}{arm}\n"))
             .collect::<String>();
+        let (insert_pos, new_text) = if close_line == when_line_idx {
+            let close_b = close_byte_on_line.unwrap_or(0);
+            let raw_close = raw_lines.get(close_line).copied().unwrap_or("");
+            let close_col = raw_close[..close_b.min(raw_close.len())].chars().count() as u32;
+            (
+                LspPosition {
+                    line: close_line as u32,
+                    character: close_col,
+                },
+                format!("\n{arms_block}{base_indent}"),
+            )
+        } else {
+            (
+                LspPosition {
+                    line: close_line as u32,
+                    character: 0,
+                },
+                arms_block,
+            )
+        };
         let mut changes = std::collections::BTreeMap::new();
         changes.insert(
             uri.to_string(),
             vec![LspTextEdit {
                 range: LspRange {
-                    start: LspPosition {
-                        line: close_line as u32,
-                        character: 0,
-                    },
-                    end: LspPosition {
-                        line: close_line as u32,
-                        character: 0,
-                    },
+                    start: insert_pos,
+                    end: insert_pos,
                 },
                 new_text,
             }],
@@ -1244,6 +1268,7 @@ impl SemanticSnapshot {
         range: LspRange,
     ) -> Vec<super::types::LspCodeAction> {
         let masked = crate::source_scan::mask_non_code(&document.text);
+        let raw_lines: Vec<&str> = document.text.split('\n').collect();
         let masked_lines: Vec<&str> = masked.split('\n').collect();
         let has_mut_diag = self.diagnostics.iter().any(|d| {
             ranges_overlap(d.range, range) && {
@@ -1253,12 +1278,19 @@ impl SemanticSnapshot {
         });
         let mut actions = Vec::new();
         for line_num in range.start.line..=range.end.line {
-            let Some(&raw) = masked_lines.get(line_num as usize) else {
+            let Some(&raw_masked) = masked_lines.get(line_num as usize) else {
                 continue;
             };
-            let line = raw.strip_suffix('\r').unwrap_or(raw);
+            let raw_orig = raw_lines
+                .get(line_num as usize)
+                .copied()
+                .unwrap_or("")
+                .strip_suffix('\r')
+                .unwrap_or_else(|| raw_lines.get(line_num as usize).copied().unwrap_or(""));
+            let line = raw_masked.strip_suffix('\r').unwrap_or(raw_masked);
             let trimmed = line.trim_start();
-            let indent_chars = line.chars().count() - trimmed.chars().count();
+            let start_byte = line.len() - trimmed.len();
+            let indent_chars = raw_orig[..start_byte.min(raw_orig.len())].chars().count();
             if let Some(after) = trimmed.strip_prefix("var[mut]") {
                 if after.is_empty() || after.starts_with(char::is_whitespace) {
                     let mut changes = std::collections::BTreeMap::new();
@@ -1327,8 +1359,13 @@ impl SemanticSnapshot {
         document: &EditorDocument,
         uri: &str,
     ) -> Option<super::types::LspCodeAction> {
+        let masked = crate::source_scan::mask_non_code(&document.text);
         let lines: Vec<&str> = document
             .text
+            .split('\n')
+            .map(|l| l.strip_suffix('\r').unwrap_or(l))
+            .collect();
+        let masked_lines: Vec<&str> = masked
             .split('\n')
             .map(|l| l.strip_suffix('\r').unwrap_or(l))
             .collect();
@@ -1337,14 +1374,15 @@ impl SemanticSnapshot {
         let mut use_lines: Vec<String> = Vec::new();
 
         for (idx, line) in lines.iter().enumerate() {
+            let masked_trimmed = masked_lines.get(idx).copied().unwrap_or("").trim();
             let trimmed = line.trim();
-            if trimmed.starts_with("use ") && trimmed.ends_with(';') {
+            if masked_trimmed.starts_with("use ") && masked_trimmed.ends_with(';') {
                 if first_use.is_none() {
                     first_use = Some(idx);
                 }
                 last_use = Some(idx);
                 use_lines.push(trimmed.to_string());
-            } else if first_use.is_some() && !trimmed.is_empty() {
+            } else if first_use.is_some() && !masked_trimmed.is_empty() {
                 break;
             }
         }
@@ -7235,7 +7273,7 @@ fn span_contains(
     column: usize,
 ) -> bool {
     let end_column = origin.column + length.max(1);
-    line == origin.line && column >= origin.column && column <= end_column
+    line == origin.line && column >= origin.column && column < end_column
 }
 
 fn binding_origin_matches_document(
@@ -7270,16 +7308,23 @@ fn binding_has_explicit_annotation(text: &str, origin: &fol_parser::ast::SyntaxO
     else {
         return false;
     };
-    let masked = crate::source_scan::mask_comments(line);
     let after = origin.column.saturating_sub(1) + origin.length;
-    let chars: Vec<char> = masked.chars().collect();
-    if after > chars.len() {
+    let Some(byte_after) = line
+        .char_indices()
+        .nth(after)
+        .map(|(b, _)| b)
+        .or_else(|| (line.chars().count() == after).then_some(line.len()))
+    else {
+        return false;
+    };
+    let masked = crate::source_scan::mask_comments(line);
+    if byte_after > masked.len() {
         return false;
     }
-    chars[after..]
-        .iter()
+    masked[byte_after..]
+        .chars()
         .find(|c| !c.is_whitespace())
-        .map(|c| *c == ':')
+        .map(|c| c == ':')
         .unwrap_or(false)
 }
 
@@ -7382,6 +7427,12 @@ fn collect_calls_to_target(
         }
     }
     for child in node.children() {
+        if matches!(
+            child,
+            AstNode::FunDecl { .. } | AstNode::ProDecl { .. } | AstNode::LogDecl { .. }
+        ) {
+            continue;
+        }
         collect_calls_to_target(child, program, typed_program, target_id, out);
     }
 }
@@ -7396,6 +7447,12 @@ fn collect_outgoing_calls(
         out.push(hit);
     }
     for child in node.children() {
+        if matches!(
+            child,
+            AstNode::FunDecl { .. } | AstNode::ProDecl { .. } | AstNode::LogDecl { .. }
+        ) {
+            continue;
+        }
         collect_outgoing_calls(child, program, typed_program, out);
     }
 }
@@ -7855,7 +7912,7 @@ fn parse_receiver_segments(receiver: &str) -> Vec<ReceiverSegment> {
     for part in raw_parts {
         let name: String = part
             .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':')
             .collect();
         if name.is_empty() {
             continue;

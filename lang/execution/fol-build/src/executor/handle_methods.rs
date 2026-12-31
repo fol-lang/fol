@@ -990,6 +990,7 @@ impl BuildBodyExecutor {
                 let [AstNode::RecordInit { fields, .. }] = args else {
                     return Err(self.unsupported(method));
                 };
+                self.reject_unknown_config_fields(method, fields)?;
                 let alias = self.resolve_field_string(fields, "alias").ok_or_else(|| {
                     self.invalid_config(method, "build.add_dep requires string field 'alias'")
                 })?;
@@ -1144,6 +1145,7 @@ impl BuildBodyExecutor {
                 let [AstNode::RecordInit { fields, .. }] = args else {
                     return Err(self.unsupported(method));
                 };
+                self.reject_unknown_config_fields(method, fields)?;
                 let match_target = self
                     .resolve_field_string(fields, "match_target")
                     .ok_or_else(|| {

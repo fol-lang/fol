@@ -570,6 +570,10 @@ pub fn check(
         );
         flush(&mut session, reflector.as_mut(), &mut out, false);
     }
+    if opts.trace_target.is_some() {
+        out.session = Some(session);
+        return out;
+    }
     super::contracts::flush_contracts(
         &mut pending_contracts,
         &mut session,

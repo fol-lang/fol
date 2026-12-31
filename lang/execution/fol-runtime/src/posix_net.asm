@@ -1103,8 +1103,11 @@ fn udp_multicast(handle: i64, grp: ptr, glen: u64, iface: ptr, ilen: u64, join: 
     sub edx, 48
     cmp edx, 9
     ja .bad_if
-    imul eax, eax, 10
-    add eax, edx
+    imul rax, rax, 10
+    add rax, rdx
+    mov r8, 0xffffffff
+    cmp rax, r8
+    ja .bad_if
     inc rdi
     dec rcx
     jnz .v6_dig
@@ -1187,6 +1190,7 @@ fn udp_multicast(handle: i64, grp: ptr, glen: u64, iface: ptr, ilen: u64, join: 
     mov word ptr [rsp + 30], 0x301
     mov dword ptr [rsp + 32], 1
     mov word ptr [rsp + 48], 16
+.send_req:
     mov edi, ebx
     lea rsi, [rsp + 24]
     mov edx, 20
@@ -1194,6 +1198,8 @@ fn udp_multicast(handle: i64, grp: ptr, glen: u64, iface: ptr, ilen: u64, join: 
     lea r8, [rsp + 48]
     mov r9d, 12
     call @__fol_rt_send
+    cmp rax, -4
+    je .send_req
     test rax, rax
     js .close
     mov edi, 16384
@@ -1229,7 +1235,14 @@ fn udp_multicast(handle: i64, grp: ptr, glen: u64, iface: ptr, ilen: u64, join: 
     cmp eax, 3
     je .done_ok
     cmp eax, 2
-    je .done_ok
+    jne .not_err
+    cmp ebp, 20
+    jb .done_ok
+    movsxd rax, dword ptr [r12 + 16]
+    test rax, rax
+    js .done_recv
+    jmp .done_ok
+.not_err:
     cmp eax, 20
     jne .next_msg
     // RTM_NEWADDR(20): ifaddrmsg at r12+16 (8B): +0 family, +1 prefixlen, +4 index
@@ -1275,9 +1288,11 @@ fn udp_multicast(handle: i64, grp: ptr, glen: u64, iface: ptr, ilen: u64, join: 
     cmovz r10, r11
     test r10, r10
     jz .next_msg
+    mov [rsp + 192], r10
     lea rdi, [rsp + 64]
     mov esi, 28
     call @__fol_rt_zero
+    mov r10, [rsp + 192]
     movzx eax, byte ptr [r12 + 16]
     mov word ptr [rsp + 64], ax
     movzx ecx, word ptr [r10]
