@@ -564,6 +564,10 @@ pub struct ModuleContext<'a> {
     pub env_drops: BTreeSet<LoweredRoutineId>,
     /// How many places of the values of a type own memory.
     pub owned_parts: HashMap<LoweredTypeId, usize>,
+    /// Whether the values of a type may hold more of that type.
+    pub recursive_types: HashMap<LoweredTypeId, bool>,
+    /// Whether the routine being emitted counts the levels of a recursive type.
+    pub counts_levels: bool,
     pub pending_drop_types: Vec<LoweredTypeId>,
     queued_drop_types: BTreeSet<LoweredTypeId>,
     pub pending_drop_recovers: Vec<(Option<LoweredTypeId>, LoweredTypeId)>,
@@ -644,6 +648,8 @@ impl<'a> ModuleContext<'a> {
             async_thunks: BTreeSet::new(),
             env_drops: BTreeSet::new(),
             owned_parts: HashMap::new(),
+            recursive_types: HashMap::new(),
+            counts_levels: false,
             pending_drop_types: Vec::new(),
             queued_drop_types: BTreeSet::new(),
             pending_drop_recovers: Vec::new(),
@@ -799,6 +805,16 @@ impl<'a> ModuleContext<'a> {
 
     pub fn clone_type_symbol(id: LoweredTypeId) -> String {
         format!("__fol_clone_ty_{}", id.0)
+    }
+
+    /// The routine for one level of a recursive type.
+    pub fn drop_level_symbol(id: LoweredTypeId) -> String {
+        format!("__fol_drop_level_{}", id.0)
+    }
+
+    /// The routine for one level of a recursive type.
+    pub fn clone_level_symbol(id: LoweredTypeId) -> String {
+        format!("__fol_clone_level_{}", id.0)
     }
 
     pub fn cmp_type_symbol(id: LoweredTypeId) -> String {

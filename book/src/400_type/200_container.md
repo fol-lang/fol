@@ -237,13 +237,13 @@ typ Two: rec = { b: opt[One] };   // and 'Two.b' holds 'One'
 A generic type that holds ever larger instances of itself, such as
 `typ Grow(T): rec = { next: vec[Grow[vec[T]]] }`, is refused as well.
 
-Cloning, comparing, printing and releasing a value go down level by level and
-use the stack. With a stack of 8 MiB a `Tree` may be 50,000 levels deep, and
-fewer when the type has more members or the value belongs to a spawned task. A deeper value ends
-the program with `fol runtime fault: stack overflow` and exit code 101.
+Cloning and releasing a value works however deep it is. Comparing and printing it go
+down level by level and use the stack: with a stack of 8 MiB a `Tree` may be 50,000
+levels deep, and fewer when the type has more members or the value belongs to a
+spawned task. A deeper value ends the program with `fol runtime fault: stack overflow`
+and exit code 101.
 
-The `riscv64` and `wasm32` targets have no growing containers, and a recursive
-type does not cross the C boundary.
+A recursive type does not cross the C boundary.
 
 ### SIMD
 Matrixes are of type SIMD (single instruction, multiple data )

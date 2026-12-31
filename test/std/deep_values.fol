@@ -1,0 +1,141 @@
+use std: pkg = {"std"};
+
+typ Tree: rec = { value: int, name: str, below: vec[Tree] };
+typ Named: rec = { value: int, by: map[int, Named] };
+typ Link: rec = { value: int, next: opt[ptr[Link]] };
+typ Share: rec = { value: int, next: opt[ptr[shared, Share]] };
+typ Even: rec = { value: int, odd: vec[Odd] };
+typ Odd: ent = { con NONE; con HELD: Even; };
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] documents(deep: int): non = {
+    var[mut] doc: std::json::Value = std::json::str_value("core");
+    var[mut] i: int = 0;
+    loop (i < deep) {
+        var items: vec[std::json::Value] = { std::json::int_value(i), [mov]doc, std::json::str_value("side") };
+        doc = std::json::arr_value([mov]items);
+        i = i + 1;
+    };
+    var copy: std::json::Value = [cln]doc;
+    var before: int = .len(std::json::stringify([bor]doc));
+    doc = std::json::null_value();
+    n("document", before);
+    n("copy alike", .len(std::json::stringify([bor]copy)) - before);
+    return;
+};
+
+pro[] trees(deep: int): non = {
+    var[mut] tree: Tree = { value = 0, name = "leaf", below = {} };
+    var[mut] i: int = 1;
+    loop (i <= deep) {
+        var[mut] above: Tree = { value = i, name = "node " + .int_to_str(i), below = {} };
+        above.below.push([mov]tree);
+        above.below.push({ value = 0 - i, name = "side", below = {} });
+        tree = [mov]above;
+        i = i + 1;
+    };
+    var[mut] copy: Tree = [cln]tree;
+    tree = { value = 0, name = "", below = {} };
+    // Goes down the copy, whose parts all have to be there.
+    var[mut] sum: int = 0;
+    var[mut] letters: int = 0;
+    loop (.len(copy.below) == 2) {
+        sum = sum + copy.value;
+        letters = letters + .len(copy.name) + .len(copy.below[1].name);
+        copy.below.truncate(1);
+        var down: opt[Tree] = copy.below.pop();
+        copy = down[];
+    };
+    n("tree", sum);
+    n("letters", letters);
+    std::io::write(copy.name + "\n");
+    return;
+};
+
+pro[] maps(deep: int): non = {
+    var[mut] named: Named = { value = 0, by = {} };
+    var[mut] i: int = 1;
+    loop (i <= deep) {
+        var[mut] above: Named = { value = i, by = {} };
+        above.by.insert(i, [mov]named);
+        above.by.insert(0 - i, { value = 0 - i, by = {} });
+        named = [mov]above;
+        i = i + 1;
+    };
+    var[mut] copy: Named = [cln]named;
+    named = { value = 0, by = {} };
+    var[mut] sum: int = 0;
+    loop (.len(copy.by) == 2) {
+        sum = sum + copy.value;
+        var down: opt[Named] = copy.by.remove(copy.value);
+        copy = down[];
+    };
+    n("maps", sum);
+    return;
+};
+
+pro[] pointers(deep: int): non = {
+    var[mut] chain: Link = { value = 0, next = nil };
+    var[mut] shared: Share = { value = 0, next = nil };
+    var[mut] i: int = 1;
+    loop (i <= deep) {
+        var held: Link = [mov]chain;
+        chain = { value = i, next = [ref]held };
+        var lent: Share = [mov]shared;
+        var owner: ptr[shared, Share] = [ref]lent;
+        shared = { value = i, next = owner };
+        i = i + 1;
+    };
+    n("chain", chain.value);
+    n("shared", shared.value);
+    return;
+};
+
+pro[] turns(deep: int): non = {
+    var[mut] even: Even = { value = 0, odd = {} };
+    var[mut] i: int = 1;
+    loop (i <= deep) {
+        var[mut] above: Even = { value = i, odd = { Odd::NONE } };
+        above.odd.push(Odd::HELD([mov]even));
+        even = [mov]above;
+        i = i + 1;
+    };
+    var copy: Even = [cln]even;
+    n("turns", copy.value + .len(copy.odd));
+    return;
+};
+
+pro[] resident(): int = {
+    var fields: vec[str] = std::strn::split(std::fs::read_file("/proc/self/statm") || "0 0", " ");
+    return .parse_int(fields[1], 0);
+};
+
+pro[] all_of(deep: int): non = {
+    documents(deep);
+    trees(deep);
+    maps(deep);
+    pointers(deep);
+    turns(deep);
+    return;
+};
+
+pro[] main(): int = {
+    // Around the level at which copying stops going down.
+    var[mut] deep: int = 0;
+    loop (deep < 400) {
+        all_of(deep);
+        deep = deep * 2 + 1;
+    };
+    all_of(200000);
+    all_of(200000);
+    var before: int = resident();
+    all_of(200000);
+    all_of(200000);
+    all_of(200000);
+    if (resident() - before > 30000) { n("grew", resident() - before); };
+    return 0;
+};
