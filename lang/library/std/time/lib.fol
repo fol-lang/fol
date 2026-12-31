@@ -25,7 +25,7 @@ typ[exp] DateTime: rec = {
     hour: int,
     minute: int,
     second: int,
-    millisecond: int,
+    nanosecond: int,
     offset_secs: int,
 };
 
@@ -130,7 +130,7 @@ fun datetime_from_parts(parts[bor]: vec[int], offset_secs: int): DateTime = {
             hour = 0,
             minute = 0,
             second = 0,
-            millisecond = 0,
+            nanosecond = 0,
             offset_secs = offset_secs,
         };
     } else {
@@ -142,7 +142,7 @@ fun datetime_from_parts(parts[bor]: vec[int], offset_secs: int): DateTime = {
         hour = parts[3],
         minute = parts[4],
         second = parts[5],
-        millisecond = parts[6],
+        nanosecond = parts[6] * NS_PER_MS,
         offset_secs = offset_secs,
     };
 };
@@ -238,9 +238,35 @@ fun validate_datetime(dt: DateTime): bol = {
         return false;
     } else {
     };
-    if (dt.millisecond < 0 or dt.millisecond > 999) {
+    if (dt.nanosecond < 0 or dt.nanosecond >= NS_PER_SEC) {
         return false;
     } else {
+    };
+    if (dt.offset_secs <= -86400 or dt.offset_secs >= 86400) {
+        return false;
+    } else {
+    };
+    return true;
+};
+
+fun out_of_range(): Error = {
+    return os::make_error(os::ERR_INVALID_INPUT, "datetime out of range");
+};
+
+// Whether a sum with `right` leaves the range of `int`.
+fun sum_overflows(left: int, right: int): bol = {
+    var high: int = 9223372036854775807;
+    return (right > 0 and left > high - right) or (right < 0 and left < 0 - high - 1 - right);
+};
+
+fun same_parts(left[bor]: vec[int], right[bor]: vec[int]): bol = {
+    var[mut] i: int = 0;
+    loop (i < .len(right)) {
+        if (left[i] != right[i]) {
+            return false;
+        } else {
+        };
+        i = i + 1;
     };
     return true;
 };
@@ -250,41 +276,66 @@ fun[exp] to_epoch_ms(dt: DateTime): int / Error = {
         report os::make_error(os::ERR_INVALID_INPUT, "invalid calendar datetime");
     } else {
     };
-    var parts: vec[int] = {
-        dt.year,
-        dt.month,
-        dt.day,
-        dt.hour,
-        dt.minute,
-        dt.second,
-        dt.millisecond,
+    var millis: int = dt.nanosecond / NS_PER_MS;
+    var parts: vec[int] = { dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, millis };
+    var local_ms: int = .time_from_parts([cln]parts);
+    var found: vec[int] = .time_parts(local_ms);
+    if (same_parts([bor]found, [bor]parts) == false or sum_overflows(local_ms, 0 - dt.offset_secs * 1000)) {
+        report out_of_range();
+    } else {
     };
-    var local_ms: int = .time_from_parts([mov]parts);
     return local_ms - dt.offset_secs * 1000;
 };
 
-fun[exp] datetime_add(dt: DateTime, delta: Duration): DateTime / Error = {
+// Moves `dt` by milliseconds and by up to a millisecond of nanoseconds.
+fun shifted(dt: DateTime, millis: int, nanos: int): DateTime / Error = {
     var base_ms: int = to_epoch_ms(dt) || report;
-    var shifted: int = base_ms + delta.nanos / NS_PER_MS + dt.offset_secs * 1000;
-    var parts: vec[int] = .time_parts(shifted);
-    return datetime_from_parts([bor]parts, dt.offset_secs);
+    var[mut] rest: int = dt.nanosecond % NS_PER_MS + nanos;
+    var[mut] carry: int = dt.offset_secs * 1000;
+    if (rest < 0) {
+        rest = rest + NS_PER_MS;
+        carry = carry - 1;
+    } else {
+        if (rest >= NS_PER_MS) {
+            rest = rest - NS_PER_MS;
+            carry = carry + 1;
+        } else {
+        };
+    };
+    if (sum_overflows(base_ms, millis)) {
+        report out_of_range();
+    } else {
+    };
+    if (sum_overflows(base_ms + millis, carry)) {
+        report out_of_range();
+    } else {
+    };
+    var parts: vec[int] = .time_parts(base_ms + millis + carry);
+    var[mut] moved: DateTime = datetime_from_parts([bor]parts, dt.offset_secs);
+    moved.nanosecond = moved.nanosecond + rest;
+    return moved;
+};
+
+fun[exp] datetime_add(dt: DateTime, delta: Duration): DateTime / Error = {
+    return shifted(dt, delta.nanos / NS_PER_MS, delta.nanos % NS_PER_MS) || report;
 };
 
 fun[exp] datetime_sub(dt: DateTime, delta: Duration): DateTime / Error = {
-    return datetime_add(dt, { nanos = 0 - delta.nanos }) || report;
+    return shifted(dt, 0 - delta.nanos / NS_PER_MS, 0 - delta.nanos % NS_PER_MS) || report;
 };
 
-// Day of week: 0 = Sunday .. 6 = Saturday (Sakamoto algorithm).
+// Day of week: 0 = Sunday .. 6 = Saturday (Sakamoto algorithm). The calendar
+// repeats every 400 years with the same weekdays.
 fun[exp] weekday(dt: DateTime): int = {
     var offsets: arr[int, 12] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
-    var[mut] y: int = dt.year;
-    if (dt.month < 3) {
-        y = y - 1;
-    } else {
-    };
-    var[mut] m: int = dt.month;
+    var m: int = dt.month;
     if (m < 1 or m > 12) {
         return 0;
+    } else {
+    };
+    var[mut] y: int = dt.year % 400 + 800;
+    if (m < 3) {
+        y = y - 1;
     } else {
     };
     var raw: int = (y + y / 4 - y / 100 + y / 400 + offsets[m - 1] + dt.day) % 7;
@@ -295,17 +346,40 @@ fun[exp] weekday(dt: DateTime): int = {
     return raw;
 };
 
-fun[exp] format_rfc3339(dt: DateTime): str = {
-    var[mut] out: str = fmt::pad_int(dt.year, 4)
+// The fraction of a second in as few groups of three digits as hold it.
+fun fraction_text(nanosecond: int): str = {
+    if (nanosecond == 0) {
+        return "";
+    } else {
+    };
+    if (nanosecond % NS_PER_MS == 0) {
+        return "." + fmt::pad_int(nanosecond / NS_PER_MS, 3);
+    } else {
+    };
+    if (nanosecond % NS_PER_US == 0) {
+        return "." + fmt::pad_int(nanosecond / NS_PER_US, 6);
+    } else {
+    };
+    return "." + fmt::pad_int(nanosecond, 9);
+};
+
+// The format has no seconds in an offset, so a time with such an offset is
+// written with the offset of the whole minute and stays the same instant.
+fun[exp] format_rfc3339(given: DateTime): str = {
+    var over: int = given.offset_secs % 60;
+    var[mut] dt: DateTime = given;
+    if (over != 0) {
+        dt = datetime_sub(given, from_secs(over)) || given;
+        dt.offset_secs = given.offset_secs - over;
+    } else {
+    };
+    var out: str = fmt::pad_int(dt.year, 4)
         + "-" + fmt::pad_int(dt.month, 2)
         + "-" + fmt::pad_int(dt.day, 2)
         + "T" + fmt::pad_int(dt.hour, 2)
         + ":" + fmt::pad_int(dt.minute, 2)
-        + ":" + fmt::pad_int(dt.second, 2);
-    if (dt.millisecond > 0) {
-        out = out + "." + fmt::pad_int(dt.millisecond, 3);
-    } else {
-    };
+        + ":" + fmt::pad_int(dt.second, 2)
+        + fraction_text(dt.nanosecond);
     if (dt.offset_secs == 0) {
         return out + "Z";
     } else {
@@ -375,15 +449,15 @@ fun[exp] parse_rfc3339(text: str): DateTime / Error = {
     };
     var second: int = parse_digits(text, 17, 2) || report;
     var[mut] pos: int = 19;
-    var[mut] millis: int = 0;
+    var[mut] nanos: int = 0;
     if (pos < total and .str_byte(text, pos) == 46) {
         pos = pos + 1;
         var[mut] digits: int = 0;
-        var[mut] scale: int = 100;
+        var[mut] scale: int = 100000000;
         loop (pos < total and .str_byte(text, pos) >= 48 and .str_byte(text, pos) <= 57) {
             var d: int = .str_byte(text, pos) - 48;
             if (scale >= 1) {
-                millis = millis + d * scale;
+                nanos = nanos + d * scale;
                 scale = scale / 10;
             } else {
             };
@@ -435,7 +509,7 @@ fun[exp] parse_rfc3339(text: str): DateTime / Error = {
         hour = hour,
         minute = minute,
         second = second,
-        millisecond = millis,
+        nanosecond = nanos,
         offset_secs = offset_secs,
     };
     if (validate_datetime(dt) == false) {

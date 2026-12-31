@@ -1,0 +1,116 @@
+use std: pkg = {"std"};
+
+ali Moment: std::time::DateTime;
+pro[] say(name: str, value: str): non = { std::io::write(name + "=" + value + "\n"); return; };
+fun[] at_day(year: int, month: int, day: int): Moment = {
+    return { year = year, month = month, day = day, hour = 0, minute = 0, second = 0, nanosecond = 0, offset_secs = 0 };
+};
+fun[] shown(text: str): str = {
+    var dt: Moment = std::time::parse_rfc3339(text) || on(err) { return "error " + err.message; };
+    return std::time::format_rfc3339(dt);
+};
+fun[] millis(dt: Moment): str = {
+    return .int_to_str(std::time::to_epoch_ms(dt) || on(err) { return "error " + err.message; });
+};
+fun[] later(dt: Moment, delta: std::time::Duration): str = {
+    return std::time::format_rfc3339(std::time::datetime_add(dt, delta) || on(err) { return "error " + err.message; });
+};
+fun[] sooner(dt: Moment, delta: std::time::Duration): str = {
+    return std::time::format_rfc3339(std::time::datetime_sub(dt, delta) || on(err) { return "error " + err.message; });
+};
+
+pro[] durations(): non = {
+    var d: std::time::Duration = std::time::from_micros(1500);
+    say("micros", .int_to_str(std::time::as_micros(d)) + " " + .int_to_str(std::time::as_nanos(d)) + " " + .int_to_str(std::time::as_millis(d)));
+    say("nanos", .int_to_str(std::time::as_micros(std::time::from_nanos(-2500))));
+    say("sub", .int_to_str(std::time::as_nanos(std::time::duration_sub(d, std::time::from_nanos(1)))));
+    var point: std::time::Instant = { nanos = 1000 };
+    say("instant", .int_to_str(std::time::instant_sub(point, std::time::from_micros(3)).nanos));
+    var now: Moment = std::time::local_now();
+    say("now", std::fmt::bol_to_str(now.year >= 2025 and now.month >= 1 and now.month <= 12 and now.nanosecond < 1000000000));
+    return;
+};
+
+pro[] small_steps(): non = {
+    var epoch: Moment = std::time::utc_from_epoch_ms(0);
+    var[mut] dt: Moment = epoch;
+    var[mut] i: int = 0;
+    loop (i < 1000) {
+        dt = std::time::datetime_add(dt, std::time::from_micros(999)) || panic "add";
+        i = i + 1;
+    };
+    say("999us x 1000", std::time::format_rfc3339(dt) + " " + .int_to_str(dt.nanosecond));
+    say("one back", sooner(epoch, std::time::from_nanos(1)));
+    say("one on", later(epoch, std::time::from_nanos(1)));
+    say("minus one on", later(epoch, std::time::from_nanos(-1)));
+    say("1us", later(epoch, std::time::from_micros(1)));
+    say("lowest", sooner(epoch, std::time::from_nanos(-9223372036854775807 - 1)));
+    say("lowest on", later(epoch, std::time::from_nanos(-9223372036854775807 - 1)));
+    say("there and back", sooner(std::time::datetime_add(epoch, std::time::from_nanos(86399999999999)) || epoch, std::time::from_nanos(86399999999999)));
+    return;
+};
+
+pro[] weekdays(): non = {
+    say("0000-01-01", .int_to_str(std::time::weekday(at_day(0, 1, 1))));
+    say("0000-02-29", .int_to_str(std::time::weekday(at_day(0, 2, 29))));
+    say("0000-03-01", .int_to_str(std::time::weekday(at_day(0, 3, 1))));
+    say("-0001-12-31", .int_to_str(std::time::weekday(at_day(-1, 12, 31))));
+    say("1970-01-01", .int_to_str(std::time::weekday(at_day(1970, 1, 1))));
+    say("2024-02-29", .int_to_str(std::time::weekday(at_day(2024, 2, 29))));
+    // Each day has the weekday after the one before it, from year -801 on.
+    var[mut] dt: Moment = at_day(-801, 1, 1);
+    var[mut] before: int = std::time::weekday(dt);
+    var[mut] right: int = 0;
+    var[mut] i: int = 0;
+    loop (i < 300000) {
+        dt = std::time::datetime_add(dt, std::time::from_secs(86400)) || panic "add";
+        var day: int = std::time::weekday(dt);
+        if (day == (before + 1) % 7) { right = right + 1; } else {};
+        before = day;
+        i = i + 1;
+    };
+    say("in order", .int_to_str(right));
+    return;
+};
+
+pro[] limits(): non = {
+    say("far", millis(at_day(300000000, 1, 1)));
+    say("far back", millis(at_day(-300000000, 1, 1)));
+    say("last year", millis(at_day(292278994, 8, 17)));
+    say("past the end", millis(at_day(292278994, 8, 18)));
+    var last: Moment = { year = 292278994, month = 8, day = 17, hour = 7, minute = 12, second = 55, nanosecond = 807000000, offset_secs = 0 };
+    say("last", millis(last));
+    say("last on", later(last, std::time::from_millis(1)));
+    var[mut] west: Moment = last;
+    west.offset_secs = -3600;
+    say("last west", millis(west));
+    west.offset_secs = 86400;
+    say("offset", millis(west));
+    say("no day", millis(at_day(2023, 2, 29)));
+    return;
+};
+
+pro[] texts(): non = {
+    each (t in {
+        "2024-02-29T12:30:45Z", "2024-02-29T12:30:45.5Z", "2024-02-29T12:30:45.000001+05:30",
+        "2024-02-29T12:30:45.123456789-08:00", "2024-02-29T12:30:45.1234567899Z", "2024-02-30T00:00:00Z",
+    }) { say(t, shown(t)); };
+    var[mut] dt: Moment = { year = 1900, month = 1, day = 1, hour = 0, minute = 0, second = 0, nanosecond = 0, offset_secs = 1172 };
+    var east: str = std::time::format_rfc3339(dt);
+    say("east", east + " " + millis(dt) + " " + millis(std::time::parse_rfc3339(east) || dt));
+    dt.offset_secs = -1172;
+    var west: str = std::time::format_rfc3339(dt);
+    say("west", west + " " + millis(dt) + " " + millis(std::time::parse_rfc3339(west) || at_day(1, 1, 1)));
+    dt.offset_secs = 30;
+    say("seconds alone", std::time::format_rfc3339(dt));
+    return;
+};
+
+pro[] main(): int = {
+    durations();
+    small_steps();
+    weekdays();
+    limits();
+    texts();
+    return 0;
+};
