@@ -70,6 +70,14 @@ fun[exp] file_handle(file[bor]: File): int = {
     return file.handle;
 };
 
+// Takes the handle out: from here on the caller closes it.
+fun[exp] file_into_handle(file: File): int = {
+    var[mut] owner: File = [mov]file;
+    var handle: int = owner.handle;
+    owner.handle = 0 - 1;
+    return handle;
+};
+
 // Path predicates and environment directories.
 pro[exp] exists(target: str): bol = {
     return .file_exists(target);

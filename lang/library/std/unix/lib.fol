@@ -388,6 +388,14 @@ fun[exp] mmap_handle(mapping[bor]: Mmap): int = {
     return mapping.handle;
 };
 
+// Takes the handle out: from here on the caller closes it.
+fun[exp] mmap_into_handle(mapping: Mmap): int = {
+    var[mut] owner: Mmap = [mov]mapping;
+    var handle: int = owner.handle;
+    owner.handle = 0;
+    return handle;
+};
+
 pro[exp] mmap_open(fd: int, offset: int, length: int, prot: int, shared: bol): Mmap / Error = {
     var h: int = .mmap_open(fd, offset, length, prot, shared);
     if (h < 0) {
@@ -526,6 +534,14 @@ fun[exp] iobuf_handle(buf[bor]: IoBuf): int = {
     return buf.handle;
 };
 
+// Takes the handle out: from here on the caller closes it.
+fun[exp] iobuf_into_handle(buf: IoBuf): int = {
+    var[mut] owner: IoBuf = [mov]buf;
+    var handle: int = owner.handle;
+    owner.handle = 0;
+    return handle;
+};
+
 pro[exp] iobuf_alloc(length: int): IoBuf / Error = {
     var h: int = .iobuf_alloc(length);
     if (h < 0) {
@@ -613,6 +629,14 @@ fun[exp] uring_from_handle(handle: int): IoUring = {
 
 fun[exp] uring_handle(ring[bor]: IoUring): int = {
     return ring.handle;
+};
+
+// Takes the handle out: from here on the caller closes it.
+fun[exp] uring_into_handle(ring: IoUring): int = {
+    var[mut] owner: IoUring = [mov]ring;
+    var handle: int = owner.handle;
+    owner.handle = 0;
+    return handle;
 };
 
 typ[exp] UringCqe: rec = {

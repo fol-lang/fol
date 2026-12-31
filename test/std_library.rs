@@ -131,6 +131,7 @@ programs! {
     handles: 0,
     heaps: 0,
     json_flat: 0,
+    into_handles: 0,
     json_text: 0,
     json_tree: 0,
     json_values: 0,

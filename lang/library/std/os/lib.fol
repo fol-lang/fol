@@ -199,6 +199,14 @@ fun[exp] child_handle(child[bor]: Child): int = {
     return child.handle;
 };
 
+// Takes the handle out: from here on the caller has the child.
+fun[exp] child_into_handle(child: Child): int = {
+    var[mut] owner: Child = [mov]child;
+    var handle: int = owner.handle;
+    owner.handle = 0 - 1;
+    return handle;
+};
+
 fun[exp] still_running(): int = {
     return 0 - 2;
 };
