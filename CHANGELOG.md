@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.9.4] - 2026-12-31
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Clippy, rustfmt and posix golden
+- Enforce add_dep/override_dep schema
+- Harden confinement, mvs, overrides
+- Harden lsp edits, proofs, queries
+- Harden runtime, io_uring, error checks
+
+### <!-- 7 -->⚙️ Miscellaneous Tasks
+
+- Sync docs and grammar for v0.9.4
+
 ## [0.9.3] - 2026-12-31
 
 ### <!-- 0 -->⛰️  Features
