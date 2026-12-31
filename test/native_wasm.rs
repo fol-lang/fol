@@ -156,6 +156,7 @@ programs! {
     rationals: 0,
     report: 0,
     sets: 0,
+    sync_cells: 0,
     text_building: 0,
     text_parsing: 0,
     text_search: 0,

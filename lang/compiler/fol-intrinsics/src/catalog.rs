@@ -2975,6 +2975,41 @@ const INTRINSICS: &[IntrinsicEntry] = &[
         IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
         IntrinsicLoweringMode::RuntimeHook, "submit pending io_uring SQEs, wait for completions, and reap CQEs",
     ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(411), "atomic_wait", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "sleep while a shared counter holds a value, until it is woken",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(412), "atomic_wake", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "wake up to a count of threads that wait on a shared counter",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(413), "child_release", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "give up a child process without waiting for its end",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(414), "raw_mode_hold", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "add or end one hold on raw mode, which lasts until the last hold ends",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(415), "next_line", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(0),
+        IntrinsicLoweringMode::RuntimeHook, "next line of standard input as the only text of a vector, which is empty at the end",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(416), "once_begin", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "take the turn to do something once, or wait until it is done",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(417), "once_end", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "end the turn that once_begin gave",
+    ),
 ];
 
 pub fn is_rv64_user_device(entry: &IntrinsicEntry) -> bool {
@@ -3089,7 +3124,7 @@ pub fn backend_role_for_intrinsic(id: IntrinsicId) -> Option<IntrinsicBackendRol
         // 235 = widen: it goes through the hook dispatch but emits an inline
         // cast, because its target width comes from the destination local and
         // no runtime function could know it.
-        8 | 11 | 23 | 24 | 30 | 36..=46 | 49..=54 | 57..=197 | 200..=243 | 261..=410 => {
+        8 | 11 | 23 | 24 | 30 | 36..=46 | 49..=54 | 57..=197 | 200..=243 | 261..=417 => {
             Some(IntrinsicBackendRole::RuntimeHook)
         }
         13 => Some(IntrinsicBackendRole::ControlEffect),

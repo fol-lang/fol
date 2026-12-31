@@ -259,6 +259,8 @@ fn[naked] verdict() -> i64 {
     inc rdx
     jmp .next
 .kept:
+    lea rcx, [rip + @__fol_win_never_blocks]
+    mov byte ptr [rcx + rdx], 0
     mov rax, rdx
     jmp .done
 .full:
@@ -832,11 +834,14 @@ fn exists(path: ptr, mode: u64) -> i64 {
     ret
 }
 
-// fcntl(file, action, value): copies of a file, and nothing for its flags, as
+// fcntl(file, action, value): copies of a file, whether it blocks, and nothing
+// for its other flags, as
 // other programs are given files by name.
 fn control(file: i64, action: u64, value: u64) -> i64 {
     push rbx; push r12
     sub rsp, 72
+    mov ebx, edi
+    mov [rsp + 64], rbx
     mov rbx, rdx
     mov r12, rsi
     call @__fol_win_handle
@@ -848,8 +853,12 @@ fn control(file: i64, action: u64, value: u64) -> i64 {
     je .copy
     cmp r12d, 4
     je .block
+    lea rdx, [rip + @__fol_win_never_blocks]
+    mov rcx, [rsp + 64]
+    movzx ecx, byte ptr [rdx + rcx]
+    shl ecx, 11
+    or ecx, 2
     xor eax, eax
-    mov ecx, 2
     cmp r12d, 3
     cmove eax, ecx
     jmp .done
@@ -859,6 +868,9 @@ fn control(file: i64, action: u64, value: u64) -> i64 {
     and ebx, 1
     test al, 2
     jnz .socket
+    lea rdx, [rip + @__fol_win_never_blocks]
+    mov rcx, [rsp + 64]
+    mov byte ptr [rdx + rcx], bl
     mov [rsp + 56], rbx
     mov rcx, rax
     lea rdx, [rsp + 56]
@@ -891,6 +903,12 @@ fn control(file: i64, action: u64, value: u64) -> i64 {
     mov rdi, [rsp + 56]
     mov rsi, rbx
     call @__fol_win_keep
+    test rax, rax
+    js .done
+    lea rdx, [rip + @__fol_win_never_blocks]
+    mov rcx, [rsp + 64]
+    mov cl, byte ptr [rdx + rcx]
+    mov byte ptr [rdx + rax], cl
     jmp .done
 .failed:
     call @__fol_win_last_error

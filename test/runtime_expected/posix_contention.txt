@@ -26,11 +26,11 @@ children kept: 0
 [closed_lock_waits output]
 exit 0
 [denied_children]
-input: ([Some('-1'), Some(''), Some('')], 0, Some(''))
-capture: ([Some('-1'), Some(''), Some('')], 0, Some(''))
-status: (-1, 0, Some(''))
+input: ([Some('-1'), Some(''), Some('')], 11, Some('Resource temporarily unavailable (os error 11)'))
+capture: ([Some('-1'), Some(''), Some('')], 11, Some('Resource temporarily unavailable (os error 11)'))
+status: (-1, 11, Some('Resource temporarily unavailable (os error 11)'))
 spawn: (-1, 11, Some('Resource temporarily unavailable (os error 11)'))
-input: ([Some('0'), Some('printed'), Some('')], 11, Some('Resource temporarily unavailable (os error 11)'))
+input: ([Some('0'), Some('printed'), Some('')], 0, Some(''))
 descriptors kept: 0
 children kept: 0
 [denied_children output]

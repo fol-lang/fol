@@ -10,7 +10,7 @@ shared_directory:
 
 .section .data, align=8
 map_table:
-    .quad 0, 0
+    .quad 0, 0, 0
 map_next:
     .quad 1
 

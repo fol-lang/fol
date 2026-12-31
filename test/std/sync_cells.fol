@@ -1,0 +1,127 @@
+use std: pkg = {"std"};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+// The handle of a freed cell reaches none that is made later.
+pro[] stale(): non = {
+    var old: std::sync::Semaphore = std::sync::semaphore(1);
+    n("free", std::sync::sem_free(old));
+    var cell: std::sync::AtomicInt = std::sync::atomic_int(100);
+    b("new handle", cell.handle != old.handle);
+    n("release", std::sync::sem_release(old));
+    b("take", std::sync::sem_try_acquire(old));
+    n("available", std::sync::sem_available(old));
+    n("free again", std::sync::sem_free(old));
+    n("cell", std::sync::atomic_int_load(cell));
+    var other: std::sync::AtomicInt = std::sync::atomic_int(7);
+    std::sync::atomic_int_store(other, 8);
+    n("cell", std::sync::atomic_int_load(cell));
+    n("wait", .atomic_wait(old.handle, 0));
+    n("wake", .atomic_wake(old.handle, 1));
+    std::sync::atomic_int_free(cell);
+    std::sync::atomic_int_free(other);
+    // One slot serves many cells, each with a handle of its own.
+    var[mut] seen: map[int, int] = {};
+    var[mut] i: int = 0;
+    loop (i < 1000) {
+        var next: std::sync::Counter = std::sync::counter(i);
+        seen.insert(next.handle, i);
+        if (std::sync::read(next) != i) { n("wrong value", i); };
+        std::sync::counter_free(next);
+        i = i + 1;
+    };
+    n("handles", .len(seen));
+    return;
+};
+
+pro[] typed(): non = {
+    var i: std::sync::AtomicInt = std::sync::atomic_int(5);
+    n("store", std::sync::atomic_int_store(i, 9));
+    n("sub", std::sync::atomic_int_sub(i, 4));
+    n("add", std::sync::atomic_int_add(i, 1));
+    b("cas", std::sync::atomic_int_cas(i, 6, 60));
+    b("cas", std::sync::atomic_int_cas(i, 6, 61));
+    n("load", std::sync::atomic_int_load(i));
+    n("free", std::sync::atomic_int_free(i));
+    n("store freed", std::sync::atomic_int_store(i, 1));
+    var f: std::sync::AtomicBool = std::sync::atomic_bool(false);
+    n("store", std::sync::atomic_bool_store(f, true));
+    b("load", std::sync::atomic_bool_load(f));
+    b("swap", std::sync::atomic_bool_swap(f, false));
+    b("cas", std::sync::atomic_bool_cas(f, false, true));
+    b("cas", std::sync::atomic_bool_cas(f, false, true));
+    n("free", std::sync::atomic_bool_free(f));
+    var u: std::sync::AtomicU64 = std::sync::atomic_u64(1);
+    n("store", std::sync::atomic_u64_store(u, 40));
+    n("add", std::sync::atomic_u64_add(u, 2));
+    b("cas", std::sync::atomic_u64_cas(u, 42, 43));
+    n("load", std::sync::atomic_u64_load(u));
+    n("free", std::sync::atomic_u64_free(u));
+    return;
+};
+
+pro[] greet(): non = {
+    std::io::write("init\n");
+    return;
+};
+
+pro[] claimer(jobs: std::sync::JobCounter, sum: std::sync::Counter): non = {
+    var[mut] job: int = std::sync::job_claim(jobs);
+    loop (job >= 0) {
+        std::sync::add(sum, job);
+        job = std::sync::job_claim(jobs);
+    };
+    std::sync::job_task_done(jobs);
+    return;
+};
+
+pro[] main(): int = {
+    stale();
+    typed();
+    var once: std::sync::Once = std::sync::once_new();
+    b("done", std::sync::once_is_done(once));
+    std::sync::once_call(once, greet);
+    std::sync::once_call(once, greet);
+    b("done", std::sync::once_is_done(once));
+    n("free", std::sync::once_free(once));
+    var group: std::sync::WaitGroup = std::sync::wait_group();
+    std::sync::wg_wait(group);
+    n("before", std::sync::wg_add(group, 2));
+    n("before", std::sync::wg_done(group));
+    n("count", std::sync::wg_count(group));
+    n("before", std::sync::wg_done(group));
+    std::sync::wg_wait(group);
+    n("free", std::sync::wg_free(group));
+    std::sync::wg_wait(group);
+    var jobs: std::sync::JobCounter = std::sync::job_counter(101, 3);
+    var sum: std::sync::Counter = std::sync::counter(0);
+    var[mut] i: int = 0;
+    loop (i < 3) {
+        [>]claimer(jobs, sum);
+        i = i + 1;
+    };
+    std::sync::job_wait(jobs);
+    n("sum", std::sync::read(sum));
+    n("claim", std::sync::job_claim(jobs));
+    std::sync::job_free(jobs);
+    var short: std::sync::JobCounter = std::sync::job_counter(9, 0 - 1);
+    n("claim", std::sync::job_claim(short));
+    std::sync::job_cancel(short);
+    n("claim", std::sync::job_claim(short));
+    std::sync::job_wait(short);
+    std::sync::job_free(short);
+    var gate: std::sync::Semaphore = std::sync::semaphore(0 - 3);
+    n("available", std::sync::sem_available(gate));
+    n("release", std::sync::sem_release(gate));
+    std::sync::sem_acquire(gate);
+    n("available", std::sync::sem_available(gate));
+    return 0;
+};

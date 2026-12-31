@@ -1,0 +1,7 @@
+init
+available=0
+asleep=true
+inside=0
+within the permits=true
+available=2
+end
