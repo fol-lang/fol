@@ -158,7 +158,7 @@ single merges.
               path      path surgery and relative paths
               term      RAII RawMode, terminal size, and PTYs
               time      Duration, Instant, DateTime, RFC 3339, clocks, and sleep
-              sync      counters, Atomics, Once, WaitGroup, Semaphore, WorkerPool
+              sync      counters, Atomics, Once, WaitGroup, Semaphore, JobCounter
               unix      descriptors, epoll, AF_UNIX, RAII Mmap, IoBuf, IoUring
               proof     reusable ghost proof lemmas and lawful standards
 ```

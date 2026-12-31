@@ -58,8 +58,8 @@ pub const fn intrinsic_effect(entry: &IntrinsicEntry) -> Option<IntrinsicEffect>
     }
     Some(match entry.id.index() {
         8 | 57 | 75 => TerminalOutput,
-        58 | 68 | 102 | 103 => TerminalInput,
-        59 | 62 | 63 | 306 | 308..=313 | 341..=342 => TerminalControl,
+        58 | 68 | 102 | 103 | 415 => TerminalInput,
+        59 | 62 | 63 | 306 | 308..=313 | 341..=342 | 414 => TerminalControl,
         61 | 146 | 147 | 220 | 279..=281 | 358 | 372 => Clock,
         60 | 148 | 188 => Sleep,
         69 | 73 | 74 | 114 | 159..=164 | 187 | 189 | 226..=227 | 325 | 345..=350 => Environment,
@@ -77,7 +77,8 @@ pub const fn intrinsic_effect(entry: &IntrinsicEntry) -> Option<IntrinsicEffect>
         | 339..=340
         | 351..=352
         | 371
-        | 373 => Process,
+        | 373
+        | 413 => Process,
         212 | 213 | 277..=278 | 338 => Signals,
         71
         | 72
@@ -101,7 +102,7 @@ pub const fn intrinsic_effect(entry: &IntrinsicEntry) -> Option<IntrinsicEffect>
             Network
         }
         143..=145 => Randomness,
-        190..=194 | 366 => Atomics,
+        190..=194 | 366 | 411..=412 | 416..=417 => Atomics,
         218 | 219 | 362 => HostError,
         197 => CallStack,
         _ => return None,

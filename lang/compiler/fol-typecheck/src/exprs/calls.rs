@@ -671,6 +671,7 @@ const CONTAINER_TYPED_INTRINSICS: &[&str] = &[
     "udp_try_recv_from",
     "udp_try_send_to",
     "net_interfaces",
+    "next_line",
     "iobuf_read",
     "iobuf_write",
     "uring_wait",
@@ -698,7 +699,7 @@ fn terminal_intrinsic_signature(
         }
         "write" => Some((vec![builtins.str_], builtins.str_)),
         "read_key" => Some((Vec::new(), builtins.int)),
-        "raw_mode" => Some((vec![builtins.bool_], builtins.bool_)),
+        "raw_mode" | "raw_mode_hold" => Some((vec![builtins.bool_], builtins.bool_)),
         "sleep_ms" => Some((vec![builtins.int], builtins.int)),
         "now_ms" => Some((Vec::new(), builtins.int)),
         "term_cols" | "term_rows" => Some((Vec::new(), builtins.int)),
@@ -818,7 +819,9 @@ fn terminal_intrinsic_signature(
         "bytes_equal_ct" => Some((vec![builtins.str_, builtins.str_], builtins.bool_)),
         "backtrace" => Some((Vec::new(), builtins.str_)),
         "atomic_new" | "atomic_load" => Some((vec![builtins.int], builtins.int)),
-        "atomic_store" | "atomic_add" => Some((vec![builtins.int, builtins.int], builtins.int)),
+        "atomic_store" | "atomic_add" | "atomic_wait" | "atomic_wake" => {
+            Some((vec![builtins.int, builtins.int], builtins.int))
+        }
         "atomic_cas" => Some((vec![builtins.int, builtins.int, builtins.int], builtins.int)),
         "str_sub" => Some((
             vec![builtins.str_, builtins.int, builtins.int],
@@ -916,9 +919,11 @@ fn terminal_intrinsic_signature(
         )),
         "sys_hostname" => Some((Vec::new(), builtins.str_)),
         "udp_last_peer" => Some((Vec::new(), builtins.str_)),
-        "atomic_free" | "file_datasync" | "unix_accept_nb" | "netlink_open" | "tcp_accept_nb"
-        | "iobuf_alloc" | "iobuf_free" | "iobuf_len" | "uring_open" | "uring_close"
-        | "uring_submit" => Some((vec![builtins.int], builtins.int)),
+        "atomic_free" | "child_release" | "once_begin" | "once_end" | "file_datasync"
+        | "unix_accept_nb" | "netlink_open" | "tcp_accept_nb" | "iobuf_alloc" | "iobuf_free"
+        | "iobuf_len" | "uring_open" | "uring_close" | "uring_submit" => {
+            Some((vec![builtins.int], builtins.int))
+        }
         "tcp_connect_start" => Some((vec![builtins.str_], builtins.int)),
         "create_dir_exclusive" | "unix_connect_start" => {
             Some((vec![builtins.str_, builtins.int], builtins.int))
@@ -1190,7 +1195,7 @@ fn type_terminal_intrinsic(
             "process_execve" => (vec![str_, strs, strs], int_),
             "udp_try_recv_from" => (vec![int_, int_], bytes),
             "udp_try_send_to" => (vec![int_, str_, bytes], int_),
-            "net_interfaces" => (Vec::new(), strs),
+            "net_interfaces" | "next_line" => (Vec::new(), strs),
             "iobuf_read" => (vec![int_, int_, int_], bytes),
             "iobuf_write" => (vec![int_, int_, bytes], int_),
             "uring_wait" => (vec![int_, int_, int_], ints),

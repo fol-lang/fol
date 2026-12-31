@@ -1,0 +1,387 @@
+use std: pkg = {"std"};
+
+fun[] no_u8(): vec[u8] = { return {}; };
+fun[] no_int(): vec[int] = { return {}; };
+fun[] no_str(): vec[str] = { return {}; };
+fun[] no_cqe(): vec[std::unix::UringCqe] = { return {}; };
+
+// Prints what does not hold.
+pro[] want(name: str, holds: bol): non = {
+    if (holds == false) {
+        std::io::write("wrong: " + name + " (" + std::os::error() + ")\n");
+    };
+    return;
+};
+
+pro[] same(name: str, found: int, expected: int): non = {
+    want(name + " is " + .int_to_str(found) + " and not " + .int_to_str(expected), found == expected);
+    return;
+};
+
+pro[] ring(entries: int): std::unix::IoUring = {
+    return std::unix::uring_open(entries) || std::unix::uring_from_handle(0 - 1);
+};
+
+pro[] buffer(size: int): std::unix::IoBuf = {
+    return std::unix::iobuf_alloc(size) || std::unix::iobuf_from_handle(0 - 1);
+};
+
+pro[] wait(work[bor]: std::unix::IoUring, least: int): vec[std::unix::UringCqe] = {
+    var got: vec[std::unix::UringCqe] = std::unix::uring_wait(work, least, 64) || no_cqe();
+    if (.len(got) < least) { want("completions", false); };
+    return got;
+};
+
+// Result of the completion with a tag.
+fun[] result(found[bor]: vec[std::unix::UringCqe], tag: int): int = {
+    var[mut] i: int = 0;
+    loop (i < .len(found)) {
+        if (found[i].user_data == tag) { return found[i].res; };
+        i = i + 1;
+    };
+    return 0 - 9999;
+};
+
+pro[] open_files(): int = {
+    return .len(std::fs::dir_entries("/proc/self/fd") || no_str());
+};
+
+pro[] put(handle: int, text: str): non = {
+    var bytes: vec[u8] = .str_bytes(text);
+    same("bytes written", std::unix::write(handle, [bor]bytes) || 0 - 1, .len(text));
+    return;
+};
+
+pro[] took(handle: int, count: int): str = {
+    return .str_from_bytes(std::unix::read(handle, count) || no_u8());
+};
+
+pro[] files(): non = {
+    var work: std::unix::IoUring = ring(8);
+    var file: std::fs::File = std::fs::open_flags("data", std::fs::O_RDWR + std::fs::O_CREAT, 384) || std::fs::file_from_handle(0 - 1);
+    var handle: int = std::fs::file_handle([bor]file);
+    var from: std::unix::IoBuf = buffer(16);
+    var into: std::unix::IoBuf = buffer(16);
+    var text: vec[u8] = .str_bytes("0123456789");
+    same("fill", std::unix::iobuf_write([bor]from, 2, [bor]text) || 0 - 1, 10);
+    want("write", check(std::unix::uring_prep_write([bor]work, handle, [bor]from, 2, 10, 5, 0 - 7)) == false);
+    same("submit", std::unix::uring_submit([bor]work) || 0 - 1, 1);
+    var[mut] got: vec[std::unix::UringCqe] = wait([bor]work, 1);
+    same("one completion", .len(got), 1);
+    same("written", result([bor]got, 0 - 7), 10);
+    want("fsync", check(std::unix::uring_prep_fsync([bor]work, handle, false, 8)) == false);
+    want("fdatasync", check(std::unix::uring_prep_fsync([bor]work, handle, true, 9)) == false);
+    got = wait([bor]work, 2);
+    same("fsync", result([bor]got, 8), 0);
+    same("fdatasync", result([bor]got, 9), 0);
+    want("read", check(std::unix::uring_prep_read([bor]work, handle, [bor]into, 1, 6, 7, 10)) == false);
+    want("read past the end", check(std::unix::uring_prep_read([bor]work, handle, [bor]into, 8, 4, 100, 11)) == false);
+    got = wait([bor]work, 2);
+    same("read", result([bor]got, 10), 6);
+    same("read past the end", result([bor]got, 11), 0);
+    want("what was read", .str_from_bytes(std::unix::iobuf_read([bor]into, 1, 6) || no_u8()) == "234567");
+    want("outside the buffer", check(std::unix::uring_prep_read([bor]work, handle, [bor]into, 10, 7, 0, 12)));
+    want("negative count", check(std::unix::uring_prep_write([bor]work, handle, [bor]into, 0, 0 - 1, 0, 12)));
+    want("unknown file", check(std::unix::uring_prep_fsync([bor]work, 9999, false, 12)));
+    same("nothing prepared", std::unix::uring_submit([bor]work) || 0 - 1, 0);
+    return;
+};
+
+// A connection whose both ends come from requests carries data.
+pro[] meet(work[bor]: std::unix::IoUring, listener: int, client: int, address: str): non = {
+    want("accept", check(std::unix::uring_prep_accept(work, listener, false, 1)) == false);
+    want("connect", check(std::unix::uring_prep_connect(work, client, address, 2)) == false);
+    same("submit", std::unix::uring_submit(work) || 0 - 1, 2);
+    var got: vec[std::unix::UringCqe] = wait(work, 2);
+    var peer: int = result([bor]got, 1);
+    want("accepted a peer at " + address, peer >= 100);
+    same("connected", result([bor]got, 2), 0);
+    put(client, "over");
+    want("arrives", took(peer, 10) == "over");
+    want("close", check(std::unix::close(peer)) == false);
+    want("close", check(std::unix::close(client)) == false);
+    return;
+};
+
+pro[] sockets(): non = {
+    var work: std::unix::IoUring = ring(8);
+    var listener: std::net::TcpListener = std::net::tcp_listen("127.0.0.1:0") || std::net::tcp_listener_from_handle(0 - 1);
+    var address: str = std::net::tcp_listener_addr([bor]listener) || "";
+    var client: int = std::net::sock_open(std::net::AF_INET, std::net::SOCK_STREAM, false) || 0 - 1;
+    meet([bor]work, std::net::tcp_listener_handle([bor]listener), client, address);
+    var local: int = std::unix::listen("meeting", std::unix::SOCK_STREAM, 4) || 0 - 1;
+    var pair: vec[int] = std::unix::socketpair(std::unix::SOCK_STREAM) || no_int();
+    want("connect to nobody", check(std::unix::uring_prep_connect([bor]work, pair[0], "absent", 3)) == false);
+    var got: vec[std::unix::UringCqe] = wait([bor]work, 1);
+    want("connect to nobody", result([bor]got, 3) < 0);
+    want("close", check(std::unix::close(local)) == false);
+    each (end in pair) { want("close", check(std::unix::close(end)) == false); };
+    return;
+};
+
+pro[] times(): non = {
+    var work: std::unix::IoUring = ring(8);
+    var start: int = std::time::mono_ns();
+    want("timeout", check(std::unix::uring_prep_timeout([bor]work, 60000000, 5)) == false);
+    var[mut] got: vec[std::unix::UringCqe] = wait([bor]work, 1);
+    same("timeout", result([bor]got, 5), 0 - 62);
+    want("time passed", std::time::mono_ns() - start >= 60000000);
+    want("negative timeout", check(std::unix::uring_prep_timeout([bor]work, 0 - 1, 5)));
+    var ends: vec[int] = std::fs::pipe() || no_int();
+    want("poll", check(std::unix::uring_prep_poll([bor]work, ends[0], std::unix::POLL_IN, 6)) == false);
+    same("submit", std::unix::uring_submit([bor]work) || 0 - 1, 1);
+    same("nothing yet", .len(wait([bor]work, 0)), 0);
+    put(ends[1], "x");
+    got = wait([bor]work, 1);
+    same("ready", .bit_and(result([bor]got, 6), std::unix::POLL_IN), std::unix::POLL_IN);
+    each (end in ends) { want("close", check(std::unix::close(end)) == false); };
+    return;
+};
+
+pro[] cancels(): non = {
+    var work: std::unix::IoUring = ring(8);
+    var ends: vec[int] = std::fs::pipe() || no_int();
+    var into: std::unix::IoBuf = buffer(8);
+    want("read", check(std::unix::uring_prep_read([bor]work, ends[0], [bor]into, 0, 8, 0, 1)) == false);
+    same("submit", std::unix::uring_submit([bor]work) || 0 - 1, 1);
+    want("cancel", check(std::unix::uring_prep_cancel([bor]work, 1, 2)) == false);
+    var[mut] got: vec[std::unix::UringCqe] = wait([bor]work, 2);
+    same("cancelled", result([bor]got, 1), 0 - 125);
+    same("cancel", result([bor]got, 2), 0);
+    want("cancel", check(std::unix::uring_prep_cancel([bor]work, 1, 3)) == false);
+    got = wait([bor]work, 1);
+    same("cancel of nothing", result([bor]got, 3), 0 - 2);
+    put(ends[1], "kept");
+    want("the pipe keeps its bytes", took(ends[0], 8) == "kept");
+    // A close is a request too, and takes the handle at once.
+    want("close", check(std::unix::uring_prep_close([bor]work, ends[1], 4)) == false);
+    want("handle is gone", check(std::unix::close(ends[1])));
+    got = wait([bor]work, 1);
+    same("close", result([bor]got, 4), 0);
+    same("end of the pipe", .len(took(ends[0], 8)), 0);
+    want("standard stream", check(std::unix::uring_prep_close([bor]work, 1, 4)));
+    want("close", check(std::unix::close(ends[0])) == false);
+    return;
+};
+
+// More completions than the ring has room for all come out without waiting.
+pro[] overflow(): non = {
+    var work: std::unix::IoUring = ring(4);
+    var[mut] left: int = 14;
+    var[mut] was_full: bol = false;
+    loop (left > 0) {
+        if (check(std::unix::uring_prep_nop([bor]work, left))) {
+            was_full = true;
+            same("submit", std::unix::uring_submit([bor]work) || 0 - 1, 4);
+        } else {
+            left = left - 1;
+        };
+    };
+    want("a full ring refuses", was_full);
+    same("submit", std::unix::uring_submit([bor]work) || 0 - 1, 2);
+    var[mut] sum: int = 0;
+    var[mut] rounds: int = 0;
+    loop (rounds < 14) {
+        var got: vec[std::unix::UringCqe] = std::unix::uring_wait([bor]work, 0, 3) || no_cqe();
+        want("at most three", .len(got) <= 3);
+        each (one in got) { sum = sum + one.user_data; };
+        rounds = rounds + 1;
+    };
+    same("tags", sum, 105);
+    want("no room for any", check(std::unix::uring_wait([bor]work, 0, 0)));
+    want("too many", check(std::unix::uring_wait([bor]work, 0, 768614336404564651)));
+    same("fewer than asked for", .len(std::unix::uring_wait([bor]work, 0, 1) || no_cqe()), 0);
+    return;
+};
+
+// Reads that still wait when their ring is closed take no byte afterwards, and
+// what they would have filled can be used for other buffers.
+pro[] close_in_flight(): non = {
+    var[mut] round: int = 0;
+    loop (round < 30) {
+        var ends: vec[int] = std::fs::pipe() || no_int();
+        var[mut] work: std::unix::IoUring = ring(8);
+        var[mut] i: int = 0;
+        loop (i < 6) {
+            var[mut] into: std::unix::IoBuf = buffer(4096);
+            want("read", check(std::unix::uring_prep_read([bor]work, ends[0], [bor]into, 0, 4096, 0, i)) == false);
+            want("free", check(std::unix::iobuf_free([mut, bor]into)) == false);
+            i = i + 1;
+        };
+        same("submit", std::unix::uring_submit([bor]work) || 0 - 1, 6);
+        want("close", check(std::unix::uring_close([mut, bor]work)) == false);
+        put(ends[1], "untouched");
+        i = 0;
+        loop (i < 6) {
+            var fresh: std::unix::IoBuf = buffer(4096);
+            each (byte in std::unix::iobuf_read([bor]fresh, 0, 4096) || no_u8()) {
+                if (byte != 0) { want("a new buffer is empty", false); };
+            };
+            i = i + 1;
+        };
+        want("the pipe keeps its bytes", took(ends[0], 100) == "untouched");
+        each (end in ends) { want("close", check(std::unix::close(end)) == false); };
+        round = round + 1;
+    };
+    // An accept without an end, and a long time, do not hold the end back.
+    var start: int = std::time::mono_ns();
+    var listener: std::net::TcpListener = std::net::tcp_listen("127.0.0.1:0") || std::net::tcp_listener_from_handle(0 - 1);
+    var[mut] last: std::unix::IoUring = ring(8);
+    want("accept", check(std::unix::uring_prep_accept([bor]last, std::net::tcp_listener_handle([bor]listener), true, 1)) == false);
+    want("timeout", check(std::unix::uring_prep_timeout([bor]last, 3600000000000, 2)) == false);
+    same("submit", std::unix::uring_submit([bor]last) || 0 - 1, 2);
+    want("close", check(std::unix::uring_close([mut, bor]last)) == false);
+    want("close is quick", std::time::mono_ns() - start < 900000000);
+    want("closed twice", check(std::unix::uring_close([mut, bor]last)));
+    want("use after close", check(std::unix::uring_prep_nop([bor]last, 1)));
+    return;
+};
+
+// Descriptors that only a request knows end with the ring.
+pro[] leftovers(): non = {
+    var listener: std::net::TcpListener = std::net::tcp_listen("127.0.0.1:0") || std::net::tcp_listener_from_handle(0 - 1);
+    var address: str = std::net::tcp_listener_addr([bor]listener) || "";
+    var before: int = open_files();
+    var[mut] round: int = 0;
+    loop (round < 8) {
+        var work: std::unix::IoUring = ring(8);
+        var ends: vec[int] = std::fs::pipe() || no_int();
+        each (end in ends) {
+            want("close", check(std::unix::uring_prep_close([bor]work, end, 1)) == false);
+        };
+        if (round % 2 == 0) {
+            same("submit", std::unix::uring_submit([bor]work) || 0 - 1, 2);
+        };
+        want("accept", check(std::unix::uring_prep_accept([bor]work, std::net::tcp_listener_handle([bor]listener), false, 2)) == false);
+        want("submit", check(std::unix::uring_submit([bor]work)) == false);
+        var client: std::net::TcpStream = std::net::tcp_connect(address) || std::net::tcp_stream_from_handle(0 - 1);
+        std::time::sleep_ms(5);
+        round = round + 1;
+    };
+    same("open files", open_files(), before);
+    return;
+};
+
+pro[] waiter(work: int, least: int, done: std::sync::WaitGroup, found: std::sync::Counter): non = {
+    var got: vec[int] = .uring_wait(work, least, 8);
+    std::sync::add(found, .len(got) / 3);
+    std::sync::wg_done(done);
+    return;
+};
+
+// Other threads use a ring while one waits on it, and a closed ring frees all.
+pro[] shared(): non = {
+    var[mut] work: std::unix::IoUring = ring(8);
+    var handle: int = std::unix::uring_handle([bor]work);
+    var done: std::sync::WaitGroup = std::sync::wait_group();
+    var found: std::sync::Counter = std::sync::counter(0);
+    std::sync::wg_add(done, 1);
+    [>]waiter(handle, 2, done, found);
+    std::time::sleep_ms(60);
+    var start: int = std::time::mono_ns();
+    want("nop", check(std::unix::uring_prep_nop([bor]work, 1)) == false);
+    want("nop", check(std::unix::uring_prep_nop([bor]work, 2)) == false);
+    same("submit", std::unix::uring_submit([bor]work) || 0 - 1, 2);
+    std::sync::wg_wait(done);
+    want("no wait for the waiting thread", std::time::mono_ns() - start < 5000000000);
+    same("found", std::sync::read(found), 2);
+    std::sync::wg_add(done, 3);
+    var[mut] i: int = 0;
+    loop (i < 3) {
+        [>]waiter(handle, 5, done, found);
+        i = i + 1;
+    };
+    std::time::sleep_ms(60);
+    want("close", check(std::unix::uring_close([mut, bor]work)) == false);
+    std::sync::wg_wait(done);
+    same("found", std::sync::read(found), 2);
+    return;
+};
+
+pro[] reader(work: int, from: int, into: int, done: std::sync::WaitGroup): non = {
+    .uring_prep_read(work, from, into, 0, 8, 0, 1);
+    .uring_submit(work);
+    std::sync::wg_done(done);
+    return;
+};
+
+// The request of a thread that has ended does not run, and does not hold a close.
+pro[] orphaned(): non = {
+    var ends: vec[int] = std::fs::pipe() || no_int();
+    var into: std::unix::IoBuf = buffer(8);
+    var done: std::sync::WaitGroup = std::sync::wait_group();
+    var[mut] round: int = 0;
+    loop (round < 2) {
+        var[mut] work: std::unix::IoUring = ring(4);
+        std::sync::wg_add(done, 1);
+        [>]reader(std::unix::uring_handle([bor]work), ends[0], std::unix::iobuf_handle([bor]into), done);
+        std::sync::wg_wait(done);
+        std::time::sleep_ms(50);
+        if (round == 0) {
+            put(ends[1], "one");
+            var got: vec[std::unix::UringCqe] = wait([bor]work, 1);
+            same("cancelled", result([bor]got, 1), 0 - 125);
+        };
+        var start: int = std::time::mono_ns();
+        want("close", check(std::unix::uring_close([mut, bor]work)) == false);
+        want("close is quick", std::time::mono_ns() - start < 900000000);
+        round = round + 1;
+        if (round == 1) { want("the pipe keeps its bytes", took(ends[0], 8) == "one"); };
+    };
+    put(ends[1], "two");
+    want("the pipe keeps its bytes", took(ends[0], 8) == "two");
+    each (end in ends) { want("close", check(std::unix::close(end)) == false); };
+    return;
+};
+
+// Rounds of a write and a read whose buffers are freed as soon as they are used.
+pro[] churn(done: std::sync::WaitGroup): non = {
+    var work: std::unix::IoUring = ring(4);
+    var ends: vec[int] = std::fs::pipe() || no_int();
+    var text: vec[u8] = .str_bytes("payload");
+    var[mut] round: int = 0;
+    loop (round < 300) {
+        var from: std::unix::IoBuf = buffer(64);
+        var into: std::unix::IoBuf = buffer(64);
+        var _filled: int = std::unix::iobuf_write([bor]from, 0, [bor]text) || 0;
+        want("write", check(std::unix::uring_prep_write([bor]work, ends[1], [bor]from, 0, 7, 0, 1)) == false);
+        want("read", check(std::unix::uring_prep_read([bor]work, ends[0], [bor]into, 0, 64, 0, 2)) == false);
+        var got: vec[std::unix::UringCqe] = wait([bor]work, 2);
+        same("read", result([bor]got, 2), 7);
+        want("bytes", .str_from_bytes(std::unix::iobuf_read([bor]into, 0, 7) || no_u8()) == "payload");
+        round = round + 1;
+    };
+    each (end in ends) { want("close", check(std::unix::close(end)) == false); };
+    std::sync::wg_done(done);
+    return;
+};
+
+pro[] main(): int = {
+    var probe: std::unix::IoUring = ring(1);
+    if (std::unix::uring_handle([bor]probe) < 0) {
+        std::io::write_err("skipped, there is no io_uring: " + std::os::error() + "\n");
+        std::io::write("end\n");
+        return 0;
+    };
+    want("no entries", check(std::unix::uring_open(0)));
+    want("too many entries", check(std::unix::uring_open(4097)));
+    files();
+    sockets();
+    times();
+    cancels();
+    overflow();
+    close_in_flight();
+    leftovers();
+    shared();
+    orphaned();
+    var done: std::sync::WaitGroup = std::sync::wait_group();
+    std::sync::wg_add(done, 4);
+    var[mut] i: int = 0;
+    loop (i < 4) {
+        [>]churn(done);
+        i = i + 1;
+    };
+    std::sync::wg_wait(done);
+    std::io::write("end\n");
+    return 0;
+};

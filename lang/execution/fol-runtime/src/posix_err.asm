@@ -232,6 +232,8 @@ custom_errors:
     .ascii "no error set after POLLHUP\0"
     .byte 13
     .ascii "unknown iobuf handle\0"
+    .byte 13
+    .ascii "unknown uring handle\0"
 // Texts of system errors 1 to 133 in order.
 errno_texts:
     .ascii "Operation not permitted\0"

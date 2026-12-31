@@ -177,13 +177,15 @@ typ[exp] Output: rec = {
     stderr: str,
 };
 
+// A dropped child is not waited for and not stopped: it runs on, and is reaped
+// after its end when another child is dropped or started.
 typ[exp] Child()(fin): rec = {
     handle: int,
 };
 
 pro[exp] (Child)finalize(): non = {
     if (self.handle > 0) {
-        .child_wait(self.handle);
+        .child_release(self.handle);
     } else {
     };
     return;
@@ -214,35 +216,33 @@ fun parse_output(raw[bor]: vec[str]): Output / Error = {
     };
 };
 
+// These run a program to its end. A status of -1 means that a signal ended it.
 pro[exp] run_capture(program: str, args[bor]: vec[str]): Output / Error = {
     var raw: vec[str] = .run_capture(program, [cln]args);
-    var out: Output = parse_output([bor]raw) || report;
-    if (out.status < 0) {
-        report make_error(ERR_OTHER, "failed to run " + program);
-    } else {
+    if (failed()) {
+        report last_error();
     };
-    return out;
+    return parse_output([bor]raw) || report;
 };
 
 pro[exp] run_input(program: str, args[bor]: vec[str], stdin_text: str): Output / Error = {
     var raw: vec[str] = .run_input(program, [cln]args, stdin_text);
-    var out: Output = parse_output([bor]raw) || report;
-    if (out.status < 0) {
-        report make_error(ERR_OTHER, "failed to run " + program);
-    } else {
+    if (failed()) {
+        report last_error();
     };
-    return out;
+    return parse_output([bor]raw) || report;
 };
 
 pro[exp] run_status(program: str, args[bor]: vec[str]): int / Error = {
     var code: int = .run_status(program, [cln]args);
-    if (code < 0) {
-        report make_error(ERR_OTHER, "failed to run " + program);
-    } else {
+    if (failed()) {
+        report last_error();
     };
     return code;
 };
 
+// Becomes the program, whose whole environment are the "NAME=VALUE" entries of
+// env. Returns only on failure.
 pro[exp] execve(program: str, args[bor]: vec[str], env[bor]: vec[str]): non / Error = {
     var rc: int = .process_execve(program, [cln]args, [cln]env);
     if (rc != 0) {
@@ -338,156 +338,130 @@ fun cmd_is_plain(cmd[bor]: Command): bol = {
     return true;
 };
 
+// A new pipe as its two ends, or an error.
+pro new_pipe(): vec[int] / Error = {
+    var ends: vec[int] = .pipe_open();
+    if (.len(ends) < 2 or ends[0] < 0 or ends[1] < 0) {
+        report last_error();
+    };
+    return ends;
+};
+
+pro close_all(handles[bor]: vec[int]): non = {
+    each (handle in handles) {
+        if (handle >= 0) { .file_close(handle); };
+    };
+    return;
+};
+
+// What one handle has for its buffer: false once it is at its end.
+pro drain(handle: int, out[mut, bor]: vec[u8]): bol = {
+    var chunk: vec[u8] = .file_read(handle, 4096);
+    if (.len(chunk) == 0) {
+        return failed() and (error_kind() == ERR_WOULD_BLOCK or error_kind() == ERR_INTERRUPTED);
+    };
+    each (b in chunk) { out.push(b); };
+    return true;
+};
+
+// Runs a command with pipes for the input and for each output that has no stream
+// of its own.
 pro cmd_run_pipes(cmd[bor]: Command, has_stdin: bol, stdin_text: str): Output / Error = {
-    var out_pipe: vec[int] = .pipe_open();
-    if (.len(out_pipe) < 2 or out_pipe[0] < 0 or out_pipe[1] < 0) {
-        report last_error();
-    } else {
-    };
-    var err_pipe: vec[int] = .pipe_open();
-    if (.len(err_pipe) < 2 or err_pipe[0] < 0 or err_pipe[1] < 0) {
-        .file_close(out_pipe[0]);
-        .file_close(out_pipe[1]);
-        report last_error();
-    } else {
-    };
-    var[mut] in_read: int = 0 - 1;
-    var[mut] in_write: int = 0 - 1;
-    if (has_stdin) {
-        var in_pipe: vec[int] = .pipe_open();
-        if (.len(in_pipe) < 2 or in_pipe[0] < 0 or in_pipe[1] < 0) {
-            .file_close(out_pipe[0]);
-            .file_close(out_pipe[1]);
-            .file_close(err_pipe[0]);
-            .file_close(err_pipe[1]);
-            report last_error();
-        } else {
+    var[mut] streams: vec[int] = { 0 - 1, 0, 0 };
+    if (.len(cmd.stdio) == 3) {
+        streams[1] = cmd.stdio[1];
+        streams[2] = cmd.stdio[2];
+        if (cmd.stdio[0] != 0) {
+            if (has_stdin) {
+                report make_error(ERR_INVALID_INPUT, "the command has a standard input of its own");
+            };
+            streams[0] = cmd.stdio[0];
         };
-        in_read = in_pipe[0];
-        in_write = in_pipe[1];
-    } else {
     };
-    var streams: vec[int] = { in_read, out_pipe[1], err_pipe[1] };
-    var ch: int = .child_spawn_ex(cmd.program, [cln]cmd.args, cmd.cwd, [cln]cmd.env, [mov]streams, cmd.flags);
-    if (in_read >= 0) { .file_close(in_read); };
-    .file_close(out_pipe[1]);
-    .file_close(err_pipe[1]);
+    // The ends that stay here, for input, output and errors, and those of the child.
+    var[mut] own: vec[int] = { 0 - 1, 0 - 1, 0 - 1 };
+    var[mut] given: vec[int] = {};
+    var[mut] i: int = 0;
+    loop (i < 3) {
+        if ((i == 0 and has_stdin) or (i > 0 and streams[i] == 0)) {
+            var ends: vec[int] = new_pipe() || on (err) {
+                close_all([bor]own);
+                close_all([bor]given);
+                report err;
+            };
+            var[mut] near: int = 0;
+            if (i == 0) { near = 1; };
+            own[i] = ends[near];
+            streams[i] = ends[1 - near];
+            given.push(ends[1 - near]);
+            .fd_set_nonblock(ends[near], true);
+        };
+        i = i + 1;
+    };
+    var ch: int = .child_spawn_ex(cmd.program, [cln]cmd.args, cmd.cwd, [cln]cmd.env, [cln]streams, cmd.flags);
+    var spawn_error: Error = last_error();
+    close_all([bor]given);
     if (ch < 0) {
-        if (in_write >= 0) { .file_close(in_write); };
-        .file_close(out_pipe[0]);
-        .file_close(err_pipe[0]);
-        report last_error();
-    } else {
+        close_all([bor]own);
+        report spawn_error;
     };
     var[mut] child: Child = { handle = ch };
     var in_bytes: vec[u8] = .str_bytes(stdin_text);
     var in_total: int = .len(in_bytes);
     var[mut] in_pos: int = 0;
-    var[mut] in_open: bol = false;
-    if (in_write >= 0) {
-        if (in_total > 0) {
-            .fd_set_nonblock(in_write, true);
-            in_open = true;
-        } else {
-            .file_close(in_write);
-            in_write = 0 - 1;
-        };
-    } else {
-    };
-    .fd_set_nonblock(out_pipe[0], true);
-    .fd_set_nonblock(err_pipe[0], true);
     var[mut] out_bytes: vec[u8] = {};
     var[mut] err_bytes: vec[u8] = {};
-    var[mut] out_open: bol = true;
-    var[mut] err_open: bol = true;
-    loop (in_open or out_open or err_open) {
+    if (own[0] >= 0 and in_total == 0) {
+        .file_close(own[0]);
+        own[0] = 0 - 1;
+    };
+    loop (own[0] >= 0 or own[1] >= 0 or own[2] >= 0) {
         var[mut] watch: vec[int] = {};
         var[mut] ev: vec[int] = {};
-        if (in_open) {
-            watch.push(in_write);
-            ev.push(4);
-        };
-        if (out_open) {
-            watch.push(out_pipe[0]);
-            ev.push(1);
-        };
-        if (err_open) {
-            watch.push(err_pipe[0]);
-            ev.push(1);
-        };
-        var rev: vec[int] = .fd_poll([cln]watch, [mov]ev, 100);
-        if (.len(rev) == 0 and failed()) {
-            if (error_kind() != ERR_INTERRUPTED) {
-                in_open = false;
-                out_open = false;
-                err_open = false;
+        i = 0;
+        loop (i < 3) {
+            if (own[i] >= 0) {
+                watch.push(own[i]);
+                if (i == 0) { ev.push(4); } else { ev.push(1); };
             };
-        } else {
-            var[mut] i: int = 0;
-            loop (i + 1 < .len(rev)) {
-                var h: int = rev[i];
-                var r: int = rev[i + 1];
-                if (r != 0) {
-                    if (h == in_write and in_open) {
-                        if (.bit_and(r, 24) != 0) {
-                            .file_close(in_write);
-                            in_write = 0 - 1;
-                            in_open = false;
-                        } else {
-                            var[mut] piece: vec[u8] = {};
-                            var end: int = .min(in_pos + 4096, in_total);
-                            var[mut] k: int = in_pos;
-                            loop (k < end) {
-                                piece.push(in_bytes[k]);
-                                k = k + 1;
-                            };
-                            var wn: int = .file_write(in_write, [mov]piece);
-                            if (wn > 0) {
-                                in_pos = in_pos + wn;
-                                if (in_pos >= in_total) {
-                                    .file_close(in_write);
-                                    in_write = 0 - 1;
-                                    in_open = false;
-                                };
-                            } else {
-                                if (wn == 0 or (error_kind() != ERR_WOULD_BLOCK and error_kind() != ERR_INTERRUPTED)) {
-                                    .file_close(in_write);
-                                    in_write = 0 - 1;
-                                    in_open = false;
-                                };
-                            };
-                        };
-                    } else {
-                        if (h == out_pipe[0] and out_open) {
-                            var chunk: vec[u8] = .file_read(out_pipe[0], 4096);
-                            if (.len(chunk) > 0) {
-                                each (b in chunk) { out_bytes.push(b); };
-                            } else {
-                                if (not failed() or (error_kind() != ERR_WOULD_BLOCK and error_kind() != ERR_INTERRUPTED)) {
-                                    out_open = false;
-                                };
-                            };
-                        } else {
-                            if (h == err_pipe[0] and err_open) {
-                                var echunk: vec[u8] = .file_read(err_pipe[0], 4096);
-                                if (.len(echunk) > 0) {
-                                    each (b in echunk) { err_bytes.push(b); };
-                                } else {
-                                    if (not failed() or (error_kind() != ERR_WOULD_BLOCK and error_kind() != ERR_INTERRUPTED)) {
-                                        err_open = false;
-                                    };
-                                };
-                            };
-                        };
+            i = i + 1;
+        };
+        var rev: vec[int] = .fd_poll([mov]watch, [mov]ev, 0 - 1);
+        if (failed() and error_kind() != ERR_INTERRUPTED) {
+            var poll_error: Error = last_error();
+            close_all([bor]own);
+            report poll_error;
+        };
+        i = 0;
+        loop (i + 1 < .len(rev)) {
+            var h: int = rev[i];
+            if (h == own[1]) {
+                if (drain(h, [mut, bor]out_bytes) == false) { .file_close(h); own[1] = 0 - 1; };
+            } else {
+                if (h == own[2]) {
+                    if (drain(h, [mut, bor]err_bytes) == false) { .file_close(h); own[2] = 0 - 1; };
+                } else {
+                    var[mut] piece: vec[u8] = {};
+                    var end: int = .min(in_pos + 4096, in_total);
+                    var[mut] k: int = in_pos;
+                    loop (k < end) {
+                        piece.push(in_bytes[k]);
+                        k = k + 1;
+                    };
+                    var wn: int = .file_write(h, [mov]piece);
+                    if (wn > 0) {
+                        in_pos = in_pos + wn;
+                    };
+                    var is_busy: bol = wn < 0 and (error_kind() == ERR_WOULD_BLOCK or error_kind() == ERR_INTERRUPTED);
+                    if (in_pos >= in_total or (wn <= 0 and is_busy == false)) {
+                        .file_close(h);
+                        own[0] = 0 - 1;
                     };
                 };
-                i = i + 2;
             };
+            i = i + 2;
         };
     };
-    if (in_write >= 0) { .file_close(in_write); };
-    .file_close(out_pipe[0]);
-    .file_close(err_pipe[0]);
     var status: int = await_child([mut, bor]child) || report;
     return {
         status = status,
@@ -496,6 +470,8 @@ pro cmd_run_pipes(cmd[bor]: Command, has_stdin: bol, stdin_text: str): Output / 
     };
 };
 
+// Runs a command and captures the outputs that have no stream of their own. A
+// status of -1 means that a signal ended it.
 pro[exp] cmd_capture(cmd[bor]: Command): Output / Error = {
     if (cmd_is_plain(cmd)) {
         return run_capture(cmd.program, [bor]cmd.args) || report;

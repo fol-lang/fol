@@ -381,6 +381,13 @@ pub const SUPPORTED_RUNTIME_HOOKS: &[&str] = &[
     "uring_prep_close",
     "uring_submit",
     "uring_wait",
+    "atomic_wait",
+    "atomic_wake",
+    "child_release",
+    "raw_mode_hold",
+    "next_line",
+    "once_begin",
+    "once_end",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -669,6 +676,13 @@ pub(crate) fn hosted_hook_spec(name: &str) -> Option<HostedHookSpec> {
         "uring_prep_close" => spec("fol_rt_uring_prep_close", &[Int, Int, Int], Int),
         "uring_submit" => spec("fol_rt_uring_submit", &[Int], Int),
         "uring_wait" => spec("fol_rt_uring_wait", &[Int, Int, Int], VecInt),
+        "atomic_wait" => spec("fol_rt_atomic_wait", &[Int, Int], Int),
+        "atomic_wake" => spec("fol_rt_atomic_wake", &[Int, Int], Int),
+        "child_release" => spec("fol_rt_child_release", &[Int], Int),
+        "raw_mode_hold" => spec("fol_rt_raw_mode_hold", &[Bool], Bool),
+        "next_line" => spec("fol_rt_next_line", &[], VecStr),
+        "once_begin" => spec("fol_rt_once_begin", &[Int], Int),
+        "once_end" => spec("fol_rt_once_end", &[Int], Int),
         _ => return None,
     })
 }
@@ -5638,7 +5652,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(super::SUPPORTED_RUNTIME_HOOKS.len(), 356);
+        assert_eq!(super::SUPPORTED_RUNTIME_HOOKS.len(), 363);
         assert_eq!(
             intrinsic_by_canonical_name("float_to_str").unwrap().arity,
             IntrinsicArity::Exactly(2)

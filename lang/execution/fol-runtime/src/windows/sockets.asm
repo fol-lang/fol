@@ -20,6 +20,11 @@ options:
 .section .bss, align=8
 started:
     .zero 8
+accept_lock:
+    .zero 8
+// One for each file number that never blocks.
+.export .sym __fol_win_never_blocks
+    .zero 1024
 
 .section .text, align=16
 
@@ -51,8 +56,6 @@ started:
     je .to_set_option
     cmp eax, 55
     je .to_get_option
-    cmp eax, 288
-    je .to_accept
     mov rax, -38
     ret
 .to_poll:
@@ -81,8 +84,6 @@ started:
     jmp @set_option
 .to_get_option:
     jmp @get_option
-.to_accept:
-    jmp @accept
 }
 
 // Makes the sockets of Windows ready.
@@ -194,6 +195,12 @@ fn open(family: u64, kind: u64, protocol: u64) -> i64 {
 .keep:
     mov rdi, rbx
     call @keep
+    test rax, rax
+    js .done
+    shr r12d, 11
+    and r12d, 1
+    lea rcx, [rip + @__fol_win_never_blocks]
+    mov byte ptr [rcx + rax], r12b
     jmp .done
 .failed:
     call @__fol_win_last_error
@@ -206,6 +213,14 @@ fn open(family: u64, kind: u64, protocol: u64) -> i64 {
 // Blocks or not: the socket of a file for ioctl FIONBIO and O_NONBLOCK.
 .export fn __fol_win_block(file: i64, never: u64) -> i64 {
     sub rsp, 56
+    cmp edi, 1023
+    ja .known
+    test rsi, rsi
+    setne al
+    mov edi, edi
+    lea rcx, [rip + @__fol_win_never_blocks]
+    mov byte ptr [rcx + rdi], al
+.known:
     call @__fol_win_socket
     mov rcx, rax
     mov edx, 0x8004667e
@@ -268,35 +283,123 @@ fn listen(file: i64, waiting: u64) -> i64 {
     ret
 }
 
-fn accept(file: i64, address: ptr, size: ptr) -> i64 {
-    push rbx; push r12
-    sub rsp, 72
-    mov rbx, rsi
-    mov r12, rdx
+.export fn __fol_rt_accept_enter() -> void {
+    lea rdi, [rip + @accept_lock]
+    jmp @__fol_rt_lock
+}
+
+.export fn __fol_rt_accept_leave() -> void {
+    lea rdi, [rip + @accept_lock]
+    jmp @__fol_rt_unlock
+}
+
+// Sets whether a socket never blocks.
+fn set_mode(socket: u64, never: u32) -> void {
+    sub rsp, 56
+    mov [rsp + 40], esi
+    mov rcx, rdi
+    mov edx, 0x8004667e
+    lea r8, [rsp + 40]
+    call [rip + @__imp_ioctlsocket]
+    add rsp, 56
+    ret
+}
+
+// Takes a peer that is there already, or returns EAGAIN. The listener never
+// blocks meanwhile, and all takers of peers come here.
+.export fn __fol_rt_accept_now(file: i64, flags: u32) -> i64 {
+    push rbx; push r12; push r13
+    sub rsp, 48
+    mov ebx, edi
+    shr esi, 11
+    and esi, 1
+    mov r12d, esi
     call @__fol_win_socket
-    mov rcx, rax
-    lea rdx, [rsp + 32]
-    lea r8, [rsp + 64]
-    mov dword ptr [r8], 28
+    mov r13, rax
+    mov rax, -88
+    cmp r13, -1
+    je .done
+    call @__fol_rt_accept_enter
+    mov rdi, r13
+    mov esi, 1
+    call @set_mode
+    mov rcx, r13
+    xor edx, edx
+    xor r8d, r8d
     call [rip + @__imp_accept]
     cmp rax, -1
     je .failed
-    mov [rsp + 64], rax
-    test rbx, rbx
-    jz .keep
-    mov rdi, rbx
-    lea rsi, [rsp + 32]
-    mov edx, [r12]
-    call @translate
-.keep:
-    mov rdi, [rsp + 64]
+    mov [rsp + 32], rax
+    mov rdi, rax
+    mov esi, r12d
+    call @set_mode
+    mov rdi, [rsp + 32]
     call @keep
-    jmp .done
+    test rax, rax
+    js .taken
+    lea rcx, [rip + @__fol_win_never_blocks]
+    mov byte ptr [rcx + rax], r12b
+    jmp .taken
 .failed:
     call @__fol_win_last_error
+.taken:
+    mov r12, rax
+    lea rcx, [rip + @__fol_win_never_blocks]
+    movzx esi, byte ptr [rcx + rbx]
+    mov rdi, r13
+    call @set_mode
+    call @__fol_rt_accept_leave
+    mov rax, r12
 .done:
-    add rsp, 72
-    pop r12; pop rbx
+    add rsp, 48
+    pop r13; pop r12; pop rbx
+    ret
+}
+
+// Waits for a peer: EAGAIN when the listener never blocks or its own limit ran
+// out.
+.export fn __fol_rt_accept_wait(file: i64, flags: u32) -> i64 {
+    push rbx; push r12; push r13
+    sub rsp, 64
+    mov ebx, edi
+    mov r12d, esi
+.again:
+    mov edi, ebx
+    mov esi, r12d
+    call @__fol_rt_accept_now
+    cmp rax, -11
+    jne .done
+    lea rcx, [rip + @__fol_win_never_blocks]
+    cmp byte ptr [rcx + rbx], 0
+    jne .done
+    mov edi, ebx
+    call @__fol_win_socket
+    mov r13, rax
+    // SO_RCVTIMEO in milliseconds
+    mov dword ptr [rsp + 40], 0
+    mov dword ptr [rsp + 44], 4
+    mov rcx, rax
+    mov edx, 0xffff
+    mov r8d, 0x1006
+    lea r9, [rsp + 40]
+    lea rax, [rsp + 44]
+    mov [rsp + 32], rax
+    call [rip + @__imp_getsockopt]
+    mov r8d, [rsp + 40]
+    mov eax, -1
+    test r8d, r8d
+    cmovz r8d, eax
+    mov [rsp + 48], r13
+    mov qword ptr [rsp + 56], 0x300
+    lea rcx, [rsp + 48]
+    mov edx, 1
+    call [rip + @__imp_WSAPoll]
+    test eax, eax
+    jnz .again
+    mov rax, -11
+.done:
+    add rsp, 64
+    pop r13; pop r12; pop rbx
     ret
 }
 

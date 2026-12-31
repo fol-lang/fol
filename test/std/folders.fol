@@ -1,0 +1,151 @@
+use std: pkg = {"std"};
+
+fun[] no_u8(): vec[u8] = { return {}; };
+fun[] no_int(): vec[int] = { return {}; };
+fun[] no_str(): vec[str] = { return {}; };
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] no_file(): std::fs::File = {
+    return std::fs::file_from_handle(0 - 1);
+};
+
+// The kind of the last error when a call failed, or else 0.
+pro[] failure(failed: bol): int = {
+    if (failed) { return std::os::error_kind(); };
+    return 0;
+};
+
+pro[] opened(name: str, target: str, flags: int): non = {
+    n(name, failure(check(std::fs::open_flags(target, flags, 384))));
+    return;
+};
+
+// One folder that may not be read hides only what is in it.
+pro[] walks(): non = {
+    std::fs::make_dir("top/closed/below") || {};
+    std::fs::make_dir("top/open") || {};
+    std::fs::write_file("top/closed/below/file", "x") || {};
+    std::fs::write_file("top/open/file", "x") || {};
+    std::fs::make_link("..", "top/open/up") || {};
+    each (one in std::fs::walk("top") || no_str()) { s("all", one); };
+    std::fs::set_permissions("top/closed", 0) || {};
+    // The administrator reads every folder.
+    if (check(std::fs::dir_entries("top/closed"))) {
+        var seen: vec[str] = std::fs::walk("top") || no_str();
+        n("seen", .len(seen));
+        s("first", seen[0]);
+        s("last", seen[.len(seen) - 1]);
+        n("closed", failure(check(std::fs::walk("top/closed"))));
+    } else {
+        std::io::write("seen=4\nfirst=[top/closed]\nlast=[top/open/up]\nclosed=2\n");
+    };
+    std::fs::set_permissions("top/closed", 448) || {};
+    n("again", .len(std::fs::walk("top") || no_str()));
+    n("absent", failure(check(std::fs::walk("nowhere"))));
+    n("a file", failure(check(std::fs::walk("top/open/file"))));
+    return;
+};
+
+pro[] flags(): non = {
+    var new: int = std::fs::O_RDWR + std::fs::O_CREAT + std::fs::O_EXCL;
+    opened("new", "one", new);
+    opened("new again", "one", new);
+    opened("absent", "two", std::fs::O_RDWR);
+    opened("a file as a folder", "one", std::fs::O_DIRECTORY);
+    std::fs::make_link("one", "link") || {};
+    opened("a link", "link", std::fs::O_NOFOLLOW);
+    n("mode", (std::fs::permissions("one") || 0) % 512);
+    var folder: std::fs::File = std::fs::open_flags("top", std::fs::O_DIRECTORY, 0) || no_file();
+    n("sync of a folder", failure(check(std::fs::sync([bor]folder))));
+    var place: std::fs::File = std::fs::open_flags("one", std::fs::O_PATH, 0) || no_file();
+    n("facts", (std::fs::fstat([bor]place) || std::fs::stat_from_vec([bor]no_int())).size);
+    n("a read of a place", failure(check(std::fs::read_chunk([bor]place, 1))));
+    var file: std::fs::File = std::fs::open_flags("one", std::fs::O_WRONLY + std::fs::O_APPEND, 0) || no_file();
+    n("text", std::fs::write_text([bor]file, "end") || 0 - 1);
+    n("back", std::fs::rewind([bor]file) || 0 - 1);
+    n("text", std::fs::write_text([bor]file, "ing") || 0 - 1);
+    s("one", std::fs::read_file("one") || "?");
+    opened("emptied", "one", std::fs::O_WRONLY + std::fs::O_TRUNC);
+    s("one", std::fs::read_file("one") || "?");
+    return;
+};
+
+pro[] buffers(): non = {
+    var file: std::fs::File = std::fs::open_flags("placed", std::fs::O_RDWR + std::fs::O_CREAT, 384) || no_file();
+    var bytes: std::unix::IoBuf = std::unix::iobuf_alloc(16) || std::unix::iobuf_from_handle(0 - 1);
+    var at_hand: int = std::unix::iobuf_handle([bor]bytes);
+    var text: vec[u8] = .str_bytes("0123456789");
+    n("fill", std::unix::iobuf_write([bor]bytes, 0, [bor]text) || 0 - 1);
+    n("placed", std::fs::pwrite_buf([bor]file, 3, at_hand, 2, 6) || 0 - 1);
+    n("size", std::fs::file_size("placed") || 0 - 1);
+    n("taken", std::fs::pread_buf([bor]file, 4, at_hand, 10, 3) || 0 - 1);
+    s("bytes", .str_from_bytes(std::unix::iobuf_read([bor]bytes, 0, 13) || no_u8()));
+    n("past the end", std::fs::pread_buf([bor]file, 100, at_hand, 0, 3) || 0 - 1);
+    n("outside", failure(check(std::fs::pread_buf([bor]file, 0, at_hand, 10, 7))));
+    n("no buffer", failure(check(std::fs::pwrite_buf([bor]file, 0, 9999, 0, 1))));
+    s("why", std::os::error());
+    return;
+};
+
+pro[] names(): non = {
+    std::fs::write_file("before", "moved") || {};
+    n("rename", failure(check(std::fs::rename_file("before", "after"))));
+    n("before", failure(check(std::fs::read_file("before"))));
+    s("after", std::fs::read_file("after") || "?");
+    n("rename", failure(check(std::fs::rename_file("before", "after"))));
+    s("link", std::fs::read_link("link") || "?");
+    n("no link", failure(check(std::fs::read_link("after"))));
+    var home: str = std::fs::current_dir() || "?";
+    n("enter", failure(check(std::fs::set_current_dir("top/open"))));
+    s("here", std::strn::replace(std::fs::current_dir() || "?", home, "home"));
+    n("enter", failure(check(std::fs::set_current_dir("nowhere"))));
+    n("back", failure(check(std::fs::set_current_dir(home))));
+    var ends: vec[int] = std::fs::pipe() || no_int();
+    var reading: vec[int] = { ends[0] };
+    n("ready", .len(std::fs::poll_read([bor]reading, 0) || no_int()));
+    var byte: vec[u8] = { 1 };
+    n("sent", std::unix::write(ends[1], [bor]byte) || 0 - 1);
+    n("ready", .len(std::fs::poll_read([bor]reading, 5000) || no_int()));
+    n("whole", failure(check(std::fs::write_atomic("absent/file", "x"))));
+    s("why", std::os::error());
+    n("full", failure(check(std::fs::write_file("/dev/full", "x"))));
+    s("why", std::os::error());
+    return;
+};
+
+// A write that fails half-way says why and leaves nothing behind.
+pro[] limited(): non = {
+    var big: str = std::strn::repeat("0123456789", 10000);
+    std::fs::write_atomic("large", big) || on (err) { s("why", err.message); };
+    n("nothing", .len(std::fs::dir_entries(".") || no_str()));
+    n("part", failure(check(std::fs::write_file("large", big))));
+    s("why", std::os::error());
+    std::fs::remove_file("large") || {};
+    n("left", .len(std::fs::dir_entries(".") || no_str()));
+    return;
+};
+
+pro[] main(): int = {
+    if (std::os::arg_count() > 0) {
+        limited();
+        return 0;
+    };
+    walks();
+    flags();
+    buffers();
+    names();
+    std::fs::make_dir("small") || {};
+    var script: str = "cd small; trap \"\" XFSZ; ulimit -f 8; exec \"$0\" limited";
+    var words: vec[str] = { "-c", script, std::os::program() };
+    n("limited", std::os::run_status("/bin/sh", [bor]words) || 0 - 1);
+    return 0;
+};

@@ -219,14 +219,14 @@ pro[] test_math_rand_time_sync(): non = {
     var _as: int = std::sync::atomic_u64_add(au, 5);
     check_ok("sync_atomic_u64", std::sync::atomic_u64_load(au) == 15 and std::sync::atomic_u64_cas(au, 15, 25) and std::sync::atomic_u64_load(au) == 25);
     var _af: int = std::sync::atomic_u64_free(au);
-    var wp: std::sync::WorkerPool = std::sync::worker_pool(2, 1);
-    var j0: int = std::sync::pool_claim(wp);
-    var j1: int = std::sync::pool_claim(wp);
-    var j2: int = std::sync::pool_claim(wp);
-    std::sync::pool_worker_done(wp);
-    std::sync::pool_wait(wp);
-    std::sync::pool_free(wp);
-    check_ok("sync_worker_pool", j0 == 0 and j1 == 1 and j2 < 0);
+    var wp: std::sync::JobCounter = std::sync::job_counter(2, 1);
+    var j0: int = std::sync::job_claim(wp);
+    var j1: int = std::sync::job_claim(wp);
+    var j2: int = std::sync::job_claim(wp);
+    std::sync::job_task_done(wp);
+    std::sync::job_wait(wp);
+    std::sync::job_free(wp);
+    check_ok("sync_job_counter", j0 == 0 and j1 == 1 and j2 < 0);
     return;
 };
 

@@ -1821,7 +1821,9 @@ fn a_contained_fault_releases_what_its_routines_own() {
         Some(cc) => machines.push((cc, Some("qemu-aarch64"), ", target = \"aarch64-linux-gnu\"")),
         None => fol_testkit::skip("no C compiler for AArch64"),
     }
-    let exports = ["relay", "single", "tally", "refuse", "weigh", "gather"];
+    let exports = [
+        "relay", "single", "tally", "refuse", "weigh", "gather", "begin",
+    ];
     let exported: String = exports
         .iter()
         .map(|name| {
@@ -1937,6 +1939,26 @@ fun[] join(note: Note, words: vec[str], by: int): int = {
     return measure(by);
 };
 
+pro[] start_once(once: std::sync::Once, runs: std::sync::Counter, by: int): non = {
+    std::sync::once_call(once, pro()[runs[cpy], by[cpy]]: non = {
+        std::time::sleep_ms(50);
+        if (std::sync::next(runs) == 0) { std::sync::add(runs, 10 / by); };
+        return;
+    });
+    return;
+};
+
+pro[exp] begin(by: int): int = {
+    var once: std::sync::Once = std::sync::once_new();
+    var runs: std::sync::Counter = std::sync::counter(0);
+    [>]start_once(once, runs, by);
+    [>]start_once(once, runs, by);
+    std::time::sleep_ms(20);
+    start_once(once, runs, by);
+    if (std::sync::once_is_done(once) == false) { return 0; };
+    return std::sync::read(runs);
+};
+
 pro[exp] gather(text: str, by: int): int = {
     var[mut] words: vec[str] = { text + "one", text + "two" };
     var note: Note = { count = 2, text = text + "note" };
@@ -1994,6 +2016,10 @@ int main(void) {
     if (held_tally(1, &n) != FOL_STATUS_OK || n != 302) return 6;
 
     if (held_refuse(0, &n) != FOL_STATUS_OK || n != 1) return 7;
+
+    /* A fault in the first start of three leaves the start to the next. */
+    if (held_begin(5, &n) != FOL_STATUS_OK || n != 3) return 14;
+    if (held_begin(0, &n) != FOL_STATUS_OK || n != 2) return 15;
 
     static uint8_t letters[999];
     memset(letters, 'x', sizeof letters);

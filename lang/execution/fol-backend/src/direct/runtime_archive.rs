@@ -90,6 +90,7 @@ const LINUX_MODULES: &[(&str, &str)] = runtime_modules![
     "posix_addr",
     "posix_dns",
     "posix_sock",
+    "posix_accept",
     "posix_tz",
     "posix_trace",
     "posix_iobuf",
@@ -119,7 +120,8 @@ fn is_native(name: &str) -> bool {
 }
 
 /// What stands in for the kernel and the C library on Windows. Of these, `stack`,
-/// `image` and `programs` take the places of `stack`, `image` and `posix_start`.
+/// `image`, `programs` and `sockets` take the places of `stack`, `image`,
+/// `posix_start` and `posix_accept`.
 const WINDOWS_MODULES: &[(&str, &str)] = runtime_modules![
     "windows/start",
     "windows/system",
@@ -284,7 +286,7 @@ fn for_windows(source: &str) -> String {
 fn windows_modules(
     mut modules: Vec<(&'static str, &'static str)>,
 ) -> Vec<(&'static str, &'static str)> {
-    modules.retain(|(name, _)| !["stack", "posix_start", "image"].contains(name));
+    modules.retain(|(name, _)| !["stack", "posix_start", "posix_accept", "image"].contains(name));
     modules.extend(WINDOWS_MODULES);
     modules
 }

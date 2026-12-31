@@ -1,0 +1,67 @@
+use std: pkg = {"std"};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+// Memory in use, in pages.
+pro[] resident(): int = {
+    var fields: vec[str] = std::strn::split(std::fs::read_file("/proc/self/statm") || "0 0", " ");
+    return .parse_int(fields[1], 0);
+};
+
+pro[] main(): int = {
+    // Handles are never given twice, but those that are gone take no memory.
+    var kept: int = .iobuf_alloc(3);
+    var mark: vec[u8] = .str_bytes("abc");
+    n("marked", .iobuf_write(kept, 0, mark));
+    var before: int = resident();
+    var[mut] last: int = kept;
+    var[mut] i: int = 0;
+    loop (i < 3000000) {
+        last = .iobuf_alloc(0);
+        .iobuf_free(last);
+        i = i + 1;
+    };
+    n("given", last - kept);
+    b("small", resident() - before < 1024);
+    n("gone", .iobuf_len(last));
+    n("kept", .iobuf_len(kept));
+    std::io::write("bytes=" + .str_from_bytes(.iobuf_read(kept, 0, 3)) + "\n");
+    // Many at once, given back in another order.
+    var[mut] many: vec[int] = {};
+    loop (.len(many) < 5000) {
+        many.push(.iobuf_alloc(.len(many) % 7));
+    };
+    var[mut] wrong: int = 0;
+    i = 0;
+    loop (i < 5000) {
+        var pick: int = (i * 1999) % 5000;
+        if (.iobuf_len(many[pick]) != pick % 7) { wrong = wrong + 1; };
+        if (.iobuf_free(many[pick]) != 0) { wrong = wrong + 1; };
+        if (.iobuf_free(many[pick]) != 0 - 1) { wrong = wrong + 1; };
+        i = i + 1;
+    };
+    n("wrong", wrong);
+    n("freed", .iobuf_free(kept));
+    n("freed again", .iobuf_free(kept));
+    // The same holds for descriptors.
+    var home: int = .file_open("one", std::fs::MODE_WRITE);
+    i = 0;
+    loop (i < 200000) {
+        last = .fd_dup(home);
+        if (.fd_close(last) != 0) { wrong = wrong + 1; };
+        i = i + 1;
+    };
+    n("given", last - home);
+    n("wrong", wrong);
+    n("closed", .file_close(home));
+    n("closed again", .fd_close(home));
+    return 0;
+};

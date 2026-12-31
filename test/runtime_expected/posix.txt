@@ -191,8 +191,8 @@ killed: ([Some('-1'), Some(''), Some('')], 0, Some(''))
 killed: ([Some('-1'), Some(''), Some('')], 0, Some(''))
 left open: ([Some('0'), Some('abc'), Some('')], 0, Some(''))
 left open: ([Some('0'), Some('abc'), Some('')], 0, Some(''))
-missing: ([Some('-1'), Some(''), Some('')], 0, Some(''))
-denied: ([Some('-1'), Some(''), Some('')], 0, Some(''))
+missing: ([Some('-1'), Some(''), Some('')], 1, Some('No such file or directory (os error 2)'))
+denied: ([Some('-1'), Some(''), Some('')], 2, Some('Permission denied (os error 13)'))
 descriptors kept: 0
 children kept: 0
 [feeds output]
@@ -493,9 +493,9 @@ open: (-1, 99, Some('Too many open files (os error 24)'))
 pty: ([-1, -1], 99, Some('Too many open files (os error 24)'))
 timer: (-1, 99, Some('Too many open files (os error 24)'))
 adopt: (-1, 99, Some('Bad file descriptor (os error 9)'))
-capture: ([Some('-1'), Some(''), Some('')], 99, Some('Bad file descriptor (os error 9)'))
-input: ([Some('-1'), Some(''), Some('')], 99, Some('Bad file descriptor (os error 9)'))
-status: (127, 99, Some('Bad file descriptor (os error 9)'))
+capture: ([Some('-1'), Some(''), Some('')], 99, Some('Too many open files (os error 24)'))
+input: ([Some('-1'), Some(''), Some('')], 99, Some('Too many open files (os error 24)'))
+status: (127, 0, Some(''))
 spawn: ((1, [1, 127]), 0, Some(''))
 discard: (-1, 99, Some('Too many open files (os error 24)'))
 connect: (-1, 99, Some('Too many open files (os error 24)'))
@@ -569,13 +569,13 @@ children kept: 0
 exit 0
 [runs]
 350 lines
-1 dced564ff2a0f06e status: (-1, 0, Some(''))
-51 0679a3637476b2a4 spawn: (-1, 1, Some('No such file or directory (os error 2)'))
-101 d9f58b248da40e00 wait: ([-1, 0], 13, Some('unknown child handle'))
-151 abb2e0911f61d369 status: (-1, 13, Some('unknown child handle'))
-201 79489450846f1c77 spawn: (-1, 99, Some('Exec format error (os error 8)'))
-251 0022bc2f3f0716d1 wait: ([-1, 0], 13, Some('unknown child handle'))
-301 6b81144a7bfec5af input: ([Some('7'), Some('out\n'), Some('err\n')], 0, Some(''))
+1 d00e4a1a46485484 status: (-1, 99, Some('Exec format error (os error 8)'))
+51 5fa59c1b649bd8c3 spawn: (-1, 1, Some('No such file or directory (os error 2)'))
+101 46f44b9f9ac677ef wait: ([-1, 0], 13, Some('unknown child handle'))
+151 69e6f89f905dce03 status: (-1, 1, Some('No such file or directory (os error 2)'))
+201 d9b6e7c0deed2eba spawn: (-1, 99, Some('Exec format error (os error 8)'))
+251 ae9b6a4a34aa776e wait: ([-1, 0], 13, Some('unknown child handle'))
+301 cddf4bf4633065b9 input: ([Some('7'), Some('out\n'), Some('err\n')], 0, Some(''))
 [runs output]
 22 lines
 1 b9b476df26216fad exit 0
