@@ -278,9 +278,9 @@ that the loop changes: `count_up::loop_i`. A second loop over a variable of the
 same name is `loop_i_2`. Loops that are added or removed elsewhere in the routine
 do not change the name. So a property
 of every input is proven by induction over the loop. The showcase
-`test/apps/showcases/proven_nums` proves this way that `std::nums::clamp_int`
-stays in range, that `std::nums::sign_int` matches the sign, and that
-`std::nums::gcd` is never negative when its inputs' `.abs` fit.
+`test/apps/showcases/proven_nums` proves this way that `std::math::clamp_int`
+stays in range, that `std::math::sign_int` matches the sign, and that
+`std::math::gcd` is never negative when its inputs' `.abs` fit.
 
 A routine that cannot be reflected (a `pro`, an effect, `flt`, an unmeasured
 recursive `fun`, or a loop without a measure) is error V1003 when a theorem
@@ -703,8 +703,9 @@ bounds of the loop around it. The build stops if one of these theorems is not
 among those that the kernel accepted, and `fol code emit lowered` shows the
 reason beside the instruction, as `unchecked by theorem app::safe_bump_total`.
 
-Standard library modules (`std::nums`, `std::chars`, `std::grid`, `std::strn`,
-`std::fmt`, `std::heap`, `std::jsondoc`) ship kernel-checked exported theorems
+Standard library modules (`std::math`, `std::chars`, `std::grid`, `std::strn`,
+`std::fmt`, `std::heap`, `std::vecs`, `std::iter`, `std::path`, `std::codec`)
+ship kernel-checked exported theorems
 that downstream proofs can reuse directly, while proof-free packages skip
 imported standard library proofs with zero compile-time overhead.
 
@@ -969,8 +970,8 @@ importing `std` in a package with no proof surface incurs zero proof checking.
   `exi_p`, `sorted_le`, and exec `vec` helpers), arithmetic (`divides`,
   `mul_mod_left`, `pow2_*`, bitwise algebra), and lawful standards (`monoid`,
   `commutative`, `involutive`, `idempotent`, `preorder`).
-- `std::nums`, `std::chars`, `std::fmt`, `std::grid`, `std::vecs`, `std::heap`,
-  `std::iter`, `std::strn`, `std::path`, `std::codec`, and `std::jsondoc` carry
+- `std::math`, `std::chars`, `std::fmt`, `std::grid`, `std::vecs`, `std::heap`,
+  `std::iter`, `std::strn`, `std::path`, and `std::codec` carry
   in-place termination measures, contracts, and exported theorems directly over
   their executable routines.
 - `std::math` (`bits`, `rat`, `geom`) provides verified systems math:

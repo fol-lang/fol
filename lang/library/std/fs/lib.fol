@@ -1,34 +1,10 @@
-// Filesystem reads.
+// Filesystem access, typed self-closing File handles, directory traversal, and inotify.
 
 use os: loc = {"../os"};
 use vecs: loc = {"../vecs"};
 use path: loc = {"../path"};
 
-pro[exp] dir_list(path: str): str = {
-    return .dir_list(path);
-};
-
-pro[exp] read_file(path: str): str = {
-    return .read_file(path);
-};
-
-pro[exp] write_file(path: str, contents: str): int = {
-    return .write_file(path, contents);
-};
-
-pro[exp] create_new(path: str, contents: str): int = {
-    return .create_file_new(path, contents);
-};
-
-// Streaming file access.
-//
-// `read_file`/`read_bytes` load a whole file, so a file larger than memory, or
-// one still being written, cannot be handled at all. These open a handle and
-// move through it instead.
-//
-// Modes are integers because FOL types a one-character double-quoted literal
-// as `chr`, so `.file_open(path, "r")` does not typecheck. These names exist so
-// callers never have to remember which number is which.
+ali[exp] Error: os::Error;
 
 con[exp] MODE_READ: int = 0;
 con[exp] MODE_WRITE: int = 1;
@@ -39,65 +15,451 @@ con[exp] FROM_START: int = 0;
 con[exp] FROM_HERE: int = 1;
 con[exp] FROM_END: int = 2;
 
-pro[exp] open_read(path: str): int = {
-    return .file_open(path, MODE_READ);
+con[exp] O_RDONLY: int = 0;
+con[exp] O_WRONLY: int = 1;
+con[exp] O_RDWR: int = 2;
+con[exp] O_CREAT: int = 64;
+con[exp] O_EXCL: int = 128;
+con[exp] O_TRUNC: int = 512;
+con[exp] O_APPEND: int = 1024;
+con[exp] O_NONBLOCK: int = 2048;
+con[exp] O_DIRECTORY: int = 65536;
+con[exp] O_NOFOLLOW: int = 131072;
+con[exp] O_PATH: int = 2097152;
+
+con[exp] S_IFMT: int = 61440;
+con[exp] S_IFIFO: int = 4096;
+con[exp] S_IFCHR: int = 8192;
+con[exp] S_IFDIR: int = 16384;
+con[exp] S_IFBLK: int = 24576;
+con[exp] S_IFREG: int = 32768;
+con[exp] S_IFLNK: int = 40960;
+con[exp] S_IFSOCK: int = 49152;
+
+con[exp] IN_ACCESS: int = 1;
+con[exp] IN_MODIFY: int = 2;
+con[exp] IN_ATTRIB: int = 4;
+con[exp] IN_CLOSE_WRITE: int = 8;
+con[exp] IN_CLOSE_NOWRITE: int = 16;
+con[exp] IN_OPEN: int = 32;
+con[exp] IN_MOVED_FROM: int = 64;
+con[exp] IN_MOVED_TO: int = 128;
+con[exp] IN_CREATE: int = 256;
+con[exp] IN_DELETE: int = 512;
+con[exp] IN_DELETE_SELF: int = 1024;
+con[exp] IN_MOVE_SELF: int = 2048;
+
+// Self-closing file descriptor handle.
+typ[exp] File()(fin): rec = {
+    handle: int,
 };
 
-pro[exp] pipe(): vec[int] = {
-    return .pipe_open();
+pro[exp] (File)finalize(): non = {
+    if (self.handle >= 100) {
+        .file_close(self.handle);
+    } else {
+    };
+    return;
 };
 
-pro[exp] open_write(path: str): int = {
-    return .file_open(path, MODE_WRITE);
+fun[exp] file_from_handle(handle: int): File = {
+    return { handle = handle };
 };
 
-pro[exp] open_append(path: str): int = {
-    return .file_open(path, MODE_APPEND);
+fun[exp] file_handle(file[bor]: File): int = {
+    return file.handle;
 };
 
-pro[exp] open_update(path: str): int = {
-    return .file_open(path, MODE_UPDATE);
+// Path predicates and environment directories.
+pro[exp] exists(target: str): bol = {
+    return .file_exists(target);
 };
 
-pro[exp] read_chunk(handle: int, count: int): vec[u8] = {
-    return .file_read(handle, count);
+pro[exp] is_file(target: str): bol = {
+    return .is_file(target);
 };
 
-pro[exp] write_chunk(handle: int, bytes: vec[u8]): int = {
-    return .file_write(handle, bytes);
+pro[exp] is_dir(target: str): bol = {
+    return .is_dir(target);
 };
 
-pro[exp] write_text(handle: int, text: str): int = {
-    return .file_write(handle, .str_bytes(text));
+pro[exp] is_link(target: str): bol = {
+    return .file_is_link(target);
 };
 
-pro[exp] seek(handle: int, offset: int, whence: int): int = {
-    return .file_seek(handle, offset, whence);
+pro[exp] file_size(target: str): int / Error = {
+    var sz: int = .file_size(target);
+    if (sz < 0) {
+        var st: Stat = stat(target) || report;
+        return st.size;
+    } else {
+    };
+    return sz;
 };
 
-pro[exp] rewind(handle: int): int = {
-    return .file_seek(handle, 0, FROM_START);
+pro[exp] file_mtime(target: str): int / Error = {
+    var mt: int = .file_mtime(target);
+    if (mt < 0) {
+        var _st: Stat = stat(target) || report;
+    } else {
+    };
+    return mt;
 };
 
-pro[exp] flush(handle: int): int = {
-    return .file_flush(handle);
+pro[exp] current_dir(): str / Error = {
+    var d: str = .current_dir();
+    if (.len(d) == 0) {
+        report os::make_error(os::ERR_NOT_FOUND, "current working directory unavailable");
+    } else {
+    };
+    return d;
 };
 
-pro[exp] sync(handle: int): int = {
-    return .file_sync(handle);
+pro[exp] set_current_dir(target: str): non / Error = {
+    if (.set_current_dir(target) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
 };
 
-pro[exp] close(handle: int): int = {
-    return .file_close(handle);
+pro[exp] home_dir(): str / Error = {
+    var d: str = .home_dir();
+    if (.len(d) == 0) {
+        report os::make_error(os::ERR_NOT_FOUND, "HOME directory is not set");
+    } else {
+    };
+    return d;
 };
 
-// Carries the bytes of a character that a chunk boundary split in half.
-//
-// Feeding a raw chunk straight to `.str_from_bytes` is the trap: a boundary
-// that lands inside a multi-byte character makes the whole chunk invalid, and
-// it decodes to "" -- reading `héllo` two bytes at a time yields `lo`. Decoding
-// only the complete prefix and holding the remainder is what makes a chunked
-// read lossless.
+pro[exp] temp_dir(): str / Error = {
+    var d: str = .temp_dir();
+    if (.len(d) == 0) {
+        report os::make_error(os::ERR_NOT_FOUND, "temporary directory unavailable");
+    } else {
+    };
+    return d;
+};
+
+// Whole-file, directory, and link operations.
+pro[exp] dir_list(target: str): str / Error = {
+    var out: str = .dir_list(target);
+    if (.len(out) == 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return out;
+};
+
+pro[exp] dir_entries(target: str): vec[str] / Error = {
+    var entries: vec[str] = .dir_entries(target);
+    if (.len(entries) == 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return entries;
+};
+
+pro walk_into(dir: str, out[mut, bor]: vec[str]): non / Error = {
+    var entries: vec[str] = dir_entries(dir) || report;
+    var[mut] i: int = 0;
+    loop (i < .len(entries)) {
+        var child: str = path::join(dir, entries[i]);
+        out.push(child);
+        if (.file_is_link(child) == false and .is_dir(child)) {
+            walk_into(child, out) || report;
+        } else {
+        };
+        i = i + 1;
+    };
+    return;
+};
+
+pro[exp] walk(root: str): vec[str] / Error = {
+    var[mut] out: vec[str] = {};
+    walk_into(root, [mut, bor]out) || report;
+    return out;
+};
+
+pro[exp] read_file(target: str): str / Error = {
+    var out: str = .read_file(target);
+    if (.len(out) == 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return out;
+};
+
+pro[exp] read_bytes(target: str): vec[u8] / Error = {
+    var out: vec[u8] = .read_bytes(target);
+    if (.len(out) == 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return out;
+};
+
+pro[exp] write_file(target: str, contents: str): non / Error = {
+    if (.write_file(target, contents) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] write_bytes(target: str, bytes[bor]: vec[u8]): non / Error = {
+    if (.write_bytes(target, [cln]bytes) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] append_file(target: str, contents: str): non / Error = {
+    if (.append_file(target, contents) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] create_new(target: str, contents: str): non / Error = {
+    if (.create_file_new(target, contents) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] copy_file(src: str, dst: str): non / Error = {
+    if (.copy_file(src, dst) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] rename_file(src: str, dst: str): non / Error = {
+    if (.rename_file(src, dst) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] remove_file(target: str): non / Error = {
+    if (.remove_file(target) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] make_dir(target: str): non / Error = {
+    if (.make_dir(target) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] create_dir_exclusive(target: str, mode: int): non / Error = {
+    if (.create_dir_exclusive(target, mode) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] remove_dir_all(target: str): non / Error = {
+    if (.remove_dir_all(target) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] read_link(target: str): str / Error = {
+    var out: str = .read_link(target);
+    if (.len(out) == 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return out;
+};
+
+pro[exp] permissions(target: str): int / Error = {
+    var p: int = .permissions(target);
+    if (p < 0) {
+        report os::last_error();
+    } else {
+    };
+    return p;
+};
+
+pro[exp] set_permissions(target: str, mode: int): non / Error = {
+    if (.set_permissions(target, mode) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] resolve(target: str): str / Error = {
+    var out: str = .realpath(target);
+    if (.len(out) == 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return out;
+};
+
+pro[exp] temp_path(prefix: str): str / Error = {
+    var out: str = .temp_file(prefix);
+    if (.len(out) == 0) {
+        report os::last_error();
+    } else {
+    };
+    return out;
+};
+
+pro[exp] temp_path_in(dir: str, prefix: str): str / Error = {
+    var out: str = .temp_file_in(dir, prefix);
+    if (.len(out) == 0) {
+        report os::last_error();
+    } else {
+    };
+    return out;
+};
+
+// Streaming File handle operations.
+pro[exp] pipe(): vec[int] / Error = {
+    var fds: vec[int] = .pipe_open();
+    if (.len(fds) < 2) {
+        report os::last_error();
+    } else {
+    };
+    return fds;
+};
+
+pro[exp] poll_read(handles[bor]: vec[int], timeout_ms: int): vec[int] / Error = {
+    var ready: vec[int] = .file_poll_read([cln]handles, timeout_ms);
+    if (os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return ready;
+};
+
+pro open_mode(target: str, mode: int): File / Error = {
+    var h: int = .file_open(target, mode);
+    if (h < 0) {
+        report os::last_error();
+    } else {
+    };
+    return { handle = h };
+};
+
+pro[exp] open_read(target: str): File / Error = {
+    return open_mode(target, MODE_READ) || report;
+};
+
+pro[exp] open_write(target: str): File / Error = {
+    return open_mode(target, MODE_WRITE) || report;
+};
+
+pro[exp] open_append(target: str): File / Error = {
+    return open_mode(target, MODE_APPEND) || report;
+};
+
+pro[exp] open_update(target: str): File / Error = {
+    return open_mode(target, MODE_UPDATE) || report;
+};
+
+pro[exp] open_flags(target: str, flags: int, mode: int): File / Error = {
+    var h: int = .file_open_flags(target, flags, mode);
+    if (h < 0) {
+        report os::last_error();
+    } else {
+    };
+    return { handle = h };
+};
+
+pro[exp] read_chunk(file[bor]: File, count: int): vec[u8] / Error = {
+    var out: vec[u8] = .file_read(file.handle, count);
+    if (.len(out) == 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return out;
+};
+
+pro[exp] write_chunk(file[bor]: File, bytes[bor]: vec[u8]): int / Error = {
+    var n: int = .file_write(file.handle, [cln]bytes);
+    if (n < 0) {
+        report os::last_error();
+    } else {
+    };
+    return n;
+};
+
+pro[exp] write_text(file[bor]: File, text: str): int / Error = {
+    var bytes: vec[u8] = .str_bytes(text);
+    return write_chunk(file, [bor]bytes) || report;
+};
+
+pro[exp] seek(file[bor]: File, offset: int, whence: int): int / Error = {
+    var pos: int = .file_seek(file.handle, offset, whence);
+    if (pos < 0) {
+        report os::last_error();
+    } else {
+    };
+    return pos;
+};
+
+pro[exp] rewind(file[bor]: File): int / Error = {
+    return seek(file, 0, FROM_START) || report;
+};
+
+pro[exp] flush(file[bor]: File): non / Error = {
+    if (.file_flush(file.handle) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] sync(file[bor]: File): non / Error = {
+    if (.file_sync(file.handle) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] datasync(file[bor]: File): non / Error = {
+    if (.file_datasync(file.handle) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] close(file[mut, bor]: File): non / Error = {
+    if (file.handle < 0) {
+        report os::make_error(os::ERR_INVALID_INPUT, "file handle is not open");
+    } else {
+    };
+    var h: int = file.handle;
+    file.handle = 0 - 1;
+    if (.file_close(h) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+// Incremental UTF-8 chunk decoder.
 typ[exp] Decoder: rec = {
     carry: vec[u8],
     text: str,
@@ -111,7 +473,6 @@ fun utf8_is_cont(b: int): bol = {
     return b >= 128 and b <= 191;
 };
 
-// Classifies bytes[pos..total]: 1..=4 valid length, 0 invalid byte, 5 incomplete tail.
 fun utf8_step(bytes[bor]: vec[u8], pos: int, total: int): int = {
     var rem: int = total - pos;
     var b0: int = .widen(bytes[pos]);
@@ -202,8 +563,8 @@ fun utf8_step(bytes[bor]: vec[u8], pos: int, total: int): int = {
     return 0;
 };
 
-fun[exp] feed(state: Decoder, chunk: vec[u8]): Decoder = {
-    var pending: vec[u8] = vecs::concat(state.carry, chunk);
+fun[exp] feed(state: Decoder, chunk[bor]: vec[u8]): Decoder = {
+    var pending: vec[u8] = vecs::concat([bor]state.carry, chunk);
     var total: int = .len(pending);
     var ready: int = .utf8_prefix_len(pending);
     if (ready == total) {
@@ -237,41 +598,30 @@ fun[exp] feed(state: Decoder, chunk: vec[u8]): Decoder = {
             };
         };
     };
-    var rest: vec[u8] = vecs::slice(pending, pos, total - pos);
+    var rest: vec[u8] = vecs::slice([bor]pending, pos, total - pos);
     return { carry = rest, text = .str_from_bytes(out) };
 };
 
-// Reads a file in fixed-size chunks, decoding UTF-8 across chunk boundaries.
-// A chunk size below one and a directory are refused with their reason.
-pro[exp] read_streamed(path: str, chunk: int): str = {
+pro[exp] read_streamed(target: str, chunk: int): str / Error = {
     if (chunk < 1) {
-        var refused: vec[u8] = .file_read(0 - 1, 0 - 1);
-        return "";
+        report os::make_error(os::ERR_INVALID_INPUT, "chunk size must be positive");
     } else {
     };
-    if (.is_dir(path)) {
-        return .read_file(path);
+    if (.is_dir(target)) {
+        var ignored: str = .read_file(target);
+        report os::last_error();
     } else {
     };
-    var handle: int = open_read(path);
-    if (handle < 0) {
-        return "";
-    } else {
-    };
+    var file: File = open_read(target) || report;
     var[mut] state: Decoder = decoder();
     var[mut] out: vec[u8] = {};
     var[mut] going: bol = true;
     loop (going) {
-        var piece: vec[u8] = .file_read(handle, chunk);
+        var piece: vec[u8] = read_chunk([bor]file, chunk) || report;
         if (.len(piece) == 0) {
-            if (os::failed()) {
-                var ignored_err: int = close(handle);
-                return "";
-            } else {
-            };
             going = false;
         } else {
-            state = feed(state, piece);
+            state = feed(state, [bor]piece);
             var text_bytes: vec[u8] = .str_bytes(state.text);
             each (b in text_bytes) {
                 out.push(b);
@@ -284,36 +634,70 @@ pro[exp] read_streamed(path: str, chunk: int): str = {
         out.push(189);
     } else {
     };
-    var done: int = close(handle);
     return .str_from_bytes(out);
 };
 
-// The absolute path with symlinks and `..` resolved ON DISK.
-//
-// `std::path::normalize` resolves `..` textually, which is a different answer
-// whenever a symlink is involved — so it cannot decide whether a path stays
-// inside an allowed directory. This asks the filesystem, so the path must
-// already exist. Empty string on failure, with the reason in `std::os::error`.
-pro[exp] resolve(path: str): str = {
-    return .realpath(path);
+// Reads a file into lines in streaming chunks, stripping optional CR.
+pro[exp] read_lines(target: str): vec[str] / Error = {
+    var file: File = open_read(target) || report;
+    var[mut] lines: vec[str] = {};
+    var[mut] current: vec[u8] = {};
+    var[mut] have_any: bol = false;
+    var[mut] going: bol = true;
+    loop (going) {
+        var piece: vec[u8] = read_chunk([bor]file, 4096) || report;
+        if (.len(piece) == 0) {
+            going = false;
+        } else {
+            have_any = true;
+            var[mut] i: int = 0;
+            loop (i < .len(piece)) {
+                var b: u8 = piece[i];
+                if (b == 10) {
+                    var n: int = .len(current);
+                    if (n > 0 and current[n - 1] == 13) {
+                        current.truncate(n - 1);
+                    } else {
+                    };
+                    lines.push(.str_from_bytes(current));
+                    current = {};
+                } else {
+                    current.push(b);
+                };
+                i = i + 1;
+            };
+        };
+    };
+    if (.len(current) > 0 or (have_any and .len(lines) == 0)) {
+        lines.push(.str_from_bytes(current));
+    } else {
+    };
+    return lines;
 };
 
-// Creates a uniquely named empty file in the temp directory and returns its
-// path. The create is the point: choosing a name and then opening it would
-// race, because another process could take the name in between.
-pro[exp] temp_path(prefix: str): str = {
-    return .temp_file(prefix);
+pro write_scratch(scratch: str, contents: str): non / Error = {
+    var[mut] file: File = open_write(scratch) || report;
+    var bytes: vec[u8] = .str_bytes(contents);
+    var total: int = .len(bytes);
+    var[mut] written_total: int = 0;
+    loop (written_total < total) {
+        var chunk: vec[u8] = vecs::slice([bor]bytes, written_total, total - written_total);
+        var written: int = write_chunk([bor]file, [bor]chunk) || report;
+        if (written <= 0) {
+            report os::make_error(os::ERR_WRITE_ZERO, "zero-byte write");
+        } else {
+        };
+        written_total = written_total + written;
+    };
+    sync([bor]file) || report;
+    close([mut, bor]file) || report;
+    return;
 };
 
-pro[exp] temp_path_in(dir: str, prefix: str): str = {
-    return .temp_file_in(dir, prefix);
-};
-
-pro[exp] write_atomic(target: str, contents: str): int = {
-    // Reading an empty name or a directory fails, which records the reason.
+pro[exp] write_atomic(target: str, contents: str): non / Error = {
     if (.len(target) == 0 or .is_dir(target)) {
-        var refused: str = .read_file(target);
-        return 0 - 1;
+        var ignored: str = .read_file(target);
+        report os::last_error();
     } else {
     };
     var parent_dir: str = path::parent(target);
@@ -322,101 +706,68 @@ pro[exp] write_atomic(target: str, contents: str): int = {
         dir = ".";
     } else {
     };
-    var scratch: str = .temp_file_in(dir, "fol-atomic-");
-    if (.len(scratch) == 0) {
-        return 0 - 1;
-    } else {
-    };
-    var handle: int = open_write(scratch);
-    if (handle < 0) {
-        var ignored_open: int = .remove_file(scratch);
-        return 0 - 1;
-    } else {
-    };
-    var bytes: vec[u8] = .str_bytes(contents);
-    var total: int = .len(bytes);
-    var[mut] written_total: int = 0;
-    loop (written_total < total) {
-        var chunk: vec[u8] = vecs::slice(bytes, written_total, total - written_total);
-        var written: int = write_chunk(handle, [mov]chunk);
-        if (written <= 0) {
-            var ignored_close: int = close(handle);
-            var ignored_write: int = .remove_file(scratch);
-            return 0 - 1;
-        } else {
-        };
-        written_total = written_total + written;
-    };
-    if (sync(handle) != 0) {
-        var ignored_sync_close: int = close(handle);
-        var ignored_sync_rm: int = .remove_file(scratch);
-        return 0 - 1;
-    } else {
-    };
-    if (close(handle) != 0) {
-        var ignored_rm: int = .remove_file(scratch);
-        return 0 - 1;
+    var scratch: str = temp_path_in(dir, "fol-atomic-") || report;
+    if (check(write_scratch(scratch, contents))) {
+        var e: Error = os::last_error();
+        .remove_file(scratch);
+        report e;
     } else {
     };
     if (.rename_file(scratch, target) != 0) {
-        var ignored_ren: int = .remove_file(scratch);
-        return 0 - 1;
+        var e2: Error = os::last_error();
+        .remove_file(scratch);
+        report e2;
     } else {
     };
-    return 0;
+    return;
 };
 
-pro[exp] make_link(target: str, link: str): int = {
-    return .make_symlink(target, link);
+pro[exp] make_link(target: str, link: str): non / Error = {
+    if (.make_symlink(target, link) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
 };
 
-// Advisory whole-file locking, which is how a program stays single-instance:
-// take an exclusive lock on a known path and exit if another process holds it.
-//
-// Advisory means it only binds processes that also ask; it does not stop an
-// unrelated writer.
-pro[exp] lock_exclusive(handle: int): int = {
-    return .file_lock(handle, true, true);
+// Advisory whole-file locking.
+pro[exp] lock_exclusive(file[bor]: File): non / Error = {
+    if (.file_lock(file.handle, true, true) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
 };
 
-// Returns -1 immediately instead of blocking, so a caller can report "already
-// running" rather than hang.
-pro[exp] try_lock_exclusive(handle: int): int = {
-    return .file_lock(handle, true, false);
+pro[exp] try_lock_exclusive(file[bor]: File): bol / Error = {
+    if (.file_lock(file.handle, true, false) == 0) {
+        return true;
+    } else {
+    };
+    if (os::error_kind() == os::ERR_WOULD_BLOCK) {
+        return false;
+    } else {
+    };
+    report os::last_error();
 };
 
-pro[exp] lock_shared(handle: int): int = {
-    return .file_lock(handle, false, true);
+pro[exp] lock_shared(file[bor]: File): non / Error = {
+    if (.file_lock(file.handle, false, true) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
 };
 
-pro[exp] unlock(handle: int): int = {
-    return .file_unlock(handle);
+pro[exp] unlock(file[bor]: File): non / Error = {
+    if (.file_unlock(file.handle) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
 };
 
 // POSIX file metadata, mode predicates, positional I/O, and inotify watches.
-
-con[exp] S_IFMT: int = 61440;
-con[exp] S_IFIFO: int = 4096;
-con[exp] S_IFCHR: int = 8192;
-con[exp] S_IFDIR: int = 16384;
-con[exp] S_IFBLK: int = 24576;
-con[exp] S_IFREG: int = 32768;
-con[exp] S_IFLNK: int = 40960;
-con[exp] S_IFSOCK: int = 49152;
-
-con[exp] IN_ACCESS: int = 1;
-con[exp] IN_MODIFY: int = 2;
-con[exp] IN_ATTRIB: int = 4;
-con[exp] IN_CLOSE_WRITE: int = 8;
-con[exp] IN_CLOSE_NOWRITE: int = 16;
-con[exp] IN_OPEN: int = 32;
-con[exp] IN_MOVED_FROM: int = 64;
-con[exp] IN_MOVED_TO: int = 128;
-con[exp] IN_CREATE: int = 256;
-con[exp] IN_DELETE: int = 512;
-con[exp] IN_DELETE_SELF: int = 1024;
-con[exp] IN_MOVE_SELF: int = 2048;
-
 typ[exp] Stat: rec = {
     dev: int,
     ino: int,
@@ -433,7 +784,7 @@ typ[exp] Stat: rec = {
     ctime_ns: int,
 };
 
-fun[exp] stat_from_vec(raw: vec[int]): Stat = {
+fun[exp] stat_from_vec(raw[bor]: vec[int]): Stat = {
     if (.len(raw) < 13) {
         return {
             dev = 0,
@@ -497,82 +848,204 @@ fun[exp] is_blk(mode: int): bol = {
     return .bit_and(mode, S_IFMT) == S_IFBLK;
 };
 
-pro[exp] stat(target: str): vec[int] = {
-    return .file_stat(target, true);
+pro[exp] stat(target: str): Stat / Error = {
+    var raw: vec[int] = .file_stat(target, true);
+    if (.len(raw) < 13) {
+        report os::last_error();
+    } else {
+    };
+    return stat_from_vec([bor]raw);
 };
 
-pro[exp] lstat(target: str): vec[int] = {
-    return .file_stat(target, false);
+pro[exp] lstat(target: str): Stat / Error = {
+    var raw: vec[int] = .file_stat(target, false);
+    if (.len(raw) < 13) {
+        report os::last_error();
+    } else {
+    };
+    return stat_from_vec([bor]raw);
 };
 
-pro[exp] fstat(handle: int): vec[int] = {
-    return .fd_stat(handle);
+pro[exp] fstat(file[bor]: File): Stat / Error = {
+    var raw: vec[int] = .fd_stat(file.handle);
+    if (.len(raw) < 13) {
+        report os::last_error();
+    } else {
+    };
+    return stat_from_vec([bor]raw);
 };
 
-pro[exp] chmod(target: str, mode: int): int = {
-    return .file_chmod(target, mode);
+pro[exp] chmod(target: str, mode: int): non / Error = {
+    if (.file_chmod(target, mode) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
 };
 
-pro[exp] fchmod(handle: int, mode: int): int = {
-    return .fd_chmod(handle, mode);
+pro[exp] fchmod(file[bor]: File, mode: int): non / Error = {
+    if (.fd_chmod(file.handle, mode) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
 };
 
-pro[exp] chown(target: str, uid: int, gid: int, follow: bol): int = {
-    return .file_chown(target, uid, gid, follow);
+pro[exp] chown(target: str, uid: int, gid: int, follow: bol): non / Error = {
+    if (.file_chown(target, uid, gid, follow) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
 };
 
-pro[exp] fchown(handle: int, uid: int, gid: int): int = {
-    return .fd_chown(handle, uid, gid);
+pro[exp] fchown(file[bor]: File, uid: int, gid: int): non / Error = {
+    if (.fd_chown(file.handle, uid, gid) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
 };
 
-pro[exp] truncate(target: str, length: int): int = {
-    return .file_truncate(target, length);
+pro[exp] truncate(target: str, length: int): non / Error = {
+    if (.file_truncate(target, length) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
 };
 
-pro[exp] ftruncate(handle: int, length: int): int = {
-    return .fd_truncate(handle, length);
+pro[exp] ftruncate(file[bor]: File, length: int): non / Error = {
+    if (.fd_truncate(file.handle, length) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
 };
 
-pro[exp] hard_link(src: str, dst: str): int = {
-    return .file_hard_link(src, dst);
+pro[exp] hard_link(src: str, dst: str): non / Error = {
+    if (.file_hard_link(src, dst) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
 };
 
-pro[exp] mkfifo(target: str, mode: int): int = {
-    return .file_mkfifo(target, mode);
+pro[exp] mkfifo(target: str, mode: int): non / Error = {
+    if (.file_mkfifo(target, mode) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
 };
 
-pro[exp] utimens(target: str, atime_ns: int, mtime_ns: int): int = {
-    return .file_utimens(target, atime_ns, mtime_ns);
+pro[exp] utimens(target: str, atime_ns: int, mtime_ns: int): non / Error = {
+    if (.file_utimens(target, atime_ns, mtime_ns) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
 };
 
 pro[exp] umask(mask: int): int = {
     return .fs_umask(mask);
 };
 
-pro[exp] statvfs(target: str): vec[int] = {
-    return .fs_statvfs(target);
+pro[exp] statvfs(target: str): vec[int] / Error = {
+    var out: vec[int] = .fs_statvfs(target);
+    if (.len(out) == 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return out;
 };
 
-pro[exp] pread(handle: int, offset: int, count: int): vec[u8] = {
-    return .file_pread(handle, offset, count);
+pro[exp] pread(file[bor]: File, offset: int, count: int): vec[u8] / Error = {
+    var out: vec[u8] = .file_pread(file.handle, offset, count);
+    if (.len(out) == 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return out;
 };
 
-pro[exp] pwrite(handle: int, offset: int, bytes: vec[u8]): int = {
-    return .file_pwrite(handle, offset, bytes);
+pro[exp] pwrite(file[bor]: File, offset: int, bytes[bor]: vec[u8]): int / Error = {
+    var n: int = .file_pwrite(file.handle, offset, [cln]bytes);
+    if (n < 0) {
+        report os::last_error();
+    } else {
+    };
+    return n;
 };
 
-pro[exp] inotify_open(): int = {
-    return .inotify_open();
+pro[exp] pread_buf(file[bor]: File, file_off: int, buf_handle: int, buf_off: int, count: int): int / Error = {
+    var n: int = .file_pread_buf(file.handle, file_off, buf_handle, buf_off, count);
+    if (n < 0) {
+        report os::last_error();
+    } else {
+    };
+    return n;
 };
 
-pro[exp] inotify_watch(handle: int, target: str, mask: int): int = {
-    return .inotify_watch(handle, target, mask);
+pro[exp] pwrite_buf(file[bor]: File, file_off: int, buf_handle: int, buf_off: int, count: int): int / Error = {
+    var n: int = .file_pwrite_buf(file.handle, file_off, buf_handle, buf_off, count);
+    if (n < 0) {
+        report os::last_error();
+    } else {
+    };
+    return n;
 };
 
-pro[exp] inotify_unwatch(handle: int, wd: int): int = {
-    return .inotify_unwatch(handle, wd);
+// Inotify watches and parsed events (including rename pairing cookie).
+typ[exp] InotifyEvent: rec = {
+    wd: int,
+    mask: int,
+    cookie: int,
+    name: str,
 };
 
-pro[exp] inotify_read(handle: int): vec[str] = {
-    return .inotify_read(handle);
+pro[exp] inotify_open(): int / Error = {
+    var h: int = .inotify_open();
+    if (h < 0) {
+        report os::last_error();
+    } else {
+    };
+    return h;
+};
+
+pro[exp] inotify_watch(handle: int, target: str, mask: int): int / Error = {
+    var wd: int = .inotify_watch(handle, target, mask);
+    if (wd < 0) {
+        report os::last_error();
+    } else {
+    };
+    return wd;
+};
+
+pro[exp] inotify_unwatch(handle: int, wd: int): non / Error = {
+    if (.inotify_unwatch(handle, wd) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] inotify_read(handle: int): vec[InotifyEvent] / Error = {
+    var raw: vec[str] = .inotify_read(handle);
+    if (.len(raw) == 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    var[mut] out: vec[InotifyEvent] = {};
+    var[mut] i: int = 0;
+    loop (i + 3 < .len(raw)) {
+        out.push({
+            wd = .parse_int(raw[i], 0),
+            mask = .parse_int(raw[i + 1], 0),
+            cookie = .parse_int(raw[i + 2], 0),
+            name = raw[i + 3],
+        });
+        i = i + 4;
+    };
+    return out;
 };

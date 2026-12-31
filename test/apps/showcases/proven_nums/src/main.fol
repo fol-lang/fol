@@ -11,54 +11,54 @@ use std: pkg = {"std"};
 // the kernel-checked theorems shipped directly in `std::nums`.
 
 thm clamp_in_range(v, lo, hi: int):
-    lo <= hi -> lo <= std::nums::clamp_int(v, lo, hi) and std::nums::clamp_int(v, lo, hi) <= hi = prf {
-    qed std::nums::clamp_int_in_range(v, lo, hi);
+    lo <= hi -> lo <= std::math::clamp_int(v, lo, hi) and std::math::clamp_int(v, lo, hi) <= hi = prf {
+    qed std::math::clamp_int_in_range(v, lo, hi);
 };
 
-thm clamp_id(v, lo, hi: int): lo <= v and v <= hi -> std::nums::clamp_int(v, lo, hi) == v = prf {
-    qed std::nums::clamp_int_id(v, lo, hi);
+thm clamp_id(v, lo, hi: int): lo <= v and v <= hi -> std::math::clamp_int(v, lo, hi) == v = prf {
+    qed std::math::clamp_int_id(v, lo, hi);
 };
 
-thm clamp_swap(v, lo, hi: int): std::nums::clamp_int(v, lo, hi) == std::nums::clamp_int(v, hi, lo) = prf {
-    qed std::nums::clamp_int_swap(v, lo, hi);
+thm clamp_swap(v, lo, hi: int): std::math::clamp_int(v, lo, hi) == std::math::clamp_int(v, hi, lo) = prf {
+    qed std::math::clamp_int_swap(v, lo, hi);
 };
 
-thm clamp_returns(v, lo, hi: int): .ret(std::nums::clamp_int(v, lo, hi)) = prf {
-    qed std::nums::clamp_int_returns(v, lo, hi);
+thm clamp_returns(v, lo, hi: int): .ret(std::math::clamp_int(v, lo, hi)) = prf {
+    qed std::math::clamp_int_returns(v, lo, hi);
 };
 
 // sign_int: one of -1, 0, 1, matching the sign.
 
-thm sign_pos(v: int): v > 0 -> std::nums::sign_int(v) == 1 = prf {
-    qed std::nums::sign_int_pos(v);
+thm sign_pos(v: int): v > 0 -> std::math::sign_int(v) == 1 = prf {
+    qed std::math::sign_int_pos(v);
 };
 
-thm sign_neg(v: int): v < 0 -> std::nums::sign_int(v) == -1 = prf {
-    qed std::nums::sign_int_neg(v);
+thm sign_neg(v: int): v < 0 -> std::math::sign_int(v) == -1 = prf {
+    qed std::math::sign_int_neg(v);
 };
 
-thm sign_zero: std::nums::sign_int(0) == 0 = prf {
-    qed std::nums::sign_int_zero;
+thm sign_zero: std::math::sign_int(0) == 0 = prf {
+    qed std::math::sign_int_zero;
 };
 
-thm sign_range(v: int): -1 <= std::nums::sign_int(v) and std::nums::sign_int(v) <= 1 = prf {
-    qed std::nums::sign_int_range(v);
+thm sign_range(v: int): -1 <= std::math::sign_int(v) and std::math::sign_int(v) <= 1 = prf {
+    qed std::math::sign_int_range(v);
 };
 
 // gcd: Euclid's loop, measured by `|b|`. Closed values are decided by
-// evaluation; non-negativity is reused directly from `std::nums::gcd_nonneg`.
+// evaluation; non-negativity is reused directly from `std::math::gcd_nonneg`.
 
-thm gcd_84_36: std::nums::gcd(84, 36) == 12 = prf { evl; };
+thm gcd_84_36: std::math::gcd(84, 36) == 12 = prf { evl; };
 
-thm gcd_negative: std::nums::gcd(-48, 18) == 6 = prf { evl; };
+thm gcd_negative: std::math::gcd(-48, 18) == 6 = prf { evl; };
 
-thm gcd_min: std::nums::gcd(-9223372036854775808, 6) == 2 = prf { evl; };
+thm gcd_min: std::math::gcd(-9223372036854775808, 6) == 2 = prf { evl; };
 
-thm gcd_min_breaks: .brk(std::nums::gcd(-9223372036854775808, 0)) = prf { evl; };
+thm gcd_min_breaks: .brk(std::math::gcd(-9223372036854775808, 0)) = prf { evl; };
 
 thm gcd_nonneg(x, y: int):
-    x != -9223372036854775808 -> y != -9223372036854775808 -> 0 <= std::nums::gcd(x, y) = prf {
-    qed std::nums::gcd_nonneg(x, y);
+    x != -9223372036854775808 -> y != -9223372036854775808 -> 0 <= std::math::gcd(x, y) = prf {
+    qed std::math::gcd_nonneg(x, y);
 };
 
 // A lawful standard: `ranked` requires `rank` and states, as laws, that a
@@ -70,7 +70,7 @@ std ranked(T): pro = {
     fun rank(): int;
     thm bounded: 0 <= self.rank() and self.rank() <= 3 = prf {
         unf rank;
-        unf std::nums::clamp_int;
+        unf std::math::clamp_int;
         lia;
     };
     thm monotone(b: T): self.rank() <= b.rank() or b.rank() <= self.rank();
@@ -81,19 +81,19 @@ typ Medal()(ranked[Medal]): rec = {
 };
 
 fun (Medal)rank(): int = {
-    return std::nums::clamp_int(self.place, 0, 3);
+    return std::math::clamp_int(self.place, 0, 3);
 };
 
 thm (Medal)monotone(b: Medal): self.rank() <= b.rank() or b.rank() <= self.rank() = prf {
     unf rank;
-    unf std::nums::clamp_int;
+    unf std::math::clamp_int;
     lia;
 };
 
 pro[] main(): int = {
-    var g: int = std::nums::gcd(84, 36);
-    var s: int = std::nums::sign_int(0 - 5);
-    var c: int = std::nums::clamp_int(15, 0, 10);
+    var g: int = std::math::gcd(84, 36);
+    var s: int = std::math::sign_int(0 - 5);
+    var c: int = std::math::clamp_int(15, 0, 10);
     var m: Medal = { place = 5 };
     .echo(g);
     .echo(s);

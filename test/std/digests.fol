@@ -75,8 +75,8 @@ pro[] main(): int = {
     var want: str = std::hash::sha256_bytes_hex([bor]big);
     var[mut] ok: int = 0;
     loop (split <= 300) {
-        var l: vec[u8] = std::vecs::slice(big, 0, split);
-        var r: vec[u8] = std::vecs::slice(big, split, 300);
+        var l: vec[u8] = std::vecs::slice([bor]big, 0, split);
+        var r: vec[u8] = std::vecs::slice([bor]big, split, 300);
         var a: std::hash::Sha256 = std::hash::sha256_update([bor]st, [bor]l);
         var c: std::hash::Sha256 = std::hash::sha256_update([bor]a, [bor]r);
         if (std::hash::sha256_digest([bor]c) == want) {
@@ -89,6 +89,12 @@ pro[] main(): int = {
     n("fa", std::hash::fnv1a("a"));
     n("fb", std::hash::fnv1a("foobar"));
     n("fc", std::hash::fnv1a("chongo was here!\n"));
-    n("rc", .len(std::hash::round_constants()));
+    var[mut] secret: vec[u8] = {1, 2, 3, 4};
+    std::hash::secure_zero([mut, bor]secret);
+    var s0: int = .widen(secret[0]);
+    var s3: int = .widen(secret[3]);
+    n("sz", s0 + s3);
+    b("ct1", std::hash::equal_ct("abc", "abc"));
+    b("ct0", std::hash::equal_ct("abc", "abd"));
     return 0;
 };

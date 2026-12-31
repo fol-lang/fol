@@ -415,6 +415,20 @@ pub(crate) fn apply_expected_shell_wrap(
         crate::LoweredType::Optional { inner } | crate::LoweredType::Error { inner: Some(inner) },
     ) = type_table.get(expected_type)
     {
+        if matches!(
+            type_table.get(value.type_id),
+            Some(crate::LoweredType::Borrowed { inner: lent, .. }) if same(*lent, *inner)
+        ) {
+            let owned =
+                apply_expected_shell_wrap(type_table, decl_index, cursor, Some(*inner), value)?;
+            return apply_expected_shell_wrap(
+                type_table,
+                decl_index,
+                cursor,
+                Some(expected_type),
+                owned,
+            );
+        }
         let boxed = matches!(
             type_table.get(*inner),
             Some(crate::LoweredType::Owned { inner: stored }) if same(*stored, value.type_id)

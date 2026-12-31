@@ -1074,10 +1074,10 @@ mod tests {
 
     #[test]
     fn statement_bounds_skip_qualified_paths() {
-        let text = "t(v: int): std::nums::sign_int(v) == 1 = prf { evl; };";
+        let text = "t(v: int): std::math::sign_int(v) == 1 = prf { evl; };";
         let colon = top_level_colon(text).unwrap();
         let end = statement_end(text, colon + 1);
-        assert_eq!(text[colon + 1..end].trim(), "std::nums::sign_int(v) == 1");
+        assert_eq!(text[colon + 1..end].trim(), "std::math::sign_int(v) == 1");
     }
 
     #[test]

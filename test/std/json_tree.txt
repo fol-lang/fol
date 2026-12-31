@@ -1,156 +1,86 @@
-=[]
- k=-1 k0=-1 n=0 len=0 t=
-  =[]
- k=-1 k0=-1 n=0 len=0 t=
+=[ERR]
+  =[ERR]
 null=[null]
- k=0 k0=0 n=0 len=0 t=null
 true=[true]
- k=1 k0=1 n=0 len=0 t=true
 0=[0]
- k=2 k0=2 n=0 len=0 t=0
--1.5e3=[-1.5e3]
- k=2 k0=2 n=0 len=0 t=-1.5e3
+-1.5e3=[-1500]
 ""=[""]
- k=3 k0=3 n=0 len=0 t=
 "a"=["a"]
- k=3 k0=3 n=0 len=0 t=a
-"a"b=["a"b]
- k=2 k0=2 n=0 len=0 t="a"b
-"a" "b"=["a" "b"]
- k=2 k0=2 n=0 len=0 t="a" "b"
-"=[]
- k=-1 k0=-1 n=0 len=0 t=
-"\=[]
- k=-1 k0=-1 n=0 len=0 t=
-\=[\]
- k=2 k0=2 n=0 len=0 t=\
-hello=[hello]
- k=2 k0=2 n=0 len=0 t=hello
+"a"b=[ERR]
+"a" "b"=[ERR]
+"=[ERR]
+"\=[ERR]
+\=[ERR]
+hello=[ERR]
 []=[[]]
- k=4 k0=4 n=0 len=0 t=
 {}=[{}]
- k=5 k0=5 n=0 len=0 t=
 [ ]=[[]]
- k=4 k0=4 n=0 len=0 t=
 { }=[{}]
- k=5 k0=5 n=0 len=0 t=
-[1,2,]=[[1,2]]
- k=4 k0=4 n=0 len=2 t=
-[,1]=[[,1]]
- k=4 k0=4 n=0 len=2 t=
-[,]=[[]]
- k=4 k0=4 n=0 len=1 t=
-[1 2]=[[1 2]]
- k=4 k0=4 n=0 len=1 t=
+[1,2,]=[ERR]
+[,1]=[ERR]
+[,]=[ERR]
+[1 2]=[ERR]
 {"a":1}=[{"a":1}]
- k=5 k0=5 n=0 len=1 t=
-{"a":1,}=[{"a":1}]
- k=5 k0=5 n=0 len=1 t=
-{"a"}=[{}]
- k=5 k0=5 n=0 len=0 t=
-{"a":}=[{"a":}]
- k=5 k0=5 n=0 len=1 t=
-{a:1}=[{}]
- k=5 k0=5 n=0 len=0 t=
-{:1}=[{}]
- k=5 k0=5 n=0 len=0 t=
+{"a":1,}=[ERR]
+{"a"}=[ERR]
+{"a":}=[ERR]
+{a:1}=[ERR]
+{:1}=[ERR]
 {"":1}=[{"":1}]
- k=5 k0=5 n=0 len=1 t=
-{"a":1,"a":2}=[{"a":1,"a":2}]
- k=5 k0=5 n=0 len=2 t=
-[}=[]
- k=-1 k0=-1 n=0 len=0 t=
-{]=[]
- k=-1 k0=-1 n=0 len=0 t=
-[1]]=[]
- k=-1 k0=-1 n=0 len=0 t=
-[[1]=[]
- k=-1 k0=-1 n=0 len=0 t=
-[1]x=[]
- k=-1 k0=-1 n=0 len=0 t=
-[1]x]=[]
- k=-1 k0=-1 n=0 len=0 t=
+{"a":1,"a":2}=[{"a":2}]
+[}=[ERR]
+{]=[ERR]
+[1]]=[ERR]
+[[1]=[ERR]
+[1]x=[ERR]
+[1]x]=[ERR]
 {"a":[{"b":{}}],"c":"\u00e9\n"}=[{"a":[{"b":{}}],"c":"é\n"}]
- k=5 k0=5 n=0 len=2 t=
 ["]","}"]=[["]","}"]]
- k=4 k0=4 n=0 len=2 t=
 ["\\"]=[["\\"]]
- k=4 k0=4 n=0 len=1 t=
-][=[]
- k=-1 k0=-1 n=0 len=0 t=
-]=[]
- k=-1 k0=-1 n=0 len=0 t=
-﻿[1]=[﻿[1]]
- k=2 k0=2 n=0 len=0 t=﻿[1]
-[é]=[[é]]
- k=4 k0=4 n=0 len=1 t=
-[1]é=[]
- k=-1 k0=-1 n=0 len=0 t=
-{"a":1}é=[]
- k=-1 k0=-1 n=0 len=0 t=
-["a"b]=[["a"b]]
- k=4 k0=4 n=0 len=1 t=
-{"a"x:1}=[{}]
- k=5 k0=5 n=0 len=0 t=
+][=[ERR]
+]=[ERR]
+﻿[1]=[ERR]
+[é]=[ERR]
+[1]é=[ERR]
+{"a":1}é=[ERR]
+["a"b]=[ERR]
+{"a"x:1}=[ERR]
 // c
-1=[// c
-1]
- k=2 k0=2 n=0 len=0 t=// c
-1
-"a\=[]
- k=-1 k0=-1 n=0 len=0 t=
-[nul,TRUE]=[[nul,TRUE]]
- k=4 k0=4 n=0 len=2 t=
+1=[ERR]
+"a\=[ERR]
+[nul,TRUE]=[ERR]
 "\ud83d\ude00"=["😀"]
- k=3 k0=3 n=0 len=0 t=😀
 {"a\"b":1}=[{"a\"b":1}]
- k=5 k0=5 n=0 len=1 t=
-{"a":"b":1}=[{"a":"b":1}]
- k=5 k0=5 n=0 len=1 t=
-=[-1 ]
-user=[2 {"name":"Ann","tags":["x",["y","z"]],"":5}]
-user.name=[4 "Ann"]
-user.tags[0]=[7 "x"]
-user.tags[1][1]=[10 "z"]
-user.tags[1][2]=[-1 ]
-user.tags[-1]=[-1 ]
-user.tags[]=[-1 ]
-user.tags[x]=[-1 ]
-user.tags[0=[-1 ]
-user.tags[0]x=[-1 ]
-user.tags[9223372036854775807]=[-1 ]
-user..=[-1 ]
-user.=[12 5]
-a.b=[-1 ]
-[0]=[1 ]
-m[1][0]=[20 2]
-nope.x=[-1 ]
-user.name.x=[-1 ]
-user.name[0]=[-1 ]
-m[ 1]=[19 [2]]
-m[+1][0]=[20 2]
-.user=[-1 ]
-m[0][0][0]=[-1 ]
-user[0]=[3 ]
+{"a":"b":1}=[ERR]
+=[{"a.b":1,"m":[[1],[2]],"user":{"":5,"name":"Ann","tags":["x",["y","z"]]}}]
+user=[{"":5,"name":"Ann","tags":["x",["y","z"]]}]
+user.name=["Ann"]
+user.tags[0]=["x"]
+user.tags[1][1]=["z"]
+user.tags[1][2]=[NONE]
+user.tags[-1]=[NONE]
+user.tags[]=[NONE]
+user.tags[x]=[NONE]
+user.tags[0=[NONE]
+user.tags[0]x=[NONE]
+user.tags[9223372036854775807]=[NONE]
+user..=[NONE]
+user.=[5]
+a.b=[NONE]
+[0]=[NONE]
+m[1][0]=[2]
+nope.x=[NONE]
+user.name.x=[NONE]
+user.name[0]=[NONE]
+m[ 1]=[[2]]
+m[+1][0]=[2]
+.user=[NONE]
+m[0][0][0]=[NONE]
+user[0]=[NONE]
 ra=[20]
-kk=-1
-kh=-1
-tt=[]
-ci=[1,13,15,]
-ci-=[]
-mv=2
-mv-=-1
-fi=16
-fi-=-1
-el=19
-el-=-1
-lo=3
-no=-1
-deep=512
+deep_ok=true
 same=true
-deep=0
-same=false
-deep=0
-same=false
-deep=1025
+deep_ok=false
+deep_ok=false
+deep_ok=true
 same=true

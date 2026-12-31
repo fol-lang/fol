@@ -139,7 +139,7 @@ pro[] drive(text: str, goal: str, domake: bol): table::Make = {
         * { }
     };
 
-    [mut, bor]mk.load_db(std::fs::read_file(db_path()));
+    [mut, bor]mk.load_db(std::fs::read_file(db_path()) || "");
 
     var[mut] node: int = mk.first;
     when(.len(goal) > 0) {
@@ -160,8 +160,7 @@ pro[] drive(text: str, goal: str, domake: bol): table::Make = {
     // when commands actually ran.
     when(domake) {
         case(true) {
-            var wrote: int = std::fs::write_file(db_path(), [bor]mk.db_text());
-            when(wrote != 0) {
+            when(check(std::fs::write_file(db_path(), [bor]mk.db_text()))) {
                 case(true) { [mut, bor]mk.complain("cannot write the stamp database"); }
                 * { }
             }
@@ -264,15 +263,15 @@ pro[] expect(label: str, ok: bol): int = {
 pro[] main(): int = {
     var dir: str = work_dir();
     var wiped: int = std::os::shell("rm -rf " + dir + " && mkdir -p " + dir);
-    var seeded: int = std::fs::write_file(dir + "/a.txt", "one\n");
+    var seeded_ok: bol = not check(std::fs::write_file(dir + "/a.txt", "one\n"));
     var[mut] bad: int = 0;
-    bad = bad + expect("temp directory prepared", (wiped == 0) and (seeded == 0));
+    bad = bad + expect("temp directory prepared", (wiped == 0) and seeded_ok);
 
     std::io::echo_str("-- dry run (-n): the plan, without running it");
     var dry: table::Make = drive(diamond(), "", false);
     bad = bad + expect("dry run is clean", .len(dry.problem) == 0);
     bad = bad + expect("dry run echoes all four recipe lines", reader::line_count(dry.spoken) == 4);
-    bad = bad + expect("dry run built nothing", .len(std::fs::read_file(dir + "/d.txt")) == 0);
+    bad = bad + expect("dry run built nothing", .len(std::fs::read_file(dir + "/d.txt") || "") == 0);
 
     std::io::echo_str("-- first build");
     var first: table::Make = drive(diamond(), "", true);
@@ -283,7 +282,7 @@ pro[] main(): int = {
     bad = bad + expect("a is visited before b", std::strn::find(first.order, "/a.txt") < std::strn::find(first.order, "/b.txt"));
     bad = bad + expect("c is visited before d", std::strn::find(first.order, "/c.txt") < std::strn::find(first.order, "/d.txt"));
     bad = bad + expect("all three targets were made", contains(first.rebuilt, "/b.txt") and contains(first.rebuilt, "/c.txt") and contains(first.rebuilt, "/d.txt"));
-    bad = bad + expect("d.txt holds both branches", std::fs::read_file(dir + "/d.txt") == "B:one\nC:one\n");
+    bad = bad + expect("d.txt holds both branches", (std::fs::read_file(dir + "/d.txt") || "") == "B:one\nC:one\n");
 
     std::io::echo_str("-- second build, nothing changed");
     var again: table::Make = drive(diamond(), "", true);
@@ -293,21 +292,21 @@ pro[] main(): int = {
     bad = bad + expect("the whole graph is still walked", topological(again));
 
     std::io::echo_str("-- rewrite the source with the same bytes");
-    var idle: int = std::fs::write_file(dir + "/a.txt", "one\n");
+    var idle_ok: bol = not check(std::fs::write_file(dir + "/a.txt", "one\n"));
     var same: table::Make = drive(diamond(), "", true);
     // Real make rebuilds here: the mtime moved. This port compares content, so
     // it does not. Deviation 1, made visible.
-    bad = bad + expect("identical content is not a change", (idle == 0) and (.len(same.rebuilt) == 0));
+    bad = bad + expect("identical content is not a change", idle_ok and (.len(same.rebuilt) == 0));
 
     std::io::echo_str("-- change the source");
-    var touched: int = std::fs::write_file(dir + "/a.txt", "two\n");
+    var touched_ok: bol = not check(std::fs::write_file(dir + "/a.txt", "two\n"));
     var third: table::Make = drive(diamond(), "", true);
     std::io::echo_str("   made:  " + third.rebuilt);
-    bad = bad + expect("third build is clean", (touched == 0) and (.len(third.problem) == 0));
+    bad = bad + expect("third build is clean", touched_ok and (.len(third.problem) == 0));
     bad = bad + expect("everything downstream was remade", contains(third.rebuilt, "/b.txt") and contains(third.rebuilt, "/c.txt") and contains(third.rebuilt, "/d.txt"));
-    bad = bad + expect("d.txt was rewritten", std::fs::read_file(dir + "/d.txt") == "B:two\nC:two\n");
+    bad = bad + expect("d.txt was rewritten", (std::fs::read_file(dir + "/d.txt") || "") == "B:two\nC:two\n");
     // $? named the dependencies that actually moved, once per rebuild of d.
-    bad = bad + expect("the changed-dependency log has one line per rebuild", reader::line_count(std::fs::read_file(dir + "/changed.log")) == 2);
+    bad = bad + expect("the changed-dependency log has one line per rebuild", reader::line_count(std::fs::read_file(dir + "/changed.log") || "") == 2);
 
     std::io::echo_str("-- build just one branch");
     var branch: table::Make = drive(diamond(), dir + "/b.txt", true);
@@ -326,12 +325,12 @@ pro[] main(): int = {
 
     std::io::echo_str("-- .SILENT and an inline recipe");
     var quiet: table::Make = drive(hushed(), "", true);
-    bad = bad + expect("the inline recipe ran", std::fs::read_file(dir + "/q.txt") == "inline\n");
+    bad = bad + expect("the inline recipe ran", (std::fs::read_file(dir + "/q.txt") || "") == "inline\n");
     bad = bad + expect(".SILENT printed nothing", (.len(quiet.problem) == 0) and (.len(quiet.spoken) == 0));
 
     std::io::echo_str("-- a command that fails");
     var kept: table::Make = drive(forgiving(), "", true);
-    bad = bad + expect("a '-' command's failure is ignored", (.len(kept.problem) == 0) and (std::fs::read_file(dir + "/r.txt") == "ok\n"));
+    bad = bad + expect("a '-' command's failure is ignored", (.len(kept.problem) == 0) and ((std::fs::read_file(dir + "/r.txt") || "") == "ok\n"));
     var stopped: table::Make = drive(doomed(), "", true);
     std::io::echo_str("   " + stopped.problem);
     bad = bad + expect("an unprefixed failure stops the build", contains(stopped.problem, "Command failed for"));

@@ -131,11 +131,11 @@ thm witness_rect_reqs:
     wit 2;
 };
 
-// std::nums conditional theorems
+// std::math conditional theorems
 thm witness_nums_conds:
     exi v: int, exi lo: int, exi hi: int,
         lo <= hi and lo <= v and v <= hi and
-        std::nums::clamp_int(v, lo, hi) == v = prf {
+        std::math::clamp_int(v, lo, hi) == v = prf {
     wit 5;
     wit 0;
     wit 10;
@@ -144,7 +144,7 @@ thm witness_nums_conds:
 thm witness_nums_gcd_cond:
     exi x: int, exi y: int,
         x != -9223372036854775808 and y != -9223372036854775808 and
-        std::nums::gcd(x, y) == 6 = prf {
+        std::math::gcd(x, y) == 6 = prf {
     wit 18;
     wit 12;
 };
@@ -330,9 +330,9 @@ fun[ens = true] bad_rect(): std::math::Rect = {
         r#"
 use std: pkg = {"std"};
 thm bad_clamp(v, lo, hi: int):
-    lo <= hi -> std::nums::clamp_int(v, lo, hi) < lo = prf {
+    lo <= hi -> std::math::clamp_int(v, lo, hi) < lo = prf {
     fix h;
-    unf std::nums::clamp_int;
+    unf std::math::clamp_int;
     lia;
 };
 "#,

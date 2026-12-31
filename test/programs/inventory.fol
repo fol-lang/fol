@@ -94,7 +94,7 @@ fun (Inventory[bor])by_value(): vec[Line] = {
         lines.push({ total = item.price * item.quantity, name = item.name });
     };
     lines.sort();
-    return std::vecs::reverse(lines);
+    return std::vecs::reverse([bor]lines);
 };
 
 fun (Inventory[bor])count_in(category: Category): int = {

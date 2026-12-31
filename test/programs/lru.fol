@@ -99,7 +99,7 @@ fun (Cache[V][bor])order(V: clone)(): str = {
         keys.push(self.slots[pos].key);
         pos = self.slots[pos].older;
     };
-    return std::strn::join(keys, " ");
+    return std::strn::join([bor]keys, " ");
 };
 
 typ Page: rec = { title: str, size: int };

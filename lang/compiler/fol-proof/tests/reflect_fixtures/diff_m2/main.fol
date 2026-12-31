@@ -68,11 +68,11 @@ fun[exp] ord_max_chr(a: chr, b: chr): chr = {
 };
 
 fun[exp] ord_is_sorted_int(xs: vec[int]): bol = {
-    return std::vecs::is_sorted(xs);
+    return std::vecs::is_sorted([bor]xs);
 };
 
 fun[exp] ord_bsearch_int(xs: vec[int], target: int): int = {
-    return std::vecs::binary_search(xs, target);
+    return std::vecs::binary_search([bor]xs, target);
 };
 
 // 3. Pure CallIndirect HOFs
@@ -97,19 +97,19 @@ fun[exp] hof_twice_inc(x: int): int = {
 };
 
 fun[exp] hof_map_inc(xs: vec[int]): vec[int] = {
-    return std::iter::map_to(xs, inc_one);
+    return std::iter::map_to([bor]xs, inc_one);
 };
 
 fun[exp] hof_filter_pos(xs: vec[int]): vec[int] = {
-    return std::iter::filter(xs, is_positive);
+    return std::iter::filter([bor]xs, is_positive);
 };
 
 fun[exp] hof_count_pos(xs: vec[int]): int = {
-    return std::iter::count_if(xs, is_positive);
+    return std::iter::count_if([bor]xs, is_positive);
 };
 
 fun[exp] hof_fold_sum(xs: vec[int], init: int): int = {
-    return std::iter::fold(xs, init, add_pair);
+    return std::iter::fold([bor]xs, init, add_pair);
 };
 
 // 4. std::math wrappers for multi-field record dispatch

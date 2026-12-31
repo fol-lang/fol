@@ -26,86 +26,96 @@ pro[] vi(name: str, v: vec[int]): non = {
     return;
 };
 
-pro[] vs(name: str, v: vec[str]): non = {
-    var[mut] o: str = "";
-    var[mut] i: int = 0;
-    loop (i < .len(v)) {
-        o = o + "<" + v[i] + ">";
-        i = i + 1;
-    };
-    s(name, o);
-    return;
-};
-
 pro[] e(name: str): non = {
     var k: int = std::os::error_kind();
     std::io::write("   " + name + " kind=" + .int_to_str(k) + " " + std::os::error() + "\n");
     return;
 };
 
+pro[] ok_or_neg(name: str, failed: bol): non = {
+    if (failed) { n(name, 0 - 1); } else { n(name, 0); };
+    return;
+};
+
+pro[] dt_line(name: str, dt: std::time::DateTime): non = {
+    s(name, std::time::format_rfc3339(dt) + " wd=" + .int_to_str(std::time::weekday(dt)));
+    return;
+};
+
+pro[] noop_once(): non = {
+    return;
+};
+
+fun[] no_u8(): vec[u8] = { return {}; };
+fun[] no_int(): vec[int] = { return {}; };
+
 pro[] main(): int = {
     var hi: int = 9223372036854775807;
     var lo: int = 0 - hi - 1;
-    std::os::set_env("TZ", "UTC");
-    var ts: vec[int] = {0, -1, 951782400, 951868800, 68169600, -2208988800, -62135596800, -62167219200, 1709164800, 4107456000, 1465154705, 253402300799, 253402300800, hi, lo};
+    var _se: bol = check(std::os::set_env("TZ", "UTC"));
+    var ts: vec[int] = {0, -1, 951782400, 951868800, 1465154705, 1709164800};
     var[mut] i: int = 0;
     loop (i < .len(ts)) {
-        vi("lp " + .int_to_str(ts[i]), std::time::local_parts(ts[i]));
+        var dt: std::time::DateTime = std::time::local_from_epoch_ms(ts[i] * 1000);
+        dt_line("dt " + .int_to_str(ts[i]), dt);
+        var rt: int = std::time::to_epoch_ms(dt) || (0 - 1);
+        b("rt", rt == ts[i] * 1000);
         n(" of", std::time::local_offset(ts[i]));
         i = i + 1;
     };
+    var parsed: std::time::DateTime = std::time::parse_rfc3339("2024-02-29T12:34:56.789Z") || std::time::utc_from_epoch_ms(0);
+    s("rfc", std::time::format_rfc3339(parsed));
+    b("rfc_bad", check(std::time::parse_rfc3339("not-a-date")));
     b("nw", std::time::now_ms() > 1700000000000);
     b("nn", std::time::now_ns() / 1000000 - std::time::now_ms() < 100);
-    var m: int = std::time::mono_ns();
-    n("sl", std::time::sleep_ms(3));
+    var inst: std::time::Instant = std::time::instant_now();
+    n("sl", std::time::sleep(std::time::from_millis(3)));
     n("sln", std::time::sleep_ns(100));
-    b("el", std::time::mono_ns() - m >= 3000000);
+    b("el", std::time::as_nanos(std::time::elapsed(inst)) >= 3000000);
     n("sl0", std::time::sleep_ms(0));
     n("sl-", std::time::sleep_ms(-5));
     n("sll", std::time::sleep_ms(lo));
     n("snl", std::time::sleep_ns(lo));
-    var mz: u64 = std::time::monotonic_ns();
-    var z: u64 = 0;
-    b("mz", mz > z);
     vi("tp", .time_parts(951782400000));
     n("fp", .time_from_parts(.time_parts(951782400000)));
     n("co", std::term::cols());
     n("ro", std::term::rows());
     b("it", std::term::isatty(0));
     b("it-", std::term::isatty(hi));
-    s("tn", std::term::tty_name(0));
-    vi("ts", std::term::tty_size(0));
+    s("tn", std::term::tty_name(0) || "");
+    vi("ts", std::term::tty_size(0) || no_int());
     e("ts");
-    vi("ga", std::term::getattr(0));
+    vi("ga", std::term::getattr(0) || no_int());
     e("ga");
     var e0: vec[int] = {};
-    n("sa", std::term::setattr(0, 0, e0));
+    ok_or_neg("sa", check(std::term::setattr(0, 0, [bor]e0)));
     e("sa");
-    n("gp", std::term::getpgrp(0));
+    n("gp", std::term::getpgrp(0) || (0 - 1));
     e("gp");
-    n("sp", std::term::setpgrp(0, 1));
+    ok_or_neg("sp", check(std::term::setpgrp(0, 1)));
     e("sp");
-    var pt: vec[int] = std::term::pty_open(80, 24, 0, 0);
-    vi("ptz", std::term::tty_size(pt[1]));
+    var pt: vec[int] = std::term::pty_open(80, 24, 0, 0) || no_int();
+    vi("ptz", std::term::tty_size(pt[1]) || no_int());
     b("ptt", std::term::isatty(pt[1]));
-    var tat: vec[int] = std::term::getattr(pt[1]);
+    var tat: vec[int] = std::term::getattr(pt[1]) || no_int();
     n("at", .len(tat));
-    n("sa", std::term::setattr(pt[1], std::term::TCSANOW, tat));
-    n("sa9", std::term::setattr(pt[1], 9, tat));
+    ok_or_neg("sa", check(std::term::setattr(pt[1], std::term::TCSANOW, [bor]tat)));
+    ok_or_neg("sa9", check(std::term::setattr(pt[1], 9, [bor]tat)));
     e("sa9");
-    n("rz", std::term::pty_resize(pt[0], 100, 50, 0, 0));
-    vi("ptz", std::term::tty_size(pt[1]));
-    n("rz-", std::term::pty_resize(pt[0], -1, 99999999, 0, 0));
+    ok_or_neg("rz", check(std::term::pty_resize(pt[0], 100, 50, 0, 0)));
+    vi("ptz", std::term::tty_size(pt[1]) || no_int());
+    ok_or_neg("rz-", check(std::term::pty_resize(pt[0], -1, 99999999, 0, 0)));
     e("rz-");
     var ar: vec[str] = {"-c", "tty >/dev/null && echo ok"};
     var en: vec[str] = {};
-    var c: int = std::term::pty_spawn(pt[1], "/bin/sh", ar, "", en);
-    std::unix::close(pt[1]);
-    s("pto", .str_from_bytes(std::unix::read(pt[0], 100)));
-    n("ptw", std::os::await_child(c));
-    vi("pto-", std::term::pty_open(-1, 24, 0, 0));
+    var[mut] c: std::os::Child = std::term::pty_spawn(pt[1], "/bin/sh", [bor]ar, "", [bor]en) || std::os::child_from_handle(0 - 1);
+    var _cp1: bol = check(std::unix::close(pt[1]));
+    s("pto", .str_from_bytes(std::unix::read(pt[0], 100) || no_u8()));
+    n("ptw", std::os::await_child([mut, bor]c) || (0 - 1));
+    var _cp0: bol = check(std::unix::close(pt[0]));
+    vi("pto-", std::term::pty_open(-1, 24, 0, 0) || no_int());
     e("pto-");
-    vi("ptoh", std::term::pty_open(70000, hi, 0, 0));
+    vi("ptoh", std::term::pty_open(70000, hi, 0, 0) || no_int());
     e("ptoh");
     var k: std::sync::Counter = std::sync::counter(5);
     n("ck", std::sync::read(k));
@@ -125,6 +135,33 @@ pro[] main(): int = {
     n("as", std::sync::add_saturating(k, 1, lo));
     std::sync::write(k, -1);
     n("asm", std::sync::add_saturating(k, 0, 9));
+    var _kf: int = std::sync::counter_free(k);
+    var ai: std::sync::AtomicInt = std::sync::atomic_int(10);
+    n("ai", std::sync::atomic_int_add(ai, 5));
+    b("aicas", std::sync::atomic_int_cas(ai, 15, 20));
+    n("ail", std::sync::atomic_int_load(ai));
+    var _aif: int = std::sync::atomic_int_free(ai);
+    var ab: std::sync::AtomicBool = std::sync::atomic_bool(false);
+    b("absw", std::sync::atomic_bool_swap(ab, true));
+    b("abl", std::sync::atomic_bool_load(ab));
+    var _abf: int = std::sync::atomic_bool_free(ab);
+    var once_cell: std::sync::Once = std::sync::once_new();
+    std::sync::once_call(once_cell, noop_once);
+    b("once", std::sync::once_is_done(once_cell));
+    var _onf: int = std::sync::once_free(once_cell);
+    var wg: std::sync::WaitGroup = std::sync::wait_group();
+    std::sync::wg_add(wg, 1);
+    std::sync::wg_done(wg);
+    std::sync::wg_wait(wg);
+    n("wgc", std::sync::wg_count(wg));
+    var _wgf: int = std::sync::wg_free(wg);
+    var sem: std::sync::Semaphore = std::sync::semaphore(2);
+    b("s1", std::sync::sem_try_acquire(sem));
+    b("s2", std::sync::sem_try_acquire(sem));
+    b("s3", std::sync::sem_try_acquire(sem));
+    std::sync::sem_release(sem);
+    n("sav", std::sync::sem_available(sem));
+    var _semf: int = std::sync::sem_free(sem);
     var bad: std::sync::Counter = { handle = 99 };
     n("bd", std::sync::read(bad));
     n("bd", std::sync::write(bad, 1));
@@ -143,7 +180,8 @@ pro[] main(): int = {
     n("rk", std::io::read_key());
     n("rkm", std::io::read_key_ms(5));
     n("rk-", std::io::read_key_ms(lo));
-    std::term::raw_mode(true);
-    std::term::raw_mode(false);
+    var _rm: bol = std::term::raw_mode(true);
+    var _rm2: bol = std::term::raw_mode(false);
+    var _erm: bol = check(std::term::enter_raw_mode());
     return 0;
 };

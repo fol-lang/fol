@@ -62,7 +62,7 @@ Accessing namespaces is done through the double-colon operator `::`:
 
 ```fol
 use std: pkg = {"std"};
-var shown: int = std::nums::gcd(84, 36);
+var shown: int = std::math::gcd(84, 36);
 ```
 
 This particular namespace is part of bundled `std`, so the package must use a

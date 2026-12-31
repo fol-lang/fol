@@ -883,6 +883,31 @@ fn make_tree(path: ptr, len: u64) -> i64 {
     ret
 }
 
+// Atomically creates a single directory with mode (mkdir(2)), failing if it exists.
+.export fn fol_rt_create_dir_exclusive(p: ptr, len: u64, mode: i64) -> i64 {
+    push rbx; push r12; push r13
+    mov r13, rdx
+    call @__fol_rt_cpath
+    mov rbx, rax
+    mov rax, -4100
+    test rbx, rbx
+    jz .finish
+    mov rdi, rbx
+    mov rsi, r13
+    and esi, 0xfff
+    mov eax, 83
+    syscall
+    mov r12, rax
+    mov rdi, rbx
+    call @__fol_rt_cpath_free
+    mov rax, r12
+.finish:
+    mov rdi, rax
+    call @__fol_rt_finish
+    pop r13; pop r12; pop rbx
+    ret
+}
+
 // Stores the name of a working directory too deep for the kernel to spell, or
 // an empty text. Each parent is searched for the directory below it, and names
 // are collected backwards.

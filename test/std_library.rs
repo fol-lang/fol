@@ -63,6 +63,24 @@ fn run(name: &str, arguments: &[&str]) -> Output {
 /// Runs both builds, which end with `code` and print the recorded text.
 fn check(name: &str, code: i32) {
     let recorded = repository().join("test/std").join(format!("{name}.txt"));
+    if std::env::var_os("FOL_EXPECTED_UPDATE").is_some() {
+        let output = run(name, &[]);
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{name} debug: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        std::fs::write(&recorded, &output.stdout).expect("write recorded text");
+        let release = run(name, &["--release"]);
+        assert_eq!(
+            String::from_utf8_lossy(&release.stdout),
+            String::from_utf8_lossy(&output.stdout),
+            "{name} release mismatch"
+        );
+        assert_eq!(release.status.code(), Some(code), "{name} release");
+        return;
+    }
     let expected = std::fs::read(&recorded).expect("recorded text");
     for arguments in [&[][..], &["--release"][..]] {
         let output = run(name, arguments);
@@ -100,6 +118,7 @@ programs! {
     digests: 0,
     documented: 0,
     encodings: 0,
+    enhanced_surface: 0,
     extremes: 101,
     files: 0,
     formatting: 0,

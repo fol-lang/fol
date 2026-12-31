@@ -37,7 +37,8 @@ pro (Scanner[mut, bor])next(): Lexeme / str = {
                 else if (byte == 35) { self.state = State::InComment; }
                 else if (std::strn::contains("+-*/=<>(){};,", letter)) {
                     var pair: str = letter + std::strn::sub(self.source, self.place, 1);
-                    if (std::vecs::contains({ "==", "<=", ">=" }, pair)) {
+                    var two_char: vec[str] = { "==", "<=", ">=" };
+                    if (std::vecs::contains([bor]two_char, pair)) {
                         var second: str = self.advance();
                         return self.finish(Token::Sign(pair));
                     };

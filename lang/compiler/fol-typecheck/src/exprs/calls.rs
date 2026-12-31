@@ -666,6 +666,14 @@ const CONTAINER_TYPED_INTRINSICS: &[&str] = &[
     "sys_getrlimit",
     "sys_getrusage",
     "hash_bytes",
+    "bytes_zero",
+    "process_execve",
+    "udp_try_recv_from",
+    "udp_try_send_to",
+    "net_interfaces",
+    "iobuf_read",
+    "iobuf_write",
+    "uring_wait",
 ];
 
 /// Fixed (params, result) signature for a terminal/OS runtime hook, or None
@@ -907,6 +915,45 @@ fn terminal_intrinsic_signature(
             builtins.int,
         )),
         "sys_hostname" => Some((Vec::new(), builtins.str_)),
+        "udp_last_peer" => Some((Vec::new(), builtins.str_)),
+        "atomic_free" | "file_datasync" | "unix_accept_nb" | "netlink_open" | "tcp_accept_nb"
+        | "iobuf_alloc" | "iobuf_free" | "iobuf_len" | "uring_open" | "uring_close"
+        | "uring_submit" => Some((vec![builtins.int], builtins.int)),
+        "tcp_connect_start" => Some((vec![builtins.str_], builtins.int)),
+        "create_dir_exclusive" | "unix_connect_start" => {
+            Some((vec![builtins.str_, builtins.int], builtins.int))
+        }
+        "file_open_flags" => Some((
+            vec![builtins.str_, builtins.int, builtins.int],
+            builtins.int,
+        )),
+        "pidfd_open" => Some((vec![builtins.int, builtins.bool_], builtins.int)),
+        "sock_open" => Some((
+            vec![builtins.int, builtins.int, builtins.bool_],
+            builtins.int,
+        )),
+        "sock_bind" => Some((vec![builtins.int, builtins.str_], builtins.int)),
+        "sock_listen" | "uring_prep_nop" => Some((vec![builtins.int, builtins.int], builtins.int)),
+        "timerfd_arm_ns" | "uring_prep_timeout" | "uring_prep_cancel" | "uring_prep_close" => {
+            Some((vec![builtins.int; 3], builtins.int))
+        }
+        "udp_join_multicast" | "udp_leave_multicast" => Some((
+            vec![builtins.int, builtins.str_, builtins.str_],
+            builtins.int,
+        )),
+        "fd_read_buf" | "fd_write_buf" | "uring_prep_poll" => {
+            Some((vec![builtins.int; 4], builtins.int))
+        }
+        "file_pread_buf" | "file_pwrite_buf" => Some((vec![builtins.int; 5], builtins.int)),
+        "uring_prep_read" | "uring_prep_write" => Some((vec![builtins.int; 7], builtins.int)),
+        "uring_prep_accept" | "uring_prep_fsync" => Some((
+            vec![builtins.int, builtins.int, builtins.bool_, builtins.int],
+            builtins.int,
+        )),
+        "uring_prep_connect" => Some((
+            vec![builtins.int, builtins.int, builtins.str_, builtins.int],
+            builtins.int,
+        )),
         _ => None,
     }
 }
@@ -1132,6 +1179,14 @@ fn type_terminal_intrinsic(
             "child_wait_info" => (vec![int_, typed.builtin_types().bool_], ints),
             "sys_uname" => (Vec::new(), strs),
             "hash_bytes" => (vec![bytes], int_),
+            "bytes_zero" => (vec![bytes], int_),
+            "process_execve" => (vec![str_, strs, strs], int_),
+            "udp_try_recv_from" => (vec![int_, int_], bytes),
+            "udp_try_send_to" => (vec![int_, str_, bytes], int_),
+            "net_interfaces" => (Vec::new(), strs),
+            "iobuf_read" => (vec![int_, int_, int_], bytes),
+            "iobuf_write" => (vec![int_, int_, bytes], int_),
+            "uring_wait" => (vec![int_, int_, int_], ints),
             other => unreachable!("container-typed intrinsic '{other}' has no signature"),
         }
     } else {

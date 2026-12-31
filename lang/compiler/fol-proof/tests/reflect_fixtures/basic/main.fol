@@ -13,5 +13,5 @@ fun[exp] safe_div(a, b: int): int / int = {
 };
 
 fun[] main(): int = {
-    return std::nums::gcd(84, 36) + half_sum(1, 2);
+    return std::math::gcd(84, 36) + half_sum(1, 2);
 };

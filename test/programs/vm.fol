@@ -147,7 +147,7 @@ pro[] execute(name: str, code: vec[Op]): int = {
         std::io::echo_str(name + ": " + fault_text(fault));
         0 - 1;
     };
-    std::io::echo_str(name + " [" + std::strn::join(vm.output, " ") + "] " + std::fmt::int_to_str(steps));
+    std::io::echo_str(name + " [" + std::strn::join([bor]vm.output, " ") + "] " + std::fmt::int_to_str(steps));
     return steps;
 };
 

@@ -211,6 +211,46 @@ fn parse_v6(p: ptr, end: ptr, out: ptr) -> ptr {
     ret
 }
 
+// Reads a bare IPv4 or IPv6 address (no port) into out (28B): returns 16 (v4),
+// 28 (v6), or 0 on invalid input.
+.export fn __fol_rt_parse_ip(p: ptr, end: ptr, out: ptr) -> u64 {
+    push rbx; push r12; push r13
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13, rdx
+    mov rdi, rdx
+    mov esi, 28
+    call @__fol_rt_zero
+    mov rdi, rbx
+    mov rsi, r12
+    call @parse_v4
+    test rdx, rdx
+    jz .try_v6
+    cmp rdx, r12
+    jne .try_v6
+    mov [r13 + 4], eax
+    mov word ptr [r13], 2
+    mov eax, 16
+    jmp .done
+.try_v6:
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [r13 + 8]
+    call @parse_v6
+    test rax, rax
+    jz .invalid
+    cmp rax, r12
+    jne .invalid
+    mov word ptr [r13], 10
+    mov eax, 28
+    jmp .done
+.invalid:
+    xor eax, eax
+.done:
+    pop r13; pop r12; pop rbx
+    ret
+}
+
 // Reads "address:port" or "[address%scope]:port" into the 28 bytes at out: the
 // size of the kernel address, or zero for any other text.
 .export fn __fol_rt_numeric_address(p: ptr, end: ptr, out: ptr) -> u64 {

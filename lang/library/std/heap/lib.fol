@@ -34,7 +34,7 @@ fun[exp] queue_pop(T: clone)(values: vec[T]): vec[T] = {
     return out;
 };
 
-fun[exp] queue_front(T: clone)(values: vec[T], fallback: T): T = {
+fun[exp] queue_front(T: clone)(values[bor]: vec[T], fallback: T): T = {
     if (.len(values) == 0) {
         return [cln]fallback;
     } else {
@@ -100,7 +100,7 @@ fun[exp] heap_push(T: ord + clone)(values: vec[T], value: T): vec[T] = {
 };
 
 // The smallest element, since this is a MIN-heap.
-fun[exp] heap_peek(T: ord + clone)(values: vec[T], fallback: T): T = {
+fun[exp] heap_peek(T: ord + clone)(values[bor]: vec[T], fallback: T): T = {
     if (.len(values) == 0) {
         return [cln]fallback;
     } else {
@@ -730,4 +730,330 @@ fun[exp] heap_drain(T: ord + clone)(values: vec[T]): vec[T] = {
         source = heap_pop([mov]source);
     };
     return out;
+};
+
+// O(1) amortized ring-buffer FIFO queue.
+typ[exp] Queue(T): rec = {
+    slots: vec[opt[T]],
+    head: int,
+    count: int,
+};
+
+typ[exp] QueuePop(T): rec = {
+    queue: Queue[T],
+    value: opt[T],
+};
+
+fun[exp] queue_new(T)(): Queue[T] = {
+    var[mut] slots: vec[opt[T]] = {};
+    return { slots = [mov]slots, head = 0, count = 0 };
+};
+
+fun[exp] queue_len(T)(q[bor]: Queue[T]): int = {
+    return q.count;
+};
+
+fun[exp] queue_is_empty(T)(q[bor]: Queue[T]): bol = {
+    return q.count == 0;
+};
+
+fun ring_grow(T: clone)(slots[bor]: vec[opt[T]], head: int, count: int): vec[opt[T]] = {
+    var old_cap: int = .len(slots);
+    var[mut] new_cap: int = old_cap * 2;
+    if (new_cap < 8) {
+        new_cap = 8;
+    } else {
+    };
+    var[mut] next: vec[opt[T]] = {};
+    next.reserve(new_cap);
+    var[mut] i: int = 0;
+    loop (i < count) {
+        var idx: int = (head + i) % old_cap;
+        next.push([cln]slots[idx]);
+        i = i + 1;
+    };
+    loop (i < new_cap) {
+        next.push(nil);
+        i = i + 1;
+    };
+    return next;
+};
+
+fun[exp] queue_push_back(T: clone)(q: Queue[T], value: T): Queue[T] = {
+    var[mut] slots: vec[opt[T]] = [mov]q.slots;
+    var[mut] head: int = q.head;
+    var count: int = q.count;
+    if (count == .len(slots)) {
+        slots = ring_grow([bor]slots, head, count);
+        head = 0;
+    } else {
+    };
+    var cap: int = .len(slots);
+    var tail: int = (head + count) % cap;
+    slots[tail] = [cln]value;
+    return { slots = [mov]slots, head = head, count = count + 1 };
+};
+
+fun[exp] queue_pop_front(T: clone)(q: Queue[T]): QueuePop[T] = {
+    if (q.count == 0) {
+        return { queue = q, value = nil };
+    } else {
+    };
+    var[mut] slots: vec[opt[T]] = [mov]q.slots;
+    var cap: int = .len(slots);
+    var got: opt[T] = [cln]slots[q.head];
+    slots[q.head] = nil;
+    var next_head: int = (q.head + 1) % cap;
+    return {
+        queue = { slots = [mov]slots, head = next_head, count = q.count - 1 },
+        value = got,
+    };
+};
+
+fun[exp] queue_peek_front(T: clone)(q[bor]: Queue[T]): opt[T] = {
+    if (q.count == 0) {
+        return nil;
+    } else {
+    };
+    return [cln]q.slots[q.head];
+};
+
+fun[exp] queue_to_vec(T: clone)(q[bor]: Queue[T]): vec[T] = {
+    var[mut] out: vec[T] = {};
+    var cap: int = .len(q.slots);
+    if (cap == 0 or q.count == 0) {
+        return out;
+    } else {
+    };
+    var[mut] i: int = 0;
+    loop (i < q.count) {
+        var idx: int = (q.head + i) % cap;
+        when(q.slots[idx]) {
+            on(v) { out.push([cln]v); }
+            * { }
+        }
+        i = i + 1;
+    };
+    return out;
+};
+
+// O(1) amortized ring-buffer double-ended queue.
+typ[exp] Deque(T): rec = {
+    slots: vec[opt[T]],
+    head: int,
+    count: int,
+};
+
+typ[exp] DequePop(T): rec = {
+    deque: Deque[T],
+    value: opt[T],
+};
+
+fun[exp] deque_new(T)(): Deque[T] = {
+    var[mut] slots: vec[opt[T]] = {};
+    return { slots = [mov]slots, head = 0, count = 0 };
+};
+
+fun[exp] deque_len(T)(d[bor]: Deque[T]): int = {
+    return d.count;
+};
+
+fun[exp] deque_is_empty(T)(d[bor]: Deque[T]): bol = {
+    return d.count == 0;
+};
+
+fun[exp] deque_push_back(T: clone)(d: Deque[T], value: T): Deque[T] = {
+    var[mut] slots: vec[opt[T]] = [mov]d.slots;
+    var[mut] head: int = d.head;
+    var count: int = d.count;
+    if (count == .len(slots)) {
+        slots = ring_grow([bor]slots, head, count);
+        head = 0;
+    } else {
+    };
+    var cap: int = .len(slots);
+    var tail: int = (head + count) % cap;
+    slots[tail] = [cln]value;
+    return { slots = [mov]slots, head = head, count = count + 1 };
+};
+
+fun[exp] deque_push_front(T: clone)(d: Deque[T], value: T): Deque[T] = {
+    var[mut] slots: vec[opt[T]] = [mov]d.slots;
+    var[mut] head: int = d.head;
+    var count: int = d.count;
+    if (count == .len(slots)) {
+        slots = ring_grow([bor]slots, head, count);
+        head = 0;
+    } else {
+    };
+    var cap: int = .len(slots);
+    var next_head: int = (head + cap - 1) % cap;
+    slots[next_head] = [cln]value;
+    return { slots = [mov]slots, head = next_head, count = count + 1 };
+};
+
+fun[exp] deque_pop_front(T: clone)(d: Deque[T]): DequePop[T] = {
+    if (d.count == 0) {
+        return { deque = d, value = nil };
+    } else {
+    };
+    var[mut] slots: vec[opt[T]] = [mov]d.slots;
+    var cap: int = .len(slots);
+    var got: opt[T] = [cln]slots[d.head];
+    slots[d.head] = nil;
+    var next_head: int = (d.head + 1) % cap;
+    return {
+        deque = { slots = [mov]slots, head = next_head, count = d.count - 1 },
+        value = got,
+    };
+};
+
+fun[exp] deque_pop_back(T: clone)(d: Deque[T]): DequePop[T] = {
+    if (d.count == 0) {
+        return { deque = d, value = nil };
+    } else {
+    };
+    var[mut] slots: vec[opt[T]] = [mov]d.slots;
+    var cap: int = .len(slots);
+    var back_idx: int = (d.head + d.count - 1) % cap;
+    var got: opt[T] = [cln]slots[back_idx];
+    slots[back_idx] = nil;
+    return {
+        deque = { slots = [mov]slots, head = d.head, count = d.count - 1 },
+        value = got,
+    };
+};
+
+fun[exp] deque_peek_front(T: clone)(d[bor]: Deque[T]): opt[T] = {
+    if (d.count == 0) {
+        return nil;
+    } else {
+    };
+    return [cln]d.slots[d.head];
+};
+
+fun[exp] deque_peek_back(T: clone)(d[bor]: Deque[T]): opt[T] = {
+    if (d.count == 0) {
+        return nil;
+    } else {
+    };
+    var cap: int = .len(d.slots);
+    var back_idx: int = (d.head + d.count - 1) % cap;
+    return [cln]d.slots[back_idx];
+};
+
+fun[exp] deque_to_vec(T: clone)(d[bor]: Deque[T]): vec[T] = {
+    var[mut] out: vec[T] = {};
+    var cap: int = .len(d.slots);
+    if (cap == 0 or d.count == 0) {
+        return out;
+    } else {
+    };
+    var[mut] i: int = 0;
+    loop (i < d.count) {
+        var idx: int = (d.head + i) % cap;
+        when(d.slots[idx]) {
+            on(v) { out.push([cln]v); }
+            * { }
+        }
+        i = i + 1;
+    };
+    return out;
+};
+
+// Binary priority queue parameterized by a comparator (< 0 means higher priority).
+typ[exp] PriorityQueue(T): rec = {
+    items: vec[T],
+};
+
+typ[exp] PqPop(T): rec = {
+    queue: PriorityQueue[T],
+    value: opt[T],
+};
+
+fun[exp] pq_new(T)(): PriorityQueue[T] = {
+    var[mut] items: vec[T] = {};
+    return { items = [mov]items };
+};
+
+fun vec_len(T)(xs[bor]: vec[T]): int = {
+    return .len(xs);
+};
+
+fun[exp] pq_len(T)(pq[bor]: PriorityQueue[T]): int = {
+    return vec_len([bor]pq.items);
+};
+
+fun[exp] pq_is_empty(T)(pq[bor]: PriorityQueue[T]): bol = {
+    return vec_len([bor]pq.items) == 0;
+};
+
+fun[exp] pq_peek(T: clone)(pq[bor]: PriorityQueue[T]): opt[T] = {
+    if (.len(pq.items) == 0) {
+        return nil;
+    } else {
+    };
+    return [cln]pq.items[0];
+};
+
+fun[exp] pq_push(T: clone)(
+    pq: PriorityQueue[T],
+    value: T,
+    cmp: {fun (a: T, b: T): int},
+): PriorityQueue[T] = {
+    var[mut] out: vec[T] = [mov]pq.items;
+    out.push([cln]value);
+    var[mut] child: int = .len(out) - 1;
+    loop (child > 0) {
+        var parent: int = (child - 1) / 2;
+        if (cmp([cln]out[parent], [cln]out[child]) <= 0) {
+            return { items = [mov]out };
+        } else {
+        };
+        out.swap(parent, child);
+        child = parent;
+    };
+    return { items = [mov]out };
+};
+
+fun[exp] pq_pop(T: clone)(
+    pq: PriorityQueue[T],
+    cmp: {fun (a: T, b: T): int},
+): PqPop[T] = {
+    var total: int = .len(pq.items);
+    if (total == 0) {
+        return { queue = pq, value = nil };
+    } else {
+    };
+    var[mut] out: vec[T] = [mov]pq.items;
+    var top: T = [cln]out[0];
+    if (total == 1) {
+        out.remove_at(0);
+        return { queue = { items = [mov]out }, value = top };
+    } else {
+    };
+    out.swap(0, total - 1);
+    out.remove_at(total - 1);
+    var size: int = .len(out);
+    var[mut] parent: int = 0;
+    loop (true) {
+        var left: int = parent * 2 + 1;
+        var right: int = left + 1;
+        var[mut] best: int = parent;
+        if (left < size and cmp([cln]out[left], [cln]out[best]) < 0) {
+            best = left;
+        } else {
+        };
+        if (right < size and cmp([cln]out[right], [cln]out[best]) < 0) {
+            best = right;
+        } else {
+        };
+        if (best == parent) {
+            return { queue = { items = [mov]out }, value = top };
+        } else {
+        };
+        out.swap(parent, best);
+        parent = best;
+    };
+    return { queue = { items = [mov]out }, value = top };
 };

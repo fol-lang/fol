@@ -41,12 +41,22 @@ pro resolve_wayland_socket(): str = {
     return std::path::join(runtime_dir, display);
 };
 
+fun[] no_u8(): vec[u8] = {
+    var empty: vec[u8] = {};
+    return empty;
+};
+
+fun[] no_int(): vec[int] = {
+    var empty: vec[int] = {};
+    return empty;
+};
+
 pro write_all(fd: int, data: vec[u8]): int = {
     var[mut] sent: int = 0;
     var total: int = .len(data);
     loop (sent < total) {
-        var slice: vec[u8] = std::vecs::slice(data, sent, total - sent);
-        var n: int = std::unix::write(fd, slice);
+        var slice: vec[u8] = std::vecs::slice([bor]data, sent, total - sent);
+        var n: int = std::unix::write(fd, [bor]slice) || (0 - 1);
         if (n <= 0) {
             return 0 - 1;
         } else {
@@ -69,22 +79,21 @@ pro[] main(): int = {
     } else {
     };
 
-    var wl_fd: int = std::unix::connect(sock_path, std::unix::SOCK_STREAM);
+    var wl_fd: int = std::unix::connect(sock_path, std::unix::SOCK_STREAM) || (0 - 1);
     if (wl_fd < 0) {
         std::io::write_err("unix connect failed: " + std::os::error() + "\n");
         return 2;
     } else {
     };
-    var nb_wl: int = std::unix::set_nonblock(wl_fd, true);
-    if (nb_wl != 0) {
-        var c0: int = std::unix::close(wl_fd);
+    if (check(std::unix::set_nonblock(wl_fd, true))) {
+        var _c0: bol = check(std::unix::close(wl_fd));
         return 3;
     } else {
     };
 
-    var pty_pair: vec[int] = std::term::pty_open(80, 24, 0, 0);
+    var pty_pair: vec[int] = std::term::pty_open(80, 24, 0, 0) || no_int();
     if (.len(pty_pair) != 2) {
-        var c1: int = std::unix::close(wl_fd);
+        var _c1: bol = check(std::unix::close(wl_fd));
         return 4;
     } else {
     };
@@ -95,25 +104,25 @@ pro[] main(): int = {
         "trap 'stty size; exit 0' WINCH; stty size; sleep 3 & wait $!",
     };
     var sh_env: vec[str] = {};
-    var child: int = std::term::pty_spawn(pty_slave, "/bin/sh", sh_args, "", sh_env);
-    var closed_slave: int = std::unix::close(pty_slave);
-    if (child <= 0) {
-        var cm0: int = std::unix::close(pty_master);
-        var cw0: int = std::unix::close(wl_fd);
+    var[mut] child: std::os::Child = std::term::pty_spawn(pty_slave, "/bin/sh", [bor]sh_args, "", [bor]sh_env) || std::os::child_from_handle(0 - 1);
+    var _closed_slave: bol = check(std::unix::close(pty_slave));
+    if (std::os::child_handle([bor]child) <= 0) {
+        var _cm0: bol = check(std::unix::close(pty_master));
+        var _cw0: bol = check(std::unix::close(wl_fd));
         return 5;
     } else {
     };
-    var nb_pty: int = std::unix::set_nonblock(pty_master, true);
+    var _nb_pty: bol = check(std::unix::set_nonblock(pty_master, true));
 
-    var ep: int = std::unix::epoll_open();
-    var timer: int = std::unix::timerfd_open(true);
+    var ep: int = std::unix::epoll_open() || (0 - 1);
+    var timer: int = std::unix::timerfd_open(true) || (0 - 1);
     var sigs: vec[int] = { std::os::SIGUSR2 };
-    var sigfd: int = std::unix::signalfd_open(sigs);
-    var arm_rc: int = std::unix::timerfd_arm(timer, 3000, 0);
-    var e1: int = std::unix::epoll_ctl(ep, std::unix::EPOLL_ADD, wl_fd, std::unix::EPOLL_IN);
-    var e2: int = std::unix::epoll_ctl(ep, std::unix::EPOLL_ADD, pty_master, std::unix::EPOLL_IN);
-    var e3: int = std::unix::epoll_ctl(ep, std::unix::EPOLL_ADD, timer, std::unix::EPOLL_IN);
-    var e4: int = std::unix::epoll_ctl(ep, std::unix::EPOLL_ADD, sigfd, std::unix::EPOLL_IN);
+    var sigfd: int = std::unix::signalfd_open([bor]sigs) || (0 - 1);
+    var _arm_rc: bol = check(std::unix::timerfd_arm(timer, 3000, 0));
+    var _e1: bol = check(std::unix::epoll_ctl(ep, std::unix::EPOLL_ADD, wl_fd, std::unix::EPOLL_IN));
+    var _e2: bol = check(std::unix::epoll_ctl(ep, std::unix::EPOLL_ADD, pty_master, std::unix::EPOLL_IN));
+    var _e3: bol = check(std::unix::epoll_ctl(ep, std::unix::EPOLL_ADD, timer, std::unix::EPOLL_IN));
+    var _e4: bol = check(std::unix::epoll_ctl(ep, std::unix::EPOLL_ADD, sigfd, std::unix::EPOLL_IN));
 
     var get_reg: vec[u8] = wire::encode_message(
         OBJ_DISPLAY,
@@ -138,13 +147,13 @@ pro[] main(): int = {
     var[mut] pty_done: bol = false;
     var[mut] proto_err: bol = false;
     var[mut] memfd: int = 0 - 1;
-    var[mut] fb_map: int = 0 - 1;
+    var[mut] fb_map: std::unix::Mmap = std::unix::mmap_from_handle(0 - 1);
     var[mut] rx_buf: vec[u8] = {};
     var[mut] pty_text: str = "";
     var[mut] timed_out: bol = false;
 
     loop ((not (wl_done and pty_done)) and (not timed_out) and (not proto_err)) {
-        var ready: vec[int] = std::unix::epoll_wait(ep, 8, 250);
+        var ready: vec[int] = std::unix::epoll_wait(ep, 8, 250) || no_int();
         var[mut] idx: int = 0;
         loop (idx + 1 < .len(ready)) {
             var handle: int = ready[idx];
@@ -152,7 +161,7 @@ pro[] main(): int = {
             idx = idx + 2;
 
             if (handle == wl_fd) {
-                var packet: vec[int] = std::unix::recv_fds(wl_fd, 4096, 8);
+                var packet: vec[int] = std::unix::recv_fds(wl_fd, 4096, 8) || no_int();
                 if (.len(packet) > 0) {
                     var byte_cnt: int = packet[0];
                     var[mut] bi: int = 0;
@@ -167,7 +176,7 @@ pro[] main(): int = {
                         var[mut] fi: int = 0;
                         loop (fi < fd_cnt) {
                             var extra_fd: int = packet[fd_cnt_idx + 1 + fi];
-                            var ce: int = std::unix::close(extra_fd);
+                            var _ce: bol = check(std::unix::close(extra_fd));
                             fi = fi + 1;
                         };
                     } else {
@@ -273,24 +282,24 @@ pro[] main(): int = {
 
                         var stride: int = FB_WIDTH * 4;
                         var fb_bytes: int = stride * FB_HEIGHT;
-                        memfd = std::unix::memfd_create("fol-wl-fb", fb_bytes);
+                        memfd = std::unix::memfd_create("fol-wl-fb", fb_bytes) || (0 - 1);
                         fb_map = std::unix::mmap_open(
                             memfd,
                             0,
                             fb_bytes,
                             std::unix::PROT_READ + std::unix::PROT_WRITE,
                             true,
-                        );
-                        var f0: int = std::unix::mmap_fill_u32(fb_map, 0, FB_WIDTH * FB_HEIGHT, COLOR_BG);
-                        var f1: int = std::unix::mmap_fill_rect_u32(fb_map, FB_WIDTH, 16, 16, 64, 32, COLOR_ACCENT);
+                        ) || std::unix::mmap_from_handle(0 - 1);
+                        var _f0: bol = check(std::unix::mmap_fill_u32([bor]fb_map, 0, FB_WIDTH * FB_HEIGHT, COLOR_BG));
+                        var _f1: bol = check(std::unix::mmap_fill_rect_u32([bor]fb_map, FB_WIDTH, 16, 16, 64, 32, COLOR_ACCENT));
                         var glyph: vec[u8] = { 255, 255, 255, 255 };
-                        var f2: int = std::unix::mmap_blit_alpha(fb_map, FB_WIDTH, 4, 4, 2, 2, glyph, RGB_FG, RGB_BG);
+                        var _f2: bol = check(std::unix::mmap_blit_alpha([bor]fb_map, FB_WIDTH, 4, 4, 2, 2, [bor]glyph, RGB_FG, RGB_BG));
 
                         var[mut] pool_pl: vec[u8] = wire::append_u32({}, OBJ_SHM_POOL);
                         pool_pl = wire::append_u32(pool_pl, fb_bytes);
                         var mk_pool: vec[u8] = wire::encode_message(OBJ_SHM, 0, pool_pl);
                         var pass_fds: vec[int] = { memfd };
-                        var sf: int = std::unix::send_fds(wl_fd, mk_pool, pass_fds);
+                        var _sf: int = std::unix::send_fds(wl_fd, [bor]mk_pool, [bor]pass_fds) || (0 - 1);
 
                         var[mut] buf_pl: vec[u8] = wire::append_u32({}, OBJ_BUFFER);
                         buf_pl = wire::append_u32(buf_pl, 0);
@@ -336,18 +345,18 @@ pro[] main(): int = {
                 };
 
                 if (pos > 0) {
-                    rx_buf = std::vecs::slice(rx_buf, pos, .len(rx_buf) - pos);
+                    rx_buf = std::vecs::slice([bor]rx_buf, pos, .len(rx_buf) - pos);
                 } else {
                 };
             } else {
             };
 
             if (handle == pty_master) {
-                var chunk: vec[u8] = std::unix::read(pty_master, 256);
+                var chunk: vec[u8] = std::unix::read(pty_master, 256) || no_u8();
                 if (.len(chunk) > 0) {
                     pty_text = pty_text + .str_from_bytes(chunk);
                     if ((not pty_resized) and (.str_find(pty_text, "24 80") >= 0)) {
-                        var rz: int = std::term::pty_resize(pty_master, 120, 40, 0, 0);
+                        var _rz: bol = check(std::term::pty_resize(pty_master, 120, 40, 0, 0));
                         pty_resized = true;
                     } else {
                     };
@@ -357,7 +366,7 @@ pro[] main(): int = {
                     };
                 } else {
                     if (.bit_and(mask, std::unix::POLL_HUP) != 0) {
-                        var del_rc: int = std::unix::epoll_ctl(ep, std::unix::EPOLL_DEL, pty_master, 0);
+                        var _del_rc: bol = check(std::unix::epoll_ctl(ep, std::unix::EPOLL_DEL, pty_master, 0));
                     } else {
                     };
                 };
@@ -365,32 +374,32 @@ pro[] main(): int = {
             };
 
             if (handle == sigfd) {
-                var sinfo: vec[int] = std::unix::signalfd_read(sigfd);
+                var _sinfo: vec[int] = std::unix::signalfd_read(sigfd) || no_int();
             } else {
             };
 
             if (handle == timer) {
-                var exp: int = std::unix::timerfd_read(timer);
+                var _exp: int = std::unix::timerfd_read(timer) || 0;
                 timed_out = true;
             } else {
             };
         };
     };
 
-    var exit_code: int = std::os::await_child(child);
-    if (fb_map >= 0) {
-        var mc: int = std::unix::mmap_close(fb_map);
+    var exit_code: int = std::os::await_child([mut, bor]child) || (0 - 1);
+    if (std::unix::mmap_handle([bor]fb_map) >= 0) {
+        var _mc: bol = check(std::unix::mmap_close([mut, bor]fb_map));
     } else {
     };
     if (memfd >= 0) {
-        var mfc: int = std::unix::close(memfd);
+        var _mfc: bol = check(std::unix::close(memfd));
     } else {
     };
-    var cl1: int = std::unix::close(ep);
-    var cl2: int = std::unix::close(sigfd);
-    var cl3: int = std::unix::close(timer);
-    var cl4: int = std::unix::close(pty_master);
-    var cl5: int = std::unix::close(wl_fd);
+    var _cl1: bol = check(std::unix::close(ep));
+    var _cl2: bol = check(std::unix::close(sigfd));
+    var _cl3: bol = check(std::unix::close(timer));
+    var _cl4: bol = check(std::unix::close(pty_master));
+    var _cl5: bol = check(std::unix::close(wl_fd));
 
     var after_fds: int = open_fd_count();
     if (proto_err) {

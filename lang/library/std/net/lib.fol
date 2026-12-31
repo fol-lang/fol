@@ -1,0 +1,489 @@
+// TCP, UDP, DNS, socket options, multicast, and interface enumeration.
+
+use os: loc = {"../os"};
+
+ali[exp] Error: os::Error;
+
+con[exp] AF_INET: int = 2;
+con[exp] AF_INET6: int = 10;
+
+con[exp] SOCK_STREAM: int = 1;
+con[exp] SOCK_DGRAM: int = 2;
+
+con[exp] SHUT_RD: int = 0;
+con[exp] SHUT_WR: int = 1;
+con[exp] SHUT_RDWR: int = 2;
+
+con[exp] OPT_REUSEADDR: int = 1;
+con[exp] OPT_REUSEPORT: int = 2;
+con[exp] OPT_KEEPALIVE: int = 3;
+con[exp] OPT_TCP_NODELAY: int = 4;
+con[exp] OPT_RCVBUF: int = 5;
+con[exp] OPT_SNDBUF: int = 6;
+con[exp] OPT_RCVTIMEO_MS: int = 7;
+con[exp] OPT_SNDTIMEO_MS: int = 8;
+con[exp] OPT_PASSCRED: int = 9;
+con[exp] OPT_IPV6_V6ONLY: int = 10;
+con[exp] OPT_ERROR: int = 11;
+con[exp] OPT_BROADCAST: int = 12;
+con[exp] OPT_IP_MTU_DISCOVER: int = 13;
+con[exp] OPT_IP_MULTICAST_TTL: int = 14;
+con[exp] OPT_IP_MULTICAST_LOOP: int = 15;
+con[exp] OPT_IP_RECVTOS: int = 16;
+
+// Typed self-closing socket handles.
+typ[exp] TcpListener()(fin): rec = {
+    handle: int,
+};
+
+pro[exp] (TcpListener)finalize(): non = {
+    if (self.handle >= 100) {
+        .tcp_close(self.handle);
+    } else {
+    };
+    return;
+};
+
+typ[exp] TcpStream()(fin): rec = {
+    handle: int,
+};
+
+pro[exp] (TcpStream)finalize(): non = {
+    if (self.handle >= 100) {
+        .tcp_close(self.handle);
+    } else {
+    };
+    return;
+};
+
+typ[exp] UdpSocket()(fin): rec = {
+    handle: int,
+};
+
+pro[exp] (UdpSocket)finalize(): non = {
+    if (self.handle >= 100) {
+        .fd_close(self.handle);
+    } else {
+    };
+    return;
+};
+
+typ[exp] UdpPacket: rec = {
+    data: vec[u8],
+    peer: str,
+};
+
+typ[exp] UdpTextPacket: rec = {
+    text: str,
+    peer: str,
+};
+
+fun[exp] tcp_listener_from_handle(handle: int): TcpListener = {
+    return { handle = handle };
+};
+
+fun[exp] tcp_listener_handle(listener[bor]: TcpListener): int = {
+    return listener.handle;
+};
+
+fun[exp] tcp_stream_from_handle(handle: int): TcpStream = {
+    return { handle = handle };
+};
+
+fun[exp] tcp_stream_handle(stream[bor]: TcpStream): int = {
+    return stream.handle;
+};
+
+fun[exp] udp_socket_from_handle(handle: int): UdpSocket = {
+    return { handle = handle };
+};
+
+fun[exp] udp_socket_handle(sock[bor]: UdpSocket): int = {
+    return sock.handle;
+};
+
+// Composable pre-bind socket lifecycle and options.
+pro[exp] sock_open(family: int, kind: int, nonblock: bol): int / Error = {
+    var h: int = .sock_open(family, kind, nonblock);
+    if (h < 0) {
+        report os::last_error();
+    } else {
+    };
+    return h;
+};
+
+pro[exp] sock_bind(handle: int, addr: str): non / Error = {
+    if (.sock_bind(handle, addr) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] sock_listen(handle: int, backlog: int): non / Error = {
+    if (.sock_listen(handle, backlog) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] sock_set_opt(handle: int, opt: int, value: int): non / Error = {
+    if (.sock_set_opt(handle, opt, value) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] sock_get_opt(handle: int, opt: int): int / Error = {
+    var val: int = .sock_get_opt(handle, opt);
+    if (val < 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return val;
+};
+
+// TCP listeners and streams.
+pro[exp] tcp_listen(addr: str): TcpListener / Error = {
+    var h: int = .tcp_listen(addr);
+    if (h < 0) {
+        report os::last_error();
+    } else {
+    };
+    return { handle = h };
+};
+
+pro[exp] tcp_listener_addr(listener[bor]: TcpListener): str / Error = {
+    var out: str = .tcp_local_addr(listener.handle);
+    if (.len(out) == 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return out;
+};
+
+pro[exp] tcp_listener_close(listener[mut, bor]: TcpListener): non / Error = {
+    if (listener.handle < 0) {
+        report os::make_error(os::ERR_INVALID_INPUT, "socket handle is not open");
+    } else {
+    };
+    var h: int = listener.handle;
+    listener.handle = 0 - 1;
+    if (.tcp_close(h) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] tcp_accept(listener[bor]: TcpListener): TcpStream / Error = {
+    var h: int = .tcp_accept(listener.handle);
+    if (h < 0) {
+        report os::last_error();
+    } else {
+    };
+    return { handle = h };
+};
+
+pro[exp] tcp_accept_nb(listener[bor]: TcpListener): opt[TcpStream] / Error = {
+    var h: int = .tcp_accept_nb(listener.handle);
+    if (h < 0) {
+        if (os::error_kind() == os::ERR_WOULD_BLOCK) {
+            return nil;
+        } else {
+        };
+        report os::last_error();
+    } else {
+    };
+    return { handle = h };
+};
+
+pro[exp] tcp_connect(addr: str): TcpStream / Error = {
+    var h: int = .tcp_connect(addr);
+    if (h < 0) {
+        report os::last_error();
+    } else {
+    };
+    return { handle = h };
+};
+
+pro[exp] tcp_connect_timeout(addr: str, millis: int): TcpStream / Error = {
+    var h: int = .tcp_connect_timeout(addr, millis);
+    if (h < 0) {
+        report os::last_error();
+    } else {
+    };
+    return { handle = h };
+};
+
+pro[exp] tcp_connect_start(addr: str): TcpStream / Error = {
+    var h: int = .tcp_connect_start(addr);
+    if (h < 0) {
+        report os::last_error();
+    } else {
+    };
+    return { handle = h };
+};
+
+pro[exp] tcp_read(stream[bor]: TcpStream): str / Error = {
+    var out: str = .tcp_read(stream.handle);
+    if (.len(out) == 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return out;
+};
+
+pro[exp] tcp_try_read(stream[bor]: TcpStream): opt[str] / Error = {
+    var out: str = .tcp_try_read(stream.handle);
+    if (.len(out) == 0 and os::failed()) {
+        if (os::error_kind() == os::ERR_WOULD_BLOCK) {
+            return nil;
+        } else {
+        };
+        report os::last_error();
+    } else {
+    };
+    return out;
+};
+
+pro[exp] tcp_read_bytes(stream[bor]: TcpStream, count: int): vec[u8] / Error = {
+    var out: vec[u8] = .tcp_read_bytes(stream.handle, count);
+    if (.len(out) == 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return out;
+};
+
+pro[exp] tcp_try_read_bytes(stream[bor]: TcpStream, count: int): opt[vec[u8]] / Error = {
+    var out: vec[u8] = .tcp_try_read_bytes(stream.handle, count);
+    if (.len(out) == 0 and os::failed()) {
+        if (os::error_kind() == os::ERR_WOULD_BLOCK) {
+            return nil;
+        } else {
+        };
+        report os::last_error();
+    } else {
+    };
+    return out;
+};
+
+pro[exp] tcp_write(stream[bor]: TcpStream, text: str): int / Error = {
+    var n: int = .tcp_write(stream.handle, text);
+    if (n < 0) {
+        report os::last_error();
+    } else {
+    };
+    return .len(text);
+};
+
+pro[exp] tcp_write_bytes(stream[bor]: TcpStream, bytes[bor]: vec[u8]): int / Error = {
+    var n: int = .tcp_write_bytes(stream.handle, [cln]bytes);
+    if (n < 0) {
+        report os::last_error();
+    } else {
+    };
+    return n;
+};
+
+pro[exp] tcp_try_write_bytes(stream[bor]: TcpStream, bytes[bor]: vec[u8], offset: int): int / Error = {
+    var n: int = .tcp_try_write_bytes(stream.handle, [cln]bytes, offset);
+    if (n < 0) {
+        if (os::error_kind() == os::ERR_WOULD_BLOCK) {
+            return 0;
+        } else {
+        };
+        report os::last_error();
+    } else {
+    };
+    return n;
+};
+
+pro[exp] tcp_shutdown(stream[bor]: TcpStream, how: int): non / Error = {
+    if (.tcp_shutdown(stream.handle, how) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] tcp_close(stream[mut, bor]: TcpStream): non / Error = {
+    if (stream.handle < 0) {
+        report os::make_error(os::ERR_INVALID_INPUT, "socket handle is not open");
+    } else {
+    };
+    var h: int = stream.handle;
+    stream.handle = 0 - 1;
+    if (.tcp_close(h) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] tcp_local_addr(stream[bor]: TcpStream): str / Error = {
+    var out: str = .tcp_local_addr(stream.handle);
+    if (.len(out) == 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return out;
+};
+
+pro[exp] tcp_peer_addr(stream[bor]: TcpStream): str / Error = {
+    var out: str = .tcp_peer_addr(stream.handle);
+    if (.len(out) == 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return out;
+};
+
+pro[exp] tcp_set_nodelay(stream[bor]: TcpStream, enable: bol): non / Error = {
+    if (.tcp_set_nodelay(stream.handle, enable) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] tcp_set_timeout(stream[bor]: TcpStream, millis: int): non / Error = {
+    if (.tcp_set_timeout(stream.handle, millis) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+// UDP sockets, multicast, DNS, and interface enumeration.
+pro[exp] udp_bind(addr: str): UdpSocket / Error = {
+    var h: int = .udp_bind(addr);
+    if (h < 0) {
+        report os::last_error();
+    } else {
+    };
+    return { handle = h };
+};
+
+pro[exp] udp_close(sock[mut, bor]: UdpSocket): non / Error = {
+    if (sock.handle < 0) {
+        report os::make_error(os::ERR_INVALID_INPUT, "socket handle is not open");
+    } else {
+    };
+    var h: int = sock.handle;
+    sock.handle = 0 - 1;
+    if (.fd_close(h) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] udp_local_addr(sock[bor]: UdpSocket): str / Error = {
+    var out: str = .tcp_local_addr(sock.handle);
+    if (.len(out) == 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return out;
+};
+
+pro[exp] udp_recv_from(sock[bor]: UdpSocket): UdpTextPacket / Error = {
+    var pair: vec[str] = .udp_recv_from(sock.handle);
+    if (.len(pair) < 2) {
+        report os::last_error();
+    } else {
+    };
+    return { text = pair[0], peer = pair[1] };
+};
+
+pro[exp] udp_send_to(sock[bor]: UdpSocket, addr: str, text: str): int / Error = {
+    var n: int = .udp_send_to(sock.handle, addr, text);
+    if (n < 0) {
+        report os::last_error();
+    } else {
+    };
+    return n;
+};
+
+pro[exp] udp_recv_bytes(sock[bor]: UdpSocket, limit: int): vec[u8] / Error = {
+    var out: vec[u8] = .udp_recv_bytes(sock.handle, limit);
+    if (.len(out) == 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return out;
+};
+
+pro[exp] udp_send_bytes(sock[bor]: UdpSocket, addr: str, bytes[bor]: vec[u8]): int / Error = {
+    var n: int = .udp_send_bytes(sock.handle, addr, [cln]bytes);
+    if (n < 0) {
+        report os::last_error();
+    } else {
+    };
+    return n;
+};
+
+pro[exp] udp_try_recv_from(sock[bor]: UdpSocket, limit: int): opt[UdpPacket] / Error = {
+    var data: vec[u8] = .udp_try_recv_from(sock.handle, limit);
+    if (.len(data) == 0 and os::failed()) {
+        if (os::error_kind() == os::ERR_WOULD_BLOCK) {
+            return nil;
+        } else {
+        };
+        report os::last_error();
+    } else {
+    };
+    var peer: str = .udp_last_peer();
+    return { data = [mov]data, peer = peer };
+};
+
+pro[exp] udp_try_send_to(sock[bor]: UdpSocket, addr: str, bytes[bor]: vec[u8]): int / Error = {
+    var n: int = .udp_try_send_to(sock.handle, addr, [cln]bytes);
+    if (n < 0) {
+        if (os::error_kind() == os::ERR_WOULD_BLOCK) {
+            return 0;
+        } else {
+        };
+        report os::last_error();
+    } else {
+    };
+    return n;
+};
+
+pro[exp] udp_join_multicast(sock[bor]: UdpSocket, group: str, iface: str): non / Error = {
+    if (.udp_join_multicast(sock.handle, group, iface) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] udp_leave_multicast(sock[bor]: UdpSocket, group: str, iface: str): non / Error = {
+    if (.udp_leave_multicast(sock.handle, group, iface) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] dns_resolve(host: str): vec[str] / Error = {
+    var addrs: vec[str] = .dns_resolve(host);
+    if (.len(addrs) == 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return addrs;
+};
+
+pro[exp] interfaces(): vec[str] / Error = {
+    var out: vec[str] = .net_interfaces();
+    if (.len(out) == 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return out;
+};

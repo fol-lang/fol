@@ -111,7 +111,7 @@ checked_isqrt(n: int): int = {
 
 fun[req = lo <= hi, ens = lo <= res and res <= hi]
 checked_clamp(x: int, lo: int, hi: int): int = {
-    return std::nums::clamp_int(x, lo, hi);
+    return std::math::clamp_int(x, lo, hi);
 };
 "#,
         32,

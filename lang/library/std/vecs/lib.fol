@@ -15,8 +15,8 @@ use proof: loc = {"../proof"};
 
 // Delegates to the native sort. The FOL insertion sort this replaced was
 // O(n-squared), and every routine built on it inherited that.
-fun[exp] sort(T: ord + clone)(values: vec[T]): vec[T] = {
-    var[mut] out: vec[T] = [mov]values;
+fun[exp] sort(T: ord + clone)(values[bor]: vec[T]): vec[T] = {
+    var[mut] out: vec[T] = [cln]values;
     out.sort();
     return out;
 };
@@ -25,13 +25,13 @@ fun[exp] sort(T: ord + clone)(values: vec[T]): vec[T] = {
 // `flt` has none, because NaN compares equal to nothing. The container method
 // needs only a partial order, which `flt` does have, so this sorts directly.
 // Every NaN goes to the end.
-fun[exp] sort_flt(values: vec[flt]): vec[flt] = {
-    var[mut] out: vec[flt] = [mov]values;
+fun[exp] sort_flt(values[bor]: vec[flt]): vec[flt] = {
+    var[mut] out: vec[flt] = [cln]values;
     out.sort();
     return out;
 };
 
-fun[exp] reverse(T: clone)(values: vec[T]): vec[T] = {
+fun[exp] reverse(T: clone)(values[bor]: vec[T]): vec[T] = {
     var[mut] out: vec[T] = {};
     var[mut] i: int = .len(values) - 1;
     loop[dec = big::nat_abs(i + 1)](i >= 0) {
@@ -41,7 +41,7 @@ fun[exp] reverse(T: clone)(values: vec[T]): vec[T] = {
     return out;
 };
 
-fun[exp] is_sorted(T: ord + clone)(values: vec[T]): bol = {
+fun[exp] is_sorted(T: ord + clone)(values[bor]: vec[T]): bol = {
     var[mut] i: int = 1;
     loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
         if (values[i - 1] > values[i]) {
@@ -54,7 +54,7 @@ fun[exp] is_sorted(T: ord + clone)(values: vec[T]): bol = {
 };
 
 // Linear scan, so it works on any vector; -1 when absent.
-fun[exp] index_of(T: ord + clone)(values: vec[T], needle: T): int = {
+fun[exp] index_of(T: ord + clone)(values[bor]: vec[T], needle: T): int = {
     var[mut] i: int = 0;
     loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
         if (values[i] == needle) {
@@ -66,12 +66,12 @@ fun[exp] index_of(T: ord + clone)(values: vec[T], needle: T): int = {
     return 0 - 1;
 };
 
-fun[exp] contains(T: ord + clone)(values: vec[T], needle: T): bol = {
+fun[exp] contains(T: ord + clone)(values[bor]: vec[T], needle: T): bol = {
     return index_of(values, [cln]needle) >= 0;
 };
 
 // Halving search, so it requires a sorted input; `is_sorted` can confirm one.
-fun[exp] binary_search(T: ord + clone)(values: vec[T], needle: T): int = {
+fun[exp] binary_search(T: ord + clone)(values[bor]: vec[T], needle: T): int = {
     var[mut] low: int = 0;
     var[mut] high: int = .len(values) - 1;
     loop[dec = big::nat_abs(high - low + 1)](low <= high) {
@@ -90,7 +90,7 @@ fun[exp] binary_search(T: ord + clone)(values: vec[T], needle: T): int = {
 };
 
 // The fallback is an argument because an empty vector has no smallest element.
-fun[exp] min_of(T: ord + clone)(values: vec[T], fallback: T): T = {
+fun[exp] min_of(T: ord + clone)(values[bor]: vec[T], fallback: T): T = {
     if (.len(values) == 0) {
         return [cln]fallback;
     } else {
@@ -107,7 +107,7 @@ fun[exp] min_of(T: ord + clone)(values: vec[T], fallback: T): T = {
     return best;
 };
 
-fun[exp] max_of(T: ord + clone)(values: vec[T], fallback: T): T = {
+fun[exp] max_of(T: ord + clone)(values[bor]: vec[T], fallback: T): T = {
     if (.len(values) == 0) {
         return [cln]fallback;
     } else {
@@ -135,7 +135,7 @@ fun[exp] fill(T: clone)(count: int, value: T): vec[T] = {
 };
 
 // Clamps rather than faulting: a start past the end yields an empty vector.
-fun slice_range(T: clone)(values: vec[T], from: int, stop: int): vec[T] = {
+fun slice_range(T: clone)(values[bor]: vec[T], from: int, stop: int): vec[T] = {
     var[mut] out: vec[T] = {};
     var[mut] i: int = from;
     loop[dec = big::nat_abs(stop - i)](i < stop) {
@@ -145,7 +145,7 @@ fun slice_range(T: clone)(values: vec[T], from: int, stop: int): vec[T] = {
     return out;
 };
 
-fun[exp] slice(T: clone)(values: vec[T], start: int, count: int): vec[T] = {
+fun[exp] slice(T: clone)(values[bor]: vec[T], start: int, count: int): vec[T] = {
     var total: int = .len(values);
     if (count <= 0 or start >= total) {
         var[mut] empty: vec[T] = {};
@@ -169,7 +169,7 @@ fun[exp] slice(T: clone)(values: vec[T], start: int, count: int): vec[T] = {
     return slice_range(values, from, stop);
 };
 
-fun[exp] concat(T: clone)(left: vec[T], right: vec[T]): vec[T] = {
+fun[exp] concat(T: clone)(left[bor]: vec[T], right[bor]: vec[T]): vec[T] = {
     var[mut] out: vec[T] = {};
     var[mut] i: int = 0;
     loop[dec = big::nat_abs(big::ofNat(lst::len(left)) - i)](i < .len(left)) {
@@ -185,7 +185,7 @@ fun[exp] concat(T: clone)(left: vec[T], right: vec[T]): vec[T] = {
 };
 
 // Requires a sorted input, which is what makes one pass enough.
-fun[exp] dedup_sorted(T: ord + clone)(values: vec[T]): vec[T] = {
+fun[exp] dedup_sorted(T: ord + clone)(values[bor]: vec[T]): vec[T] = {
     var[mut] out: vec[T] = {};
     var[mut] i: int = 0;
     loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
@@ -203,7 +203,7 @@ fun[exp] dedup_sorted(T: ord + clone)(values: vec[T]): vec[T] = {
 };
 
 // Integers specifically: `+` needs a numeric bound, which FOL does not have.
-fun[exp] sum_int(values: vec[int]): int = {
+fun[exp] sum_int(values[bor]: vec[int]): int = {
     var[mut] total: int = 0;
     var[mut] i: int = 0;
     loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
@@ -211,6 +211,151 @@ fun[exp] sum_int(values: vec[int]): int = {
         i = i + 1;
     };
     return total;
+};
+
+fun[exp] sum_flt(values[bor]: vec[flt]): flt = {
+    var[mut] total: flt = 0.0;
+    var[mut] i: int = 0;
+    loop (i < .len(values)) {
+        total = total + values[i];
+        i = i + 1;
+    };
+    return total;
+};
+
+fun[exp] sum(T: clone, S: clone)(
+    values[bor]: vec[T],
+    zero: S,
+    add: {fun (acc: S, item: T): S},
+): S = {
+    var[mut] acc: S = [cln]zero;
+    var[mut] i: int = 0;
+    loop (i < .len(values)) {
+        acc = add([cln]acc, [cln]values[i]);
+        i = i + 1;
+    };
+    return acc;
+};
+
+fun merge_by(T: clone)(
+    left[bor]: vec[T],
+    right[bor]: vec[T],
+    cmp: {fun (a: T, b: T): int},
+): vec[T] = {
+    var[mut] out: vec[T] = {};
+    var n: int = .len(left);
+    var m: int = .len(right);
+    var[mut] i: int = 0;
+    var[mut] j: int = 0;
+    loop (i < n and j < m) {
+        if (cmp([cln]left[i], [cln]right[j]) <= 0) {
+            out.push([cln]left[i]);
+            i = i + 1;
+        } else {
+            out.push([cln]right[j]);
+            j = j + 1;
+        };
+    };
+    loop (i < n) {
+        out.push([cln]left[i]);
+        i = i + 1;
+    };
+    loop (j < m) {
+        out.push([cln]right[j]);
+        j = j + 1;
+    };
+    return out;
+};
+
+fun[exp] sort_by(T: clone)(values[bor]: vec[T], cmp: {fun (a: T, b: T): int}): vec[T] = {
+    var n: int = .len(values);
+    if (n <= 1) {
+        return [cln]values;
+    } else {
+    };
+    var mid: int = n / 2;
+    var left_part: vec[T] = slice(values, 0, mid);
+    var right_part: vec[T] = slice(values, mid, n - mid);
+    var left: vec[T] = sort_by([bor]left_part, cmp);
+    var right: vec[T] = sort_by([bor]right_part, cmp);
+    return merge_by([bor]left, [bor]right, cmp);
+};
+
+fun merge_by_key(T: clone, K: ord + clone)(
+    left[bor]: vec[T],
+    right[bor]: vec[T],
+    key: {fun (item: T): K},
+): vec[T] = {
+    var[mut] out: vec[T] = {};
+    var n: int = .len(left);
+    var m: int = .len(right);
+    var[mut] i: int = 0;
+    var[mut] j: int = 0;
+    loop (i < n and j < m) {
+        if (key([cln]left[i]) <= key([cln]right[j])) {
+            out.push([cln]left[i]);
+            i = i + 1;
+        } else {
+            out.push([cln]right[j]);
+            j = j + 1;
+        };
+    };
+    loop (i < n) {
+        out.push([cln]left[i]);
+        i = i + 1;
+    };
+    loop (j < m) {
+        out.push([cln]right[j]);
+        j = j + 1;
+    };
+    return out;
+};
+
+fun[exp] sort_by_key(T: clone, K: ord + clone)(
+    values[bor]: vec[T],
+    key: {fun (item: T): K},
+): vec[T] = {
+    var n: int = .len(values);
+    if (n <= 1) {
+        return [cln]values;
+    } else {
+    };
+    var mid: int = n / 2;
+    var left_part: vec[T] = slice(values, 0, mid);
+    var right_part: vec[T] = slice(values, mid, n - mid);
+    var left: vec[T] = sort_by_key([bor]left_part, key);
+    var right: vec[T] = sort_by_key([bor]right_part, key);
+    return merge_by_key([bor]left, [bor]right, key);
+};
+
+fun[exp] chunks(T: clone)(values[bor]: vec[T], size: int): vec[vec[T]] = {
+    var[mut] out: vec[vec[T]] = {};
+    if (size <= 0) {
+        return out;
+    } else {
+    };
+    var total: int = .len(values);
+    var[mut] i: int = 0;
+    loop (i < total) {
+        out.push(slice(values, i, size));
+        i = i + size;
+    };
+    return out;
+};
+
+fun[exp] windows(T: clone)(values[bor]: vec[T], size: int): vec[vec[T]] = {
+    var[mut] out: vec[vec[T]] = {};
+    var total: int = .len(values);
+    if (size <= 0 or size > total) {
+        return out;
+    } else {
+    };
+    var[mut] i: int = 0;
+    loop (i + size <= total) {
+        out.push(slice(values, i, size));
+        i = i + 1;
+    };
+    return out;
 };
 
 // Half-open, and integers by nature: it generates the values rather than

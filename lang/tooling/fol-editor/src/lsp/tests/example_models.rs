@@ -532,7 +532,7 @@ fn lsp_server_renames_supported_v3_processor_symbols() {
             "examples/proc_async_await_m4",
             "pending",
             2,
-            &[7_u32, 8][..],
+            &[12_u32, 13][..],
             1648,
         ),
         (

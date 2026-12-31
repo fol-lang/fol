@@ -17,6 +17,7 @@ no such file: nope.txt
 status=0
 lock=true
 fields=9
+year_ok=true
 tally=5
 larger=[0,1,2,3,4,9,]
 loud=[A]

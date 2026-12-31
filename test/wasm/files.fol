@@ -11,43 +11,53 @@ pro[] count(name: str, value: int): non = {
     return;
 };
 
+pro[] status(name: str, failed: bol): non = {
+    if (failed) { count(name, 0 - 1); } else { count(name, 0); };
+    return;
+};
+
 pro[] main(first: str): int = {
     show("argument", first);
     count("folder", .make_dir("sub"));
-    count("write", std::fs::write_file("sub/a.txt", "h\u{e9}llo\nworld\n"));
-    var end: int = std::fs::open_append("sub/a.txt");
-    count("append", std::fs::write_text(end, "more\n"));
-    count("close", std::fs::close(end));
-    show("read", std::fs::read_file("sub/a.txt"));
-    show("parts", std::fs::read_streamed("sub/a.txt", 3));
-    count("new", std::fs::create_new("sub/a.txt", "x"));
-    show("missing", std::fs::read_file("sub/b.txt"));
+    status("write", check(std::fs::write_file("sub/a.txt", "h\u{e9}llo\nworld\n")));
+    var[mut] end: std::fs::File = std::fs::open_append("sub/a.txt") || std::fs::file_from_handle(0 - 1);
+    count("append", std::fs::write_text([bor]end, "more\n") || (0 - 1));
+    status("close", check(std::fs::close([mut, bor]end)));
+    show("read", std::fs::read_file("sub/a.txt") || "");
+    show("parts", std::fs::read_streamed("sub/a.txt", 3) || "");
+    status("new", check(std::fs::create_new("sub/a.txt", "x")));
+    show("missing", std::fs::read_file("sub/b.txt") || "");
     show("why", std::os::error());
-    show("directory", std::fs::read_file("sub"));
+    show("directory", std::fs::read_file("sub") || "");
     show("why", std::os::error());
 
-    var both: int = std::fs::open_update("sub/a.txt");
-    count("seek", std::fs::seek(both, 7, 0));
-    count("over", std::fs::write_text(both, "WORLD"));
-    count("shorter", std::fs::ftruncate(both, 12));
-    count("back", std::fs::rewind(both));
-    count("bytes", .len(std::fs::read_chunk(both, 100)));
-    count("close", std::fs::close(both));
-    show("read", std::fs::read_file("sub/a.txt"));
+    var[mut] both: std::fs::File = std::fs::open_update("sub/a.txt") || std::fs::file_from_handle(0 - 1);
+    count("seek", std::fs::seek([bor]both, 7, 0) || (0 - 1));
+    count("over", std::fs::write_text([bor]both, "WORLD") || (0 - 1));
+    status("shorter", check(std::fs::ftruncate([bor]both, 12)));
+    count("back", std::fs::rewind([bor]both) || (0 - 1));
+    var empty_u8: vec[u8] = {};
+    var empty_i: vec[int] = {};
+    var chunk: vec[u8] = std::fs::read_chunk([bor]both, 100) || [cln]empty_u8;
+    count("bytes", .len(chunk));
+    status("close", check(std::fs::close([mut, bor]both)));
+    show("read", std::fs::read_file("sub/a.txt") || "");
 
-    count("size", std::fs::stat_from_vec(std::fs::stat("sub/a.txt")).size);
-    count("times", std::fs::utimens("sub/a.txt", 1500000000000000000, 1600000000000000000));
-    count("link", std::fs::hard_link("sub/a.txt", "sub/same.txt"));
-    count("symlink", std::fs::make_link("a.txt", "sub/to.txt"));
-    show("through", std::fs::read_file("sub/to.txt"));
-    if (std::fs::is_lnk(std::fs::stat_from_vec(std::fs::lstat("sub/to.txt")).mode)) { show("is", "link"); };
-    show("names", std::fs::dir_list("sub"));
-    count("atomic", std::fs::write_atomic("sub/b.txt", "all"));
-    show("read", std::fs::read_file("sub/b.txt"));
+    var st_a: std::fs::Stat = std::fs::stat("sub/a.txt") || std::fs::stat_from_vec([bor]empty_i);
+    count("size", st_a.size);
+    status("times", check(std::fs::utimens("sub/a.txt", 1500000000000000000, 1600000000000000000)));
+    status("link", check(std::fs::hard_link("sub/a.txt", "sub/same.txt")));
+    status("symlink", check(std::fs::make_link("a.txt", "sub/to.txt")));
+    show("through", std::fs::read_file("sub/to.txt") || "");
+    var st_to: std::fs::Stat = std::fs::lstat("sub/to.txt") || std::fs::stat_from_vec([bor]empty_i);
+    if (std::fs::is_lnk(st_to.mode)) { show("is", "link"); };
+    show("names", std::fs::dir_list("sub") || "");
+    status("atomic", check(std::fs::write_atomic("sub/b.txt", "all")));
+    show("read", std::fs::read_file("sub/b.txt") || "");
     count("tree", .remove_dir_all("sub"));
     count("gone", .remove_dir_all("sub"));
 
-    count("set", std::os::set_env("FOL_TEST", "yes"));
+    status("set", check(std::os::set_env("FOL_TEST", "yes")));
     show("get", std::os::env("FOL_TEST"));
     show("zone", std::os::env("TZ"));
     var before: int = std::time::mono_ns();

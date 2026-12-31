@@ -5,44 +5,12 @@ pro[] s(name: str, v: str): non = {
     return;
 };
 
-pro[] n(name: str, v: int): non = {
-    std::io::write(name + "=" + .int_to_str(v) + "\n");
-    return;
-};
-
 pro[] b(name: str, v: bol): non = {
     std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
     return;
 };
 
-pro[] vi(name: str, v: vec[int]): non = {
-    var[mut] o: str = "";
-    var[mut] i: int = 0;
-    loop (i < .len(v)) {
-        o = o + .int_to_str(v[i]) + ",";
-        i = i + 1;
-    };
-    s(name, o);
-    return;
-};
-
-pro[] vs(name: str, v: vec[str]): non = {
-    var[mut] o: str = "";
-    var[mut] i: int = 0;
-    loop (i < .len(v)) {
-        o = o + "<" + v[i] + ">";
-        i = i + 1;
-    };
-    s(name, o);
-    return;
-};
-
 pro[] main(): int = {
-    var lo: int = 0 - 9223372036854775807 - 1;
-    var hi: int = 9223372036854775807;
-    if (lo > hi) {
-        n("x", hi);
-    };
     var ts: vec[str] = {"", "a\"b\\c/d", "\n\r\t\u{8}\u{c}\u{1}\u{1f}\u{7f}", "\u{e9}\u{65e5}\u{1f600}", "\u{2028}"};
     var[mut] i: int = 0;
     loop (i < .len(ts)) {
@@ -60,20 +28,14 @@ pro[] main(): int = {
     var bs: vec[str] = {"", "{}", "{", "}", "[}", "{]", "[1,2", "\"{\"", "\"\\\"{\"", "\"", "\\\"", "{\"a\":\"}\"}", "][", "\\", "\"\\"};
     i = 0;
     loop (i < .len(bs)) {
-        b("bal " + bs[i], std::json::is_balanced(bs[i]));
-        n(" md", std::json::max_depth(bs[i]));
-        vs(" st", std::json::split_top_level(bs[i]));
-        n(" ks", std::json::key_split_point(bs[i]));
-        vs(" da", std::json::decode_array(bs[i]));
+        b("ok " + bs[i], not check(std::json::parse(bs[i])));
         i = i + 1;
     };
-    vs("s1", std::json::split_top_level("1, {\"a\":1,\"b\":[2,3]} ,\"x,y\",,\"\\\",\" , "));
-    vs("s2", std::json::split_top_level("a}},b"));
-    vs("d1", std::json::decode_array("[1, \"a\\\"b\", null, [1,2], {\"k\":3}]"));
-    vs("d2", std::json::decode_array("[]"));
-    vs("d3", std::json::decode_array("  [ ] "));
-    vs("d4", std::json::decode_array("[\"\"]"));
-    vs("d5", std::json::decode_array("nope"));
-    vs("d6", std::json::decode_array("[1,2,]"));
+    var arr: std::json::Value = std::json::parse("[1, \"a\\\"b\", null, [1,2], {\"k\":3}]") || std::json::null_value();
+    s("d1", std::json::stringify([bor]arr));
+    var empty_arr: std::json::Value = std::json::parse("  [ ] ") || std::json::null_value();
+    s("d3", std::json::stringify([bor]empty_arr));
+    b("d5", check(std::json::parse("nope")));
+    b("d6", check(std::json::parse("[1,2,]")));
     return 0;
 };

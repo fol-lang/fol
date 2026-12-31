@@ -1,0 +1,310 @@
+use std: pkg = {"std"};
+
+pro[] check_ok(label: str, cond: bol): non = {
+    if (cond) {
+        std::io::write("ok " + label + "\n");
+    } else {
+        std::io::write("FAIL " + label + "\n");
+    };
+    return;
+};
+
+fun[] no_u8(): vec[u8] = { return {}; };
+fun[] no_int(): vec[int] = { return {}; };
+fun[] no_str(): vec[str] = { return {}; };
+fun[] no_rows(): vec[vec[str]] = { return {}; };
+
+fun[] desc_cmp(a: int, b: int): int = {
+    if (a > b) { return 0 - 1; };
+    if (a < b) { return 1; };
+    return 0;
+};
+
+fun[] neg_key(x: int): int = { return 0 - x; };
+fun[] add_acc(acc: int, x: int): int = { return acc + x; };
+fun[] is_even(x: int): bol = { return x % 2 == 0; };
+fun[] dup_vec(x: int): vec[int] = { return { x, x * 10 }; };
+fun[] mod2(x: int): int = { return x % 2; };
+fun[] add_ten(v: int): int = { return v + 10; };
+fun[] keep_big(k: str, v: int): bol = { return v >= 2; };
+fun[] dbl(v: int): int = { return v * 2; };
+
+pro[] test_io_and_fs(): non = {
+    var bytes: vec[u8] = .str_bytes("ok io_write_bytes\n");
+    var wn: int = std::io::write_bytes([bor]bytes) || (0 - 1);
+    check_ok("io_write_bytes_len", wn == 18);
+    std::io::flush();
+    check_ok("io_flush", true);
+
+    var tmp: str = std::fs::temp_path("fol_enh_io") || "";
+    check_ok("fs_temp_path", .len(tmp) > 0);
+    var[mut] wf: std::fs::File = std::fs::open_write(tmp) || std::fs::file_from_handle(0 - 1);
+    var[mut] bw: std::io::BufWriter = std::io::buf_writer(std::fs::file_handle([bor]wf), 8);
+    var _bw1: bol = check(std::io::buf_write_str([mut, bor]bw, "line1\nline2\n"));
+    var _bw2: bol = check(std::io::buf_flush([mut, bor]bw));
+    var _cw: bol = check(std::fs::close([mut, bor]wf));
+
+    var[mut] rf: std::fs::File = std::fs::open_read(tmp) || std::fs::file_from_handle(0 - 1);
+    var[mut] br: std::io::BufReader = std::io::buf_reader(std::fs::file_handle([bor]rf), 4);
+    var l1: opt[str] = std::io::buf_read_line([mut, bor]br) || nil;
+    var l2: opt[str] = std::io::buf_read_line([mut, bor]br) || nil;
+    var l3: opt[str] = std::io::buf_read_line([mut, bor]br) || nil;
+    when(l1) { on(s) { check_ok("buf_read_line1", s == "line1"); } * { check_ok("buf_read_line1", false); } }
+    when(l2) { on(s) { check_ok("buf_read_line2", s == "line2"); } * { check_ok("buf_read_line2", false); } }
+    when(l3) { on(_) { check_ok("buf_read_eof", false); } * { check_ok("buf_read_eof", true); } }
+    var _cr: bol = check(std::fs::close([mut, bor]rf));
+
+    check_ok("fs_exists", std::fs::exists(tmp));
+    check_ok("fs_is_file", std::fs::is_file(tmp));
+    check_ok("fs_is_dir_false", not std::fs::is_dir(tmp));
+    check_ok("fs_is_link_false", not std::fs::is_link(tmp));
+    check_ok("fs_size", (std::fs::file_size(tmp) || (0 - 1)) == 12);
+    check_ok("fs_size_missing_err", check(std::fs::file_size("/no/such/fol_enh")));
+    check_ok("fs_size_missing_kind", std::os::error_kind() == std::os::ERR_NOT_FOUND);
+    check_ok("fs_mtime", (std::fs::file_mtime(tmp) || (0 - 1)) > 0);
+    check_ok("fs_mtime_missing_err", check(std::fs::file_mtime("/no/such/fol_enh")));
+    check_ok("fs_append", not check(std::fs::append_file(tmp, "line3\n")));
+    var lines: vec[str] = std::fs::read_lines(tmp) || no_str();
+    check_ok("fs_read_lines", .len(lines) == 3 and lines[2] == "line3");
+
+    var dir: str = std::path::join(std::fs::temp_dir() || "/tmp", "fol_enh_walk");
+    var _mk: bol = check(std::fs::make_dir(dir));
+    var sub: str = std::path::join(dir, "sub");
+    var _mk2: bol = check(std::fs::make_dir(sub));
+    var f1: str = std::path::join(sub, "a.txt");
+    check_ok("fs_copy", not check(std::fs::copy_file(tmp, f1)));
+    var walked: vec[str] = std::fs::walk(dir) || no_str();
+    check_ok("fs_walk", .len(walked) >= 2);
+    var entries: vec[str] = std::fs::dir_entries(dir) || no_str();
+    check_ok("fs_dir_entries", .len(entries) == 1);
+    check_ok("fs_current_dir", .len(std::fs::current_dir() || "") > 0);
+    check_ok("fs_home_dir", .len(std::fs::home_dir() || "") > 0);
+    var _perm: int = std::fs::permissions(f1) || (0 - 1);
+    check_ok("fs_permissions", _perm >= 0);
+    check_ok("fs_set_permissions", not check(std::fs::set_permissions(f1, 420)));
+    check_ok("fs_remove_dir_all", not check(std::fs::remove_dir_all(dir)));
+    var _rm: bol = check(std::fs::remove_file(tmp));
+    return;
+};
+
+pro[] test_os_command(): non = {
+    var _stale: str = std::fs::read_file("/no/such/stale/trigger") || "";
+    var sh_out: str = std::os::shell_out("echo clean-shell") || "";
+    check_ok("os_shell_out_after_stale_err", sh_out == "clean-shell\n");
+    var fail_out: std::os::Output = { status = 0 - 1, stdout = "", stderr = "" };
+
+    var c_default: std::os::Command = std::os::cmd_arg(std::os::cmd_arg(std::os::command("/bin/sh"), "-c"), "exit 0");
+    var[mut] ch: std::os::Child = std::os::cmd_spawn([bor]c_default) || std::os::child_from_handle(0 - 1);
+    check_ok("os_cmd_spawn_default_stdio", std::os::child_handle([bor]ch) > 0);
+    var wi: vec[int] = std::os::wait_info([mut, bor]ch, true) || no_int();
+    check_ok("os_wait_info_ok", .len(wi) == 2 and wi[0] == 1 and wi[1] == 0);
+    check_ok("os_wait_info_stale_err", check(std::os::wait_info([mut, bor]ch, true)));
+
+    var[mut] c_env: std::os::Command = std::os::command("/bin/sh");
+    c_env = std::os::cmd_arg(c_env, "-c");
+    c_env = std::os::cmd_arg(c_env, "printf '%s|%s|%s' \"$MY_K\" \"$PWD\" \"$HOME\"");
+    c_env = std::os::cmd_cwd(c_env, "/");
+    c_env = std::os::cmd_env(c_env, "MY_K=hello");
+    c_env = std::os::cmd_clear_env(c_env);
+    var cap: std::os::Output = std::os::cmd_capture([bor]c_env) || fail_out;
+    check_ok("os_cmd_capture_env_cwd_clear", cap.status == 0 and cap.stdout == "hello|/|");
+
+    var[mut] c_in: std::os::Command = std::os::command("/bin/sh");
+    c_in = std::os::cmd_arg(c_in, "-c");
+    c_in = std::os::cmd_arg(c_in, "read line; printf '%s:%s' \"$TAG\" \"$line\"");
+    c_in = std::os::cmd_env(c_in, "TAG=ok");
+    var inp: std::os::Output = std::os::cmd_input([bor]c_in, "payload\n") || fail_out;
+    check_ok("os_cmd_input_env", inp.status == 0 and inp.stdout == "ok:payload");
+
+    var[mut] c_st: std::os::Command = std::os::command("/bin/sh");
+    c_st = std::os::cmd_arg(c_st, "-c");
+    c_st = std::os::cmd_arg(c_st, "test \"$PWD\" = / && test \"$K\" = 7");
+    c_st = std::os::cmd_cwd(c_st, "/");
+    c_st = std::os::cmd_env(c_st, "K=7");
+    check_ok("os_cmd_status_cwd_env", (std::os::cmd_status([bor]c_st) || (0 - 1)) == 0);
+
+    var bad_args: vec[str] = {};
+    check_ok("os_run_status_missing_err", check(std::os::run_status("/no/such/fol_bin", [bor]bad_args)));
+    check_ok("os_run_capture_missing_err", check(std::os::run_capture("/no/such/fol_bin", [bor]bad_args)));
+    check_ok("os_run_input_missing_err", check(std::os::run_input("/no/such/fol_bin", [bor]bad_args, "hi")));
+
+    var sample_int: int = 42;
+    check_ok("os_size_of_int", std::os::size_of([bor]sample_int) == 8);
+    check_ok("os_type_name_int", std::os::type_name([bor]sample_int) == "int");
+    check_ok("os_process_id", std::os::process_id() > 0);
+    check_ok("os_env_vars", .len(std::os::env_vars()) > 0);
+    return;
+};
+
+pro[] test_net_and_unix(): non = {
+    var[mut] ln: std::net::TcpListener = std::net::tcp_listen("127.0.0.1:0") || std::net::tcp_listener_from_handle(0 - 1);
+    var addr: str = std::net::tcp_listener_addr([bor]ln) || "";
+    check_ok("net_tcp_listen", .len(addr) > 0);
+    var[mut] cli: std::net::TcpStream = std::net::tcp_connect(addr) || std::net::tcp_stream_from_handle(0 - 1);
+    var[mut] srv: std::net::TcpStream = std::net::tcp_accept([bor]ln) || std::net::tcp_stream_from_handle(0 - 1);
+    check_ok("net_tcp_nodelay", not check(std::net::tcp_set_nodelay([bor]cli, true)));
+    check_ok("net_tcp_timeout", not check(std::net::tcp_set_timeout([bor]srv, 1000)));
+    check_ok("net_tcp_peer_addr", .len(std::net::tcp_peer_addr([bor]srv) || "") > 0);
+    check_ok("net_tcp_write", (std::net::tcp_write([bor]cli, "ping") || (0 - 1)) == 4);
+    check_ok("net_tcp_read", (std::net::tcp_read([bor]srv) || "") == "ping");
+    check_ok("net_tcp_shutdown", not check(std::net::tcp_shutdown([bor]cli, std::net::SHUT_WR)));
+    var _cs: bol = check(std::net::tcp_close([mut, bor]srv));
+    var _cc: bol = check(std::net::tcp_close([mut, bor]cli));
+    var _cl: bol = check(std::net::tcp_listener_close([mut, bor]ln));
+
+    var[mut] u1: std::net::UdpSocket = std::net::udp_bind("127.0.0.1:0") || std::net::udp_socket_from_handle(0 - 1);
+    var[mut] u2: std::net::UdpSocket = std::net::udp_bind("127.0.0.1:0") || std::net::udp_socket_from_handle(0 - 1);
+    var u2_addr: str = std::net::udp_local_addr([bor]u2) || "";
+    check_ok("net_udp_send_to", (std::net::udp_send_to([bor]u1, u2_addr, "pkt") || (0 - 1)) == 3);
+    var empty_pkt: std::net::UdpTextPacket = { text = "", peer = "" };
+    var upkt: std::net::UdpTextPacket = std::net::udp_recv_from([bor]u2) || empty_pkt;
+    check_ok("net_udp_recv_from", upkt.text == "pkt" and .len(upkt.peer) > 0);
+    var _cu1: bol = check(std::net::udp_close([mut, bor]u1));
+    var _cu2: bol = check(std::net::udp_close([mut, bor]u2));
+
+    var pp: vec[int] = std::fs::pipe() || no_int();
+    var[mut] ib: std::unix::IoBuf = std::unix::iobuf_alloc(16) || std::unix::iobuf_from_handle(0 - 1);
+    var payload: vec[u8] = .str_bytes("buf!");
+    check_ok("unix_iobuf_write", (std::unix::iobuf_write([bor]ib, 0, [bor]payload) || (0 - 1)) == 4);
+    check_ok("unix_fd_write_buf", (std::unix::fd_write_buf(pp[1], [bor]ib, 0, 4) || (0 - 1)) == 4);
+    var[mut] ib2: std::unix::IoBuf = std::unix::iobuf_alloc(16) || std::unix::iobuf_from_handle(0 - 1);
+    check_ok("unix_fd_read_buf", (std::unix::fd_read_buf(pp[0], [bor]ib2, 0, 4) || (0 - 1)) == 4);
+    var got: vec[u8] = std::unix::iobuf_read([bor]ib2, 0, 4) || no_u8();
+    check_ok("unix_iobuf_roundtrip", .str_from_bytes(got) == "buf!");
+    var _cp0: bol = check(std::unix::close(pp[0]));
+    var _cp1: bol = check(std::unix::close(pp[1]));
+
+    var pfd: int = std::unix::pidfd_open(std::os::process_id(), true) || (0 - 1);
+    check_ok("unix_pidfd_open", pfd >= 0);
+    if (pfd >= 0) { var _cpf: bol = check(std::unix::close(pfd)); };
+    return;
+};
+
+pro[] test_math_rand_time_sync(): non = {
+    check_ok("math_sqrt", std::math::sqrt(9.0) == 3.0);
+    check_ok("math_hypot", std::math::hypot(3.0, 4.0) == 5.0);
+    check_ok("math_trig", .flt_abs(std::math::sin(0.0)) < 0.0001 and .flt_abs(std::math::cos(0.0) - 1.0) < 0.0001);
+    check_ok("math_log_exp", .flt_abs(std::math::ln(std::math::exp(1.0)) - 1.0) < 0.0001 and std::math::log2(8.0) == 3.0 and std::math::log10(1000.0) == 3.0);
+    check_ok("math_round", std::math::floor(2.9) == 2 and std::math::ceil(2.1) == 3 and std::math::round(2.6) == 3);
+    check_ok("math_bits", std::math::pop_count(7) == 3 and std::math::ctz(8) == 3 and std::math::clz(1) == 63);
+    var xs: vec[flt] = { 2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0 };
+    check_ok("math_stats", .flt_abs(std::math::mean([bor]xs) - 5.0) < 0.0001 and .flt_abs(std::math::median([bor]xs) - 4.5) < 0.0001 and .flt_abs(std::math::stddev([bor]xs) - 2.0) < 0.0001);
+    check_ok("math_checked_add", std::math::checked_add(10, 20) == 30);
+    check_ok("math_saturating_add", std::math::saturating_add(9223372036854775807, 5) == 9223372036854775807);
+
+    var rb: vec[u8] = std::rand::os_bytes(16);
+    check_ok("rand_os_bytes", .len(rb) == 16);
+    var rf: flt = std::rand::os_flt();
+    check_ok("rand_os_flt", rf >= 0.0 and rf < 1.0);
+    var rng: std::rand::Rng = std::rand::seeded(77);
+    var df: std::rand::DrawFlt = std::rand::next_flt(rng);
+    check_ok("rand_next_flt", df.value >= 0.0 and df.value < 1.0);
+    var dn: std::rand::DrawFlt = std::rand::next_normal(df.rng, 0.0, 1.0);
+    check_ok("rand_next_normal", .flt_is_finite(dn.value));
+    var pool_v: vec[int] = { 1, 2, 3, 4, 5 };
+    var ds: std::rand::DrawList[int] = std::rand::sample(dn.rng, [bor]pool_v, 3);
+    check_ok("rand_sample", .len(ds.values) == 3);
+
+    var d1: std::time::Duration = std::time::duration_add(std::time::from_secs(2), std::time::from_millis(500));
+    check_ok("time_duration", std::time::as_millis(d1) == 2500 and std::time::as_secs(d1) == 2);
+    var t0: std::time::Instant = std::time::instant_now();
+    var t1: std::time::Instant = std::time::instant_add(t0, d1);
+    check_ok("time_instant_diff", std::time::as_millis(std::time::instant_diff(t1, t0)) == 2500);
+    var dt0: std::time::DateTime = std::time::utc_from_epoch_ms(0);
+    var dt1: std::time::DateTime = std::time::datetime_add(dt0, std::time::from_secs(86400)) || dt0;
+    check_ok("time_datetime_add", dt1.year == 1970 and dt1.month == 1 and dt1.day == 2);
+    check_ok("time_utc_now", std::time::utc_now().year >= 2020);
+
+    var au: std::sync::AtomicU64 = std::sync::atomic_u64(10);
+    var _as: int = std::sync::atomic_u64_add(au, 5);
+    check_ok("sync_atomic_u64", std::sync::atomic_u64_load(au) == 15 and std::sync::atomic_u64_cas(au, 15, 25) and std::sync::atomic_u64_load(au) == 25);
+    var _af: int = std::sync::atomic_u64_free(au);
+    var wp: std::sync::WorkerPool = std::sync::worker_pool(2, 1);
+    var j0: int = std::sync::pool_claim(wp);
+    var j1: int = std::sync::pool_claim(wp);
+    var j2: int = std::sync::pool_claim(wp);
+    std::sync::pool_worker_done(wp);
+    std::sync::pool_wait(wp);
+    std::sync::pool_free(wp);
+    check_ok("sync_worker_pool", j0 == 0 and j1 == 1 and j2 < 0);
+    return;
+};
+
+pro[] test_collections_text_data(): non = {
+    var v: vec[int] = { 1, 3, 2, 4 };
+    var sd: vec[int] = std::vecs::sort_by([bor]v, desc_cmp);
+    var sk: vec[int] = std::vecs::sort_by_key([bor]v, neg_key);
+    check_ok("vecs_sort_by_key", sd[0] == 4 and sk[0] == 4);
+    check_ok("vecs_sum", std::vecs::sum([bor]v, 0, add_acc) == 10);
+    var fv: vec[flt] = { 1.5, 2.5 };
+    check_ok("vecs_sum_flt", std::vecs::sum_flt([bor]fv) == 4.0);
+    check_ok("vecs_chunks_windows", .len(std::vecs::chunks([bor]v, 2)) == 2 and .len(std::vecs::windows([bor]v, 3)) == 2);
+
+    var zp: vec[std::iter::ZipPair[int, int]] = std::iter::zip([bor]v, [bor]sd);
+    var en: vec[std::iter::Indexed[int]] = std::iter::enumerate([bor]v);
+    var fm: vec[int] = std::iter::flat_map([bor]v, dup_vec);
+    var pt: std::iter::Partition[int] = std::iter::partition([bor]v, is_even);
+    var gb: map[int, vec[int]] = std::iter::group_by([bor]v, mod2);
+    check_ok("iter_new", .len(zp) == 4 and en[2].index == 2 and .len(fm) == 8 and .len(pt.matched) == 2 and .len(gb) == 2);
+
+    var[mut] mp: map[str, int] = {};
+    mp.insert("a", 1);
+    mp.insert("b", 3);
+    mp = std::maps::update(mp, "c", 5, add_ten);
+    var mf: map[str, int] = std::maps::filter([bor]mp, keep_big);
+    var mm: map[str, int] = std::maps::map_values([bor]mf, dbl);
+    check_ok("maps_new", std::maps::get_or([bor]mm, "b", 0) == 6 and std::maps::get_or([bor]mm, "c", 0) == 30 and not std::maps::has_key([bor]mm, "a"));
+
+    var s1_raw: vec[int] = { 1, 2, 3 };
+    var s2_raw: vec[int] = { 2, 3, 4 };
+    var s1: std::sets::Set[int] = std::sets::from_vec([bor]s1_raw);
+    var s2: std::sets::Set[int] = std::sets::from_vec([bor]s2_raw);
+    var sym: std::sets::Set[int] = std::sets::symmetric_difference([bor]s1, [bor]s2);
+    var se: std::sets::Set[int] = std::sets::empty::[int]();
+    check_ok("sets_new", std::sets::is_empty([bor]se) and std::sets::len([bor]sym) == 2 and std::sets::contains([bor]sym, 1) and std::sets::contains([bor]sym, 4));
+
+    var[mut] q: std::heap::Queue[int] = std::heap::queue_new::[int]();
+    q = std::heap::queue_push_back(q, 10);
+    q = std::heap::queue_push_back(q, 20);
+    var qp: std::heap::QueuePop[int] = std::heap::queue_pop_front(q);
+    var[mut] dq: std::heap::Deque[int] = std::heap::deque_new::[int]();
+    dq = std::heap::deque_push_back(dq, 2);
+    dq = std::heap::deque_push_front(dq, 1);
+    var dqp: std::heap::DequePop[int] = std::heap::deque_pop_back(dq);
+    var[mut] pq: std::heap::PriorityQueue[int] = std::heap::pq_new::[int]();
+    pq = std::heap::pq_push(pq, 3, desc_cmp);
+    pq = std::heap::pq_push(pq, 9, desc_cmp);
+    var pqp: std::heap::PqPop[int] = std::heap::pq_pop(pq, desc_cmp);
+    when(qp.value) { on(qv) { check_ok("heap_queue", qv == 10 and std::heap::queue_len([bor]qp.queue) == 1); } * { check_ok("heap_queue", false); } }
+    when(dqp.value) { on(dv) { check_ok("heap_deque", dv == 2 and std::heap::deque_len([bor]dqp.deque) == 1); } * { check_ok("heap_deque", false); } }
+    when(pqp.value) { on(pv) { check_ok("heap_pq", pv == 9 and std::heap::pq_len([bor]pqp.queue) == 1); } * { check_ok("heap_pq", false); } }
+
+    when(std::strn::split_once("k=v=2", "=")) {
+        on(sp) { check_ok("strn_split_once", sp.before == "k" and sp.after == "v=2"); }
+        * { check_ok("strn_split_once", false); }
+    }
+    check_ok("strn_extra", .len(std::strn::split_n("a:b:c:d", ":", 2)) == 2 and .len(std::strn::words("  one   two ")) == 2 and std::strn::eq_ignore_case("FoL", "fol") and .len(std::strn::wrap("hello world fol", 10)) >= 2);
+    check_ok("chars_width", std::chars::display_width('A') == 1);
+    check_ok("fmt_align", std::fmt::align_left("x", 3, ".") == "x.." and std::fmt::align_right("x", 3, ".") == "..x" and std::fmt::align_center("x", 3, ".") == ".x." and std::fmt::format_flt(3.14159, 2, 6) == "  3.14");
+    check_ok("path_sep_rel", std::path::SEP == "/" and std::path::relative_to("/a/b/c.fol", "/a/d") == "../b/c.fol");
+
+    var rows: vec[vec[str]] = std::csv::parse("\"a\nb\",c\n1,2\n");
+    check_ok("csv_rfc4180_newline", .len(rows) == 2 and rows[0][0] == "a\nb" and rows[0][1] == "c" and rows[1][0] == "1");
+
+    var raw_b: vec[u8] = { 1, 2, 255 };
+    var hx: str = std::codec::hex_encode_bytes([bor]raw_b);
+    var hb: vec[u8] = std::codec::hex_decode_bytes(hx) || no_u8();
+    var b64: str = std::codec::base64_encode_bytes([bor]raw_b);
+    var bb: vec[u8] = std::codec::base64_decode_bytes(b64) || no_u8();
+    check_ok("codec_bytes", hx == "0102ff" and .len(hb) == 3 and .len(bb) == 3 and std::hash::bytes_equal_ct([bor]raw_b, [bor]bb) and std::hash::hash_bytes([bor]raw_b) == std::hash::hash_bytes([bor]hb) and .len(std::codec::crc32_bytes_hex([bor]raw_b)) == 8);
+    return;
+};
+
+pro[] main(): int = {
+    test_io_and_fs();
+    test_os_command();
+    test_net_and_unix();
+    test_math_rand_time_sync();
+    test_collections_text_data();
+    return 0;
+};

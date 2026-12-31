@@ -163,63 +163,22 @@ pro zmq_recv_two_part(sock[bor]: zmq::ZmqSocket, flags: int[32]): RecvFrame = {
     return { status = 2, topic = topic, payload = payload, err_msg = "" };
 };
 
-fun parse_json_object_strict(text: str): std::jsondoc::Doc / str = {
+fun parse_json_object_strict(text: str): std::json::Value / str = {
     var trimmed: str = std::strn::trim(text);
-    var n: int = .len(trimmed);
-    if (n < 2) {
-        report "Invalid JSON object";
+    var doc: std::json::Value = std::json::parse(trimmed) || on(err) {
+        report err.message;
     };
-    if (std::strn::starts_with(trimmed, CH_LBRACE) == false or std::strn::ends_with(trimmed, CH_RBRACE) == false) {
-        report "Expected JSON object";
-    };
-    var[mut] depth: int = 0;
-    var[mut] in_str: bol = false;
-    var[mut] esc: bol = false;
-    var[mut] i: int = 0;
-    while (i < n) {
-        var ch: str = .str_sub(trimmed, i, 1);
-        if (in_str) {
-            if (esc) {
-                esc = false;
-            } else if (ch == CH_BSLASH) {
-                esc = true;
-            } else if (ch == CH_QUOTE) {
-                in_str = false;
-            };
-        } else {
-            if (ch == CH_QUOTE) {
-                in_str = true;
-            } else if (ch == CH_LBRACE) {
-                depth = depth + 1;
-            } else if (ch == CH_RBRACE) {
-                depth = depth - 1;
-                if (depth < 0) {
-                    report "Malformed JSON braces";
-                };
-                if (depth == 0 and i + 1 < n) {
-                    report "Trailing data after JSON object";
-                };
-            };
-        };
-        i = i + 1;
-    };
-    if (in_str or depth != 0) {
-        report "Unterminated JSON object";
-    };
-    var doc: std::jsondoc::Doc = std::jsondoc::parse(trimmed);
-    var root: int = doc.root;
-    if (root < 0 or std::jsondoc::kind_of([bor]doc, root) != std::jsondoc::OBJ) {
-        report "Failed to parse JSON object";
-    };
-    return doc;
+    when(std::json::as_obj([bor]doc)) {
+        on(_obj) { return doc; }
+        * { report "Expected JSON object"; }
+    }
 };
 
-pro read_json_file(path: str): std::jsondoc::Doc / str = {
-    var text: str = std::fs::read_file(path);
-    if (std::os::failed()) {
-        report "Cannot open " + path + ": " + std::os::error();
+pro read_json_file(path: str): std::json::Value / str = {
+    var text: str = std::fs::read_file(path) || on(err) {
+        report "Cannot open " + path + ": " + err.message;
     };
-    var doc: std::jsondoc::Doc = parse_json_object_strict(text) || report;
+    var doc: std::json::Value = parse_json_object_strict(text) || report;
     return doc;
 };
 
@@ -308,9 +267,12 @@ pro parse_options(): Options / str = {
     };
 };
 
-fun empty_doc(): std::jsondoc::Doc = {
-    var[mut] empty: vec[std::jsondoc::Node] = {};
-    return { nodes = [mov]empty, root = 0 - 1 };
+fun empty_doc(): std::json::Value = {
+    return std::json::null_value();
+};
+
+pro mono_u64(): u64 = {
+    return .narrow(std::time::mono_ns()) || 0;
 };
 
 fun empty_validated(): protocol::ValidatedMsg = {
@@ -357,8 +319,8 @@ pro subscribe(
     anchor: str,
     max_age_s: flt
 ): int / str = {
-    var _t1: int = std::os::trap_signal(std::os::SIGINT);
-    var _t2: int = std::os::trap_signal(std::os::SIGTERM);
+    var _t1: bol = check(std::os::trap_signal(std::os::SIGINT));
+    var _t2: bol = check(std::os::trap_signal(std::os::SIGTERM));
     var ctx: zmq::ZmqCtx = zmq::zmq_ctx_new();
     var sub: zmq::ZmqSocket = zmq::zmq_socket([bor]ctx, ZMQ_SUB);
     var _l: int[32] = zmq_set_i32_opt([bor]sub, ZMQ_LINGER, 0);
@@ -377,7 +339,7 @@ pro subscribe(
     };
 
     std::io::write_err("Subscribed to " + endpoint + "\n");
-    var[mut] st: state::ReceiverState = state::init_state(std::time::monotonic_ns());
+    var[mut] st: state::ReceiverState = state::init_state(mono_u64());
     var[mut] last_fault: str = "";
     emit_fault_if_new([mut, bor]last_fault, "waiting_for_status_100", st.rejected_messages);
 
@@ -390,7 +352,7 @@ pro subscribe(
                 fatal_err = "ZeroMQ recv failed: " + first.err_msg;
             };
         } else if (first.status == 0) {
-            if (state::expire([mut, bor]st, std::time::monotonic_ns())) {
+            if (state::expire([mut, bor]st, mono_u64())) {
                 emit_fault_if_new([mut, bor]last_fault, "communication_timeout_2s", st.rejected_messages);
             };
         } else {
@@ -409,7 +371,7 @@ pro subscribe(
                     drain_done = true;
                 } else {
                     drained = drained + 1;
-                    var now: u64 = std::time::monotonic_ns();
+                    var now: u64 = mono_u64();
                     if (cur.status == 1) {
                         state::reject([mut, bor]st);
                         emit_fault_if_new(
@@ -418,7 +380,7 @@ pro subscribe(
                             st.rejected_messages
                         );
                     } else {
-                        var doc_ok: std::jsondoc::Doc = parse_json_object_strict(cur.payload) || on(err) {
+                        var doc_ok: std::json::Value = parse_json_object_strict(cur.payload) || on(err) {
                             state::reject([mut, bor]st);
                             emit_fault_if_new(
                                 [mut, bor]last_fault,
@@ -427,7 +389,7 @@ pro subscribe(
                             );
                             empty_doc()
                         };
-                        if (doc_ok.root >= 0) {
+                        if (std::json::is_null([bor]doc_ok) == false) {
                             var[mut] meta_valid: bol = true;
                             var meta: protocol::ValidatedMsg = protocol::validate_message([bor]doc_ok, p) || on(err) {
                                 state::reject([mut, bor]st);
@@ -475,7 +437,7 @@ pro subscribe(
             };
 
             if (fatal_err == "" and poll_stop_requested([mut, bor]running) and drain_limit_hit == false) {
-                var now2: u64 = std::time::monotonic_ns();
+                var now2: u64 = mono_u64();
                 if (state::expire([mut, bor]st, now2)) {
                     emit_fault_if_new([mut, bor]last_fault, "communication_timeout_2s", st.rejected_messages);
                 } else if (st.has_latest) {
@@ -486,7 +448,7 @@ pro subscribe(
                         0.0
                     };
                     if (age_ok) {
-                        var doc2: std::jsondoc::Doc = parse_json_object_strict(st.latest_payload) || on(err) {
+                        var doc2: std::json::Value = parse_json_object_strict(st.latest_payload) || on(err) {
                             emit_fault_if_new(
                                 [mut, bor]last_fault,
                                 "conversion_error: " + err,
@@ -494,7 +456,7 @@ pro subscribe(
                             );
                             empty_doc()
                         };
-                        if (doc2.root >= 0) {
+                        if (std::json::is_null([bor]doc2) == false) {
                             var[mut] conv_ok: bol = true;
                             var converted: str = protocol::convert_message([bor]doc2, p, anchor, age_s) || on(err) {
                                 emit_fault_if_new(
@@ -537,7 +499,7 @@ fun sample_calibration_json(): str = {
 };
 
 pro run_self_test(): int / str = {
-    var cal_doc: std::jsondoc::Doc = parse_json_object_strict(sample_calibration_json()) || report;
+    var cal_doc: std::json::Value = parse_json_object_strict(sample_calibration_json()) || report;
     var proj: projector::Projector = projector::load_projector([bor]cal_doc) || report;
 
     var center: projector::GroundProjection = projector::pixel_to_ground([bor]proj, 960.0, 540.0) || report;
@@ -599,9 +561,9 @@ pro run_self_test(): int / str = {
         report "Failed to wire inproc ZeroMQ PUB/SUB sockets";
     };
 
-    var now_ns: u64 = std::time::monotonic_ns();
+    var now_ns: u64 = mono_u64();
     var now_i: int = .narrow(now_ns) || 0;
-    if (now_i <= 0) {
+    if (now_i < 0) {
         var _c1: int[32] = zmq::zmq_close([mov]sub_sock);
         var _c2: int[32] = zmq::zmq_close([mov]pub_sock);
         var _c3: int[32] = zmq::zmq_ctx_term([mov]ctx);
@@ -641,7 +603,7 @@ pro run_self_test(): int / str = {
     while (received < 2 and attempts < 10 and loop_err == "") {
         var frame: RecvFrame = zmq_recv_two_part([bor]sub_sock, 0);
         if (frame.status == 2) {
-            var doc: std::jsondoc::Doc = parse_json_object_strict(frame.payload) || on(err) {
+            var doc: std::json::Value = parse_json_object_strict(frame.payload) || on(err) {
                 loop_err = "Self-test JSON parse failed: " + err;
                 empty_doc()
             };
@@ -654,7 +616,7 @@ pro run_self_test(): int / str = {
                     if (meta.topic != frame.topic) {
                         loop_err = "Self-test topic mismatch";
                     } else {
-                        var t_now: u64 = std::time::monotonic_ns();
+                        var t_now: u64 = mono_u64();
                         if (meta.topic == "status_data") {
                             state::accept_status([mut, bor]st, meta.status_code, t_now);
                         } else {
@@ -679,9 +641,9 @@ pro run_self_test(): int / str = {
         report "ZeroMQ self-test did not receive both status_data and detection_data";
     };
 
-    var final_now: u64 = std::time::monotonic_ns();
+    var final_now: u64 = mono_u64();
     var age_s: flt = compute_age_s(final_now, st.latest_capture_ns, 2.0) || report;
-    var final_doc: std::jsondoc::Doc = parse_json_object_strict(st.latest_payload) || report;
+    var final_doc: std::json::Value = parse_json_object_strict(st.latest_payload) || report;
     var out_json: str = protocol::convert_message([bor]final_doc, [bor]proj, "center", age_s) || report;
     std::io::echo_str(out_json);
     std::io::write_err("[self-test] Direct pkg_config libm + libzmq PUB->SUB (zero native/ code) PASSED\n");
@@ -702,7 +664,7 @@ pro run(): int / str = {
         var wt_rc: int = protocol::write_template(opts.write_template) || report;
         return wt_rc;
     };
-    var cal_doc: std::jsondoc::Doc = read_json_file(opts.calibration) || report;
+    var cal_doc: std::json::Value = read_json_file(opts.calibration) || report;
     var proj: projector::Projector = projector::load_projector([bor]cal_doc) || report;
     var sub_rc: int = subscribe([bor]proj, opts.endpoint, opts.anchor, opts.max_age_s) || report;
     return sub_rc;

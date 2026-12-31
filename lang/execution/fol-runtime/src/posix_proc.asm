@@ -1550,3 +1550,65 @@ fn store_capture(exchange: ptr, kind: u64, code: u64, out: ptr) -> void {
     pop rbx
     ret
 }
+
+// Replaces the current process image via execve(2); returns -1 only on error.
+// If env is empty, inherits the current environment; otherwise uses env entries.
+.export fn fol_rt_process_execve(program: ptr, len: u64, args: ptr, env: ptr) -> i64 {
+    push rbx; push r12; push r13; push r14; push r15
+    sub rsp, 160
+    mov r12, rcx
+    mov rcx, rdx
+    mov rdx, rsi
+    mov rsi, rdi
+    mov rdi, rsp
+    call @launch_begin
+    mov rax, [rsp + 56]
+    test rax, rax
+    js .fail
+    mov rdi, r12
+    call @__fol_rt_text_vec
+    mov r13, rax
+    mov r14, rdx
+    test r14, r14
+    jz .inherit_env
+    lea rsi, [r14*8 + 8]
+    mov rdi, rsp
+    call @launch_alloc
+    mov r15, rax
+    xor ebx, ebx
+.env_item:
+    cmp rbx, r14
+    jae .env_done
+    mov rdi, rsp
+    mov rsi, [r13]
+    mov rdx, [r13 + 8]
+    call @launch_text
+    mov [r15 + rbx*8], rax
+    add r13, 16
+    inc rbx
+    jmp .env_item
+.env_done:
+    mov qword ptr [r15 + r14*8], 0
+    mov rax, [rsp + 56]
+    test rax, rax
+    js .fail
+    mov rdx, r15
+    jmp .do_exec
+.inherit_env:
+    call @__fol_rt_environ
+    mov rdx, rax
+.do_exec:
+    mov rdi, [rsp + 8]
+    mov rsi, [rsp + 16]
+    mov eax, 59
+    syscall
+.fail:
+    mov rbx, rax
+    mov rdi, rsp
+    call @launch_end
+    mov rdi, rbx
+    call @__fol_rt_finish
+    add rsp, 160
+    pop r15; pop r14; pop r13; pop r12; pop rbx
+    ret
+}

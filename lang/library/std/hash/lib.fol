@@ -1,5 +1,6 @@
+// SHA-256, FNV-1a, fast byte hashing, constant-time compare, and secure wipe.
+
 con MASK32: int = 4294967295;
-con HEX: str = "0123456789abcdef";
 con BYTE_LIMIT: int = 1152921504606846975;
 
 typ[exp] Sha256: rec = { words: arr[int, 8], tail: vec[u8], count: int, valid: bol };
@@ -14,7 +15,7 @@ fun rotr32(value: int, count: int): int = {
     return .bit_and(.bit_or(right, left), MASK32);
 };
 
-fun[exp] round_constants(): vec[int] = {
+fun round_table(): arr[int, 64] = {
     return {
         1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993,
         2453635748, 2870763221, 3624381080, 310598401, 607225278, 1426881987,
@@ -35,7 +36,7 @@ fun[exp] sha256_start(): Sha256 = {
         2600822924, 528734635, 1541459225}, tail = {}, count = 0, valid = true};
 };
 
-fun compress(words: arr[int, 8], k[bor]: vec[int], data[bor]: vec[u8], base: int): arr[int, 8] = {
+fun compress(words: arr[int, 8], k[bor]: arr[int, 64], data[bor]: vec[u8], base: int): arr[int, 8] = {
     var[mut] w: arr[int, 64];
     var[mut] t: int = 0;
     loop (t < 16) {
@@ -103,7 +104,7 @@ fun[exp] sha256_update(state[bor]: Sha256, chunk[bor]: vec[u8]): Sha256 = {
         next.valid = false;
         return next;
     };
-    var k: vec[int] = round_constants();
+    var k: arr[int, 64] = round_table();
     var[mut] tail: vec[u8] = state.tail;
     var[mut] words: arr[int, 8] = state.words;
     var[mut] at_byte: int = 0;
@@ -128,6 +129,14 @@ fun[exp] sha256_update(state[bor]: Sha256, chunk[bor]: vec[u8]): Sha256 = {
     return {words = words, tail = [mov]tail, count = state.count + size, valid = true};
 };
 
+fun hex_nibble_byte(n: int): u8 = {
+    if (n < 10) {
+        return .narrow(48 + n) || 48;
+    } else {
+        return .narrow(87 + n) || 97;
+    };
+};
+
 fun[exp] sha256_digest(state[bor]: Sha256): str = {
     if (not state_ok([bor]state)) { return ""; };
     var[mut] final_blocks: vec[u8] = state.tail;
@@ -140,18 +149,19 @@ fun[exp] sha256_digest(state[bor]: Sha256): str = {
         final_blocks.push(octet);
         shift = shift - 8;
     };
-    var k: vec[int] = round_constants();
+    var k: arr[int, 64] = round_table();
     var[mut] words: arr[int, 8] = compress(state.words, [bor]k, [bor]final_blocks, 0);
     if (.len(final_blocks) == 128) { words = compress(words, [bor]k, [bor]final_blocks, 64); };
-    var[mut] out: str = "";
+    var[mut] out: vec[u8] = {};
+    out.reserve(64);
     each (word in words) {
         shift = 28;
         loop (shift >= 0) {
-            out = out + .str_sub(HEX, .bit_and(.shr(word, shift), 15), 1);
+            out.push(hex_nibble_byte(.bit_and(.shr(word, shift), 15)));
             shift = shift - 4;
         };
     };
-    return out;
+    return .str_from_bytes(out);
 };
 
 fun[exp] sha256_bytes_hex(bytes[bor]: vec[u8]): str = {
@@ -165,8 +175,6 @@ fun[exp] sha256_hex(text: str): str = {
     return sha256_bytes_hex([bor]bytes);
 };
 
-// A cheap non-cryptographic hash for bucketing, kept beside the real one so the
-// difference is obvious at the call site.
 fun[exp] fnv1a(text: str): int = {
     var[mut] hash: int = 2166136261;
     var[mut] i: int = 0;
@@ -177,4 +185,41 @@ fun[exp] fnv1a(text: str): int = {
         i = i + 1;
     };
     return hash;
+};
+
+fun[exp] hash_bytes(data[bor]: vec[u8]): int = {
+    return .hash_bytes([cln]data);
+};
+
+fun[exp] equal_ct(left: str, right: str): bol = {
+    return .bytes_equal_ct(left, right);
+};
+
+fun[exp] bytes_equal_ct(left[bor]: vec[u8], right[bor]: vec[u8]): bol = {
+    var n: int = .len(left);
+    if (n != .len(right)) {
+        return false;
+    } else {
+    };
+    var[mut] diff: int = 0;
+    var[mut] i: int = 0;
+    loop (i < n) {
+        var a: int = .widen(left[i]);
+        var b: int = .widen(right[i]);
+        diff = .bit_or(diff, .bit_xor(a, b));
+        i = i + 1;
+    };
+    return diff == 0;
+};
+
+// Overwrites every byte of `buf` in place with zero without dead-store elision.
+pro[exp] secure_zero(buf[mut, bor]: vec[u8]): non = {
+    var n: int = .len(buf);
+    var[mut] i: int = 0;
+    loop (i < n) {
+        buf[i] = 0;
+        i = i + 1;
+    };
+    var _fenced: int = .bytes_zero(buf);
+    return;
 };

@@ -46,7 +46,7 @@ fn m1_proof_free_app_skips_std_proof() {
 use std: pkg = {"std"};
 
 fun[] main(): int = {
-    return std::nums::clamp_int(5, 0, 10);
+    return std::math::clamp_int(5, 0, 10);
 };
 "#,
     );

@@ -9,7 +9,8 @@ use crate::{
     model::{ReferenceKind, ResolvedProgram, ResolvedReference, ScopeKind},
     ReferenceId, ResolverSession, ScopeId, SourceUnitId,
 };
-use fol_parser::ast::{AstNode, CallSurface, ProofBlock, Tactic, TacticArg};
+use fol_parser::ast::{AstNode, CallSurface, Pattern, ProofBlock, Tactic, TacticArg};
+use std::collections::BTreeSet;
 
 use super::super::references::{
     record_identifier_reference, record_qualified_identifier_reference,
@@ -26,7 +27,31 @@ pub fn traverse_proof_block(
     scope_id: ScopeId,
     proof: &ProofBlock,
 ) {
-    traverse_tactics(session, program, source_unit_id, scope_id, &proof.tactics);
+    let bound = BTreeSet::new();
+    traverse_tactics(
+        session,
+        program,
+        source_unit_id,
+        scope_id,
+        &proof.tactics,
+        &bound,
+    );
+}
+
+fn collect_pattern_names(pattern: &Pattern, out: &mut BTreeSet<String>) {
+    match pattern {
+        Pattern::Name { name, .. } => {
+            if name != "_" {
+                out.insert(fol_types::canonical_identifier_key(name));
+            }
+        }
+        Pattern::Constructor { fields, .. } => {
+            for field in fields {
+                collect_pattern_names(field, out);
+            }
+        }
+        Pattern::Wildcard | Pattern::Number { .. } => {}
+    }
 }
 
 fn traverse_tactics(
@@ -35,33 +60,96 @@ fn traverse_tactics(
     source_unit_id: SourceUnitId,
     scope_id: ScopeId,
     tactics: &[Tactic],
+    outer_bound: &BTreeSet<String>,
 ) {
+    let mut bound = outer_bound.clone();
     for tactic in tactics {
-        if !BINDING_TACTICS.contains(&tactic.name.as_str()) {
+        let mut new_bindings = Vec::new();
+        if BINDING_TACTICS.contains(&tactic.name.as_str()) {
             for arg in &tactic.args {
-                let nodes = match arg {
-                    TacticArg::Term(node) => vec![node],
+                match arg {
+                    TacticArg::Term(AstNode::Identifier { name, .. }) => {
+                        if name != "_" {
+                            new_bindings.push(fol_types::canonical_identifier_key(name));
+                        }
+                    }
                     TacticArg::Binding {
-                        statement, value, ..
-                    } => statement
-                        .iter()
-                        .chain(value.iter())
-                        .map(Box::as_ref)
-                        .collect(),
-                };
-                for node in nodes {
-                    best_effort(session, program, source_unit_id, scope_id, node);
+                        name,
+                        statement,
+                        value,
+                        ..
+                    } => {
+                        for node in statement.iter().chain(value.iter()) {
+                            best_effort_with_bound(
+                                session,
+                                program,
+                                source_unit_id,
+                                scope_id,
+                                node,
+                                &bound,
+                            );
+                        }
+                        if name != "_" {
+                            new_bindings.push(fol_types::canonical_identifier_key(name));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        } else {
+            for arg in &tactic.args {
+                match arg {
+                    TacticArg::Term(node) => {
+                        best_effort_with_bound(
+                            session,
+                            program,
+                            source_unit_id,
+                            scope_id,
+                            node,
+                            &bound,
+                        );
+                    }
+                    TacticArg::Binding {
+                        name,
+                        statement,
+                        value,
+                        ..
+                    } => {
+                        for node in statement.iter().chain(value.iter()) {
+                            best_effort_with_bound(
+                                session,
+                                program,
+                                source_unit_id,
+                                scope_id,
+                                node,
+                                &bound,
+                            );
+                        }
+                        if name != "_" {
+                            new_bindings.push(fol_types::canonical_identifier_key(name));
+                        }
+                    }
                 }
             }
         }
         for option in &tactic.options {
             if let Some(value) = &option.value {
-                best_effort(session, program, source_unit_id, scope_id, value);
+                best_effort_with_bound(session, program, source_unit_id, scope_id, value, &bound);
             }
         }
         for arm in &tactic.arms {
-            traverse_tactics(session, program, source_unit_id, scope_id, &arm.body);
+            let mut arm_bound = bound.clone();
+            collect_pattern_names(&arm.pattern, &mut arm_bound);
+            traverse_tactics(
+                session,
+                program,
+                source_unit_id,
+                scope_id,
+                &arm.body,
+                &arm_bound,
+            );
         }
+        bound.extend(new_bindings);
     }
 }
 
@@ -73,8 +161,23 @@ pub fn best_effort(
     scope_id: ScopeId,
     node: &AstNode,
 ) {
+    let empty = BTreeSet::new();
+    best_effort_with_bound(session, program, source_unit_id, scope_id, node, &empty);
+}
+
+fn best_effort_with_bound(
+    session: &mut ResolverSession,
+    program: &mut ResolvedProgram,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    node: &AstNode,
+    bound: &BTreeSet<String>,
+) {
     match node {
         AstNode::Identifier { name, syntax_id } => {
+            if bound.contains(&fol_types::canonical_identifier_key(name)) {
+                return;
+            }
             let _ = record_identifier_reference(
                 program,
                 source_unit_id,
@@ -100,11 +203,13 @@ pub fn best_effort(
             args,
             ..
         } => {
-            if *surface == CallSurface::Plain {
+            if *surface == CallSurface::Plain
+                && !bound.contains(&fol_types::canonical_identifier_key(name))
+            {
                 record_call(program, source_unit_id, scope_id, name, *syntax_id);
             }
             for arg in args {
-                best_effort(session, program, source_unit_id, scope_id, arg);
+                best_effort_with_bound(session, program, source_unit_id, scope_id, arg, bound);
             }
         }
         AstNode::QualifiedFunctionCall { path, args, .. } => {
@@ -116,7 +221,7 @@ pub fn best_effort(
                 false,
             );
             for arg in args {
-                best_effort(session, program, source_unit_id, scope_id, arg);
+                best_effort_with_bound(session, program, source_unit_id, scope_id, arg, bound);
             }
         }
         AstNode::Quantified {
@@ -137,12 +242,12 @@ pub fn best_effort(
             )
             .is_ok()
             {
-                best_effort(session, program, source_unit_id, binder_scope, body);
+                best_effort_with_bound(session, program, source_unit_id, binder_scope, body, bound);
             }
         }
         other => {
             for child in other.children() {
-                best_effort(session, program, source_unit_id, scope_id, child);
+                best_effort_with_bound(session, program, source_unit_id, scope_id, child, bound);
             }
         }
     }

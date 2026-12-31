@@ -53,7 +53,7 @@ pro[] main(): int = {
     var orders: chn[Order];
     var unsent: err[Order] = { id = 7, notes = { "rush", "gift" } } | orders[tx];
     var order: Order = orders[rx][];
-    std::io::echo_str(std::strn::join(order.notes, "+"));
+    std::io::echo_str(std::strn::join([bor]order.notes, "+"));
 
     for (step in { add_one, add_two }) { std::io::echo_int(step(10)); };
     var up, further = { add_one, add_two };

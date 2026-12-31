@@ -115,7 +115,7 @@ pro[] main(): int = {
     std::io::echo_int(state.cursor.x * 1000 + state.cursor.y);
     std::io::echo_int(state.size.x * 1000 + state.size.y);
     std::io::echo_int(state.ticks);
-    for (pair in std::maps::pairs(counts)) {
+    for (pair in std::maps::pairs([bor]counts)) {
         std::io::echo_str(pair.key + "=" + std::fmt::int_to_str(pair.value));
     };
 
@@ -127,8 +127,9 @@ pro[] main(): int = {
     };
     std::io::echo_int(compose(steps, 2));
     std::io::echo_int(compose(steps, 9));
-    var evens: vec[int] = std::iter::filter(std::vecs::range_int(0, 10), fun (value: int): bol = { return value % 2 == 0; });
-    var sum: int = std::iter::fold(evens, 0, fun (carried: int, value: int): int = { return carried + value; });
+    var nums: vec[int] = std::vecs::range_int(0, 10);
+    var evens: vec[int] = std::iter::filter([bor]nums, fun (value: int): bol = { return value % 2 == 0; });
+    var sum: int = std::iter::fold([bor]evens, 0, fun (carried: int, value: int): int = { return carried + value; });
     std::io::echo_int(sum);
     return 0;
 };

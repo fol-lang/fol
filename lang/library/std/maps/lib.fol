@@ -1,28 +1,11 @@
-// Iteration and set-like operations over `map[K, V]`, written in FOL.
-//
-// FOL has no tuple value, but it does have records, and a record IS a pair — so
-// key/value iteration needs no new language surface. `keys()` gives the key
-// order (sorted, because the backing store is a `BTreeMap`) and `get()` reads
-// each value.
-//
-// Generic over both parameters. `K` needs `ord` because it is a map key, and
-// `clone` because a pure routine copies keys out rather than moving them out of
-// the caller's map. Where a routine also compares values, `V` needs `ord` too.
-//
-// A routine whose value type is fixed to `int` is doing arithmetic on it: FOL
-// has no numeric capability bound, so `+` is unavailable on a `V`. Those are
-// still generic over the KEY.
+// Borrowed queries, transformations, and aggregation helpers over map[K, V].
 
 typ[exp] Pair(K, V): rec = {
     key: K,
     value: V,
 };
 
-// Every `.get()` here is read straight into `when` rather than through a local
-// binding. A local holding an `opt[V]` is one Rust binding for the whole
-// routine, so consuming it inside a loop moves the same value twice — which a
-// concrete `opt[int]` survives by being `Copy` and a generic `opt[V]` does not.
-fun[exp] pairs(K: ord + clone, V: clone)(source: map[K, V]): vec[Pair[K, V]] = {
+fun[exp] pairs(K: ord + clone, V: clone)(source[bor]: map[K, V]): vec[Pair[K, V]] = {
     var[mut] out: vec[Pair[K, V]] = {};
     var names: vec[K] = source.keys();
     out.reserve(.len(names));
@@ -37,20 +20,19 @@ fun[exp] pairs(K: ord + clone, V: clone)(source: map[K, V]): vec[Pair[K, V]] = {
     return out;
 };
 
-fun[exp] get_or(K: ord + clone, V: clone)(source: map[K, V], key: K, fallback: V): V = {
+fun[exp] get_or(K: ord + clone, V: clone)(source[bor]: map[K, V], key: K, fallback: V): V = {
     when(source.get([cln]key)) {
         on(value) { return value; }
         * { return [cln]fallback; }
     }
 };
 
-fun[exp] has_key(K: ord + clone, V: clone)(source: map[K, V], key: K): bol = {
+fun[exp] has_key(K: ord + clone, V: clone)(source[bor]: map[K, V], key: K): bol = {
     return source.contains([cln]key);
 };
 
-// Later entries win, matching how `insert` behaves on a duplicate key.
-fun[exp] merge(K: ord + clone, V: clone)(left: map[K, V], right: map[K, V]): map[K, V] = {
-    var[mut] out: map[K, V] = [mov]left;
+fun[exp] merge(K: ord + clone, V: clone)(left[bor]: map[K, V], right[bor]: map[K, V]): map[K, V] = {
+    var[mut] out: map[K, V] = [cln]left;
     var names: vec[K] = right.keys();
     var[mut] i: int = 0;
     loop (i < .len(names)) {
@@ -63,9 +45,62 @@ fun[exp] merge(K: ord + clone, V: clone)(left: map[K, V], right: map[K, V]): map
     return out;
 };
 
-// Values become keys, so `V` has to be orderable as well. Two keys sharing a
-// value collapse to one entry, and which one survives follows key order.
-fun[exp] invert(K: ord + clone, V: ord + clone)(source: map[K, V]): map[V, K] = {
+fun[exp] update(K: ord + clone, V: clone)(
+    source: map[K, V],
+    key: K,
+    fallback: V,
+    step: {fun (value: V): V},
+): map[K, V] = {
+    var[mut] out: map[K, V] = [mov]source;
+    var[mut] cur: V = [cln]fallback;
+    when(out.get([cln]key)) {
+        on(existing) { cur = existing; }
+        * { }
+    }
+    out.insert(key, step(cur));
+    return out;
+};
+
+fun[exp] filter(K: ord + clone, V: clone)(
+    source[bor]: map[K, V],
+    keep: {fun (key: K, value: V): bol},
+): map[K, V] = {
+    var[mut] out: map[K, V] = {};
+    var names: vec[K] = source.keys();
+    var[mut] i: int = 0;
+    loop (i < .len(names)) {
+        when(source.get([cln]names[i])) {
+            on(value) {
+                if (keep([cln]names[i], [cln]value)) {
+                    out.insert([cln]names[i], value);
+                } else {
+                };
+            }
+            * { }
+        }
+        i = i + 1;
+    };
+    return out;
+};
+
+fun[exp] map_values(K: ord + clone, V: clone, U: clone)(
+    source[bor]: map[K, V],
+    step: {fun (value: V): U},
+): map[K, U] = {
+    var[mut] out: map[K, U] = {};
+    var names: vec[K] = source.keys();
+    var[mut] i: int = 0;
+    loop (i < .len(names)) {
+        when(source.get([cln]names[i])) {
+            on(value) { out.insert([cln]names[i], step(value)); }
+            * { }
+        }
+        i = i + 1;
+    };
+    return out;
+};
+
+fun[exp] invert(K: ord + clone, V: ord + clone)(source[bor]: map[K, V]): map[V, K] = {
     var[mut] out: map[V, K] = {};
     var names: vec[K] = source.keys();
     var[mut] i: int = 0;
@@ -79,7 +114,7 @@ fun[exp] invert(K: ord + clone, V: ord + clone)(source: map[K, V]): map[V, K] = 
     return out;
 };
 
-fun[exp] keys_where(K: ord + clone, V: ord + clone)(source: map[K, V], least: V): vec[K] = {
+fun[exp] keys_where(K: ord + clone, V: ord + clone)(source[bor]: map[K, V], least: V): vec[K] = {
     var[mut] out: vec[K] = {};
     var names: vec[K] = source.keys();
     var[mut] i: int = 0;
@@ -98,14 +133,10 @@ fun[exp] keys_where(K: ord + clone, V: ord + clone)(source: map[K, V], least: V)
     return out;
 };
 
-fun[exp] values_of(K: ord + clone, V: clone)(source: map[K, V]): vec[V] = {
+fun[exp] values_of(K: ord + clone, V: clone)(source[bor]: map[K, V]): vec[V] = {
     return source.values();
 };
 
-// Add `amount` to the value at `key`, starting from zero when it is absent.
-// This is the counting idiom every word-frequency and histogram pass wants.
-//
-// The value is `int` because the routine adds; the key stays generic.
 fun[exp] bump(K: ord + clone)(source: map[K, int], key: K, amount: int): map[K, int] = {
     var[mut] out: map[K, int] = [mov]source;
     var[mut] next_val: int = amount;
@@ -117,8 +148,7 @@ fun[exp] bump(K: ord + clone)(source: map[K, int], key: K, amount: int): map[K, 
     return out;
 };
 
-// A frequency table over anything orderable, not only strings.
-fun[exp] tally(K: ord + clone)(items: vec[K]): map[K, int] = {
+fun[exp] tally(K: ord + clone)(items[bor]: vec[K]): map[K, int] = {
     var[mut] out: map[K, int] = {};
     var[mut] i: int = 0;
     loop (i < .len(items)) {
@@ -134,7 +164,7 @@ fun[exp] tally(K: ord + clone)(items: vec[K]): map[K, int] = {
     return out;
 };
 
-fun[exp] sum_values(K: ord + clone)(source: map[K, int]): int = {
+fun[exp] sum_values(K: ord + clone)(source[bor]: map[K, int]): int = {
     var[mut] total: int = 0;
     var names: vec[K] = source.keys();
     var[mut] i: int = 0;

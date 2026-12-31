@@ -150,11 +150,11 @@ fn cases() -> Vec<Case> {
         triples.push(vec![a, -5, 5]);
         triples.push(vec![a, 5, -5]);
     }
-    cs.push(diff(8, "std::nums::clamp_int", Int, triples));
-    cs.push(diff(9, "std::nums::sign_int", Int, singles(&mut rng, 40)));
-    cs.push(diff(10, "std::nums::is_even", Bool, singles(&mut rng, 40)));
-    cs.push(diff(11, "std::nums::is_odd", Bool, singles(&mut rng, 40)));
-    cs.push(diff(12, "std::nums::gcd", Int, pairs(&mut rng, 40)));
+    cs.push(diff(8, "std::math::clamp_int", Int, triples));
+    cs.push(diff(9, "std::math::sign_int", Int, singles(&mut rng, 40)));
+    cs.push(diff(10, "std::math::is_even", Bool, singles(&mut rng, 40)));
+    cs.push(diff(11, "std::math::is_odd", Bool, singles(&mut rng, 40)));
+    cs.push(diff(12, "std::math::gcd", Int, pairs(&mut rng, 40)));
     let mut pows = Vec::new();
     for &b in &[0, 1, -1, 2, -2, 3, 10, -10, MAX, MIN] {
         for e in [-2, -1, 0, 1, 2, 5, 31, 62, 63, 64, 70] {
@@ -164,8 +164,8 @@ fn cases() -> Vec<Case> {
     for _ in 0..30 {
         pows.push(vec![rng.range(-12, 12), rng.range(-3, 66)]);
     }
-    cs.push(diff(13, "std::nums::pow_int", Int, pows));
-    cs.push(diff(14, "std::nums::lcm", Int, pairs(&mut rng, 40)));
+    cs.push(diff(13, "std::math::pow_int", Int, pows));
+    cs.push(diff(14, "std::math::lcm", Int, pairs(&mut rng, 40)));
     cs.push(diff(15, "diff::safe_div_or", Int, pairs(&mut rng, 40)));
     let mut points = Vec::new();
     for &a in &[0, 1, -1, 7, MAX, MIN] {
@@ -453,8 +453,8 @@ fn expected(dir: &Path, bin: Bin, cases: &[Case], out: &mut Vec<Expected>) -> Pa
     let ws = rsupport::lower_path(dir).expect("the fixture lowers");
     let opts = ReflectOptions::read(
         "(dec diff::sum_to 0 (big::nat_abs (- n i)))
-         (dec std::nums::gcd 0 (big::nat_abs b))
-         (dec std::nums::pow_int 0 (big::nat_abs left))",
+         (dec std::math::gcd 0 (big::nat_abs b))
+         (dec std::math::pow_int 0 (big::nat_abs left))",
     )
     .expect("measures read");
     let mut s = fol_proof::Session::new().expect("prelude");

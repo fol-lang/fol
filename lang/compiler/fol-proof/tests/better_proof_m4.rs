@@ -44,7 +44,7 @@ fn m4_proof_free_app_skips_imported_std_proofs() {
 use std: pkg = {"std"};
 
 fun[] main(): int = {
-    return std::nums::clamp_int(42, 0, 10);
+    return std::math::clamp_int(42, 0, 10);
 };
 "#,
     );
@@ -65,29 +65,29 @@ fn m4_std_nums_and_chars_and_fmt_certified() {
 use std: pkg = {"std"};
 
 thm user_uses_nums(v: int):
-    0 <= std::nums::clamp_int(v, 0, 100) and std::nums::clamp_int(v, 0, 100) <= 100 = prf {
-    app std::nums::clamp_int_in_range;
+    0 <= std::math::clamp_int(v, 0, 100) and std::math::clamp_int(v, 0, 100) <= 100 = prf {
+    app std::math::clamp_int_in_range;
     lia;
 };
 
 thm user_uses_gcd(x, y: int):
-    x != -9223372036854775808 -> y != -9223372036854775808 -> 0 <= std::nums::gcd(x, y) = prf {
+    x != -9223372036854775808 -> y != -9223372036854775808 -> 0 <= std::math::gcd(x, y) = prf {
     fix h1, h2;
-    qed std::nums::gcd_nonneg(x, y, h1, h2);
+    qed std::math::gcd_nonneg(x, y, h1, h2);
 };
 
 thm user_uses_nums_extra(b, x, y: int):
-    std::nums::lcm(0, y) == 0 and std::nums::pow_int(b, 0) == 1 = prf {
+    std::math::lcm(0, y) == 0 and std::math::pow_int(b, 0) == 1 = prf {
     ctr;
-    qed std::nums::lcm_zero_left(y);
-    qed std::nums::pow_int_zero(b);
+    qed std::math::lcm_zero_left(y);
+    qed std::math::pow_int_zero(b);
 };
 
 thm user_uses_overflowing(a, b: int):
-    .ret(std::nums::overflowing_add(a, b)) and .ret(std::nums::overflowing_sub(a, b)) = prf {
+    .ret(std::math::overflowing_add(a, b)) and .ret(std::math::overflowing_sub(a, b)) = prf {
     ctr;
-    qed std::nums::overflowing_add_returns(a, b);
-    qed std::nums::overflowing_sub_returns(a, b);
+    qed std::math::overflowing_add_returns(a, b);
+    qed std::math::overflowing_sub_returns(a, b);
 };
 
 thm user_uses_chars(c: chr):
@@ -137,15 +137,11 @@ thm user_uses_strn(s: str, b: int):
     qed std::strn::is_space_byte_returns(b);
 };
 
-thm user_uses_jsondoc(doc: std::jsondoc::Doc):
-    lst::len(doc.nodes) <= 9223372036854775807 ->
-    std::jsondoc::none() == -1 and std::jsondoc::kind_of(doc, -1) == -1 = prf {
-    fix hl;
+thm user_uses_path_and_codec:
+    std::path::is_absolute("") == false and std::codec::hex_encode("") == "" = prf {
     ctr;
-    qed std::jsondoc::none_is_neg_one;
-    app (std::jsondoc::kind_of_oob(doc, -1, hl));
-    lft;
-    lia;
+    qed std::path::is_absolute_empty_false;
+    qed std::codec::hex_encode_empty;
 };
 "#,
     );

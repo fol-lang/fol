@@ -1,27 +1,4 @@
-// Process and environment access.
-
-pro[exp] env(name: str): str = {
-    return .env_var(name);
-};
-
-pro[exp] shell(command: str): int = {
-    return .shell(command);
-};
-
-pro[exp] arg_count(): int = {
-    return .arg_count();
-};
-
-pro[exp] arg(index: int): str = {
-    return .arg_at(index);
-};
-
-// Why the last hosted call failed.
-//
-// Every fallible routine in `std` reports failure as a sentinel — `-1`, or an
-// empty string — which says that something went wrong and nothing about what.
-// These read the reason afterwards, the way errno works. A successful call
-// clears them, so a stale reason is never mistaken for a fresh one.
+// Process execution, environment, signals, system metadata, and unified errors.
 
 con[exp] ERR_NONE: int = 0;
 con[exp] ERR_NOT_FOUND: int = 1;
@@ -41,119 +18,11 @@ con[exp] ERR_INVALID_DATA: int = 14;
 con[exp] ERR_UNEXPECTED_EOF: int = 15;
 con[exp] ERR_INTERRUPTED: int = 16;
 con[exp] ERR_WRITE_ZERO: int = 17;
+con[exp] ERR_PARSE: int = 18;
 con[exp] ERR_OTHER: int = 99;
-
-pro[exp] error(): str = {
-    return .os_error();
-};
-
-pro[exp] error_kind(): int = {
-    return .os_error_kind();
-};
-
-pro[exp] failed(): bol = {
-    return .os_error_kind() != ERR_NONE;
-};
-
-// Branch on the reason instead of matching the message text, which is the OS's
-// wording and not a contract.
-pro[exp] not_found(): bol = {
-    return .os_error_kind() == ERR_NOT_FOUND;
-};
-
-pro[exp] denied(): bol = {
-    return .os_error_kind() == ERR_DENIED;
-};
-
-// The path this program was invoked as. `arg(0)` is the FIRST argument, so this
-// is what a usage message should name.
-pro[exp] program(): str = {
-    return .arg_program();
-};
-
-pro[exp] set_env(name: str, value: str): int = {
-    return .set_env_var(name, value);
-};
-
-// Removing is not the same as setting to "": an empty value is still a present
-// variable, and a child process can tell the difference.
-pro[exp] unset_env(name: str): int = {
-    return .unset_env_var(name);
-};
-
-// Long-running children, for anything supervised. `run_capture` and friends
-// block until the child exits, which is right for a filter and useless for a
-// server you intend to watch and stop.
 
 con[exp] SIGNAL_KILL: int = 0;
 con[exp] SIGNAL_TERM: int = 15;
-// A routine, not a `con`: a global binding needs a LITERAL initializer and
-// `0 - 2` is an expression.
-fun[exp] still_running(): int = {
-    return 0 - 2;
-};
-
-pro[exp] spawn(program: str, args: vec[str]): int = {
-    return .child_spawn(program, args);
-};
-
-pro[exp] spawn_io(program: str, args: vec[str], streams: vec[int]): int = {
-    return .child_spawn_io(program, args, streams);
-};
-
-pro[exp] child_id(handle: int): int = {
-    return .child_pid(handle);
-};
-
-// Exit status if finished, `still_running()` while still going, -1 for an unknown
-// handle — three outcomes, so a poll loop cannot confuse "not yet" with "gone".
-pro[exp] child_status(handle: int): int = {
-    return .child_try_wait(handle);
-};
-
-pro[exp] child_running(handle: int): bol = {
-    return .child_try_wait(handle) == still_running();
-};
-
-pro[exp] await_child(handle: int): int = {
-    return .child_wait(handle);
-};
-
-// `SIGNAL_TERM` asks politely and lets the child clean up; `SIGNAL_KILL` cannot
-// be caught.
-pro[exp] signal_child(handle: int, signum: int): int = {
-    return .child_kill(handle, signum);
-};
-
-pro[exp] tcp_connect_timeout(address: str, millis: int): int = {
-    return .tcp_connect_timeout(address, millis);
-};
-
-pro[exp] tcp_read_bytes(handle: int, count: int): vec[u8] = {
-    return .tcp_read_bytes(handle, count);
-};
-
-pro[exp] tcp_try_read_bytes(handle: int, count: int): vec[u8] = {
-    return .tcp_try_read_bytes(handle, count);
-};
-
-pro[exp] tcp_write_bytes(handle: int, bytes: vec[u8]): int = {
-    return .tcp_write_bytes(handle, bytes);
-};
-
-pro[exp] tcp_try_write_bytes(handle: int, bytes: vec[u8], offset: int): int = {
-    return .tcp_try_write_bytes(handle, bytes, offset);
-};
-
-pro[exp] udp_recv_bytes(handle: int, limit: int): vec[u8] = {
-    return .udp_recv_bytes(handle, limit);
-};
-
-pro[exp] udp_send_bytes(handle: int, address: str, bytes: vec[u8]): int = {
-    return .udp_send_bytes(handle, address, bytes);
-};
-
-// POSIX signals, job control, socket options, and host system inspection.
 
 con[exp] SIGHUP: int = 1;
 con[exp] SIGINT: int = 2;
@@ -174,18 +43,6 @@ con[exp] SPAWN_NEW_PGROUP: int = 1;
 con[exp] SPAWN_NEW_SESSION: int = 2;
 con[exp] SPAWN_CLEAR_ENV: int = 4;
 
-con[exp] OPT_REUSEADDR: int = 1;
-con[exp] OPT_REUSEPORT: int = 2;
-con[exp] OPT_KEEPALIVE: int = 3;
-con[exp] OPT_TCP_NODELAY: int = 4;
-con[exp] OPT_RCVBUF: int = 5;
-con[exp] OPT_SNDBUF: int = 6;
-con[exp] OPT_RCVTIMEO_MS: int = 7;
-con[exp] OPT_SNDTIMEO_MS: int = 8;
-con[exp] OPT_PASSCRED: int = 9;
-con[exp] OPT_IPV6_V6ONLY: int = 10;
-con[exp] OPT_ERROR: int = 11;
-
 con[exp] RLIMIT_NOFILE: int = 1;
 con[exp] RLIMIT_AS: int = 2;
 con[exp] RLIMIT_CORE: int = 3;
@@ -197,6 +54,86 @@ con[exp] SC_OPEN_MAX: int = 2;
 con[exp] SC_CLK_TCK: int = 3;
 con[exp] SC_NPROCESSORS_ONLN: int = 4;
 
+typ[exp] Error: rec = {
+    kind: int,
+    message: str,
+};
+
+fun[exp] make_error(kind: int, message: str): Error = {
+    return { kind = kind, message = message };
+};
+
+pro[exp] last_error(): Error = {
+    var k: int = .os_error_kind();
+    var msg: str = .os_error();
+    if (k == ERR_NONE) {
+        return { kind = ERR_OTHER, message = msg };
+    } else {
+    };
+    return { kind = k, message = msg };
+};
+
+pro[exp] error(): str = {
+    return .os_error();
+};
+
+pro[exp] error_kind(): int = {
+    return .os_error_kind();
+};
+
+pro[exp] failed(): bol = {
+    return .os_error_kind() != ERR_NONE;
+};
+
+pro[exp] not_found(): bol = {
+    return .os_error_kind() == ERR_NOT_FOUND;
+};
+
+pro[exp] denied(): bol = {
+    return .os_error_kind() == ERR_DENIED;
+};
+
+// Environment and command-line arguments.
+pro[exp] env(name: str): str = {
+    return .env_var(name);
+};
+
+pro[exp] env_vars(): vec[str] = {
+    return .env_vars();
+};
+
+pro[exp] set_env(name: str, value: str): non / Error = {
+    if (.set_env_var(name, value) != 0) {
+        report last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] unset_env(name: str): non / Error = {
+    if (.unset_env_var(name) != 0) {
+        report last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] arg_count(): int = {
+    return .arg_count();
+};
+
+pro[exp] arg(index: int): str = {
+    return .arg_at(index);
+};
+
+pro[exp] program(): str = {
+    return .arg_program();
+};
+
+pro[exp] process_id(): int = {
+    return .process_id();
+};
+
 pro[exp] ppid(): int = {
     return .process_ppid();
 };
@@ -205,81 +142,524 @@ pro[exp] ids(): vec[int] = {
     return .process_ids();
 };
 
-pro[exp] getpgid(pid: int): int = {
-    return .process_getpgid(pid);
+pro[exp] exit_process(code: int): nev = {
+    .exit_process(code);
 };
 
-pro[exp] setpgid(pid: int, pgid: int): int = {
-    return .process_setpgid(pid, pgid);
+pro[exp] backtrace(): str = {
+    return .backtrace();
 };
 
-pro[exp] setsid(): int = {
-    return .process_setsid();
+fun[exp] size_of(T)(value[bor]: T): int = {
+    return .size_of(value);
 };
 
-pro[exp] kill_pid(pid: int, signum: int): int = {
-    return .kill_pid(pid, signum);
+fun[exp] type_name(T)(value[bor]: T): str = {
+    return .type_name(value);
 };
 
-pro[exp] trap_signal(signum: int): int = {
-    return .signal_trap(signum);
+pro[exp] shell(command: str): int = {
+    return .shell(command);
 };
 
-pro[exp] pending_signal(): int = {
-    return .signal_pending();
+pro[exp] shell_out(command: str): str / Error = {
+    if (.str_find(command, .byte_to_str(0)) >= 0) {
+        report make_error(ERR_INVALID_INPUT, "shell command contains NUL byte");
+    } else {
+    };
+    return .shell_out(command);
 };
 
-pro[exp] spawn_ex(
+// Captured process output and subprocess handles.
+typ[exp] Output: rec = {
+    status: int,
+    stdout: str,
+    stderr: str,
+};
+
+typ[exp] Child()(fin): rec = {
+    handle: int,
+};
+
+pro[exp] (Child)finalize(): non = {
+    if (self.handle >= 0) {
+        .child_wait(self.handle);
+    } else {
+    };
+    return;
+};
+
+fun[exp] child_from_handle(handle: int): Child = {
+    return { handle = handle };
+};
+
+fun[exp] child_handle(child[bor]: Child): int = {
+    return child.handle;
+};
+
+fun[exp] still_running(): int = {
+    return 0 - 2;
+};
+
+fun parse_output(raw[bor]: vec[str]): Output / Error = {
+    if (.len(raw) < 3) {
+        report make_error(ERR_OTHER, "incomplete process capture result");
+    } else {
+    };
+    var code: int = .parse_int(raw[0], 0 - 1);
+    return {
+        status = code,
+        stdout = raw[1],
+        stderr = raw[2],
+    };
+};
+
+pro[exp] run_capture(program: str, args[bor]: vec[str]): Output / Error = {
+    var raw: vec[str] = .run_capture(program, [cln]args);
+    var out: Output = parse_output([bor]raw) || report;
+    if (out.status < 0) {
+        report make_error(ERR_OTHER, "failed to run " + program);
+    } else {
+    };
+    return out;
+};
+
+pro[exp] run_input(program: str, args[bor]: vec[str], stdin_text: str): Output / Error = {
+    var raw: vec[str] = .run_input(program, [cln]args, stdin_text);
+    var out: Output = parse_output([bor]raw) || report;
+    if (out.status < 0) {
+        report make_error(ERR_OTHER, "failed to run " + program);
+    } else {
+    };
+    return out;
+};
+
+pro[exp] run_status(program: str, args[bor]: vec[str]): int / Error = {
+    var code: int = .run_status(program, [cln]args);
+    if (code < 0) {
+        report make_error(ERR_OTHER, "failed to run " + program);
+    } else {
+    };
+    return code;
+};
+
+pro[exp] execve(program: str, args[bor]: vec[str], env[bor]: vec[str]): non / Error = {
+    var rc: int = .process_execve(program, [cln]args, [cln]env);
+    if (rc != 0) {
+        report last_error();
+    } else {
+    };
+    return;
+};
+
+// Command builder for subprocess execution and spawning.
+typ[exp] Command: rec = {
     program: str,
     args: vec[str],
     cwd: str,
     env: vec[str],
     stdio: vec[int],
     flags: int,
-): int = {
-    return .child_spawn_ex(program, args, cwd, env, stdio, flags);
 };
 
-pro[exp] wait_info(handle: int, block: bol): vec[int] = {
-    return .child_wait_info(handle, block);
+fun[exp] command(program: str): Command = {
+    return {
+        program = program,
+        args = {},
+        cwd = "",
+        env = {},
+        stdio = { 0, 0, 0 },
+        flags = 0,
+    };
 };
 
-pro[exp] set_name(name: str): int = {
-    return .process_set_name(name);
+fun[exp] cmd_arg(cmd: Command, value: str): Command = {
+    var[mut] out: Command = [mov]cmd;
+    out.args.push(value);
+    return out;
 };
 
-pro[exp] set_pdeathsig(signum: int): int = {
-    return .process_set_pdeathsig(signum);
+fun[exp] cmd_args(cmd: Command, values[bor]: vec[str]): Command = {
+    var[mut] out: Command = [mov]cmd;
+    var[mut] i: int = 0;
+    loop (i < .len(values)) {
+        out.args.push(values[i]);
+        i = i + 1;
+    };
+    return out;
 };
 
-pro[exp] sock_set_opt(handle: int, opt: int, value: int): int = {
-    return .sock_set_opt(handle, opt, value);
+fun[exp] cmd_cwd(cmd: Command, dir: str): Command = {
+    var[mut] out: Command = [mov]cmd;
+    out.cwd = dir;
+    return out;
 };
 
-pro[exp] sock_get_opt(handle: int, opt: int): int = {
-    return .sock_get_opt(handle, opt);
+fun[exp] cmd_env(cmd: Command, entry: str): Command = {
+    var[mut] out: Command = [mov]cmd;
+    out.env.push(entry);
+    return out;
 };
 
-pro[exp] uname(): vec[str] = {
-    return .sys_uname();
+fun[exp] cmd_clear_env(cmd: Command): Command = {
+    var[mut] out: Command = [mov]cmd;
+    out.flags = .bit_or(out.flags, SPAWN_CLEAR_ENV);
+    return out;
 };
 
-pro[exp] hostname(): str = {
-    return .sys_hostname();
+fun[exp] cmd_stdio(cmd: Command, stdin_fd: int, stdout_fd: int, stderr_fd: int): Command = {
+    var[mut] out: Command = [mov]cmd;
+    out.stdio = { stdin_fd, stdout_fd, stderr_fd };
+    return out;
 };
 
-pro[exp] getrlimit(resource: int): vec[int] = {
-    return .sys_getrlimit(resource);
+fun[exp] cmd_flags(cmd: Command, flags: int): Command = {
+    var[mut] out: Command = [mov]cmd;
+    out.flags = flags;
+    return out;
 };
 
-pro[exp] setrlimit(resource: int, soft: int, hard: int): int = {
-    return .sys_setrlimit(resource, soft, hard);
+fun cmd_is_plain(cmd[bor]: Command): bol = {
+    if (.len(cmd.cwd) > 0 or .len(cmd.env) > 0 or cmd.flags != 0) {
+        return false;
+    } else {
+    };
+    if (.len(cmd.stdio) == 3) {
+        if (cmd.stdio[0] != 0 or cmd.stdio[1] != 0 or cmd.stdio[2] != 0) {
+            return false;
+        } else {
+        };
+    } else {
+        if (.len(cmd.stdio) != 0) {
+            return false;
+        } else {
+        };
+    };
+    return true;
 };
 
-pro[exp] getrusage(children: bol): vec[int] = {
-    return .sys_getrusage(children);
+pro cmd_run_pipes(cmd[bor]: Command, has_stdin: bol, stdin_text: str): Output / Error = {
+    var out_pipe: vec[int] = .pipe_open();
+    if (.len(out_pipe) < 2) {
+        report last_error();
+    } else {
+    };
+    var err_pipe: vec[int] = .pipe_open();
+    if (.len(err_pipe) < 2) {
+        .file_close(out_pipe[0]);
+        .file_close(out_pipe[1]);
+        report last_error();
+    } else {
+    };
+    var[mut] in_read: int = 0 - 1;
+    var[mut] in_write: int = 0 - 1;
+    if (has_stdin) {
+        var in_pipe: vec[int] = .pipe_open();
+        if (.len(in_pipe) < 2) {
+            .file_close(out_pipe[0]);
+            .file_close(out_pipe[1]);
+            .file_close(err_pipe[0]);
+            .file_close(err_pipe[1]);
+            report last_error();
+        } else {
+        };
+        in_read = in_pipe[0];
+        in_write = in_pipe[1];
+    } else {
+    };
+    var streams: vec[int] = { in_read, out_pipe[1], err_pipe[1] };
+    var ch: int = .child_spawn_ex(cmd.program, [cln]cmd.args, cmd.cwd, [cln]cmd.env, [mov]streams, cmd.flags);
+    if (in_read >= 0) { .file_close(in_read); };
+    .file_close(out_pipe[1]);
+    .file_close(err_pipe[1]);
+    if (ch < 0) {
+        if (in_write >= 0) { .file_close(in_write); };
+        .file_close(out_pipe[0]);
+        .file_close(err_pipe[0]);
+        report last_error();
+    } else {
+    };
+    var[mut] child: Child = { handle = ch };
+    if (in_write >= 0) {
+        var in_bytes: vec[u8] = .str_bytes(stdin_text);
+        if (.len(in_bytes) > 0) {
+            .file_write(in_write, [mov]in_bytes);
+        } else {
+        };
+        .file_close(in_write);
+    } else {
+    };
+    var[mut] out_bytes: vec[u8] = {};
+    var[mut] err_bytes: vec[u8] = {};
+    var[mut] out_open: bol = true;
+    var[mut] err_open: bol = true;
+    loop (out_open or err_open) {
+        var[mut] watch: vec[int] = {};
+        if (out_open) { watch.push(out_pipe[0]); };
+        if (err_open) { watch.push(err_pipe[0]); };
+        var ready: vec[int] = .file_poll_read([mov]watch, 100);
+        if (.len(ready) == 0 and failed()) {
+            out_open = false;
+            err_open = false;
+        } else {
+            var[mut] i: int = 0;
+            loop (i < .len(ready)) {
+                var h: int = ready[i];
+                if (h == out_pipe[0] and out_open) {
+                    var chunk: vec[u8] = .file_read(out_pipe[0], 4096);
+                    if (.len(chunk) == 0) {
+                        out_open = false;
+                    } else {
+                        each (b in chunk) { out_bytes.push(b); };
+                    };
+                } else {
+                    if (h == err_pipe[0] and err_open) {
+                        var echunk: vec[u8] = .file_read(err_pipe[0], 4096);
+                        if (.len(echunk) == 0) {
+                            err_open = false;
+                        } else {
+                            each (b in echunk) { err_bytes.push(b); };
+                        };
+                    } else {
+                    };
+                };
+                i = i + 1;
+            };
+        };
+    };
+    .file_close(out_pipe[0]);
+    .file_close(err_pipe[0]);
+    var status: int = await_child([mut, bor]child) || report;
+    return {
+        status = status,
+        stdout = .str_from_bytes(out_bytes),
+        stderr = .str_from_bytes(err_bytes),
+    };
 };
 
-pro[exp] sysconf(name: int): int = {
-    return .sys_conf(name);
+pro[exp] cmd_capture(cmd[bor]: Command): Output / Error = {
+    if (cmd_is_plain(cmd)) {
+        return run_capture(cmd.program, [bor]cmd.args) || report;
+    } else {
+    };
+    return cmd_run_pipes(cmd, false, "") || report;
+};
+
+pro[exp] cmd_input(cmd[bor]: Command, stdin_text: str): Output / Error = {
+    if (cmd_is_plain(cmd)) {
+        return run_input(cmd.program, [bor]cmd.args, stdin_text) || report;
+    } else {
+    };
+    return cmd_run_pipes(cmd, true, stdin_text) || report;
+};
+
+pro[exp] cmd_status(cmd[bor]: Command): int / Error = {
+    if (cmd_is_plain(cmd)) {
+        return run_status(cmd.program, [bor]cmd.args) || report;
+    } else {
+    };
+    var[mut] child: Child = cmd_spawn(cmd) || report;
+    return await_child([mut, bor]child) || report;
+};
+
+pro[exp] cmd_spawn(cmd[bor]: Command): Child / Error = {
+    if (.len(cmd.stdio) == 0) {
+        var inherit: vec[int] = { 0, 0, 0 };
+        return spawn_ex(cmd.program, [bor]cmd.args, cmd.cwd, [bor]cmd.env, [bor]inherit, cmd.flags) || report;
+    } else {
+    };
+    return spawn_ex(cmd.program, [bor]cmd.args, cmd.cwd, [bor]cmd.env, [bor]cmd.stdio, cmd.flags) || report;
+};
+
+pro[exp] spawn(program: str, args[bor]: vec[str]): Child / Error = {
+    var h: int = .child_spawn(program, [cln]args);
+    if (h < 0) {
+        report last_error();
+    } else {
+    };
+    return { handle = h };
+};
+
+pro[exp] spawn_io(program: str, args[bor]: vec[str], streams[bor]: vec[int]): Child / Error = {
+    var h: int = .child_spawn_io(program, [cln]args, [cln]streams);
+    if (h < 0) {
+        report last_error();
+    } else {
+    };
+    return { handle = h };
+};
+
+pro[exp] spawn_ex(
+    program: str,
+    args[bor]: vec[str],
+    cwd: str,
+    env[bor]: vec[str],
+    stdio[bor]: vec[int],
+    flags: int,
+): Child / Error = {
+    var h: int = .child_spawn_ex(program, [cln]args, cwd, [cln]env, [cln]stdio, flags);
+    if (h < 0) {
+        report last_error();
+    } else {
+    };
+    return { handle = h };
+};
+
+pro[exp] child_id(child[bor]: Child): int = {
+    return .child_pid(child.handle);
+};
+
+pro[exp] child_status(child[bor]: Child): int = {
+    return .child_try_wait(child.handle);
+};
+
+pro[exp] child_running(child[bor]: Child): bol = {
+    return .child_try_wait(child.handle) == still_running();
+};
+
+pro[exp] await_child(child[mut, bor]: Child): int / Error = {
+    var code: int = .child_wait(child.handle);
+    if (code < 0 and failed()) {
+        report last_error();
+    } else {
+    };
+    child.handle = 0 - 1;
+    return code;
+};
+
+pro[exp] wait_info(child[mut, bor]: Child, block: bol): vec[int] / Error = {
+    var info: vec[int] = .child_wait_info(child.handle, block);
+    if (.len(info) < 2 or info[0] < 0) {
+        report last_error();
+    } else {
+    };
+    if (block) {
+        child.handle = 0 - 1;
+    } else {
+    };
+    return info;
+};
+
+pro[exp] signal_child(child[bor]: Child, signum: int): non / Error = {
+    if (.child_kill(child.handle, signum) != 0) {
+        report last_error();
+    } else {
+    };
+    return;
+};
+
+// Signals, job control, and host system inspection.
+pro[exp] getpgid(pid: int): int / Error = {
+    var pg: int = .process_getpgid(pid);
+    if (pg < 0) {
+        report last_error();
+    } else {
+    };
+    return pg;
+};
+
+pro[exp] setpgid(pid: int, pgid: int): non / Error = {
+    if (.process_setpgid(pid, pgid) != 0) {
+        report last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] setsid(): int / Error = {
+    var sid: int = .process_setsid();
+    if (sid < 0) {
+        report last_error();
+    } else {
+    };
+    return sid;
+};
+
+pro[exp] kill_pid(pid: int, signum: int): non / Error = {
+    if (.kill_pid(pid, signum) != 0) {
+        report last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] trap_signal(signum: int): non / Error = {
+    if (.signal_trap(signum) != 0) {
+        report last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] pending_signal(): int = {
+    return .signal_pending();
+};
+
+pro[exp] set_name(name: str): non / Error = {
+    if (.process_set_name(name) != 0) {
+        report last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] set_pdeathsig(signum: int): non / Error = {
+    if (.process_set_pdeathsig(signum) != 0) {
+        report last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] uname(): vec[str] / Error = {
+    var info: vec[str] = .sys_uname();
+    if (.len(info) == 0 and failed()) {
+        report last_error();
+    } else {
+    };
+    return info;
+};
+
+pro[exp] hostname(): str / Error = {
+    var name: str = .sys_hostname();
+    if (.len(name) == 0 and failed()) {
+        report last_error();
+    } else {
+    };
+    return name;
+};
+
+pro[exp] getrlimit(resource: int): vec[int] / Error = {
+    var lim: vec[int] = .sys_getrlimit(resource);
+    if (.len(lim) == 0 and failed()) {
+        report last_error();
+    } else {
+    };
+    return lim;
+};
+
+pro[exp] setrlimit(resource: int, soft: int, hard: int): non / Error = {
+    if (.sys_setrlimit(resource, soft, hard) != 0) {
+        report last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] getrusage(children: bol): vec[int] / Error = {
+    var usage: vec[int] = .sys_getrusage(children);
+    if (.len(usage) == 0 and failed()) {
+        report last_error();
+    } else {
+    };
+    return usage;
+};
+
+pro[exp] sysconf(name: int): int / Error = {
+    var val: int = .sys_conf(name);
+    if (val < 0 and failed()) {
+        report last_error();
+    } else {
+    };
+    return val;
 };

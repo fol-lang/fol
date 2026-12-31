@@ -77,7 +77,7 @@ fun spot_in_range(total: int, width: int, row: int, col: int): bol = {
 };
 
 // Reads the cell at `(row, col)`, returning `fallback` when out of bounds.
-fun[exp] cell(T: clone)(cells: vec[T], width: int, row: int, col: int, fallback: T): T = {
+fun[exp] cell(T: clone)(cells[bor]: vec[T], width: int, row: int, col: int, fallback: T): T = {
     if (row < 0 or col < 0 or col >= width) {
         return [cln]fallback;
     } else {
@@ -110,7 +110,7 @@ fun[exp] put(T: clone)(cells: vec[T], width: int, row: int, col: int, value: T):
 };
 
 // Extracts one row of length `width`, filling missing cells with `fallback`.
-fun[exp] row_of(T: clone)(cells: vec[T], width: int, row: int, fallback: T): vec[T] = {
+fun[exp] row_of(T: clone)(cells[bor]: vec[T], width: int, row: int, fallback: T): vec[T] = {
     var[mut] out: vec[T] = {};
     var total: int = .len(cells);
     var[mut] col: int = 0;
@@ -125,7 +125,7 @@ fun[exp] row_of(T: clone)(cells: vec[T], width: int, row: int, fallback: T): vec
     return out;
 };
 
-fun[exp] column_of(T: clone)(cells: vec[T], width: int, height: int, col: int, fallback: T): vec[T] = {
+fun[exp] column_of(T: clone)(cells[bor]: vec[T], width: int, height: int, col: int, fallback: T): vec[T] = {
     var[mut] out: vec[T] = {};
     var total: int = .len(cells);
     var[mut] row: int = 0;
@@ -141,7 +141,7 @@ fun[exp] column_of(T: clone)(cells: vec[T], width: int, height: int, col: int, f
 };
 
 // Returns the eight surrounding cells in row-major order, using `fallback` out of bounds.
-fun[exp] neighbours(T: clone)(cells: vec[T], width: int, row: int, col: int, fallback: T): vec[T] = {
+fun[exp] neighbours(T: clone)(cells[bor]: vec[T], width: int, row: int, col: int, fallback: T): vec[T] = {
     var[mut] out: vec[T] = {};
     var total: int = .len(cells);
     var[mut] dr: int = 0 - 1;

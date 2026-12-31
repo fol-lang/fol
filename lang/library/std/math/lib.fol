@@ -1,16 +1,98 @@
-// Numeric helpers that need no intrinsic. `PI` and `E` live here as constants
-// rather than as zero-argument intrinsics: a constant is not an operation, and
-// putting them in the catalog would spend permanent compiler surface on two
-// literals.
+// Math constants, scalar/float/trig/bit/checked/saturating operations, and basic statistics.
 
 con[exp] PI: flt = 3.141592653589793;
 con[exp] E: flt = 2.718281828459045;
 con[exp] TAU: flt = 6.283185307179586;
+con[exp] SQRT_2: flt = 1.4142135623730951;
+con[exp] LN_2: flt = 0.6931471805599453;
+con[exp] LN_10: flt = 2.302585092994046;
+con[exp] INT_MAX: int = 9223372036854775807;
 
-// Bounds handed over the wrong way round are swapped rather than answered with a
-// value outside both. `min(max(v, low), high)` yields `high` when low > high while
-// a low-first ladder yields `low`, so the int and flt spellings used to disagree
-// on the same input. Swapping makes each total and makes the two agree.
+// Trigonometric, exponential, logarithmic, and power operations.
+fun[exp] sin(x: flt): flt = { return .sin(x); };
+fun[exp] cos(x: flt): flt = { return .cos(x); };
+fun[exp] tan(x: flt): flt = { return .tan(x); };
+fun[exp] asin(x: flt): flt = { return .asin(x); };
+fun[exp] acos(x: flt): flt = { return .acos(x); };
+fun[exp] atan(x: flt): flt = { return .atan(x); };
+fun[exp] atan2(y: flt, x: flt): flt = { return .atan2(y, x); };
+fun[exp] sqrt(x: flt): flt = { return .sqrt(x); };
+fun[exp] hypot(x: flt, y: flt): flt = { return .hypot(x, y); };
+fun[exp] exp(x: flt): flt = { return .exp(x); };
+fun[exp] ln(x: flt): flt = { return .ln(x); };
+fun[exp] log2(x: flt): flt = { return .log2(x); };
+fun[exp] log10(x: flt): flt = { return .log10(x); };
+
+// Float rounding, classification, and bit-level operations.
+fun[exp] abs_flt(x: flt): flt = { return .flt_abs(x); };
+fun[exp] floor(x: flt): int = { return .flt_floor(x); };
+fun[exp] ceil(x: flt): int = { return .flt_ceil(x); };
+fun[exp] round(x: flt): int = { return .flt_round(x); };
+fun[exp] floor_flt(x: flt): flt = { return .flt_floor_f(x); };
+fun[exp] ceil_flt(x: flt): flt = { return .flt_ceil_f(x); };
+fun[exp] trunc_flt(x: flt): flt = { return .flt_trunc_f(x); };
+fun[exp] rem_flt(x: flt, y: flt): flt = { return .flt_rem(x, y); };
+fun[exp] copysign(x: flt, y: flt): flt = { return .flt_copysign(x, y); };
+fun[exp] mul_add(a: flt, b: flt, c: flt): flt = { return .flt_mul_add(a, b, c); };
+fun[exp] next_after(x: flt, y: flt): flt = { return .flt_next_after(x, y); };
+fun[exp] flt_bits(x: flt): int = { return .flt_bits(x); };
+fun[exp] flt_from_bits(bits: int): flt = { return .flt_from_bits(bits); };
+fun[exp] flt_to_int(x: flt): int = { return .flt_to_int(x); };
+fun[exp] int_to_flt(x: int): flt = { return .int_to_flt(x); };
+fun[exp] is_nan(x: flt): bol = { return .is_nan(x); };
+fun[exp] is_inf(x: flt): bol = { return .is_inf(x); };
+fun[exp] is_finite(x: flt): bol = { return .flt_is_finite(x); };
+
+fun[exp] round_to(value: flt, decimals: int): flt = {
+    if (.flt_is_finite(value) == false) {
+        return value;
+    } else {
+    };
+    if (decimals <= 0) {
+        return .int_to_flt(.flt_round(value));
+    } else {
+    };
+    var[mut] scale: flt = 1.0;
+    var[mut] i: int = 0;
+    var limit: int = .min(decimals, 12);
+    loop (i < limit) {
+        scale = scale * 10.0;
+        i = i + 1;
+    };
+    return .int_to_flt(.flt_round(value * scale)) / scale;
+};
+
+// Integer and bitwise operations.
+fun[exp] abs_int(x: int): int = { return .abs(x); };
+fun[exp] min_int(a: int, b: int): int = { return .min(a, b); };
+fun[exp] max_int(a: int, b: int): int = { return .max(a, b); };
+fun[exp] clz(x: int): int = { return .clz(x); };
+fun[exp] ctz(x: int): int = { return .ctz(x); };
+fun[exp] pop_count(x: int): int = { return .pop_count(x); };
+fun[exp] rotl(x: int, n: int): int = { return .rotl(x, n); };
+fun[exp] rotr(x: int, n: int): int = { return .rotr(x, n); };
+fun[exp] bit_not(x: int): int = { return .bit_not(x); };
+fun[exp] bit_and(a: int, b: int): int = { return .bit_and(a, b); };
+fun[exp] bit_or(a: int, b: int): int = { return .bit_or(a, b); };
+fun[exp] bit_xor(a: int, b: int): int = { return .bit_xor(a, b); };
+fun[exp] shl(x: int, n: int): int = { return .shl(x, n); };
+fun[exp] shr(x: int, n: int): int = { return .shr(x, n); };
+fun[exp] ushr(x: int, n: int): int = { return .ushr(x, n); };
+fun[exp] ult(a: int, b: int): bol = { return .ult(a, b); };
+
+// Checked, saturating, and wrapping integer arithmetic.
+fun[exp] checked_add(a: int, b: int): int = { return .checked_add(a, b); };
+fun[exp] checked_sub(a: int, b: int): int = { return .checked_sub(a, b); };
+fun[exp] checked_mul(a: int, b: int): int = { return .checked_mul(a, b); };
+fun[exp] checked_div(a: int, b: int): int = { return .checked_div(a, b); };
+fun[exp] saturating_add(a: int, b: int): int = { return .saturating_add(a, b); };
+fun[exp] saturating_sub(a: int, b: int): int = { return .saturating_sub(a, b); };
+fun[exp] saturating_mul(a: int, b: int): int = { return .saturating_mul(a, b); };
+fun[exp] wrapping_add(a: int, b: int): int = { return .wrapping_add(a, b); };
+fun[exp] wrapping_sub(a: int, b: int): int = { return .wrapping_sub(a, b); };
+fun[exp] wrapping_mul(a: int, b: int): int = { return .wrapping_mul(a, b); };
+
+// Clamping, sign, parity, GCD/LCM, integer power, and angle conversions.
 fun[exp] clamp_int(value: int, low: int, high: int): int = {
     var lo: int = .min(low, high);
     var hi: int = .max(low, high);
@@ -56,10 +138,6 @@ fun[exp] is_odd(value: int): bol = {
     return value % 2 != 0;
 };
 
-// Euclid's algorithm on absolute values, so a negative operand still yields a
-// non-negative divisor. `|b|` falls every round, which is the loop's measure.
-// The smallest `int` has no absolute value, so it is reduced by the other
-// operand first. Beside zero or itself its divisor is 2^63, which faults.
 fun[exp] gcd(left: int, right: int): int = {
     var low: int = 0 - INT_MAX - 1;
     var[mut] first: int = left;
@@ -123,12 +201,6 @@ fun[exp] pow_int(base: int, exponent: int): int = {
     return out;
 };
 
-con[exp] INT_MAX: int = 9223372036854775807;
-
-// Overflow reported as a value plus a flag. The intrinsic surface cannot return
-// two things, but a record can — no tuple type is needed. `.checked_add` faults
-// on overflow, so the condition is tested BEFORE the addition and the result
-// comes from `.wrapping_add`.
 typ[exp] Overflowed: rec = {
     value: int,
     overflowed: bol,
@@ -156,6 +228,60 @@ fun[exp] radians_to_degrees(value: flt): flt = {
     return value * 180.0 / PI;
 };
 
+// Descriptive statistics over borrowed float vectors.
+fun[exp] mean(values[bor]: vec[flt]): flt = {
+    var n: int = .len(values);
+    if (n == 0) {
+        return 0.0;
+    } else {
+    };
+    var[mut] total: flt = 0.0;
+    var[mut] i: int = 0;
+    loop (i < n) {
+        total = total + values[i];
+        i = i + 1;
+    };
+    return total / .int_to_flt(n);
+};
+
+fun[exp] median(values[bor]: vec[flt]): flt = {
+    var n: int = .len(values);
+    if (n == 0) {
+        return 0.0;
+    } else {
+    };
+    var[mut] sorted: vec[flt] = [cln]values;
+    sorted.sort();
+    var mid: int = n / 2;
+    if (n % 2 == 1) {
+        return sorted[mid];
+    } else {
+    };
+    return (sorted[mid - 1] + sorted[mid]) / 2.0;
+};
+
+fun[exp] variance(values[bor]: vec[flt]): flt = {
+    var n: int = .len(values);
+    if (n == 0) {
+        return 0.0;
+    } else {
+    };
+    var avg: flt = mean(values);
+    var[mut] acc: flt = 0.0;
+    var[mut] i: int = 0;
+    loop (i < n) {
+        var diff: flt = values[i] - avg;
+        acc = acc + diff * diff;
+        i = i + 1;
+    };
+    return acc / .int_to_flt(n);
+};
+
+fun[exp] stddev(values[bor]: vec[flt]): flt = {
+    return .sqrt(variance(values));
+};
+
+// Kernel-verified scalar theorems.
 thm[exp] clamp_int_returns(v, lo, hi: int): .ret(clamp_int(v, lo, hi)) = prf {
     unf clamp_int;
 };

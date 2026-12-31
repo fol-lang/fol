@@ -265,6 +265,14 @@ fn file_handle_call(handle: i64, number: u64, b: u64, c: u64) -> i64 {
     ret
 }
 
+.export fn fol_rt_file_datasync(handle: i64) -> i64 {
+    sub rsp, 8
+    mov esi, 75
+    call @file_handle_call
+    add rsp, 8
+    ret
+}
+
 .export fn fol_rt_file_unlock(handle: i64) -> i64 {
     sub rsp, 8
     mov esi, 73

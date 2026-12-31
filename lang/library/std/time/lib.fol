@@ -1,9 +1,88 @@
+// Clocks, durations, instants, calendar timestamps, and RFC 3339 formatting.
+
+use os: loc = {"../os"};
+use fmt: loc = {"../fmt"};
+
+ali[exp] Error: os::Error;
+
+con MAX_SECS_FOR_MS: int = 9223372036854775;
+con NS_PER_US: int = 1000;
+con NS_PER_MS: int = 1000000;
+con NS_PER_SEC: int = 1000000000;
+
+typ[exp] Duration: rec = {
+    nanos: int,
+};
+
+typ[exp] Instant: rec = {
+    nanos: int,
+};
+
+typ[exp] DateTime: rec = {
+    year: int,
+    month: int,
+    day: int,
+    hour: int,
+    minute: int,
+    second: int,
+    millisecond: int,
+    offset_secs: int,
+};
+
+fun[exp] from_nanos(nanos: int): Duration = {
+    return { nanos = nanos };
+};
+
+fun[exp] from_micros(micros: int): Duration = {
+    return { nanos = micros * NS_PER_US };
+};
+
+fun[exp] from_millis(millis: int): Duration = {
+    return { nanos = millis * NS_PER_MS };
+};
+
+fun[exp] from_secs(secs: int): Duration = {
+    return { nanos = secs * NS_PER_SEC };
+};
+
+fun[exp] as_nanos(d: Duration): int = {
+    return d.nanos;
+};
+
+fun[exp] as_micros(d: Duration): int = {
+    return d.nanos / NS_PER_US;
+};
+
+fun[exp] as_millis(d: Duration): int = {
+    return d.nanos / NS_PER_MS;
+};
+
+fun[exp] as_secs(d: Duration): int = {
+    return d.nanos / NS_PER_SEC;
+};
+
+fun[exp] duration_add(left: Duration, right: Duration): Duration = {
+    return { nanos = left.nanos + right.nanos };
+};
+
+fun[exp] duration_sub(left: Duration, right: Duration): Duration = {
+    return { nanos = left.nanos - right.nanos };
+};
+
 pro[exp] sleep_ms(ms: int): int = {
     return .sleep_ms(ms);
 };
 
 pro[exp] sleep_ns(nanos: int): int = {
     return .sleep_ns(nanos);
+};
+
+pro[exp] sleep(d: Duration): int = {
+    if (d.nanos <= 0) {
+        return 0;
+    } else {
+    };
+    return .sleep_ns(d.nanos);
 };
 
 pro[exp] now_ms(): int = {
@@ -18,43 +97,350 @@ pro[exp] mono_ns(): int = {
     return .mono_ns();
 };
 
-pro[exp] monotonic_ns(): u64 = {
-    return .clock_monotonic_ns();
+pro[exp] instant_now(): Instant = {
+    return { nanos = .mono_ns() };
 };
 
-// Seconds to add to UTC for local time. `.time_parts` works in UTC, so without
-// this every timestamp a program shows its reader is wrong.
-//
-// Takes the instant because the offset is not a constant: the same zone is
-// +3600 in January and +7200 in July.
+pro[exp] elapsed(since: Instant): Duration = {
+    return { nanos = .mono_ns() - since.nanos };
+};
+
+fun[exp] instant_diff(later: Instant, earlier: Instant): Duration = {
+    return { nanos = later.nanos - earlier.nanos };
+};
+
+fun[exp] instant_add(point: Instant, delta: Duration): Instant = {
+    return { nanos = point.nanos + delta.nanos };
+};
+
+fun[exp] instant_sub(point: Instant, delta: Duration): Instant = {
+    return { nanos = point.nanos - delta.nanos };
+};
+
 pro[exp] local_offset(epoch_secs: int): int = {
     return .tz_offset_sec(epoch_secs);
 };
 
-con MAX_SECS_FOR_MS: int = 9223372036854775;
+fun datetime_from_parts(parts[bor]: vec[int], offset_secs: int): DateTime = {
+    if (.len(parts) < 7) {
+        return {
+            year = 1970,
+            month = 1,
+            day = 1,
+            hour = 0,
+            minute = 0,
+            second = 0,
+            millisecond = 0,
+            offset_secs = offset_secs,
+        };
+    } else {
+    };
+    return {
+        year = parts[0],
+        month = parts[1],
+        day = parts[2],
+        hour = parts[3],
+        minute = parts[4],
+        second = parts[5],
+        millisecond = parts[6],
+        offset_secs = offset_secs,
+    };
+};
 
-// Converts UTC epoch seconds to local calendar parts via millisecond scaling.
-pro[exp] local_parts(epoch_secs: int): vec[int] = {
+fun[exp] utc_from_epoch_ms(epoch_ms: int): DateTime = {
+    var parts: vec[int] = .time_parts(epoch_ms);
+    return datetime_from_parts([bor]parts, 0);
+};
+
+pro[exp] local_from_epoch_ms(epoch_ms: int): DateTime = {
+    var epoch_secs: int = epoch_ms / 1000;
     var offset: int = .tz_offset_sec(epoch_secs);
     var max_s: int = MAX_SECS_FOR_MS;
     var min_s: int = 0 - MAX_SECS_FOR_MS;
-    var[mut] shifted: int = 0;
+    var[mut] shifted_secs: int = epoch_secs;
     if (offset > 0 and epoch_secs > max_s - offset) {
-        shifted = max_s;
+        shifted_secs = max_s;
     } else {
         if (offset < 0 and epoch_secs < min_s - offset) {
-            shifted = min_s;
+            shifted_secs = min_s;
         } else {
-            shifted = epoch_secs + offset;
-            if (shifted > max_s) {
-                shifted = max_s;
+            shifted_secs = epoch_secs + offset;
+            if (shifted_secs > max_s) {
+                shifted_secs = max_s;
             } else {
-                if (shifted < min_s) {
-                    shifted = min_s;
+                if (shifted_secs < min_s) {
+                    shifted_secs = min_s;
                 } else {
                 };
             };
         };
     };
-    return .time_parts(shifted * 1000);
+    var rem_ms: int = epoch_ms - epoch_secs * 1000;
+    var parts: vec[int] = .time_parts(shifted_secs * 1000 + rem_ms);
+    return datetime_from_parts([bor]parts, offset);
+};
+
+pro[exp] utc_now(): DateTime = {
+    return utc_from_epoch_ms(.now_ms());
+};
+
+pro[exp] local_now(): DateTime = {
+    return local_from_epoch_ms(.now_ms());
+};
+
+fun is_leap_year(year: int): bol = {
+    if (year % 400 == 0) {
+        return true;
+    } else {
+    };
+    if (year % 100 == 0) {
+        return false;
+    } else {
+    };
+    return year % 4 == 0;
+};
+
+fun days_in_month(year: int, month: int): int = {
+    if (month == 2) {
+        if (is_leap_year(year)) {
+            return 29;
+        } else {
+            return 28;
+        };
+    } else {
+    };
+    if (month == 4 or month == 6 or month == 9 or month == 11) {
+        return 30;
+    } else {
+    };
+    return 31;
+};
+
+fun validate_datetime(dt: DateTime): bol = {
+    if (dt.month < 1 or dt.month > 12) {
+        return false;
+    } else {
+    };
+    var max_day: int = days_in_month(dt.year, dt.month);
+    if (dt.day < 1 or dt.day > max_day) {
+        return false;
+    } else {
+    };
+    if (dt.hour < 0 or dt.hour > 23) {
+        return false;
+    } else {
+    };
+    if (dt.minute < 0 or dt.minute > 59) {
+        return false;
+    } else {
+    };
+    if (dt.second < 0 or dt.second > 59) {
+        return false;
+    } else {
+    };
+    if (dt.millisecond < 0 or dt.millisecond > 999) {
+        return false;
+    } else {
+    };
+    return true;
+};
+
+fun[exp] to_epoch_ms(dt: DateTime): int / Error = {
+    if (validate_datetime(dt) == false) {
+        report os::make_error(os::ERR_INVALID_INPUT, "invalid calendar datetime");
+    } else {
+    };
+    var parts: vec[int] = {
+        dt.year,
+        dt.month,
+        dt.day,
+        dt.hour,
+        dt.minute,
+        dt.second,
+        dt.millisecond,
+    };
+    var local_ms: int = .time_from_parts([mov]parts);
+    return local_ms - dt.offset_secs * 1000;
+};
+
+fun[exp] datetime_add(dt: DateTime, delta: Duration): DateTime / Error = {
+    var base_ms: int = to_epoch_ms(dt) || report;
+    var shifted: int = base_ms + delta.nanos / NS_PER_MS + dt.offset_secs * 1000;
+    var parts: vec[int] = .time_parts(shifted);
+    return datetime_from_parts([bor]parts, dt.offset_secs);
+};
+
+fun[exp] datetime_sub(dt: DateTime, delta: Duration): DateTime / Error = {
+    return datetime_add(dt, { nanos = 0 - delta.nanos }) || report;
+};
+
+// Day of week: 0 = Sunday .. 6 = Saturday (Sakamoto algorithm).
+fun[exp] weekday(dt: DateTime): int = {
+    var offsets: arr[int, 12] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
+    var[mut] y: int = dt.year;
+    if (dt.month < 3) {
+        y = y - 1;
+    } else {
+    };
+    var[mut] m: int = dt.month;
+    if (m < 1 or m > 12) {
+        return 0;
+    } else {
+    };
+    var raw: int = (y + y / 4 - y / 100 + y / 400 + offsets[m - 1] + dt.day) % 7;
+    if (raw < 0) {
+        return raw + 7;
+    } else {
+    };
+    return raw;
+};
+
+fun[exp] format_rfc3339(dt: DateTime): str = {
+    var[mut] out: str = fmt::pad_int(dt.year, 4)
+        + "-" + fmt::pad_int(dt.month, 2)
+        + "-" + fmt::pad_int(dt.day, 2)
+        + "T" + fmt::pad_int(dt.hour, 2)
+        + ":" + fmt::pad_int(dt.minute, 2)
+        + ":" + fmt::pad_int(dt.second, 2);
+    if (dt.millisecond > 0) {
+        out = out + "." + fmt::pad_int(dt.millisecond, 3);
+    } else {
+    };
+    if (dt.offset_secs == 0) {
+        return out + "Z";
+    } else {
+    };
+    var[mut] sign: str = "+";
+    var[mut] abs_off: int = dt.offset_secs;
+    if (abs_off < 0) {
+        sign = "-";
+        abs_off = 0 - abs_off;
+    } else {
+    };
+    var oh: int = abs_off / 3600;
+    var om: int = (abs_off % 3600) / 60;
+    return out + sign + fmt::pad_int(oh, 2) + ":" + fmt::pad_int(om, 2);
+};
+
+fun parse_digits(text: str, start: int, count: int): int / Error = {
+    if (start < 0 or start + count > .len(text)) {
+        report os::make_error(os::ERR_PARSE, "unexpected end of RFC 3339 timestamp");
+    } else {
+    };
+    var[mut] acc: int = 0;
+    var[mut] i: int = 0;
+    loop (i < count) {
+        var b: int = .str_byte(text, start + i);
+        if (b < 48 or b > 57) {
+            report os::make_error(os::ERR_PARSE, "expected decimal digit in RFC 3339 timestamp");
+        } else {
+        };
+        acc = acc * 10 + (b - 48);
+        i = i + 1;
+    };
+    return acc;
+};
+
+fun[exp] parse_rfc3339(text: str): DateTime / Error = {
+    var total: int = .len(text);
+    if (total < 20) {
+        report os::make_error(os::ERR_PARSE, "RFC 3339 timestamp too short");
+    } else {
+    };
+    var year: int = parse_digits(text, 0, 4) || report;
+    if (.str_byte(text, 4) != 45) {
+        report os::make_error(os::ERR_PARSE, "expected '-' after year");
+    } else {
+    };
+    var month: int = parse_digits(text, 5, 2) || report;
+    if (.str_byte(text, 7) != 45) {
+        report os::make_error(os::ERR_PARSE, "expected '-' after month");
+    } else {
+    };
+    var day: int = parse_digits(text, 8, 2) || report;
+    var sep: int = .str_byte(text, 10);
+    if (sep != 84 and sep != 116 and sep != 32) {
+        report os::make_error(os::ERR_PARSE, "expected 'T' separator");
+    } else {
+    };
+    var hour: int = parse_digits(text, 11, 2) || report;
+    if (.str_byte(text, 13) != 58) {
+        report os::make_error(os::ERR_PARSE, "expected ':' after hour");
+    } else {
+    };
+    var minute: int = parse_digits(text, 14, 2) || report;
+    if (.str_byte(text, 16) != 58) {
+        report os::make_error(os::ERR_PARSE, "expected ':' after minute");
+    } else {
+    };
+    var second: int = parse_digits(text, 17, 2) || report;
+    var[mut] pos: int = 19;
+    var[mut] millis: int = 0;
+    if (pos < total and .str_byte(text, pos) == 46) {
+        pos = pos + 1;
+        var[mut] digits: int = 0;
+        var[mut] scale: int = 100;
+        loop (pos < total and .str_byte(text, pos) >= 48 and .str_byte(text, pos) <= 57) {
+            var d: int = .str_byte(text, pos) - 48;
+            if (scale >= 1) {
+                millis = millis + d * scale;
+                scale = scale / 10;
+            } else {
+            };
+            digits = digits + 1;
+            pos = pos + 1;
+        };
+        if (digits == 0) {
+            report os::make_error(os::ERR_PARSE, "expected fractional digits after '.'");
+        } else {
+        };
+    } else {
+    };
+    if (pos >= total) {
+        report os::make_error(os::ERR_PARSE, "missing timezone offset");
+    } else {
+    };
+    var tz: int = .str_byte(text, pos);
+    var[mut] offset_secs: int = 0;
+    if (tz == 90 or tz == 122) {
+        if (pos + 1 != total) {
+            report os::make_error(os::ERR_PARSE, "trailing characters after 'Z'");
+        } else {
+        };
+    } else {
+        if (tz != 43 and tz != 45) {
+            report os::make_error(os::ERR_PARSE, "expected 'Z', '+', or '-' timezone offset");
+        } else {
+        };
+        if (pos + 6 != total or .str_byte(text, pos + 3) != 58) {
+            report os::make_error(os::ERR_PARSE, "malformed numeric timezone offset");
+        } else {
+        };
+        var oh: int = parse_digits(text, pos + 1, 2) || report;
+        var om: int = parse_digits(text, pos + 4, 2) || report;
+        if (oh > 23 or om > 59) {
+            report os::make_error(os::ERR_PARSE, "timezone offset out of range");
+        } else {
+        };
+        offset_secs = oh * 3600 + om * 60;
+        if (tz == 45) {
+            offset_secs = 0 - offset_secs;
+        } else {
+        };
+    };
+    var dt: DateTime = {
+        year = year,
+        month = month,
+        day = day,
+        hour = hour,
+        minute = minute,
+        second = second,
+        millisecond = millis,
+        offset_secs = offset_secs,
+    };
+    if (validate_datetime(dt) == false) {
+        report os::make_error(os::ERR_PARSE, "calendar date or time out of range");
+    } else {
+    };
+    return dt;
 };

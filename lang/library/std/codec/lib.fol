@@ -5,8 +5,11 @@
 // 64-bit value leaks into a shift and the result stops matching the reference
 // implementations.
 
+use os: loc = {"../os"};
 use strn: loc = {"../strn"};
 use proof: loc = {"../proof"};
+
+ali[exp] Error: os::Error;
 
 con MASK32: int = 4294967295;
 con HEX: str = "0123456789abcdef";
@@ -26,6 +29,20 @@ fun hex_encode_inner(text: str, total: int): str = {
     var[mut] i: int = 0;
     loop[dec = big::nat_abs(total - i)](i < total) {
         var byte: int = .str_byte(text, i);
+        out.push(hex_digit_byte(.shr(byte, 4)));
+        out.push(hex_digit_byte(.bit_and(byte, 15)));
+        i = i + 1;
+    };
+    return .str_from_bytes(out);
+};
+
+fun[exp] hex_encode_bytes(data[bor]: vec[u8]): str = {
+    var total: int = .len(data);
+    var[mut] out: vec[u8] = {};
+    out.reserve(total * 2);
+    var[mut] i: int = 0;
+    loop (i < total) {
+        var byte: int = .widen(data[i]);
         out.push(hex_digit_byte(.shr(byte, 4)));
         out.push(hex_digit_byte(.bit_and(byte, 15)));
         i = i + 1;
@@ -53,7 +70,29 @@ fun hex_nibble(b: int): int = {
     return 0 - 1;
 };
 
-// Decodes a hex string (lowercase or uppercase); returns empty on odd length or invalid digits.
+fun[exp] hex_decode_bytes(text: str): vec[u8] / Error = {
+    var total: int = .len(text);
+    if (total % 2 != 0) {
+        report os::make_error(os::ERR_PARSE, "odd hex string length");
+    } else {
+    };
+    var[mut] out: vec[u8] = {};
+    out.reserve(total / 2);
+    var[mut] i: int = 0;
+    loop (i < total) {
+        var high: int = hex_nibble(.str_byte(text, i));
+        var low: int = hex_nibble(.str_byte(text, i + 1));
+        if (high < 0 or low < 0) {
+            report os::make_error(os::ERR_PARSE, "invalid hex digit");
+        } else {
+        };
+        var b: u8 = .narrow(.shl(high, 4) + low) || 0;
+        out.push(b);
+        i = i + 2;
+    };
+    return out;
+};
+
 fun[exp] hex_decode(text: str): str = {
     var total: int = .len(text);
     if (total % 2 != 0) {
@@ -100,9 +139,8 @@ fun b64_value(b: int): int = {
     return 0 - 1;
 };
 
-fun[exp] base64_encode(text: str): str = {
+fun[exp] base64_encode_bytes(src[bor]: vec[u8]): str = {
     var b64_bytes: vec[u8] = .str_bytes(B64);
-    var src: vec[u8] = .str_bytes(text);
     var[mut] out: vec[u8] = {};
     var total: int = .len(src);
     var[mut] i: int = 0;
@@ -139,15 +177,21 @@ fun[exp] base64_encode(text: str): str = {
     return .str_from_bytes(out);
 };
 
-fun[exp] base64_decode(text: str): str = {
+fun[exp] base64_encode(text: str): str = {
+    var src: vec[u8] = .str_bytes(text);
+    return base64_encode_bytes([bor]src);
+};
+
+fun[exp] base64_decode_bytes(text: str): vec[u8] / Error = {
     var src: vec[u8] = .str_bytes(text);
     var total: int = .len(src);
     if (total == 0) {
-        return "";
+        var[mut] empty: vec[u8] = {};
+        return empty;
     } else {
     };
     if (total % 4 != 0) {
-        return "";
+        report os::make_error(os::ERR_PARSE, "base64 length must be a multiple of 4");
     } else {
     };
     var[mut] pad: int = 0;
@@ -172,7 +216,7 @@ fun[exp] base64_decode(text: str): str = {
                 var ch: int = .widen(src[i + j]);
                 value = b64_value(ch);
                 if (value < 0) {
-                    return "";
+                    report os::make_error(os::ERR_PARSE, "invalid base64 character");
                 } else {
                 };
                 have = have + 1;
@@ -182,7 +226,7 @@ fun[exp] base64_decode(text: str): str = {
             j = j + 1;
         };
         if (have < 2) {
-            return "";
+            report os::make_error(os::ERR_PARSE, "invalid base64 padding");
         } else {
         };
         var b0: u8 = .narrow(.bit_and(.shr(packed, 16), 255)) || 0;
@@ -199,7 +243,12 @@ fun[exp] base64_decode(text: str): str = {
         };
         i = i + 4;
     };
-    return .str_from_bytes(out);
+    return out;
+};
+
+fun[exp] base64_decode(text: str): str = {
+    var decoded: vec[u8] = base64_decode_bytes(text) || return "";
+    return .str_from_bytes(decoded);
 };
 
 fun crc32_byte(crc_in: int, byte: int): int = {
@@ -225,6 +274,29 @@ fun crc32_inner(text: str, total: int): int = {
         i = i + 1;
     };
     return .bit_and(.bit_xor(crc, MASK32), MASK32);
+};
+
+fun[exp] crc32_bytes(data[bor]: vec[u8]): int = {
+    var[mut] crc: int = MASK32;
+    var total: int = .len(data);
+    var[mut] i: int = 0;
+    loop (i < total) {
+        crc = crc32_byte(crc, .widen(data[i]));
+        i = i + 1;
+    };
+    return .bit_and(.bit_xor(crc, MASK32), MASK32);
+};
+
+fun[exp] crc32_bytes_hex(data[bor]: vec[u8]): str = {
+    var value: int = crc32_bytes(data);
+    var[mut] out: vec[u8] = {};
+    out.reserve(8);
+    var[mut] shift: int = 28;
+    loop (shift >= 0) {
+        out.push(hex_digit_byte(.bit_and(.shr(value, shift), 15)));
+        shift = shift - 4;
+    };
+    return .str_from_bytes(out);
 };
 
 // CRC-32 as used by zip and png: the reflected polynomial, no lookup table.

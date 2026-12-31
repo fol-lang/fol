@@ -72,7 +72,7 @@ fun[] show(setting: Setting): str = {
         is (Setting::Text(text)) { return "'" + text + "'"; }
         is (Setting::Number(number)) { return std::fmt::int_to_str(number); }
         is (Setting::Switch(flag)) { return when (flag) { is true -> "on"; * -> "off"; }; }
-        is (Setting::Many(items)) { return "[" + std::strn::join(items, ", ") + "]"; }
+        is (Setting::Many(items)) { return "[" + std::strn::join([bor]items, ", ") + "]"; }
     };
 };
 
@@ -102,7 +102,7 @@ fun (Limits)text(): str = {
     var[mut] timeout: str = "never";
     when (self.timeout) { on (seconds) { timeout = std::fmt::int_to_str(seconds) + "s"; } * {} };
     return std::fmt::int_to_str(self.workers) + " " + std::fmt::bol_to_str(self.verbose) + " " + self.root + " "
-        + std::strn::join(self.tags, "+") + " " + timeout;
+        + std::strn::join([bor]self.tags, "+") + " " + timeout;
 };
 
 pro[] main(): int = {

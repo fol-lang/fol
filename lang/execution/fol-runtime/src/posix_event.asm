@@ -263,6 +263,72 @@ fn split_ms(ms: i64, out: ptr) -> void {
     ret
 }
 
+// Stores nanoseconds as a (seconds, nanoseconds) pair.
+fn split_ns(ns: i64, out: ptr) -> void {
+    mov rax, rdi
+    xor edx, edx
+    mov ecx, 1000000000
+    div rcx
+    mov [rsi], rax
+    mov [rsi + 8], rdx
+    ret
+}
+
+// Starts a timer after initial nanoseconds, repeating at interval ones; zero
+// for initial stops it.
+.export fn fol_rt_timerfd_arm_ns(handle: i64, initial: i64, interval: i64) -> i64 {
+    push rbx; push r12
+    sub rsp, 40
+    mov rbx, rdi
+    mov r12, rsi
+    or r12, rdx
+    mov r8, rsi
+    mov rdi, rdx
+    mov rsi, rsp
+    call @split_ns
+    mov rdi, r8
+    lea rsi, [rsp + 16]
+    call @split_ns
+    mov rdi, rbx
+    mov esi, 286
+    xor edx, edx
+    mov rcx, rsp
+    xor r8d, r8d
+    mov rax, -4164
+    test r12, r12
+    cmovs r8, rax
+    call @__fol_rt_fd_call
+    add rsp, 40
+    pop r12; pop rbx
+    ret
+}
+
+// Opens a Linux pidfd for pid (syscall 434) with PIDFD_NONBLOCK when nonblock != 0.
+.export fn fol_rt_pidfd_open(pid: i64, nonblock: u8) -> i64 {
+    sub rsp, 8
+    mov rax, -22
+    test rdi, rdi
+    jle .finish
+    movsxd rcx, edi
+    cmp rcx, rdi
+    jne .finish
+    xor r8d, r8d
+    mov edx, 0x800
+    test sil, sil
+    cmovnz r8d, edx
+    mov esi, r8d
+    mov eax, 434
+    syscall
+    mov rdi, rax
+    mov esi, 16
+    call @__fol_rt_fd_add
+.finish:
+    mov rdi, rax
+    call @__fol_rt_finish
+    add rsp, 8
+    ret
+}
+
 // Starts a timer after initial milliseconds, repeating at interval ones; zero
 // for initial stops it.
 .export fn fol_rt_timerfd_arm(handle: i64, initial: i64, interval: i64) -> i64 {
@@ -734,6 +800,9 @@ fn push_number(list: ptr, value: i64) -> void {
     call @push_number
     mov rdi, rsp
     mov esi, [rbx + 4]
+    call @push_number
+    mov rdi, rsp
+    mov esi, [rbx + 8]
     call @push_number
     // The name is padded with NULs, or absent.
     xor eax, eax

@@ -1,4 +1,14 @@
+// Standard input/output and buffered readers/writers.
+
+use os: loc = {"../os"};
+
+ali[exp] Error: os::Error;
+
 pro[exp] echo_int(value: int): int = {
+    return .echo(value);
+};
+
+pro[exp] echo_flt(value: flt): flt = {
     return .echo(value);
 };
 
@@ -18,6 +28,24 @@ pro[exp] write(value: str): str = {
     return .write(value);
 };
 
+pro[exp] write_err(value: str): str = {
+    return .write_err(value);
+};
+
+pro[exp] write_bytes(bytes[bor]: vec[u8]): int / Error = {
+    var written: int = .fd_write(1, [cln]bytes);
+    if (written < 0) {
+        report os::last_error();
+    } else {
+    };
+    return written;
+};
+
+pro[exp] flush(): non = {
+    .write("");
+    return;
+};
+
 pro[exp] read_key(): int = {
     return .read_key();
 };
@@ -26,6 +54,236 @@ pro[exp] read_key_ms(timeout: int): int = {
     return .read_key_ms(timeout);
 };
 
-pro[exp] write_err(value: str): str = {
-    return .write_err(value);
+pro[exp] read_line(): str / Error = {
+    var line: str = .read_line();
+    if (os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return line;
+};
+
+pro[exp] read_all(): str / Error = {
+    var text: str = .read_all();
+    if (os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return text;
+};
+
+pro[exp] poll_read(handles[bor]: vec[int], timeout_ms: int): vec[int] / Error = {
+    var ready: vec[int] = .poll_read([cln]handles, timeout_ms);
+    if (os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return ready;
+};
+
+// Buffered reader over an open file or stream descriptor handle.
+typ[exp] BufReader: rec = {
+    handle: int,
+    buf: vec[u8],
+    pos: int,
+    eof: bol,
+    chunk_size: int,
+};
+
+fun[exp] buf_reader(handle: int, chunk_size: int): BufReader = {
+    var[mut] sz: int = chunk_size;
+    if (sz < 1) {
+        sz = 4096;
+    } else {
+    };
+    return {
+        handle = handle,
+        buf = {},
+        pos = 0,
+        eof = false,
+        chunk_size = sz,
+    };
+};
+
+pro refill(reader[mut, bor]: BufReader): bol / Error = {
+    if (reader.eof) {
+        return false;
+    } else {
+    };
+    var piece: vec[u8] = .fd_read(reader.handle, reader.chunk_size);
+    if (.len(piece) == 0) {
+        if (os::failed()) {
+            report os::last_error();
+        } else {
+        };
+        reader.eof = true;
+        return false;
+    } else {
+    };
+    reader.buf = [mov]piece;
+    reader.pos = 0;
+    return true;
+};
+
+pro[exp] buf_read_line(reader[mut, bor]: BufReader): opt[str] / Error = {
+    var[mut] out: vec[u8] = {};
+    var[mut] have_any: bol = false;
+    loop (true) {
+        if (reader.pos >= .len(reader.buf)) {
+            var got: bol = refill(reader) || report;
+            if (got == false) {
+                if (have_any == false) {
+                    return nil;
+                } else {
+                };
+                return .str_from_bytes(out);
+            } else {
+            };
+        } else {
+        };
+        have_any = true;
+        var b: u8 = reader.buf[reader.pos];
+        reader.pos = reader.pos + 1;
+        if (b == 10) {
+            var n: int = .len(out);
+            if (n > 0 and out[n - 1] == 13) {
+                out.truncate(n - 1);
+            } else {
+            };
+            return .str_from_bytes(out);
+        } else {
+            out.push(b);
+        };
+    };
+    return nil;
+};
+
+pro[exp] buf_read_bytes(reader[mut, bor]: BufReader, count: int): vec[u8] / Error = {
+    var[mut] out: vec[u8] = {};
+    if (count <= 0) {
+        return out;
+    } else {
+    };
+    loop (.len(out) < count) {
+        if (reader.pos >= .len(reader.buf)) {
+            var got: bol = refill(reader) || report;
+            if (got == false) {
+                return out;
+            } else {
+            };
+        } else {
+        };
+        var avail: int = .len(reader.buf) - reader.pos;
+        var need: int = count - .len(out);
+        var take: int = .min(avail, need);
+        var[mut] i: int = 0;
+        loop (i < take) {
+            out.push(reader.buf[reader.pos + i]);
+            i = i + 1;
+        };
+        reader.pos = reader.pos + take;
+    };
+    return out;
+};
+
+pro[exp] buf_read_all(reader[mut, bor]: BufReader): vec[u8] / Error = {
+    var[mut] out: vec[u8] = {};
+    loop (true) {
+        if (reader.pos >= .len(reader.buf)) {
+            var got: bol = refill(reader) || report;
+            if (got == false) {
+                return out;
+            } else {
+            };
+        } else {
+        };
+        var total: int = .len(reader.buf);
+        loop (reader.pos < total) {
+            out.push(reader.buf[reader.pos]);
+            reader.pos = reader.pos + 1;
+        };
+    };
+    return out;
+};
+
+// Buffered writer over an open file or stream descriptor handle.
+typ[exp] BufWriter: rec = {
+    handle: int,
+    buf: vec[u8],
+    capacity: int,
+};
+
+fun[exp] buf_writer(handle: int, capacity: int): BufWriter = {
+    var[mut] cap: int = capacity;
+    if (cap < 1) {
+        cap = 4096;
+    } else {
+    };
+    return {
+        handle = handle,
+        buf = {},
+        capacity = cap,
+    };
+};
+
+pro write_all_raw(handle: int, data[bor]: vec[u8]): non / Error = {
+    var total: int = .len(data);
+    var[mut] sent: int = 0;
+    loop (sent < total) {
+        var[mut] chunk: vec[u8] = {};
+        var[mut] i: int = sent;
+        loop (i < total) {
+            chunk.push(data[i]);
+            i = i + 1;
+        };
+        var n: int = .fd_write(handle, [mov]chunk);
+        if (n <= 0) {
+            if (os::failed()) {
+                report os::last_error();
+            } else {
+                report os::make_error(os::ERR_WRITE_ZERO, "zero-byte write");
+            };
+        } else {
+        };
+        sent = sent + n;
+    };
+    return;
+};
+
+pro[exp] buf_flush(writer[mut, bor]: BufWriter): non / Error = {
+    if (.len(writer.buf) == 0) {
+        return;
+    } else {
+    };
+    write_all_raw(writer.handle, [bor]writer.buf) || report;
+    writer.buf = {};
+    return;
+};
+
+pro[exp] buf_write(writer[mut, bor]: BufWriter, bytes[bor]: vec[u8]): int / Error = {
+    var n: int = .len(bytes);
+    if (n == 0) {
+        return 0;
+    } else {
+    };
+    if (.len(writer.buf) + n > writer.capacity) {
+        buf_flush(writer) || report;
+    } else {
+    };
+    if (n >= writer.capacity) {
+        write_all_raw(writer.handle, [bor]bytes) || report;
+        return n;
+    } else {
+    };
+    var[mut] i: int = 0;
+    loop (i < n) {
+        writer.buf.push(bytes[i]);
+        i = i + 1;
+    };
+    return n;
+};
+
+pro[exp] buf_write_str(writer[mut, bor]: BufWriter, text: str): int / Error = {
+    var bytes: vec[u8] = .str_bytes(text);
+    return buf_write(writer, [bor]bytes) || report;
 };

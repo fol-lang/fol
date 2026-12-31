@@ -254,13 +254,13 @@ pro[] main(sel: int, a: int, b: int, c: int): int = {
     if (sel == 4) { .echo(negate(a)); return 0; } else {};
     if (sel == 6) { .echo(in_window(a, b)); return 0; } else {};
     if (sel == 7) { .echo(sum_to(a)); return 0; } else {};
-    if (sel == 8) { .echo(std::nums::clamp_int(a, b, c)); return 0; } else {};
-    if (sel == 9) { .echo(std::nums::sign_int(a)); return 0; } else {};
-    if (sel == 10) { .echo(std::nums::is_even(a)); return 0; } else {};
-    if (sel == 11) { .echo(std::nums::is_odd(a)); return 0; } else {};
-    if (sel == 12) { .echo(std::nums::gcd(a, b)); return 0; } else {};
-    if (sel == 13) { .echo(std::nums::pow_int(a, b)); return 0; } else {};
-    if (sel == 14) { .echo(std::nums::lcm(a, b)); return 0; } else {};
+    if (sel == 8) { .echo(std::math::clamp_int(a, b, c)); return 0; } else {};
+    if (sel == 9) { .echo(std::math::sign_int(a)); return 0; } else {};
+    if (sel == 10) { .echo(std::math::is_even(a)); return 0; } else {};
+    if (sel == 11) { .echo(std::math::is_odd(a)); return 0; } else {};
+    if (sel == 12) { .echo(std::math::gcd(a, b)); return 0; } else {};
+    if (sel == 13) { .echo(std::math::pow_int(a, b)); return 0; } else {};
+    if (sel == 14) { .echo(std::math::lcm(a, b)); return 0; } else {};
     if (sel == 15) { .echo(safe_div_or(a, b)); return 0; } else {};
     if (sel == 20) {
         when(pick(a, b)) {

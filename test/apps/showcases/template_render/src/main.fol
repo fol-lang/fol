@@ -41,7 +41,7 @@ pro[] main(): int = {
     var vars_path: str = arg_or(1, "assets/greeting.vars");
     var out_path: str = arg_or(2, "out/greeting.txt");
 
-    var template: str = std::fs::read_file(template_path);
+    var template: str = std::fs::read_file(template_path) || "";
     if (.len(template) == 0) {
         var blame: str = "template-render: empty or unreadable template: ";
         std::io::write_err(blame + template_path + "\n");
@@ -50,7 +50,7 @@ pro[] main(): int = {
 
     // A missing vars file is not fatal: the built-in fallbacks may still
     // cover every placeholder the template uses.
-    var source: str = std::fs::read_file(vars_path);
+    var source: str = std::fs::read_file(vars_path) || "";
     var bound: str = std::fmt::int_to_str(vars::count(source));
     std::io::echo_str("template  " + template_path);
     std::io::echo_str("vars      " + vars_path + "  (" + bound + " bindings)");
@@ -58,8 +58,7 @@ pro[] main(): int = {
     var absent: int = report_missing(template, source);
     var result: tmpl::Output = tmpl::render(template, source);
 
-    var wrote: int = std::fs::write_file(out_path, result.body);
-    if (wrote != 0) {
+    if (check(std::fs::write_file(out_path, result.body))) {
         std::io::write_err("template-render: could not write " + out_path + "\n");
         return 3;
     };

@@ -1,3 +1,5 @@
+// Number formatting, radices, zero-padding, grouping, and width alignment.
+
 fun[exp] int_to_str(value: int): str = {
     return .int_to_str(value);
 };
@@ -6,13 +8,12 @@ fun[exp] float_to_str(value: flt, decimals: int): str = {
     return .float_to_str(value, decimals);
 };
 
-// Everything below is written in FOL. `to_radix` is the one real routine here;
-// hex, binary and octal are it with a fixed base.
+fun[exp] flt_exact(value: flt): str = {
+    return .flt_to_str_exact(value);
+};
 
 con DIGITS: str = "0123456789abcdefghijklmnopqrstuvwxyz";
 
-// How many decimal digits a value renders as, sign excluded. This is what
-// column alignment and `pad_int` actually need.
 fun[exp] digit_count(value: int): int = {
     if (value == 0 - 9223372036854775807 - 1) {
         return 19;
@@ -62,7 +63,6 @@ thm digit_count_loop_ge(n: nat):
     };
 };
 
-// Formats an integer in bases 2 through 36, preserving a leading minus sign.
 fun[exp] to_radix(value: int, radix: int): str = {
     if (radix < 2 or radix > 36) {
         return "";
@@ -145,7 +145,6 @@ fun[exp] to_oct(value: int): str = {
     return to_pow2_radix(value, 3, 7, 8);
 };
 
-// Zero-pads the digits of `value` to `width`, keeping any leading sign outside.
 fun[exp] pad_int(value: int, width: int): str = {
     var negative: bol = value < 0;
     var raw: vec[u8] = .str_bytes(.int_to_str(value));
@@ -180,7 +179,6 @@ fun[exp] pad_int(value: int, width: int): str = {
     return .str_from_bytes(out);
 };
 
-// Inserts `sep` every three digits from the right.
 fun[exp] with_thousands(value: int, sep: str): str = {
     var negative: bol = value < 0;
     var raw: vec[u8] = .str_bytes(.int_to_str(value));
@@ -208,4 +206,56 @@ fun[exp] with_thousands(value: int, sep: str): str = {
         i = i + 1;
     };
     return .str_from_bytes(out);
+};
+
+fun repeat_pad(fill: str, count: int): str = {
+    var chunk: vec[u8] = .str_bytes(fill);
+    if (.len(chunk) == 0 or count <= 0) {
+        return "";
+    } else {
+    };
+    var[mut] out: vec[u8] = {};
+    var[mut] i: int = 0;
+    loop (i < count) {
+        each (b in chunk) {
+            out.push(b);
+        };
+        i = i + 1;
+    };
+    return .str_from_bytes(out);
+};
+
+fun[exp] align_left(text: str, width: int, fill: str): str = {
+    var have: int = .str_width(text);
+    if (width <= have) {
+        return text;
+    } else {
+    };
+    return text + repeat_pad(fill, width - have);
+};
+
+fun[exp] align_right(text: str, width: int, fill: str): str = {
+    var have: int = .str_width(text);
+    if (width <= have) {
+        return text;
+    } else {
+    };
+    return repeat_pad(fill, width - have) + text;
+};
+
+fun[exp] align_center(text: str, width: int, fill: str): str = {
+    var have: int = .str_width(text);
+    if (width <= have) {
+        return text;
+    } else {
+    };
+    var missing: int = width - have;
+    var left: int = missing / 2;
+    var right: int = missing - left;
+    return repeat_pad(fill, left) + text + repeat_pad(fill, right);
+};
+
+fun[exp] format_flt(value: flt, decimals: int, width: int): str = {
+    var rendered: str = .float_to_str(value, decimals);
+    return align_right(rendered, width, " ");
 };

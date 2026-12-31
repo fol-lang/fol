@@ -1197,15 +1197,15 @@ fn term2_m1_m2_m4_extra_headers_pass_null_pp_and_fd_bridge() {
                  * {}\n\
              };\n\
              var p: vec[int] = .pipe_open();\n\
-             var raw_w: int = std::unix::raw_fd(p[1]);\n\
-             var adopted: int = std::unix::adopt_fd(raw_w);\n\
+             var raw_w: int = std::unix::raw_fd(p[1]) || 0 - 1;\n\
+             var adopted: int = std::unix::adopt_fd(raw_w) || 0 - 1;\n\
              var[mut] fd_ok: int = 0;\n\
              if (raw_w >= 3 and adopted >= 100 and adopted != p[1]) {\n\
                  fd_ok = 1;\n\
              };\n\
-             std::unix::close(adopted);\n\
-             std::unix::close(p[0]);\n\
-             std::unix::close(p[1]);\n\
+             std::unix::close(adopted) || on (_e) {};\n\
+             std::unix::close(p[0]) || on (_e) {};\n\
+             std::unix::close(p[1]) || on (_e) {};\n\
              std::io::echo_str(\n\
                  \"m1m2m4:\" + .int_to_str(pp) + \":\" + .int_to_str(ext_v) + \":\" + .int_to_str(fd_ok)\n\
              );\n\

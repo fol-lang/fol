@@ -6,14 +6,13 @@ typ Work: rec = { root: str, made: vec[str] };
 
 pro (Work[mut, bor])save(name: str, text: str): bol / str = {
     var target: str = std::path::join(self.root, name);
-    if (std::fs::write_file(target, text) < 0) { report "cannot write " + name; };
+    std::fs::write_file(target, text) || on (_e) { report "cannot write " + name; };
     self.made.push(target);
     return true;
 };
 
 pro[] load(path: str): str / str = {
-    var text: str = std::fs::read_file(path);
-    if (std::os::failed()) {
+    var text: str = std::fs::read_file(path) || on (_e) {
         if (std::os::not_found()) { report std::path::file_name(path) + " does not exist"; };
         report "cannot read " + std::path::file_name(path);
     };
@@ -42,44 +41,52 @@ pro[] describe(path: str): Entry / str = {
 };
 
 pro[] copy_in_chunks(from, to: str, size: int): int / str = {
-    var source: int = std::fs::open_read(from);
-    if (source < 0) { report "no source"; };
-    dfr[source[cpy]] { std::fs::close(source); };
-    var target: int = std::fs::open_write(to);
-    if (target < 0) { report "no target"; };
-    dfr[target[cpy]] { std::fs::close(target); };
+    var[mut] source: std::fs::File = std::fs::open_read(from) || on (_e) { report "no source"; };
+    var[mut] target: std::fs::File = std::fs::open_write(to) || on (_e) { report "no target"; };
     var[mut] copied: int = 0;
+    var empty_bytes: vec[u8] = {};
     loop (true) {
-        var chunk: vec[u8] = std::fs::read_chunk(source, size);
+        var chunk: vec[u8] = std::fs::read_chunk([bor]source, size) || [cln]empty_bytes;
         if (.len(chunk) == 0) { break; };
-        copied = copied + std::fs::write_chunk(target, chunk);
+        copied = copied + (std::fs::write_chunk([bor]target, [bor]chunk) || 0);
     };
+    std::fs::close([mut, bor]target) || on (_e) {};
+    std::fs::close([mut, bor]source) || on (_e) {};
     return copied;
 };
 
 pro[] run_filter(text: str): str = {
-    var feeding: vec[int] = std::fs::pipe();
-    var reading: vec[int] = std::fs::pipe();
-    var child: int = std::os::spawn_io("sort", { "-r" }, { feeding[0], reading[1], 0 - 1 });
-    std::fs::close(feeding[0]);
-    std::fs::close(reading[1]);
-    std::fs::write_text(feeding[1], text);
-    std::fs::close(feeding[1]);
+    var empty_fds: vec[int] = {};
+    var empty_bytes: vec[u8] = {};
+    var feeding: vec[int] = std::fs::pipe() || [cln]empty_fds;
+    var reading: vec[int] = std::fs::pipe() || [cln]empty_fds;
+    var args: vec[str] = { "-r" };
+    var streams: vec[int] = { feeding[0], reading[1], 0 - 1 };
+    var[mut] child: std::os::Child = std::os::spawn_io("sort", [bor]args, [bor]streams) || on (_e) { return ""; };
+    var[mut] feed_r: std::fs::File = { handle = feeding[0] };
+    var[mut] feed_w: std::fs::File = { handle = feeding[1] };
+    var[mut] read_r: std::fs::File = { handle = reading[0] };
+    var[mut] read_w: std::fs::File = { handle = reading[1] };
+    std::fs::close([mut, bor]feed_r) || on (_e) {};
+    std::fs::close([mut, bor]read_w) || on (_e) {};
+    var wrote: int = std::fs::write_text([bor]feed_w, text) || 0;
+    std::fs::close([mut, bor]feed_w) || on (_e) {};
     var[mut] decoder: std::fs::Decoder = std::fs::decoder();
     var[mut] result: vec[u8] = {};
     loop (true) {
-        var chunk: vec[u8] = std::fs::read_chunk(reading[0], 64);
+        var chunk: vec[u8] = std::fs::read_chunk([bor]read_r, 64) || [cln]empty_bytes;
         if (.len(chunk) == 0) { break; };
-        decoder = std::fs::feed(decoder, chunk);
+        decoder = std::fs::feed(decoder, [bor]chunk);
         for (byte in chunk) { result.push(byte); };
     };
-    std::fs::close(reading[0]);
-    var code: int = std::os::await_child(child);
+    std::fs::close([mut, bor]read_r) || on (_e) {};
+    var code: int = std::os::await_child([mut, bor]child) || 0 - 1;
     return decoder.text + "code " + std::fmt::int_to_str(code) + " bytes " + std::fmt::int_to_str(.len(result));
 };
 
 pro[] main(): int = {
-    var root: str = std::fs::temp_path("compat") + ".d";
+    var root_base: str = std::fs::temp_path("compat") || on (_e) { return 1; };
+    var root: str = root_base + ".d";
     std::os::shell("mkdir -p '" + root + "'");
     dfr[root[cln]] { std::os::shell("rm -r '" + root + "'"); };
     var[mut] work: Work = { root = root, made = {} };
@@ -87,7 +94,7 @@ pro[] main(): int = {
     work.save("empty.txt", "") || false;
     work.save("numbers.txt", "10\n9\n8\n") || false;
     work.save("missing/file.txt", "x") || on (reason) { std::io::echo_str(reason); false; };
-    for (path in std::vecs::sort(work.made)) {
+    for (path in std::vecs::sort([bor]work.made)) {
         var entry: Entry = describe(path) || on (reason) { std::io::echo_str(reason); return 1; };
         std::io::echo_str(std::strn::pad_right(entry.name, 12, ".") + std::fmt::int_to_str(entry.size) + " "
             + std::fmt::int_to_str(entry.words) + " " + entry.sum);
@@ -98,9 +105,9 @@ pro[] main(): int = {
     std::io::echo_int(copied);
     var same: bol = (load(copy) || "a") == (load(work.made[0]) || "b");
     std::io::echo_bool(same);
-    var handle: int = std::fs::open_append(copy);
-    std::fs::write_text(handle, "five\n");
-    std::fs::close(handle);
+    var[mut] handle: std::fs::File = std::fs::open_append(copy) || on (_e) { return 1; };
+    var appended: int = std::fs::write_text([bor]handle, "five\n") || 0;
+    std::fs::close([mut, bor]handle) || on (_e) {};
     for (line in std::strn::split(std::strn::trim(load(copy) || ""), "\n")) { std::io::echo_str("> " + line); };
     std::io::echo_str(run_filter("pear\napple\nfig\n"));
     std::io::echo_int(std::os::shell("exit 7"));
