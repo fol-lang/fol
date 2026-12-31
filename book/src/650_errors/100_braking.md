@@ -73,6 +73,8 @@ fol runtime fault: allocation failed: the size is 4096
 ```
 
 Inside a routine exported to C it is different: a fault is contained and returned
-to the caller as `FOL_STATUS_PANIC` (see [Interop](../950_interop/_index.md)). A
+to the caller as `FOL_STATUS_PANIC` (see [Interop](../950_interop/_index.md)). The
+memory of the routines it leaves is released, but their finalizers do not run (see
+[Finalization](../800_memory/160_finalization.md#panics-and-faults)). A
 stack overflow in a C program is not caught, and the operating system stops the
 program with a segmentation fault.

@@ -737,7 +737,7 @@ fun chain(levels: int): Tree = {{
     return [mov]top;
 }};
 pro[] main(): int = {{
-    var deep: Tree = chain({levels});
+    var[mut] deep: Tree = chain({levels});
 {body}    return 0;
 }};
 "
@@ -762,8 +762,22 @@ fn a_tree_of_many_levels_is_copied_ordered_and_released() {
 }
 
 #[test]
+fn a_tree_of_any_depth_is_copied_and_released() {
+    let copied = "    var copy: Tree = [cln]deep;
+    deep = { value = 1, below = {} };
+    .echo(copy.value);
+";
+    let files = deep_program(1_000_000, copied);
+    let failure = check("deep", &files, "999999\n", &[&[], &["--release"]]);
+    assert!(failure.is_none(), "{}", failure.unwrap_or_default());
+}
+
+#[test]
 fn a_tree_of_too_many_levels_ends_with_a_report() {
-    let files = deep_program(3_000_000, "    .echo(deep.value);\n");
+    let ordered = "    var[mut] both: vec[Tree] = { [cln]deep, [mov]deep };
+    both.sort();
+";
+    let files = deep_program(1_000_000, ordered);
     for way in [&[][..], &["--release"]] {
         let report = check("deep", &files, "", &[way]).expect("the stack is too small");
         assert!(report.contains("ends with Some(101)"), "{report}");

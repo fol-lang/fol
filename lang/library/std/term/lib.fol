@@ -71,7 +71,7 @@ pro[exp] pty_spawn(
     cwd: str,
     env[bor]: vec[str],
 ): os::Child / Error = {
-    var h: int = .pty_spawn(slave, program, [cln]args, cwd, [cln]env);
+    var h: int = .pty_spawn(slave, program, args, cwd, env);
     if (h < 0) {
         report os::last_error();
     } else {
@@ -119,7 +119,7 @@ pro[exp] getattr(handle: int): vec[int] / Error = {
 };
 
 pro[exp] setattr(handle: int, action: int, attrs[bor]: vec[int]): non / Error = {
-    if (.tty_setattr(handle, action, [cln]attrs) != 0) {
+    if (.tty_setattr(handle, action, attrs) != 0) {
         report os::last_error();
     } else {
     };

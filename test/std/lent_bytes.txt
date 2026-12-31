@@ -1,0 +1,13 @@
+write=33554432
+write lent
+too long=-1
+mmap_write_bytes lent
+mmap_blit_alpha lent
+chunk=33554432
+write_chunk lent
+write_bytes lent
+hash_bytes lent
+valid
+valid_utf8 lent
+length=33554432
+last=104

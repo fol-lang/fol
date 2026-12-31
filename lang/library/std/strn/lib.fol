@@ -83,7 +83,7 @@ fun[exp] is_valid_utf8(text: str): bol = {
 };
 
 fun[exp] bytes_valid_utf8(bytes[bor]: vec[u8]): bol = {
-    return .bytes_valid_utf8([cln]bytes);
+    return .bytes_valid_utf8(bytes);
 };
 
 fun[exp] to_bytes(text: str): vec[u8] = {
@@ -91,7 +91,7 @@ fun[exp] to_bytes(text: str): vec[u8] = {
 };
 
 fun[exp] from_bytes(bytes[bor]: vec[u8]): str = {
-    return .str_from_bytes([cln]bytes);
+    return .str_from_bytes(bytes);
 };
 
 // Most of what follows is FOL over the primitives above. The exceptions are the

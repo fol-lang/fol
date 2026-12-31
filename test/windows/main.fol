@@ -76,6 +76,30 @@ pro[] mapped(): non = {
     return;
 };
 
+// A copy of a socket is a socket: it ends the connection, and may not wait.
+pro[] sockets(): non = {
+    var server: int = .tcp_listen("127.0.0.1:0");
+    var client: int = .tcp_connect(.tcp_local_addr(server));
+    var peer: int = .tcp_accept(server);
+    var copy: int = .fd_dup(client);
+    number("closed", .fd_close(client));
+    number("sent", .fd_write(copy, .str_bytes("to")));
+    line("received", .str_from_bytes(.tcp_read_bytes(peer, 9)));
+    number("answered", .tcp_write(peer, "and back"));
+    line("received", .str_from_bytes(.fd_read(copy, 9)));
+    number("mode", .fd_set_nonblock(copy, true));
+    number("nothing", .len(.fd_read(copy, 9)));
+    number("would block", .os_error_kind());
+    number("closed", .fd_close(copy));
+    number("end", .len(.tcp_read_bytes(peer, 9)));
+    number("fine", .os_error_kind());
+    var stream: std::net::TcpStream = std::net::tcp_connect(.tcp_local_addr(server)) || on (_e) { return; };
+    var taken: int = std::net::tcp_stream_into_handle([mov]stream);
+    number("taken", .tcp_write(taken, "still open"));
+    number("closed", .fd_close(taken));
+    return;
+};
+
 pro[] main(): int = {
     if (std::os::arg_count() > 0) {
         return child();
@@ -84,6 +108,7 @@ pro[] main(): int = {
     children();
     files();
     mapped();
+    sockets();
     var empty: vec[int] = {};
     return empty[std::os::arg_count()];
 };

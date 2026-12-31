@@ -97,13 +97,16 @@ fn everywhere(action: impl Fn((&str, &[&str]), &[&str])) {
     }
 }
 
-/// Runs a program of the library, which ends with `code` and prints the recorded
-/// text.
-fn check(name: &str, code: i32) {
+/// Runs a program of the library in the engines that `suits` takes. It ends with
+/// `code` and prints the recorded text.
+fn check(name: &str, code: i32, suits: impl Fn(&str) -> bool) {
     let source = repository().join(format!("test/std/{name}.fol"));
     let expected = std::fs::read(repository().join(format!("test/std/{name}.txt"))).unwrap();
     let fixture = TempFixture::new("native_wasm");
     everywhere(|engine, target| {
+        if !suits(engine.0) {
+            return;
+        }
         // The fast build runs in one engine, and the plain one in the others.
         let mut arguments = target.to_vec();
         if engine.0 == "node" || fol_testkit::which("node").is_none() {
@@ -125,7 +128,7 @@ macro_rules! programs {
         $(
             #[test]
             fn $name() {
-                check(stringify!($name), $code);
+                check(stringify!($name), $code, |_| true);
             }
         )*
     };
@@ -167,6 +170,13 @@ programs! {
     text_parsing: 0,
     text_search: 0,
     vectors: 0,
+}
+
+/// Values with very many levels are copied and released on the stack of the engine.
+/// Bun 1.2 now and then crashes when memory grows as much as this needs.
+#[test]
+fn deep_values() {
+    check("deep_values", 0, |engine| engine != "bun");
 }
 
 /// Containers that grow and shrink finalize the same values as on Linux.
@@ -224,7 +234,7 @@ fn javascript_calls_routines() {
     let expected = std::fs::read_to_string(sources.join("routines.txt")).unwrap();
     let fixture = TempFixture::new("native_wasm_routines");
     let plain = [
-        "add", "greet", "total", "words", "pick", "halve", "move", "find", "show", "arms",
+        "add", "greet", "total", "words", "pick", "halve", "move", "find", "show", "arms", "pile",
     ];
     let mut routines: Vec<(&str, &str)> = plain.map(|name| (name, "")).to_vec();
     let makes = ", handle = \"Store\", handle_role = \"produces\", destroy = \"drop_store\"";

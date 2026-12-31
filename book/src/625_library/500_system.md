@@ -9,7 +9,11 @@ System modules wrap OS primitives with three consistent guarantees:
    `unix::IoBuf`, and `unix::IoUring` release their OS handles automatically at
    scope exit (a `Child` is only let go), while still allowing explicit close
    when you want to observe
-   close errors.
+   close errors. Each of them that holds a handle can be made from one with
+   `..._from_handle`, lend it with `..._handle`, and give it up with
+   `..._into_handle`: that takes the value and closes nothing, so the caller owns the
+   handle from then on. A value that was closed before gives -1 (0 for those of
+   `std::unix`).
 3. **Borrowed reads (`[bor]`)** — buffers and handle wrappers are passed by
    borrow so ownership stays with the caller.
 
@@ -48,6 +52,9 @@ pro[exp] buf_write_str(writer[mut, bor]: BufWriter, text: str): int / Error
 ```
 
 `read_line` gives `nil` at the end of input, and an empty text for an empty line.
+On an input that would block, `read_line` and `read_all` fail with `ERR_WOULD_BLOCK`,
+keep what they read, and can be repeated once there is more; it goes to whatever
+reads the input next, also to `read_key`.
 `write_bytes` writes every byte and waits when standard output has no room.
 `poll_read` looks at sockets of `std::net`.
 
@@ -71,6 +78,7 @@ has nobody to tell about an error: call `buf_flush` when that matters.
 typ[exp] File()(fin): rec = { handle: int };
 fun[exp] file_from_handle(handle: int): File
 fun[exp] file_handle(file[bor]: File): int
+fun[exp] file_into_handle(file: File): int
 
 pro[exp] exists(target: str): bol
 pro[exp] is_file(target: str): bol
@@ -186,10 +194,13 @@ typ[exp] UdpTextPacket: rec = { text: str, peer: str };
 
 fun[exp] tcp_listener_from_handle(handle: int): TcpListener
 fun[exp] tcp_listener_handle(listener[bor]: TcpListener): int
+fun[exp] tcp_listener_into_handle(listener: TcpListener): int
 fun[exp] tcp_stream_from_handle(handle: int): TcpStream
 fun[exp] tcp_stream_handle(stream[bor]: TcpStream): int
+fun[exp] tcp_stream_into_handle(stream: TcpStream): int
 fun[exp] udp_socket_from_handle(handle: int): UdpSocket
 fun[exp] udp_socket_handle(sock[bor]: UdpSocket): int
+fun[exp] udp_socket_into_handle(sock: UdpSocket): int
 
 pro[exp] sock_open(family: int, kind: int, nonblock: bol): int / Error
 pro[exp] sock_bind(handle: int, addr: str): non / Error
@@ -283,6 +294,7 @@ typ[exp] Command: rec = { program: str, args: vec[str], cwd: str, env: vec[str],
 
 fun[exp] child_from_handle(handle: int): Child
 fun[exp] child_handle(child[bor]: Child): int
+fun[exp] child_into_handle(child: Child): int
 fun[exp] still_running(): int
 pro[exp] run_capture(program: str, args[bor]: vec[str]): Output / Error
 pro[exp] run_input(program: str, args[bor]: vec[str], stdin_text: str): Output / Error
@@ -446,6 +458,7 @@ pro[exp] shm_unlink(name: str): non / Error
 typ[exp] Mmap()(fin): rec = { handle: int };
 fun[exp] mmap_from_handle(handle: int): Mmap
 fun[exp] mmap_handle(mapping[bor]: Mmap): int
+fun[exp] mmap_into_handle(mapping: Mmap): int
 pro[exp] mmap_open(fd: int, offset: int, length: int, prot: int, shared: bol): Mmap / Error
 pro[exp] mmap_close(mapping[mut, bor]: Mmap): non / Error
 pro[exp] mmap_len(mapping[bor]: Mmap): int / Error
@@ -461,6 +474,7 @@ pro[exp] mmap_blit_alpha(mapping[bor]: Mmap, stride_px: int, x: int, y: int, w: 
 typ[exp] IoBuf()(fin): rec = { handle: int };
 fun[exp] iobuf_from_handle(handle: int): IoBuf
 fun[exp] iobuf_handle(buf[bor]: IoBuf): int
+fun[exp] iobuf_into_handle(buf: IoBuf): int
 pro[exp] iobuf_alloc(length: int): IoBuf / Error
 pro[exp] iobuf_free(buf[mut, bor]: IoBuf): non / Error
 pro[exp] iobuf_len(buf[bor]: IoBuf): int / Error
@@ -473,6 +487,7 @@ typ[exp] IoUring()(fin): rec = { handle: int };
 typ[exp] UringCqe: rec = { user_data: int, res: int, flags: int };
 fun[exp] uring_from_handle(handle: int): IoUring
 fun[exp] uring_handle(ring[bor]: IoUring): int
+fun[exp] uring_into_handle(ring: IoUring): int
 pro[exp] uring_open(entries: int): IoUring / Error
 pro[exp] uring_close(ring[mut, bor]: IoUring): non / Error
 pro[exp] uring_prep_nop(ring[bor]: IoUring, user_data: int): non / Error

@@ -2136,3 +2136,117 @@ fn an_unused_shared_library_is_not_a_load_dependency() {
         strip_ansi(&String::from_utf8_lossy(&output.stderr))
     );
 }
+
+/// A contained panic finalizes what its own routine holds and nothing of the
+/// routines above it, and a fault finalizes nothing.
+#[test]
+fn a_contained_panic_finalizes_its_own_routine_only() {
+    let Some(cc) = c_compiler() else {
+        fol_testkit::skip("no C compiler on PATH");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_c_contained_finalizers");
+    let root = fixture.path().join("ended");
+    std::fs::create_dir_all(root.join("src")).expect("package tree");
+    std::fs::write(
+        root.join("build.fol"),
+        r#"pro[] build(): non = {
+    var build = .build();
+    build.meta({ name = "ended", version = "0.1.0", kind = "lib" });
+    build.add_dep({ alias = "std", source = "internal", target = "standard" });
+    var graph = build.graph();
+    var lib = graph.add_static_lib({ name = "ended", root = "src/lib.fol", fol_model = "memo" });
+    lib.set_abi_version({ major = 1, minor = 0 });
+    lib.add_abi_export({ routine = "outer", symbol = "ended_outer" });
+    graph.install(lib);
+    return;
+};
+"#,
+    )
+    .expect("build.fol should be writable");
+    std::fs::write(
+        root.join("src/lib.fol"),
+        r#"use std: pkg = {"std"};
+
+typ Held()(fin): rec = { name: str };
+
+pro (Held)finalize(): non = {
+    .write("finalized " + self.name + "\n");
+    return;
+};
+
+pro[] inner(form: int): int = {
+    var held: Held = { name = "inner" };
+    dfr { .write("deferred inner\n"); };
+    if (form == 1) { panic "stop"; };
+    var none: vec[int] = {};
+    if (form == 2) { return none[form]; };
+    assert (form == 0);
+    return form;
+};
+
+pro[exp] outer(form: int): int = {
+    var held: Held = { name = "outer" };
+    dfr { .write("deferred outer\n"); };
+    return inner(form);
+};
+"#,
+    )
+    .expect("lib.fol should be writable");
+    let output = Command::new(env!("CARGO_BIN_EXE_folc"))
+        .args(["code", "build", "--package-store-root"])
+        .arg(store_root())
+        .current_dir(&root)
+        .output()
+        .expect("the build should run");
+    assert!(
+        output.status.success(),
+        "the library should build:\n{}{}",
+        strip_ansi(&String::from_utf8_lossy(&output.stdout)),
+        strip_ansi(&String::from_utf8_lossy(&output.stderr))
+    );
+    let prefix = root.join(".fol/install");
+    let consumer = fixture.path().join("consumer.c");
+    std::fs::write(
+        &consumer,
+        r#"#include "ended.h"
+#include <stdio.h>
+
+int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    for (int form = 0; form < 4; form++) {
+        int64_t n = 0;
+        printf("form %d\n", form);
+        fol_status_t status = ended_outer(form, &n);
+        if (status != (form == 0 ? FOL_STATUS_OK : FOL_STATUS_PANIC)) return 1;
+    }
+    return 0;
+}
+"#,
+    )
+    .expect("consumer.c should be writable");
+    let binary = fixture.path().join("consumer");
+    let link = Command::new(cc)
+        .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-I"])
+        .arg(prefix.join("include"))
+        .arg(&consumer)
+        .arg(prefix.join("lib/libended.a"))
+        .args(["-lpthread", "-ldl", "-lm", "-o"])
+        .arg(&binary)
+        .output()
+        .expect("the C compiler should run");
+    assert!(
+        link.status.success(),
+        "the consumer failed to link:\n{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let run = Command::new(&binary)
+        .output()
+        .expect("the consumer should run");
+    let expected = "form 0\ndeferred inner\nfinalized inner\ndeferred outer\nfinalized outer\n\
+         form 1\ndeferred inner\nfinalized inner\nform 2\nform 3\n";
+    assert_eq!(
+        (run.status.code(), String::from_utf8_lossy(&run.stdout)),
+        (Some(0), expected.into())
+    );
+}

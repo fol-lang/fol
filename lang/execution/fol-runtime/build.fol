@@ -26,6 +26,7 @@ pro[] build(): non = {
     lib.add_asm("src/vec.asm");
     lib.add_asm("src/table.asm");
     lib.add_asm("src/setmap.asm");
+    lib.add_asm("src/deep.asm");
     lib.add_asm("src/rec.asm");
     lib.add_asm("src/rc.asm");
     lib.add_asm("src/handle.asm");

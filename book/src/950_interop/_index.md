@@ -208,7 +208,7 @@ Exporting, FOL to C — a C program links a FOL library and calls it:
 | resources | an opaque `fol_<domain>_t *` token, released by a paired destroy; a second destroy, a use after destroy, or a pointer the library never produced is refused with `FOL_STATUS_INVALID_ARGUMENT`, and a handle C never releases shows up as a leak under LeakSanitizer |
 | a routine parameter | a C function pointer plus its own `void *` context |
 | recoverable errors | `fol_status_t` plus a typed error out-parameter |
-| a FOL panic | contained and reported as `FOL_STATUS_PANIC` |
+| a FOL panic | contained and reported as `FOL_STATUS_PANIC`; memory is released, [finalizers do not run](../800_memory/160_finalization.md#panics-and-faults) |
 | borrowed text, inbound | `fol_str_view_t`, caller-owned and call-scoped |
 
 Importing, C to FOL — FOL calls a C provider through a checked manifest:

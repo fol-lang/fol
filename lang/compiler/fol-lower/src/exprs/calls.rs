@@ -516,23 +516,42 @@ pub(crate) fn lower_dot_intrinsic_call(
         }
         _ => [None, None],
     };
+    let param_type = |index: usize| {
+        typed_node
+            .intrinsic_param_types
+            .get(index)
+            .and_then(|checked| checked_type_map.get(checked).copied())
+    };
+    let hooked = matches!(
+        lowering_mode,
+        Some(fol_intrinsics::IntrinsicLoweringMode::RuntimeHook)
+    );
     let strings_observed = match canonical_name {
         "str_byte" | "str_sub" | "len" => 1,
         "str_find_from" => 2,
-        "echo" | "write" | "write_err"
-            if matches!(
-                lowering_mode,
-                Some(fol_intrinsics::IntrinsicLoweringMode::RuntimeHook)
-            ) =>
-        {
-            1
-        }
+        "echo" | "write" | "write_err" if hooked => 1,
         _ => 0,
     };
     let lowered_args = args
         .iter()
         .enumerate()
         .map(|(index, arg)| {
+            if hooked && args[index + 1..].iter().all(is_side_effect_free_index_expr) {
+                if let Some(value) = lower_lent_vector_argument(
+                    typed_package,
+                    type_table,
+                    checked_type_map,
+                    current_identity,
+                    decl_index,
+                    cursor,
+                    source_unit_id,
+                    scope_id,
+                    param_type(index),
+                    arg,
+                )? {
+                    return Ok(value);
+                }
+            }
             if index < strings_observed
                 && args[index + 1..].iter().all(is_side_effect_free_index_expr)
             {
@@ -559,12 +578,7 @@ pub(crate) fn lower_dot_intrinsic_call(
                     .get(index)
                     .copied()
                     .flatten()
-                    .or_else(|| {
-                        typed_node
-                            .intrinsic_param_types
-                            .get(index)
-                            .and_then(|checked| checked_type_map.get(checked).copied())
-                    }),
+                    .or_else(|| param_type(index)),
                 arg,
             )
         })
@@ -610,6 +624,56 @@ pub(crate) fn lower_dot_intrinsic_call(
         type_id: result_type,
         recoverable_error_type: hook_error_type,
     })
+}
+
+/// Lends a vector that is in a local or a field to a hook, which only reads it.
+/// `None` when the parameter takes no vector or the argument is no such place.
+#[allow(clippy::too_many_arguments)]
+fn lower_lent_vector_argument(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    param_type: Option<LoweredTypeId>,
+    arg: &AstNode,
+) -> Result<Option<LoweredValue>, LoweringError> {
+    let Some(vector) = param_type.filter(|param| {
+        matches!(
+            type_table.get(*param),
+            Some(crate::LoweredType::Vector { .. })
+        )
+    }) else {
+        return Ok(None);
+    };
+    let place = super::expressions::borrow_operand(arg);
+    if let Some(value) = direct_local_identifier_value(typed_package, cursor, place) {
+        return Ok(
+            Some(value).filter(|value| !cursor.routine.mutex_params.contains(&value.local_id))
+        );
+    }
+    if !is_side_effect_free_index_expr(place) {
+        return Ok(None);
+    }
+    let lent = type_table.find(&crate::LoweredType::Borrowed {
+        inner: vector,
+        mutable: false,
+    });
+    super::expressions::lower_direct_borrow_reference(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        lent,
+        place,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

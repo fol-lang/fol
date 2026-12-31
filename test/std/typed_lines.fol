@@ -1,0 +1,111 @@
+use std: pkg = {"std"};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] put(handle: int, text: str): non = {
+    var bytes: vec[u8] = .str_bytes(text);
+    var _sent: int = std::unix::write(handle, [bor]bytes) || 0 - 1;
+    return;
+};
+
+// The next line of standard input, or what kept it from coming.
+pro[] line(): non = {
+    var got: opt[str] = std::io::read_line() || on (err) {
+        n("no line", err.kind);
+        return;
+    };
+    when(got) {
+        on(text) {
+            if (.len(text) > 60) { n("long line", .len(text)); } else { std::io::write("line=[" + text + "]\n"); };
+        }
+        * { std::io::write("end\n"); }
+    };
+    return;
+};
+
+pro[] whole(): non = {
+    var text: str = std::io::read_all() || on (err) {
+        n("not all", err.kind);
+        return;
+    };
+    std::io::write("all=[" + text + "]\n");
+    return;
+};
+
+// A new pipe as standard input that does not wait: its writing end.
+pro[] typed(): int = {
+    var ends: vec[int] = std::fs::pipe() || panic "pipe";
+    std::unix::dup2(ends[0], 0) || panic "input";
+    std::unix::close(ends[0]) || {};
+    std::unix::set_nonblock(0, true) || panic "mode";
+    return ends[1];
+};
+
+pro[] main(): int = {
+    n("would block", std::os::ERR_WOULD_BLOCK);
+    var[mut] keys: int = typed();
+    line();
+    put(keys, "first ");
+    line();
+    put(keys, "line");
+    line();
+    line();
+    put(keys, " here\nsecond\nthi");
+    line();
+    line();
+    line();
+    put(keys, "rd\r");
+    line();
+    put(keys, "\n\n");
+    line();
+    line();
+    // A character that comes in two pieces.
+    .fd_write(keys, { 195 });
+    line();
+    .fd_write(keys, { 169, 10 });
+    line();
+    // Longer than what is read at once.
+    var piece: str = std::strn::repeat("0123456789", 700);
+    var[mut] i: int = 0;
+    loop (i < 9) {
+        put(keys, piece);
+        line();
+        i = i + 1;
+    };
+    put(keys, "\n");
+    line();
+    // Keys and the whole input also start with what was kept.
+    put(keys, "xyz");
+    line();
+    n("key", std::io::read_key());
+    n("key", std::io::read_key_ms(1000));
+    line();
+    put(keys, "\nab\ncd\nef");
+    whole();
+    whole();
+    line();
+    n("key", std::io::read_key());
+    line();
+    line();
+    n("late key", std::io::read_key_ms(10));
+    put(keys, "tail");
+    line();
+    n("key", std::io::read_key());
+    put(keys, "\nlast");
+    line();
+    line();
+    .fd_close(keys);
+    line();
+    line();
+    // What is left when the input ends without a line feed goes to every reader.
+    keys = typed();
+    put(keys, "one\ntwo");
+    whole();
+    .fd_close(keys);
+    whole();
+    whole();
+    return 0;
+};

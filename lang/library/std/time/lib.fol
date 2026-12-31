@@ -278,7 +278,7 @@ fun[exp] to_epoch_ms(dt: DateTime): int / Error = {
     };
     var millis: int = dt.nanosecond / NS_PER_MS;
     var parts: vec[int] = { dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, millis };
-    var local_ms: int = .time_from_parts([cln]parts);
+    var local_ms: int = .time_from_parts(parts);
     var found: vec[int] = .time_parts(local_ms);
     if (same_parts([bor]found, [bor]parts) == false or sum_overflows(local_ms, 0 - dt.offset_secs * 1000)) {
         report out_of_range();

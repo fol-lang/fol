@@ -267,7 +267,7 @@ fn[naked] verdict() -> i64 {
     jmp .done
 .full:
     mov rcx, rdi
-    call [rip + @__imp_CloseHandle]
+    call @__fol_win_close
     mov rax, -24
 .done:
     add rsp, 40
@@ -896,6 +896,8 @@ fn control(file: i64, action: u64, value: u64) -> i64 {
     mov [rsp + 56], rax
     cmp rax, 1
     je .keep
+    test al, 2
+    jnz .copy_socket
     mov r12, rax
     call [rip + @__imp_GetCurrentProcess]
     mov rcx, rax
@@ -908,6 +910,14 @@ fn control(file: i64, action: u64, value: u64) -> i64 {
     call [rip + @__imp_DuplicateHandle]
     test eax, eax
     jz .failed
+    jmp .keep
+.copy_socket:
+    xor rax, 2
+    mov rdi, rax
+    call @__fol_win_copy_socket
+    mov [rsp + 56], rax
+    cmp rax, -1
+    je .failed
 .keep:
     mov rdi, [rsp + 56]
     mov rsi, rbx

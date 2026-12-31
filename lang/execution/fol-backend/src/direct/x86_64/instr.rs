@@ -4617,6 +4617,264 @@ fn owned_parts(ctx: &mut ModuleContext<'_>, type_id: LoweredTypeId) -> BackendRe
     Ok(parts)
 }
 
+/// The types that a value of a type may own values of.
+fn owned_types(ctx: &ModuleContext<'_>, resolved: LoweredTypeId) -> Vec<LoweredTypeId> {
+    match ctx.workspace.type_table().get(resolved) {
+        Some(
+            LoweredType::Optional { inner }
+            | LoweredType::Error { inner: Some(inner) }
+            | LoweredType::Owned { inner },
+        ) => vec![*inner],
+        Some(LoweredType::Pointer {
+            target,
+            weak: false,
+            raw: false,
+            ..
+        }) => vec![*target],
+        Some(
+            LoweredType::Array { element_type, .. }
+            | LoweredType::Vector { element_type }
+            | LoweredType::Sequence { element_type },
+        ) => vec![*element_type],
+        Some(LoweredType::Set { member_types }) => member_types.clone(),
+        Some(LoweredType::Map {
+            key_type,
+            value_type,
+        }) => vec![*key_type, *value_type],
+        Some(LoweredType::Record { fields, .. }) => fields.values().copied().collect(),
+        Some(LoweredType::ForeignRecord { fields, .. }) => {
+            fields.iter().map(|(_, ty)| *ty).collect()
+        }
+        Some(LoweredType::Entry { variants, .. }) => variants.values().flatten().copied().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether a value of a type may hold more values of that type.
+fn is_recursive(ctx: &mut ModuleContext<'_>, type_id: LoweredTypeId) -> BackendResult<bool> {
+    let start = ctx.layout.resolve_type_id(type_id)?;
+    if let Some(&known) = ctx.recursive_types.get(&start) {
+        return Ok(known);
+    }
+    let mut seen = HashSet::new();
+    let mut left = owned_types(ctx, start);
+    let mut found = false;
+    while let Some(ty) = left.pop() {
+        let ty = ctx.layout.resolve_type_id(ty)?;
+        if ty == start {
+            found = true;
+            break;
+        }
+        if seen.insert(ty) {
+            left.extend(owned_types(ctx, ty));
+        }
+    }
+    ctx.recursive_types.insert(start, found);
+    Ok(found)
+}
+
+/// How many levels of a recursive type are copied or released by calls within each
+/// other, before the rest is left to the outermost routine.
+const MOST_LEVELS: i64 = 128;
+/// The frame of the routines for the levels: the list itself in the outermost one,
+/// the address of the list, and the level.
+const LEVEL_FRAME: u64 = 32;
+const LEVEL_LIST_OFF: i64 = -24;
+const LEVEL_PLACE_OFF: i64 = -32;
+const LEVEL_OFF: i64 = -40;
+
+/// Passes on the list and the next level.
+fn emit_next_level(b: &mut FnBuilder, list_reg: u8, level_reg: u8) {
+    b.emit2(
+        "mov",
+        Operand::Reg(reg64(list_reg)),
+        Operand::Mem(mem_rbp(LEVEL_PLACE_OFF, Some(64))),
+    );
+    b.emit2(
+        "mov",
+        Operand::Reg(reg64(level_reg)),
+        Operand::Mem(mem_rbp(LEVEL_OFF, Some(64))),
+    );
+    b.emit2("add", Operand::Reg(reg64(level_reg)), Operand::Imm(1));
+}
+
+/// Calls the routine that releases the value at `RDI`.
+fn emit_drop_call(
+    ctx: &mut ModuleContext<'_>,
+    b: &mut FnBuilder,
+    type_id: LoweredTypeId,
+) -> BackendResult<()> {
+    let mut symbol = ctx.queue_drop_type(type_id)?;
+    if ctx.counts_levels && is_recursive(ctx, type_id)? {
+        symbol = ModuleContext::drop_level_symbol(ctx.layout.resolve_preserve_decl(type_id)?);
+        emit_next_level(b, RSI, RDX);
+    }
+    b.call_sym(symbol);
+    Ok(())
+}
+
+/// Calls the routine that copies the value at `RSI` to `RDI`.
+fn emit_clone_call(
+    ctx: &mut ModuleContext<'_>,
+    b: &mut FnBuilder,
+    type_id: LoweredTypeId,
+) -> BackendResult<()> {
+    let mut symbol = ctx.queue_clone_type(type_id)?;
+    if ctx.counts_levels && is_recursive(ctx, type_id)? {
+        symbol = ModuleContext::clone_level_symbol(ctx.layout.resolve_preserve_decl(type_id)?);
+        emit_next_level(b, RDX, RCX);
+    }
+    b.call_sym(symbol);
+    Ok(())
+}
+
+/// Whether a set or a map with these items is copied with its entries in place,
+/// which a routine for one level does when they may hold more of its type.
+fn clones_entries_in_place(
+    ctx: &mut ModuleContext<'_>,
+    items: &[LoweredTypeId],
+) -> BackendResult<bool> {
+    let mut found = false;
+    for &item in items {
+        found |= ctx.counts_levels && is_recursive(ctx, item)?;
+    }
+    Ok(found)
+}
+
+/// Copies the table at `RDI` with its keys and values, and leaves the copy in `RAX`.
+fn emit_clone_table_in_place(
+    ctx: &mut ModuleContext<'_>,
+    b: &mut FnBuilder,
+    items: &[LoweredTypeId],
+) -> BackendResult<()> {
+    b.mov_ri(RDX, 0);
+    for (&item, reg) in items.iter().zip([RSI, RDX]) {
+        if !type_needs_clone(ctx, item)? && !type_needs_drop(ctx, item)? {
+            b.mov_ri(reg, 0);
+            continue;
+        }
+        let mut symbol = ctx.queue_clone_type(item)?;
+        if is_recursive(ctx, item)? {
+            symbol = ModuleContext::clone_level_symbol(ctx.layout.resolve_preserve_decl(item)?);
+        }
+        b.lea_sym(reg, symbol);
+    }
+    emit_next_level(b, RCX, R8);
+    b.call_sym("__fol_rt_deep_clone_table");
+    Ok(())
+}
+
+/// Emits the routines that copy or release a recursive type: the outermost one,
+/// which holds the list of what is left, and the one for each level below it.
+fn emit_level_type_fns(
+    ctx: &mut ModuleContext<'_>,
+    type_id: LoweredTypeId,
+    copies: bool,
+) -> BackendResult<()> {
+    let (outer, level) = if copies {
+        (
+            ModuleContext::clone_type_symbol(type_id),
+            ModuleContext::clone_level_symbol(type_id),
+        )
+    } else {
+        (
+            ModuleContext::drop_type_symbol(type_id),
+            ModuleContext::drop_level_symbol(type_id),
+        )
+    };
+    let addresses = if copies { 2 } else { 1 };
+    for is_outer in [true, false] {
+        let name = if is_outer { &outer } else { &level };
+        let mut b = FnBuilder::new(name.clone());
+        b.straight = ctx.optimizes;
+        b.emit_prologue(LEVEL_FRAME);
+        if is_outer {
+            b.mov_ri(RAX, 0);
+            b.store_gpr_to_mem(RBP, LEVEL_LIST_OFF, RAX, 8);
+            b.store_gpr_to_mem(RBP, LEVEL_OFF, RAX, 8);
+            b.lea_rbp(RAX, LEVEL_LIST_OFF);
+            b.store_gpr_to_mem(RBP, LEVEL_PLACE_OFF, RAX, 8);
+        } else {
+            emit_level_entry(ctx, &mut b, type_id, &level, copies)?;
+        }
+        b.mov_rr(R10, RDI);
+        ctx.counts_levels = true;
+        if copies {
+            b.mov_rr(R11, RSI);
+            emit_clone_body(ctx, &mut b, type_id, R10, R11)?;
+        } else {
+            emit_drop_body(ctx, &mut b, type_id, R10)?;
+        }
+        ctx.counts_levels = false;
+        if is_outer {
+            b.emit2(
+                "cmp",
+                Operand::Mem(mem_rbp(LEVEL_LIST_OFF, Some(64))),
+                Operand::Imm(0),
+            );
+            let done = b.epilogue_label.clone();
+            b.jcc_label("je", done);
+            b.lea_rbp(RDI, LEVEL_LIST_OFF);
+            b.call_sym(if copies {
+                "__fol_rt_deep_clone_rest"
+            } else {
+                "__fol_rt_deep_drop_rest"
+            });
+        }
+        b.emit_epilogue(LEVEL_FRAME);
+        let name = name.clone();
+        let inputs = if is_outer { addresses } else { addresses + 2 };
+        add_helper(
+            ctx,
+            make_asma_function(name, false, b.items),
+            CallShape::of(inputs, false),
+        );
+    }
+    Ok(())
+}
+
+/// Keeps the list and the level that a routine for one level gets. Too many levels
+/// down, it leaves its value in the list and returns.
+fn emit_level_entry(
+    ctx: &mut ModuleContext<'_>,
+    b: &mut FnBuilder,
+    type_id: LoweredTypeId,
+    level: &str,
+    copies: bool,
+) -> BackendResult<()> {
+    let (list_reg, level_reg) = if copies { (RDX, RCX) } else { (RSI, RDX) };
+    b.store_gpr_to_mem(RBP, LEVEL_PLACE_OFF, list_reg, 8);
+    b.store_gpr_to_mem(RBP, LEVEL_OFF, level_reg, 8);
+    let within = b.fresh_label("level_in");
+    b.emit2(
+        "cmp",
+        Operand::Reg(reg64(level_reg)),
+        Operand::Imm(MOST_LEVELS),
+    );
+    b.jcc_label("jb", within.clone());
+    b.mov_rr(RDX, RDI);
+    if copies {
+        b.mov_rr(RCX, RSI);
+    } else {
+        b.mov_ri(RCX, ctx.layout.layout_of(type_id)?.size as i64);
+    }
+    b.emit2(
+        "mov",
+        Operand::Reg(reg64(RDI)),
+        Operand::Mem(mem_rbp(LEVEL_PLACE_OFF, Some(64))),
+    );
+    b.lea_sym(RSI, level.to_string());
+    b.call_sym(if copies {
+        "__fol_rt_deep_clone_later"
+    } else {
+        "__fol_rt_deep_drop_later"
+    });
+    let done = b.epilogue_label.clone();
+    b.jmp_label(done);
+    b.label(within);
+    Ok(())
+}
+
 /// Deep-clones a value from `[src_reg]` into `[dst_reg]`, duplicating any nested
 /// `Vector`/`Sequence`/`Owned`/`Set`/`Map` buffers and incrementing all `Rc`/`Weak` refcounts.
 pub fn emit_deep_clone_value_at(
@@ -4634,12 +4892,11 @@ pub fn emit_deep_clone_value_at(
     if !is_vector && owned_parts(ctx, type_id)? < SHARED_PARTS {
         return emit_clone_body(ctx, b, type_id, dst_reg, src_reg);
     }
-    let symbol = ctx.queue_clone_type(type_id)?;
     let spare = if dst_reg == RAX { RCX } else { RAX };
     b.mov_rr(spare, src_reg);
     b.mov_rr(RDI, dst_reg);
     b.mov_rr(RSI, spare);
-    b.call_sym(symbol);
+    emit_clone_call(ctx, b, type_id)?;
     Ok(())
 }
 
@@ -4767,7 +5024,6 @@ fn emit_clone_body(
             );
             b.store_gpr_to_mem(R10, 0, RAX, 8);
             if inner_layout.size > 0 {
-                let clone_sym = ctx.queue_clone_type(inner)?;
                 b.mov_rr(RDI, RAX);
                 b.emit2(
                     "mov",
@@ -4779,7 +5035,7 @@ fn emit_clone_body(
                     Operand::Reg(reg64(RSI)),
                     Operand::Mem(mem_base(RSI, 0, Some(64))),
                 );
-                b.call_sym(clone_sym);
+                emit_clone_call(ctx, b, inner)?;
             }
             b.jmp_label(done_lbl.clone());
 
@@ -4821,6 +5077,14 @@ fn emit_clone_body(
 
             if !elem_complex {
                 b.call_sym("fol_rt_set_clone");
+                b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(R10)),
+                    Operand::Mem(mem_rsp(0, Some(64))),
+                );
+                b.store_gpr_to_mem(R10, 0, RAX, 8);
+            } else if clones_entries_in_place(ctx, &[element_type])? {
+                emit_clone_table_in_place(ctx, b, &[element_type])?;
                 b.emit2(
                     "mov",
                     Operand::Reg(reg64(R10)),
@@ -4947,6 +5211,14 @@ fn emit_clone_body(
 
             if !complex {
                 b.call_sym("fol_rt_map_clone");
+                b.emit2(
+                    "mov",
+                    Operand::Reg(reg64(R10)),
+                    Operand::Mem(mem_rsp(0, Some(64))),
+                );
+                b.store_gpr_to_mem(R10, 0, RAX, 8);
+            } else if clones_entries_in_place(ctx, &[key_type, value_type])? {
+                emit_clone_table_in_place(ctx, b, &[key_type, value_type])?;
                 b.emit2(
                     "mov",
                     Operand::Reg(reg64(R10)),
@@ -5238,10 +5510,9 @@ fn emit_clone_body(
                         Operand::Reg(reg64(R11)),
                         Operand::Mem(mem_rsp(24, Some(64))),
                     );
-                    let clone_sym = ctx.queue_clone_type(element_type)?;
                     b.mov_rr(RDI, R10);
                     b.mov_rr(RSI, R11);
-                    b.call_sym(clone_sym);
+                    emit_clone_call(ctx, b, element_type)?;
                     b.emit2(
                         "mov",
                         Operand::Reg(reg64(RAX)),
@@ -6173,9 +6444,8 @@ pub fn emit_drop_value_at(
     if owned_parts(ctx, type_id)? < SHARED_PARTS || !type_needs_drop(ctx, type_id)? {
         return emit_drop_body(ctx, b, type_id, addr_reg);
     }
-    let symbol = ctx.queue_drop_type(type_id)?;
     b.mov_rr(RDI, addr_reg);
-    b.call_sym(symbol);
+    emit_drop_call(ctx, b, type_id)?;
     Ok(())
 }
 
@@ -6238,9 +6508,8 @@ fn emit_drop_body(
             b.mov_ri(RCX, 0);
             b.store_gpr_to_mem(addr_reg, 0, RCX, 8);
             if type_needs_drop(ctx, inner)? {
-                let drop_sym = ctx.queue_drop_type(inner)?;
                 b.mov_rr(RDI, RAX);
-                b.call_sym(drop_sym);
+                emit_drop_call(ctx, b, inner)?;
             }
             b.emit2(
                 "mov",
@@ -6277,7 +6546,6 @@ fn emit_drop_body(
             if type_needs_drop(ctx, element_type)? {
                 let elem_layout = ctx.layout.layout_of(element_type)?;
                 let buf_bytes = align_up(elem_layout.size.max(1), 16);
-                let drop_sym = ctx.queue_drop_type(element_type)?;
                 // [rsp+0]=idx, [rsp+8]=len, [rsp+16..]=elem_buf; saved set_ptr at [rsp+16+buf_bytes]
                 let stack = 16 + buf_bytes;
                 b.emit_sub_rsp(stack);
@@ -6309,7 +6577,7 @@ fn emit_drop_body(
                 b.lea_base(RDX, RSP, 16);
                 b.call_sym("fol_rt_set_get_at");
                 b.lea_base(RDI, RSP, 16);
-                b.call_sym(drop_sym);
+                emit_drop_call(ctx, b, element_type)?;
                 b.emit2(
                     "mov",
                     Operand::Reg(reg64(RAX)),
@@ -6406,13 +6674,12 @@ fn emit_drop_body(
             b.jcc_label("jz", skip_lbl.clone());
             // Strong count reached 0: drop inner pointee before releasing the strong-side weak ref.
             if type_needs_drop(ctx, target)? {
-                let drop_sym = ctx.queue_drop_type(target)?;
                 b.emit2(
                     "mov",
                     Operand::Reg(reg64(RDI)),
                     Operand::Mem(mem_rsp(0, Some(64))),
                 );
-                b.call_sym(drop_sym);
+                emit_drop_call(ctx, b, target)?;
             }
             b.emit2(
                 "mov",
@@ -6655,9 +6922,8 @@ fn emit_drop_body(
                     Operand::Reg(reg64(RAX)),
                     Operand::Mem(mem_rsp(16, Some(64))),
                 );
-                let drop_sym = ctx.queue_drop_type(element_type)?;
                 b.mov_rr(RDI, RAX);
-                b.call_sym(drop_sym);
+                emit_drop_call(ctx, b, element_type)?;
                 b.emit2("add", Operand::Mem(mem_rsp(0, Some(64))), Operand::Imm(1));
                 b.jmp_label(loop_lbl);
                 b.label(done_lbl);
@@ -6710,7 +6976,6 @@ fn emit_drop_map_contents_from_rsp0(
         let item_layout = ctx.layout.layout_of(item_ty)?;
         let stride = item_layout.stride();
         let align = item_layout.align.max(1);
-        let drop_sym = ctx.queue_drop_type(item_ty)?;
         // [rsp+0]=idx, [rsp+8..32]=vec(24), caller's saved map_ptr is at [rsp+32]
         b.emit_sub_rsp(32);
         b.emit2(
@@ -6745,7 +7010,7 @@ fn emit_drop_map_contents_from_rsp0(
             Operand::Mem(mem_rsp(8, Some(64))),
         );
         b.emit2("add", Operand::Reg(reg64(RDI)), Operand::Reg(reg64(RAX)));
-        b.call_sym(drop_sym);
+        emit_drop_call(ctx, b, item_ty)?;
         b.emit2(
             "mov",
             Operand::Reg(reg64(RAX)),
@@ -6772,6 +7037,10 @@ pub fn emit_all_type_helpers(ctx: &mut ModuleContext<'_>) -> BackendResult<()> {
         || !ctx.pending_default_types.is_empty()
     {
         while let Some(ty) = ctx.pending_drop_types.pop() {
+            if is_recursive(ctx, ty)? {
+                emit_level_type_fns(ctx, ty, false)?;
+                continue;
+            }
             let sym = ModuleContext::drop_type_symbol(ty);
             let mut b = FnBuilder::new(sym.clone());
             b.straight = ctx.optimizes;
@@ -6839,6 +7108,10 @@ pub fn emit_all_type_helpers(ctx: &mut ModuleContext<'_>) -> BackendResult<()> {
             );
         }
         while let Some(ty) = ctx.pending_clone_types.pop() {
+            if is_recursive(ctx, ty)? {
+                emit_level_type_fns(ctx, ty, true)?;
+                continue;
+            }
             let sym = ModuleContext::clone_type_symbol(ty);
             let mut b = FnBuilder::new(sym.clone());
             b.straight = ctx.optimizes;

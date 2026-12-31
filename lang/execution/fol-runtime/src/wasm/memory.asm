@@ -190,6 +190,22 @@ fn give(at: ptr, size: u64) -> void {
     ret
 }
 
+// Whether a part that was given back holds a size.
+fn has_part(size: u64) -> u64 {
+    mov rax, [rip + @free_parts]
+.part:
+    test rax, rax
+    jz .done
+    cmp [rax], rdi
+    jae .found
+    mov rax, [rax + 8]
+    jmp .part
+.found:
+    mov eax, 1
+.done:
+    ret
+}
+
 // mremap(address, size, new size, may move)
 .export fn __fol_wasm_call_25(address: ptr, size: u64, new: u64) -> i64 {
     push rbx; push r12; push r13; push r14; push r15
@@ -207,10 +223,14 @@ fn give(at: ptr, size: u64) -> void {
     mov rax, rbx
     jmp .done
 .longer:
-    // Memory at the very end grows where it is.
+    // Memory at the very end grows where it is, unless a part given back is enough.
     lea rax, [rbx + r12]
     cmp rax, [rip + @top]
     jne .move
+    mov rdi, r13
+    call @has_part
+    test rax, rax
+    jnz .move
     mov r14, [rip + @free_parts]
     mov qword ptr [rip + @free_parts], 0
     mov rdi, r13

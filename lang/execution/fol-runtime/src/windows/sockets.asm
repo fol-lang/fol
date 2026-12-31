@@ -123,6 +123,38 @@ fn[naked] checked() -> i64 {
     jmp @__fol_win_last_error
 }
 
+// Another socket for what a socket is connected to, marked, or -1 on failure.
+.export fn __fol_win_copy_socket(socket: u64) -> i64 {
+    push rbx
+    sub rsp, 688
+    mov rbx, rdi
+    call [rip + @__imp_GetCurrentProcessId]
+    mov rcx, rbx
+    mov edx, eax
+    lea r8, [rsp + 48]
+    call [rip + @__imp_WSADuplicateSocketW]
+    test eax, eax
+    jnz .failed
+    // All of it comes from the description, and no other program inherits it.
+    mov ecx, -1
+    mov edx, -1
+    mov r8d, -1
+    lea r9, [rsp + 48]
+    mov qword ptr [rsp + 32], 0
+    mov qword ptr [rsp + 40], 0x81
+    call [rip + @__imp_WSASocketW]
+    cmp rax, -1
+    je .done
+    or rax, 2
+    jmp .done
+.failed:
+    mov rax, -1
+.done:
+    add rsp, 688
+    pop rbx
+    ret
+}
+
 // Gives a new socket a number.
 fn[naked] keep(socket: u64) -> i64 {
     or rdi, 2

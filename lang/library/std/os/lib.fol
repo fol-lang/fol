@@ -199,6 +199,14 @@ fun[exp] child_handle(child[bor]: Child): int = {
     return child.handle;
 };
 
+// Takes the handle out: from here on the caller has the child.
+fun[exp] child_into_handle(child: Child): int = {
+    var[mut] owner: Child = [mov]child;
+    var handle: int = owner.handle;
+    owner.handle = 0 - 1;
+    return handle;
+};
+
 fun[exp] still_running(): int = {
     return 0 - 2;
 };
@@ -218,7 +226,7 @@ fun parse_output(raw[bor]: vec[str]): Output / Error = {
 
 // These run a program to its end. A status of -1 means that a signal ended it.
 pro[exp] run_capture(program: str, args[bor]: vec[str]): Output / Error = {
-    var raw: vec[str] = .run_capture(program, [cln]args);
+    var raw: vec[str] = .run_capture(program, args);
     if (failed()) {
         report last_error();
     };
@@ -226,7 +234,7 @@ pro[exp] run_capture(program: str, args[bor]: vec[str]): Output / Error = {
 };
 
 pro[exp] run_input(program: str, args[bor]: vec[str], stdin_text: str): Output / Error = {
-    var raw: vec[str] = .run_input(program, [cln]args, stdin_text);
+    var raw: vec[str] = .run_input(program, args, stdin_text);
     if (failed()) {
         report last_error();
     };
@@ -234,7 +242,7 @@ pro[exp] run_input(program: str, args[bor]: vec[str], stdin_text: str): Output /
 };
 
 pro[exp] run_status(program: str, args[bor]: vec[str]): int / Error = {
-    var code: int = .run_status(program, [cln]args);
+    var code: int = .run_status(program, args);
     if (failed()) {
         report last_error();
     };
@@ -244,7 +252,7 @@ pro[exp] run_status(program: str, args[bor]: vec[str]): int / Error = {
 // Becomes the program, whose whole environment are the "NAME=VALUE" entries of
 // env. Returns only on failure.
 pro[exp] execve(program: str, args[bor]: vec[str], env[bor]: vec[str]): non / Error = {
-    var rc: int = .process_execve(program, [cln]args, [cln]env);
+    var rc: int = .process_execve(program, args, env);
     if (rc != 0) {
         report last_error();
     } else {
@@ -398,7 +406,7 @@ pro cmd_run_pipes(cmd[bor]: Command, has_stdin: bol, stdin_text: str): Output / 
         };
         i = i + 1;
     };
-    var ch: int = .child_spawn_ex(cmd.program, [cln]cmd.args, cmd.cwd, [cln]cmd.env, [cln]streams, cmd.flags);
+    var ch: int = .child_spawn_ex(cmd.program, cmd.args, cmd.cwd, cmd.env, streams, cmd.flags);
     var spawn_error: Error = last_error();
     close_all([bor]given);
     if (ch < 0) {
@@ -507,7 +515,7 @@ pro[exp] cmd_spawn(cmd[bor]: Command): Child / Error = {
 };
 
 pro[exp] spawn(program: str, args[bor]: vec[str]): Child / Error = {
-    var h: int = .child_spawn(program, [cln]args);
+    var h: int = .child_spawn(program, args);
     if (h < 0) {
         report last_error();
     } else {
@@ -516,7 +524,7 @@ pro[exp] spawn(program: str, args[bor]: vec[str]): Child / Error = {
 };
 
 pro[exp] spawn_io(program: str, args[bor]: vec[str], streams[bor]: vec[int]): Child / Error = {
-    var h: int = .child_spawn_io(program, [cln]args, [cln]streams);
+    var h: int = .child_spawn_io(program, args, streams);
     if (h < 0) {
         report last_error();
     } else {
@@ -532,7 +540,7 @@ pro[exp] spawn_ex(
     stdio[bor]: vec[int],
     flags: int,
 ): Child / Error = {
-    var h: int = .child_spawn_ex(program, [cln]args, cwd, [cln]env, [cln]stdio, flags);
+    var h: int = .child_spawn_ex(program, args, cwd, env, stdio, flags);
     if (h < 0) {
         report last_error();
     } else {

@@ -141,6 +141,21 @@ fn helper_shape(name: &str) -> Option<CallShape> {
     })
 }
 
+/// The shape of a call to a routine for one level of a recursive type. It may keep
+/// the addresses that it gets until the outermost routine is done.
+fn level_shape(name: &str) -> Option<CallShape> {
+    let general = match name.strip_prefix("__fol_")? {
+        rest if rest.starts_with("drop_level_") => 3,
+        rest if rest.starts_with("clone_level_") => 4,
+        _ => return None,
+    };
+    Some(CallShape {
+        general,
+        vector: 0,
+        returns: None,
+    })
+}
+
 /// Whether a routine that is no part of the program leaves no copy of an
 /// address it gets.
 pub fn forgets_addresses(name: &str) -> bool {
@@ -160,7 +175,9 @@ pub fn forgets_addresses(name: &str) -> bool {
 
 /// The shape of a call by the name of its target.
 pub fn known_shape(name: &str) -> Option<CallShape> {
-    helper_shape(name).or_else(|| runtime_shape(name))
+    helper_shape(name)
+        .or_else(|| level_shape(name))
+        .or_else(|| runtime_shape(name))
 }
 
 /// Rewrites the body of a routine, or says why it has to stay as it is.
