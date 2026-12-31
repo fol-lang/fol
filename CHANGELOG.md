@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.9.1] - 2026-12-31
+
+### <!-- 0 -->⛰️  Features
+
+- Enhance standard library and runtime
+
+### <!-- 7 -->⚙️ Miscellaneous Tasks
+
+- Stop publishing the book to gh-pages
+
 ## [0.9.0] - 2026-12-28
 
 ### <!-- 0 -->⛰️  Features
