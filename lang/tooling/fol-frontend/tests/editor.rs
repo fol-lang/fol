@@ -579,10 +579,10 @@ fn editor_references_command_can_exclude_declarations() {
 }
 
 #[test]
-fn editor_rename_command_surfaces_safe_boundary_failures() {
-    let root = temp_root("rename_multipackage_boundary");
+fn editor_rename_command_edits_dependent_packages() {
+    let root = temp_root("rename_multipackage");
     write_cross_package_rename_fixture(&root);
-    let error = run_command_from_args_in_dir(
+    let (_, renamed) = run_command_from_args_in_dir(
         [
             "fol",
             "tool",
@@ -596,16 +596,14 @@ fn editor_rename_command_surfaces_safe_boundary_failures() {
         ],
         &root,
     )
-    .expect_err("cross-package rename should stay outside the safe boundary");
-    let json = fol_frontend::FrontendOutput::new(fol_frontend::FrontendOutputConfig {
-        mode: fol_frontend::OutputMode::Json,
-    })
-    .render_error(&error)
-    .expect("json render should succeed");
-
-    let parsed: fol_json::Value = fol_json::from_str(&json).expect("rendered error should be json");
-    assert_eq!(parsed["diagnostics"][0]["code"], "F1004");
-    assert!(json.contains("same-file symbols only"));
+    .expect("a symbol of another workspace package should rename");
+    for part in [
+        "shared/lib.fol:1:10-1:16->entry",
+        "app/src/main.fol:4:20-4:26->entry",
+        "touched_files=2",
+    ] {
+        assert!(renamed.summary.contains(part), "{}", renamed.summary);
+    }
 
     fs::remove_dir_all(root).ok();
 }
@@ -884,6 +882,11 @@ fn editor_lsp_reports_workspace_guidance_when_no_root_is_present() {
 fn editor_rename_json_error_stays_snapshot_stable() {
     let root = temp_root("rename_json_error_snapshot");
     write_cross_package_rename_fixture(&root);
+    fs::write(
+        root.join("shared/more.fol"),
+        "fun[exp] entry(): int = {\n    return 8;\n};\n",
+    )
+    .expect("should write a clashing routine");
     let error = run_command_from_args_in_dir(
         [
             "fol",
@@ -900,7 +903,7 @@ fn editor_rename_json_error_stays_snapshot_stable() {
         ],
         &root,
     )
-    .expect_err("cross-package rename should stay outside the safe boundary");
+    .expect_err("a rename to a taken name should be refused");
     let rendered = fol_frontend::FrontendOutput::new(fol_frontend::FrontendOutputConfig {
         mode: fol_frontend::OutputMode::Json,
     })
@@ -910,10 +913,11 @@ fn editor_rename_json_error_stays_snapshot_stable() {
 
     let diagnostic = &parsed["diagnostics"][0];
     assert_eq!(diagnostic["code"], "F1004");
-    assert_eq!(
-        diagnostic["message"],
-        "rename currently supports same-file symbols only"
-    );
+    let message = diagnostic["message"].as_str().unwrap_or_default();
+    assert!(message.starts_with("rename refused: "), "{message}");
+    assert!(message.contains("duplicate symbol 'entry'"), "{message}");
+    assert!(message.contains("more.fol:1:10"), "{message}");
+    assert!(!message.contains("Some("), "{message}");
 
     fs::remove_dir_all(root).ok();
 }

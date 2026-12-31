@@ -285,6 +285,25 @@ impl View<'_> {
         }
         Ok(keys)
     }
+
+    /// What the compiler says at a site, with its place counted from one.
+    fn complaint(&self, wanted: &DiagnosticSite) -> String {
+        let (_, code, site) = wanted;
+        let message = self.snapshot.compiler_diagnostics.iter().find_map(|found| {
+            let here = found
+                .primary_location()
+                .map(|loc| self.site(loc.file.as_deref(), loc.line, loc.column))
+                .transpose();
+            let is_wanted = found.code.as_str() == code && here.is_ok_and(|here| here == *site);
+            is_wanted.then_some(found.message.as_str())
+        });
+        let place = site.as_ref().map_or(String::new(), |place| {
+            let file = place.file.as_deref().unwrap_or("this file");
+            format!(" at {file}:{}:{}", place.line + 1, place.column + 1)
+        });
+        let message = message.unwrap_or("the program would no longer compile");
+        format!("{message} [{code}]{place}")
+    }
 }
 
 /// The part of the workspace that names a target.
@@ -600,10 +619,7 @@ fn validate(
     let existing = before.diagnostics()?;
     for (diagnostic, count) in after.diagnostics()? {
         if existing.get(&diagnostic).copied().unwrap_or(0) < count {
-            return Err(refused(format_args!(
-                "{} at {:?}",
-                diagnostic.1, diagnostic.2
-            )));
+            return Err(refused(after.complaint(&diagnostic)));
         }
     }
 
