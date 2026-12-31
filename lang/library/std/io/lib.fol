@@ -80,7 +80,9 @@ pro[exp] read_key_ms(timeout: int): int = {
     return .read_key_ms(timeout);
 };
 
-// Next line of standard input without its ending, or nil at the end.
+// Next line of standard input without its ending, or nil at the end. A call that
+// fails, as one does on an input that would block, keeps what it read and can be
+// repeated.
 pro[exp] read_line(): opt[str] / Error = {
     var lines: vec[str] = .next_line();
     if (os::failed()) {

@@ -157,6 +157,7 @@ programs! {
     text_search: 0,
     uring: 0,
     vectors: 0,
+    typed_lines: 0,
 }
 
 /// Only the routines of the library make a set, so its order always holds.

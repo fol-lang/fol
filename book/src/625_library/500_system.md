@@ -52,6 +52,9 @@ pro[exp] buf_write_str(writer[mut, bor]: BufWriter, text: str): int / Error
 ```
 
 `read_line` gives `nil` at the end of input, and an empty text for an empty line.
+On an input that would block, `read_line` and `read_all` fail with `ERR_WOULD_BLOCK`,
+keep what they read, and can be repeated once there is more; it goes to whatever
+reads the input next, also to `read_key`.
 `write_bytes` writes every byte and waits when standard output has no room.
 `poll_read` looks at sockets of `std::net`.
 
