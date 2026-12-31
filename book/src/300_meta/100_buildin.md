@@ -288,8 +288,12 @@ tells those apart.
 - `.read_key_ms(timeout)` — like `.read_key()` but gives up after the timeout,
   yielding `-2` on timeout and `-1` at end of input
 - `.read_line()` / `.read_all()` — a line, or the whole of standard input
+- `.next_line()` — the next line as the only text of a `vec[str]`, which is empty
+  at the end of input
 - `.raw_mode(enable)` — enable or disable terminal raw mode; forwards the
   requested state
+- `.raw_mode_hold(enable)` — add a hold on raw mode, or end one; it lasts until the
+  last hold ends. Yields whether raw mode is on
 - `.term_cols()` / `.term_rows()` — terminal size (80×24 when it cannot be
   determined)
 
@@ -612,11 +616,15 @@ size.
   filter-shaped program (`sort`, `sha256sum`, `git hash-object --stdin`) needs
   this one
 - `.exit_process(status)`
-- `.process_execve(program, args, env)` — replace the current process image via `execve`
+- `.process_execve(program, args, env)` — replace the current process image via
+  `execve`; `env` is the whole environment, also when it is empty
 
 Additional Linux/POSIX runtime hooks wrapped by `std::sync`, `std::hash`, `std::net`, and `std::unix`:
 
-- `.atomic_free(handle)` — release an atomic cell handle for reuse
+- `.atomic_free(handle)` — give an atomic cell back; its handle stays unknown from then on
+- `.atomic_wait(handle, value)` — sleep while the cell holds the value, until a wake or for no reason: `0`, or `-1` for an unknown handle
+- `.atomic_wake(handle, count)` — wake up to that many waiting threads, after the value was changed
+- `.once_begin(handle)` — take the turn to do something once: `1` when the caller has to, `0` when it is done (after waiting for it), `-1` for an unknown handle; `.once_end(handle)` ends the turn
 - `.bytes_zero(bytes)` — overwrite a byte vector with zero using an unoptimizable fence
 - `.timerfd_arm_ns(fd, initial_ns, interval_ns)` and `.pidfd_open(pid, nonblock)`
 - `.sock_open(family, kind, nonblock)`, `.sock_bind(fd, addr)`, `.sock_listen(fd, backlog)`
@@ -652,6 +660,8 @@ for anything you intend to watch and stop. These separate starting from waiting:
   during the wait; unrelated children remain usable. Only one waiter can consume
   a handle; a concurrent second waiter returns `-1`. An OS wait error retains
   the handle for retry
+- `.child_release(handle)` — give up the handle without waiting. The child runs on
+  and is reaped after its end by a later start or release of a child
 - `.child_kill(handle, signum)` — `0` means `SIGKILL`, which cannot be caught;
   positive signed-32-bit numbers are sent as given, so `15` requests termination.
   Negative or wider numbers are rejected without signaling. Signaling is
