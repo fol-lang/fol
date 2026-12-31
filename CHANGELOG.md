@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.2] - 2026-12-31
+
+### <!-- 0 -->⛰️  Features
+
+- Harden lsp, formatter, tree-sitter
+
 ## [0.9.1] - 2026-12-31
 
 ### <!-- 0 -->⛰️  Features
