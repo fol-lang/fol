@@ -184,20 +184,8 @@ fn describe_differences(
     candidate: &fol_abi::AbiManifest,
 ) -> Vec<String> {
     let mut lines = Vec::new();
-    let base: Vec<&str> = baseline
-        .surface
-        .interface
-        .routines
-        .iter()
-        .map(|routine| routine.symbol.as_str())
-        .collect();
-    let cand: Vec<&str> = candidate
-        .surface
-        .interface
-        .routines
-        .iter()
-        .map(|routine| routine.symbol.as_str())
-        .collect();
+    let base = baseline.surface.exported_symbols();
+    let cand = candidate.surface.exported_symbols();
 
     for symbol in &cand {
         if !base.contains(symbol) {
@@ -243,12 +231,16 @@ fn c_type(types: &fol_abi::AbiTypeTable, id: fol_abi::AbiTypeId) -> String {
     match types.get(id) {
         Some(fol_abi::AbiType::Scalar(scalar)) => scalar.c_type(),
         Some(fol_abi::AbiType::Void) => "void".to_string(),
-        Some(fol_abi::AbiType::BorrowedString) => "fol_str_view_t".to_string(),
+        Some(
+            fol_abi::AbiType::BorrowedString
+            | fol_abi::AbiType::BorrowedSlice { .. }
+            | fol_abi::AbiType::OwnedString
+            | fol_abi::AbiType::OwnedSlice { .. },
+        ) => types.c_span_name(id).unwrap_or_default(),
         Some(fol_abi::AbiType::Record { name, .. })
         | Some(fol_abi::AbiType::Entry { name, .. }) => format!("fol_{}_t", name.to_lowercase()),
         Some(fol_abi::AbiType::OpaqueHandle { name }) => format!("{name} *"),
         Some(fol_abi::AbiType::Pointer { .. }) => "void *".to_string(),
-        Some(fol_abi::AbiType::BorrowedSlice { .. }) => "fol_slice_t".to_string(),
         Some(fol_abi::AbiType::CString { mutability }) => format!(
             "{} char *",
             match mutability {

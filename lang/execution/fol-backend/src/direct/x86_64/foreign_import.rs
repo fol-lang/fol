@@ -215,7 +215,7 @@ fn emit_text_args(ctx: &mut ModuleContext<'_>, b: &mut FnBuilder, ptr: u8, len: 
 }
 
 /// Ends the process with `text`, whose `{}` prints the value in `rdx`.
-fn emit_fault(ctx: &mut ModuleContext<'_>, b: &mut FnBuilder, text: &str) {
+pub(super) fn emit_fault(ctx: &mut ModuleContext<'_>, b: &mut FnBuilder, text: &str) {
     emit_text_args(ctx, b, RDI, RSI, text);
     if !text.contains("{}") {
         b.mov_ri(RDX, 0);

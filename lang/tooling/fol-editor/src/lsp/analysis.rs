@@ -526,7 +526,7 @@ fn c_surface_problems(
     let Ok(lowered) = lowered else {
         return Vec::new();
     };
-    fol_lower::abi::expand_exports(&lowered, declared)
+    fol_lower::abi::expand_exports(&lowered, "library", declared)
         .and_then(|set| fol_lower::abi::project_surface(&lowered, &set))
         .err()
         .unwrap_or_default()

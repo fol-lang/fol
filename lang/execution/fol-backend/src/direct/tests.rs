@@ -15368,7 +15368,7 @@ mod abi_export_tests {
                 major: 1,
                 minor: 0,
                 exports,
-                handles: Vec::new(),
+                ..ExportSet::default()
             }),
             ..BackendConfig::default()
         }
@@ -16053,6 +16053,7 @@ int main(void) {
                         role: fol_abi::HandleRole::Produces,
                         destroy: Some("fol_session_close".to_string()),
                     }),
+                    buffer: Default::default(),
                 },
                 ExportRequest {
                     routine: "close".to_string(),
@@ -16062,6 +16063,7 @@ int main(void) {
                         role: fol_abi::HandleRole::Consumes,
                         destroy: None,
                     }),
+                    buffer: Default::default(),
                 },
             ],
         );

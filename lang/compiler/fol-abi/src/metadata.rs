@@ -186,4 +186,9 @@ pub const STATUS_VALUES: &[(&str, i32, &str)] = &[
         -3,
         "an internal wrapper or runtime failure",
     ),
+    (
+        "FOL_STATUS_BUFFER_TOO_SMALL",
+        -4,
+        "the caller's buffer is too small; the length it needs is reported",
+    ),
 ];

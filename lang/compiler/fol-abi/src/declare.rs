@@ -40,6 +40,27 @@ pub struct ExportRequest {
     pub symbol: String,
     /// The handle domain this routine makes, borrows or releases.
     pub handle: Option<ExportHandle>,
+    pub buffer: BufferMode,
+}
+
+/// Whose memory a returned text or list is in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BufferMode {
+    /// The library allocates it and has a routine to release it.
+    #[default]
+    Library,
+    /// The caller passes a buffer and its size.
+    Caller,
+}
+
+impl BufferMode {
+    pub fn from_keyword(word: &str) -> Option<Self> {
+        match word {
+            "library" => Some(Self::Library),
+            "caller" => Some(Self::Caller),
+            _ => None,
+        }
+    }
 }
 
 /// How one exported routine relates to a handle domain.

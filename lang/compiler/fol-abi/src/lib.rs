@@ -31,7 +31,8 @@ pub use compat::{
     AbiClassification, AbiRejection,
 };
 pub use declare::{
-    ExportHandle, ExportRequest, HandleDeclaration, ModuleDeclaration, SurfaceDeclaration,
+    BufferMode, ExportHandle, ExportRequest, HandleDeclaration, ModuleDeclaration,
+    SurfaceDeclaration,
 };
 pub use import::{
     scalar_for_measured_float, scalar_for_measured_integer, verify_effects, verify_status_mapping,
@@ -45,8 +46,8 @@ pub use import_manifest::{
 };
 pub use interface::{
     AbiCallingConvention, AbiDirection, AbiEffects, AbiErrorContract, AbiFacing, AbiParameter,
-    AbiSourceOrigin, ExportSelection, ForeignInterface, ForeignInterfaceTemplate, ForeignRoutine,
-    ResolvedAbiSurface,
+    AbiRelease, AbiResultPlace, AbiSourceOrigin, ExportSelection, ForeignInterface,
+    ForeignInterfaceTemplate, ForeignRoutine, ResolvedAbiSurface,
 };
 pub use json::{JsonError, JsonValue};
 pub use layout::{record_layout, size_and_align, FieldPlacement, LayoutError, RecordLayout};

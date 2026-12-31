@@ -64,6 +64,35 @@ fn __fol_handle_leave() -> void {
     jmp @__fol_rt_shared_unlock
 }
 
+// Enters a block of +0 domain, +8 token and the slot at +16 into the registry.
+fn __fol_handle_enroll(entry: ptr) -> void {
+    push rbx
+    mov rbx, $entry
+    mov qword ptr [rbx + 48], 0
+    mov qword ptr [rbx + 56], 0
+    mov qword ptr [rbx + 64], 0
+    mov edi, 1
+    call @__fol_rt_shared_lock
+    mov rdi, [rip + @registry]
+    test rdi, rdi
+    jnz .registered
+    mov edi, 16
+    mov esi, 8
+    mov edx, 56
+    mov ecx, 8
+    lea r8, [rip + @__fol_cmp_u64_pair]
+    call @__fol_tab_new
+    mov [rip + @registry], rax
+    mov rdi, rax
+.registered:
+    mov rsi, rbx
+    lea rdx, [rbx + 16]
+    call @__fol_tab_insert
+    call @__fol_handle_leave
+    pop rbx
+    ret
+}
+
 .export fn fol_rt_abi_handle_adopt(domain: u64, src: ptr, size: u64, align: u64, drop_fn: ptr) -> ptr {
     push rbx; push r12; push r13; push r14; push r15
     sub rsp, 80
@@ -117,27 +146,8 @@ fn __fol_handle_leave() -> void {
     mov [rsp + 16], rax
     mov [rsp + 24], r13
     mov [rsp + 32], r14
-    mov qword ptr [rsp + 48], 0
-    mov qword ptr [rsp + 56], 0
-    mov qword ptr [rsp + 64], 0
-    mov edi, 1
-    call @__fol_rt_shared_lock
-    mov rdi, [rip + @registry]
-    test rdi, rdi
-    jnz .registered
-    mov edi, 16
-    mov esi, 8
-    mov edx, 56
-    mov ecx, 8
-    lea r8, [rip + @__fol_cmp_u64_pair]
-    call @__fol_tab_new
-    mov [rip + @registry], rax
-    mov rdi, rax
-.registered:
-    mov rsi, rsp
-    lea rdx, [rsp + 16]
-    call @__fol_tab_insert
-    call @__fol_handle_leave
+    mov rdi, rsp
+    call @__fol_handle_enroll
     mov rax, r15
 .done:
     add rsp, 80
@@ -292,5 +302,60 @@ fn __fol_handle_leave() -> void {
     xor eax, eax
 .done:
     pop r15; pop r14; pop r13; pop r12; pop rbx
+    ret
+}
+
+// Copies bytes into a block that C reads and gives back, with a zero behind
+// them. The token is the complement of the address, so that the registry does
+// not hide a block that C forgets from a leak checker.
+.export fn fol_rt_abi_buffer_adopt(domain: u64, src: ptr, size: u64, align: u64) -> ptr {
+    push rbx; push r12; push r13; push r14
+    sub rsp, 88
+    mov [rsp], $domain
+    mov r12, $src
+    mov r13, $size
+    mov r14, $align
+    xor ebx, ebx
+    mov rdi, 0x7fffffffffffffff
+    sub rdi, r14
+    cmp r13, rdi
+    jae .done
+    lea rdi, [r13 + 1]
+    mov rsi, r14
+    xor edx, edx
+    call @__fol_rt_heap_alloc
+    test rax, rax
+    jz .done
+    mov rbx, rax
+    mov byte ptr [rbx + r13], 0
+    mov rdi, rbx
+    mov rsi, r12
+    mov rdx, r13
+    call @__fol_rt_move
+    mov rax, rbx
+    not rax
+    mov [rsp + 8], rax
+    mov [rsp + 16], rax
+    mov [rsp + 24], r13
+    mov [rsp + 32], r14
+    mov qword ptr [rsp + 40], 0
+    mov rdi, rsp
+    call @__fol_handle_enroll
+.done:
+    mov rax, rbx
+    add rsp, 88
+    pop r14; pop r13; pop r12; pop rbx
+    ret
+}
+
+// Frees a block that C gives back. False for any other address.
+.export fn fol_rt_abi_buffer_free(domain: u64, block: ptr) -> i32 {
+    not rsi
+    xor edx, edx
+    xor ecx, ecx
+    sub rsp, 8
+    call @fol_rt_abi_handle_take
+    mov eax, eax
+    add rsp, 8
     ret
 }

@@ -35,6 +35,7 @@ fn scalar_routine(
             direction: AbiDirection::In,
         }],
         result: result_id,
+        result_place: Default::default(),
         error: error_contract,
         selection: ExportSelection {
             package_visible: true,
@@ -50,7 +51,12 @@ fn surface(routines: Vec<ForeignRoutine>, types: AbiTypeTable) -> ResolvedAbiSur
         artifact: "demo".to_string(),
         major: 1,
         minor: 0,
-        interface: ForeignInterfaceTemplate { types, routines }.resolve(target()),
+        interface: ForeignInterfaceTemplate {
+            types,
+            routines,
+            releases: Vec::new(),
+        }
+        .resolve(target()),
     }
 }
 
@@ -247,6 +253,7 @@ fn a_borrowed_string_parameter_is_a_view() {
             direction: AbiDirection::In,
         }],
         result,
+        result_place: Default::default(),
         error: AbiErrorContract::Infallible,
         selection: ExportSelection {
             package_visible: true,
@@ -335,6 +342,7 @@ mod compiles {
                     direction: AbiDirection::In,
                 }],
                 result: result.unwrap_or(param_id),
+                result_place: Default::default(),
                 error: AbiErrorContract::Infallible,
                 selection: ExportSelection {
                     package_visible: true,
@@ -385,6 +393,7 @@ mod compiles {
             interface: ForeignInterfaceTemplate {
                 types: table,
                 routines,
+                releases: Vec::new(),
             }
             .resolve(target()),
         }

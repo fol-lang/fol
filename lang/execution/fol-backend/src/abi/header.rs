@@ -4,7 +4,9 @@
 //! cannot describe different things. The shape is frozen in section 4.16 and
 //! checked against `examples/v4_contract_header/demo.h`.
 
-use fol_abi::{AbiErrorContract, AbiType, AbiTypeId, AbiTypeTable, ResolvedAbiSurface};
+use fol_abi::{
+    AbiErrorContract, AbiResultPlace, AbiType, AbiTypeId, AbiTypeTable, ResolvedAbiSurface,
+};
 
 /// The include guard for an artifact, per section 4.16.
 ///
@@ -30,7 +32,12 @@ fn c_type(table: &AbiTypeTable, id: AbiTypeId) -> String {
         Some(AbiType::Record { name, .. }) | Some(AbiType::Entry { name, .. }) => {
             c_struct_name(name)
         }
-        Some(AbiType::BorrowedString) => "fol_str_view_t".to_string(),
+        Some(
+            AbiType::BorrowedString
+            | AbiType::BorrowedSlice { .. }
+            | AbiType::OwnedString
+            | AbiType::OwnedSlice { .. },
+        ) => table.c_span_name(id).unwrap_or_default(),
         // A pointer to an incomplete type: the consumer may hold it and hand
         // it back, and cannot read through it. The domain *is* the identity,
         // so two domains are two C types and the compiler keeps them apart.
@@ -40,6 +47,86 @@ fn c_type(table: &AbiTypeTable, id: AbiTypeId) -> String {
         Some(AbiType::Callback { .. }) => "void".to_string(),
         _ => "void".to_string(),
     }
+}
+
+/// Declares `name` with a type. An array puts its length behind the name.
+fn declare(table: &AbiTypeTable, id: AbiTypeId, name: &str) -> String {
+    match table.get(id) {
+        Some(AbiType::Array { element, len }) => {
+            declare(table, *element, &format!("{name}[{len}]"))
+        }
+        _ => format!("{} {name}", c_type(table, id)),
+    }
+}
+
+/// The lists that cross: an address, a length, and who owns the memory.
+fn render_span_definitions(surface: &ResolvedAbiSurface) -> String {
+    let table = &surface.interface.types;
+    let release_of = |id: AbiTypeId| {
+        let mut releases = surface.interface.releases.iter();
+        releases.find(|one| one.type_id == id)
+    };
+    let mut out = String::new();
+    for (id, ty) in table.iter() {
+        let (element, text) = match ty {
+            AbiType::BorrowedSlice {
+                element,
+                mutability: fol_abi::AbiMutability::Const,
+            } => (
+                format!("const {}", c_type(table, *element)),
+                "Elements the caller lends for one call. `ptr` may be NULL only when `len`\n \
+                 * is 0, and must be aligned for its type."
+                    .to_string(),
+            ),
+            AbiType::BorrowedSlice { element, .. } => (
+                c_type(table, *element),
+                "Elements the caller lends for one call, which may change them. They change\n \
+                 * only when the call succeeds, and their number stays the same."
+                    .to_string(),
+            ),
+            AbiType::OwnedString | AbiType::OwnedSlice { .. } => {
+                // One that goes into a caller's buffer has no type of its own.
+                let Some(release) = release_of(id) else {
+                    continue;
+                };
+                let (element, what) = match ty {
+                    AbiType::OwnedSlice { element } => (c_type(table, *element), "Elements"),
+                    _ => ("uint8_t".to_string(), "UTF-8 text, with a zero behind it,"),
+                };
+                (
+                    format!("const {element}"),
+                    format!(
+                        "{what} the caller owns and gives back with {}.",
+                        release.symbol
+                    ),
+                )
+            }
+            _ => continue,
+        };
+        let name = c_type(table, id);
+        out.push_str(&format!(
+            "/* {text} */\ntypedef struct {{\n    {element} *ptr;\n    size_t len;\n}} {name};\n\n"
+        ));
+    }
+    out
+}
+
+/// The routines that take back what the library allocated.
+fn render_releases(surface: &ResolvedAbiSurface) -> String {
+    let table = &surface.interface.types;
+    let mut releases: Vec<_> = surface.interface.releases.iter().collect();
+    releases.sort_by(|left, right| left.symbol.cmp(&right.symbol));
+    let mut out = String::new();
+    for release in releases {
+        out.push_str(&format!(
+            "/* Releases one value. A second release, and an address that is not the\n \
+             * library's, are refused with FOL_STATUS_INVALID_ARGUMENT. */\n\
+             fol_status_t {}({} value);\n\n",
+            release.symbol,
+            c_type(table, release.type_id)
+        ));
+    }
+    out
 }
 
 /// One incomplete struct per exported handle domain.
@@ -156,9 +243,8 @@ fn render_entry_definition(
         for variant in &payloads {
             let payload = variant.payload.expect("filtered to payload variants");
             out.push_str(&format!(
-                "        {} {};\n",
-                c_type(table, payload),
-                escape_c_ident(&variant.name)
+                "        {};\n",
+                declare(table, payload, &escape_c_ident(&variant.name))
             ));
         }
         out.push_str("    } payload;\n");
@@ -214,9 +300,8 @@ fn render_record_definitions(table: &AbiTypeTable, pointer_width: u16) -> String
         ));
         for field in fields {
             out.push_str(&format!(
-                "    {} {};\n",
-                c_type(table, field.type_id),
-                escape_c_ident(&field.name)
+                "    {};\n",
+                declare(table, field.type_id, &escape_c_ident(&field.name))
             ));
         }
         out.push_str(&format!("}} {struct_name};\n\n"));
@@ -326,6 +411,7 @@ pub fn render_header(surface: &ResolvedAbiSurface) -> String {
         table,
         surface.interface.target.pointer_width(),
     ));
+    out.push_str(&render_span_definitions(surface));
 
     out.push_str(
         "/* On any failure the success out values are left uninitialized. The caller\n \
@@ -391,8 +477,27 @@ pub fn render_header(surface: &ResolvedAbiSurface) -> String {
                 )],
             })
             .collect();
-        if !matches!(table.get(routine.result), Some(AbiType::Void)) {
-            params.push(format!("{} *out_result", c_type(table, routine.result)));
+        let element = match table.get(routine.result) {
+            Some(AbiType::OwnedSlice { element }) => c_type(table, *element),
+            _ => "uint8_t".to_string(),
+        };
+        match routine.result_place {
+            AbiResultPlace::CallerBuffer => {
+                out.push_str(
+                    "/* Fills a buffer of the caller. `out_length` tells how many elements there\n \
+                     * are, also when FOL_STATUS_BUFFER_TOO_SMALL says that they do not fit and\n \
+                     * nothing is written. A capacity of 0 only asks for the length. */\n",
+                );
+                params.push(format!("{element} *out_buffer"));
+                params.push("size_t out_capacity".to_string());
+                params.push("size_t *out_length".to_string());
+            }
+            AbiResultPlace::OutPointer
+                if !matches!(table.get(routine.result), Some(AbiType::Void)) =>
+            {
+                params.push(format!("{} *out_result", c_type(table, routine.result)));
+            }
+            AbiResultPlace::OutPointer => {}
         }
         if let AbiErrorContract::Recoverable { error_type } = &routine.error {
             params.push(format!("{} *out_error", c_type(table, *error_type)));
@@ -408,6 +513,7 @@ pub fn render_header(surface: &ResolvedAbiSurface) -> String {
         ));
     }
 
+    out.push_str(&render_releases(surface));
     out.push_str("#ifdef __cplusplus\n} /* extern \"C\" */\n#endif\n\n");
     out.push_str(&format!("#endif /* {guard} */\n"));
     out

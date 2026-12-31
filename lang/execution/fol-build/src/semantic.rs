@@ -666,6 +666,7 @@ pub fn canonical_artifact_config_shapes() -> Vec<BuildSemanticRecordShape> {
                 BuildSemanticRecordField::optional("handle"),
                 BuildSemanticRecordField::optional("handle_role"),
                 BuildSemanticRecordField::optional("destroy"),
+                BuildSemanticRecordField::optional("buffer_mode"),
             ],
         ),
         BuildSemanticRecordShape::artifact(

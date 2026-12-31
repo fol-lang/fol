@@ -15,8 +15,9 @@ use crate::ids::LoweredTypeId;
 use crate::types::{LoweredBuiltinType, LoweredType, LoweredTypeTable};
 use fol_abi::{
     AbiClassification, AbiDirection, AbiEffects, AbiErrorContract, AbiFacing, AbiParameter,
-    AbiRejection, AbiScalar, AbiSourceOrigin, AbiType, AbiTypeId, AbiTypeTable, CandidateType,
-    ExportRequest, ExportSelection, ForeignInterfaceTemplate, ForeignRoutine, HandleRole,
+    AbiRejection, AbiRelease, AbiResultPlace, AbiScalar, AbiSourceOrigin, AbiType, AbiTypeId,
+    AbiTypeTable, BufferMode, CandidateType, ExportRequest, ExportSelection,
+    ForeignInterfaceTemplate, ForeignRoutine, HandleRole,
 };
 
 /// What the projection produced, or why it could not.
@@ -321,6 +322,30 @@ pub fn describe(
             LoweredBuiltinType::Str => CandidateType::BorrowedString,
             LoweredBuiltinType::Never => CandidateType::Void,
         },
+        // A loan of text, a list or a record is what C lends for the call.
+        Some(LoweredType::Borrowed { inner, mutable }) => match table.get(*inner) {
+            Some(LoweredType::Builtin(LoweredBuiltinType::Str)) if !mutable => {
+                CandidateType::BorrowedString
+            }
+            Some(LoweredType::Vector { element_type }) => CandidateType::Slice {
+                element: Box::new(describe(table, records, *element_type)),
+                mutable: *mutable,
+            },
+            _ => CandidateType::Container {
+                spelling: table.render_type(id),
+            },
+        },
+        Some(LoweredType::Vector { element_type }) => CandidateType::Slice {
+            element: Box::new(describe(table, records, *element_type)),
+            mutable: false,
+        },
+        Some(LoweredType::Array {
+            element_type,
+            size: Some(size),
+        }) => CandidateType::Array {
+            element: Box::new(describe(table, records, *element_type)),
+            len: *size as u64,
+        },
         Some(LoweredType::Pointer {
             raw: true,
             target,
@@ -417,6 +442,41 @@ pub fn describe(
     }
 }
 
+/// Describe a type that the callee hands to C: text and lists are then values
+/// that C owns and releases.
+fn describe_result(
+    table: &LoweredTypeTable,
+    records: &AbiRecordMap,
+    id: LoweredTypeId,
+) -> CandidateType {
+    match table.get(id) {
+        Some(LoweredType::Builtin(LoweredBuiltinType::Str)) => {
+            CandidateType::Owned { element: None }
+        }
+        Some(LoweredType::Vector { element_type }) => CandidateType::Owned {
+            element: Some(Box::new(describe(table, records, *element_type))),
+        },
+        _ => describe(table, records, id),
+    }
+}
+
+/// Intern a type that the callee hands to C.
+fn intern_result(
+    abi: &mut AbiTypeTable,
+    table: &LoweredTypeTable,
+    records: &AbiRecordMap,
+    id: LoweredTypeId,
+) -> Option<AbiTypeId> {
+    let owned = match table.get(id)? {
+        LoweredType::Builtin(LoweredBuiltinType::Str) => AbiType::OwnedString,
+        LoweredType::Vector { element_type } => AbiType::OwnedSlice {
+            element: intern(abi, table, records, *element_type)?,
+        },
+        _ => return intern(abi, table, records, id),
+    };
+    Some(abi.intern(owned))
+}
+
 /// Describe what a raw pointer points at. An instance of a generic type is
 /// described by its name alone, as it can point at itself.
 fn describe_target(
@@ -495,6 +555,37 @@ fn intern(
         LoweredType::Builtin(LoweredBuiltinType::Bool) => AbiScalar::Bool,
         LoweredType::Builtin(LoweredBuiltinType::Char(_)) => AbiScalar::Char,
         LoweredType::Builtin(LoweredBuiltinType::Never) => return Some(abi.intern(AbiType::Void)),
+        LoweredType::Borrowed { inner, mutable } => match table.get(*inner)? {
+            LoweredType::Vector { element_type } => {
+                let element = intern(abi, table, records, *element_type)?;
+                let mutability = match mutable {
+                    true => fol_abi::AbiMutability::Mutable,
+                    false => fol_abi::AbiMutability::Const,
+                };
+                return Some(abi.intern(AbiType::BorrowedSlice {
+                    element,
+                    mutability,
+                }));
+            }
+            _ => return intern(abi, table, records, *inner),
+        },
+        LoweredType::Vector { element_type } => {
+            let element = intern(abi, table, records, *element_type)?;
+            return Some(abi.intern(AbiType::BorrowedSlice {
+                element,
+                mutability: fol_abi::AbiMutability::Const,
+            }));
+        }
+        LoweredType::Array {
+            element_type,
+            size: Some(size),
+        } => {
+            let element = intern(abi, table, records, *element_type)?;
+            return Some(abi.intern(AbiType::Array {
+                element,
+                len: *size as u64,
+            }));
+        }
         LoweredType::Routine(signature) if signature.error_type.is_none() => {
             let mut parameters = Vec::new();
             for param in &signature.params {
@@ -538,6 +629,7 @@ pub fn project_exports(
     records: &AbiRecordMap,
     requests: &[ExportRequest],
     declared: &[AbiHandleDomain],
+    prefix: &str,
     resolve: impl Fn(&str) -> Option<LoweredSignature>,
 ) -> AbiProjection {
     let mut template = ForeignInterfaceTemplate::new();
@@ -611,7 +703,7 @@ pub fn project_exports(
         if let Some(result) = result.filter(|_| handles.result.is_none()) {
             let found = fol_abi::verify_type_at(
                 &format!("{}.<result>", request.routine),
-                &describe(table, records, result),
+                &describe_result(table, records, result),
                 fol_abi::AbiPosition::Result,
             );
             clean &= found.is_empty();
@@ -620,7 +712,7 @@ pub fn project_exports(
         if let Some(error) = error {
             let found = fol_abi::verify_type_at(
                 &format!("{}.<error>", request.routine),
-                &describe(table, records, error),
+                &describe_result(table, records, error),
                 fol_abi::AbiPosition::Error,
             );
             clean &= found.is_empty();
@@ -684,7 +776,7 @@ pub fn project_exports(
             })
         } else {
             match result {
-                Some(id) => match intern(&mut template.types, table, records, id) {
+                Some(id) => match intern_result(&mut template.types, table, records, id) {
                     Some(abi_id) => abi_id,
                     None => {
                         internable = false;
@@ -707,10 +799,29 @@ pub fn project_exports(
             continue;
         }
         let error_contract =
-            match error.and_then(|id| intern(&mut template.types, table, records, id)) {
+            match error.and_then(|id| intern_result(&mut template.types, table, records, id)) {
                 Some(error_type) => AbiErrorContract::Recoverable { error_type },
                 None => AbiErrorContract::Infallible,
             };
+
+        let is_owned = matches!(
+            template.types.get(result_id),
+            Some(AbiType::OwnedString | AbiType::OwnedSlice { .. })
+        );
+        let result_place = match request.buffer {
+            BufferMode::Library => AbiResultPlace::OutPointer,
+            BufferMode::Caller if is_owned => AbiResultPlace::CallerBuffer,
+            BufferMode::Caller => {
+                rejections.push(AbiClassification::new(
+                    vec![request.routine.clone()],
+                    AbiRejection::UnsupportedLayout {
+                        detail: "buffer_mode is for a routine that returns text or a list"
+                            .to_string(),
+                    },
+                ));
+                continue;
+            }
+        };
 
         template.push_routine(ForeignRoutine {
             handle: handles.main_use(),
@@ -720,6 +831,7 @@ pub fn project_exports(
             convention: Default::default(),
             parameters,
             result: result_id,
+            result_place,
             error: error_contract,
             selection: ExportSelection {
                 package_visible: true,
@@ -738,12 +850,44 @@ pub fn project_exports(
         rejections.extend(verify_handle_pairing(&placed, declared));
     }
 
+    template.releases = release_routines(&template, prefix);
+
     // Duplicates are checked across the whole set rather than per entry.
-    let symbols: Vec<String> = requests.iter().map(|r| r.symbol.clone()).collect();
+    let mut symbols: Vec<String> = requests.iter().map(|r| r.symbol.clone()).collect();
+    symbols.extend(template.releases.iter().map(|one| one.symbol.clone()));
     rejections.extend(fol_abi::classify_duplicate_symbols(&symbols));
 
     AbiProjection {
         template,
         rejections,
     }
+}
+
+/// One release for each kind of value that the routines allocate for C.
+fn release_routines(template: &ForeignInterfaceTemplate, prefix: &str) -> Vec<AbiRelease> {
+    let results = template.routines.iter().filter_map(|routine| {
+        (routine.result_place == AbiResultPlace::OutPointer).then_some(routine.result)
+    });
+    let errors = template
+        .routines
+        .iter()
+        .filter_map(|routine| match routine.error {
+            AbiErrorContract::Recoverable { error_type } => Some(error_type),
+            AbiErrorContract::Infallible => None,
+        });
+    let given: std::collections::BTreeSet<AbiTypeId> = results.chain(errors).collect();
+    let is_owned = |id: &AbiTypeId| {
+        matches!(
+            template.types.get(*id),
+            Some(AbiType::OwnedString | AbiType::OwnedSlice { .. })
+        )
+    };
+    given
+        .into_iter()
+        .filter(is_owned)
+        .map(|type_id| AbiRelease {
+            symbol: format!("{prefix}free_{}", template.types.short_name(type_id)),
+            type_id,
+        })
+        .collect()
 }

@@ -257,7 +257,7 @@ pub fn emit(ctx: &mut ModuleContext<'_>, routines: &[Wanted]) -> BackendResult<E
         let symbol = format!("{START}call_{number}");
         let body = format!("{symbol}_body");
         let target = ctx.routine_symbol(*id)?;
-        let thunk = emit_inner_call_thunk(&body, &target, &abi, &frame, false);
+        let thunk = emit_inner_call_thunk(None, &body, &target, &abi, &frame, false);
         ctx.text.functions.push(thunk);
         emit_attempt(ctx, &symbol, &body);
         exports.functions.push((symbol, format!("fol:call:{name}")));

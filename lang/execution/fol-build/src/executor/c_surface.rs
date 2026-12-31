@@ -3,7 +3,7 @@
 use super::BuildBodyExecutor;
 use crate::eval::BuildEvaluationError;
 use fol_abi::{
-    ExportHandle, ExportRequest, HandleDeclaration, HandleRole, ModuleDeclaration,
+    BufferMode, ExportHandle, ExportRequest, HandleDeclaration, HandleRole, ModuleDeclaration,
     SurfaceDeclaration,
 };
 use fol_parser::ast::{AstNode, RecordInitField};
@@ -70,10 +70,18 @@ impl BuildBodyExecutor {
             }),
             None => None,
         };
+        let buffer = match self.resolve_field_string(fields, "buffer_mode") {
+            Some(word) => BufferMode::from_keyword(&word).ok_or_else(|| {
+                let wrong = "a buffer_mode is library or caller";
+                self.invalid_config(method, format!("{wrong}, not '{word}'"))
+            })?,
+            None => BufferMode::default(),
+        };
         Ok(ExportRequest {
             routine: self.required_text(method, fields, "routine")?,
             symbol: self.required_text(method, fields, "symbol")?,
             handle,
+            buffer,
         })
     }
 

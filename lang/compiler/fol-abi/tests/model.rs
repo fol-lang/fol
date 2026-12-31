@@ -11,7 +11,12 @@ fn surface_with(routines: Vec<ForeignRoutine>, types: AbiTypeTable) -> ResolvedA
         artifact: "demo".to_string(),
         major: 1,
         minor: 0,
-        interface: ForeignInterfaceTemplate { types, routines }.resolve(target()),
+        interface: ForeignInterfaceTemplate {
+            types,
+            routines,
+            releases: Vec::new(),
+        }
+        .resolve(target()),
     }
 }
 
@@ -36,6 +41,7 @@ fn add_routine(table: &mut AbiTypeTable, symbol: &str) -> ForeignRoutine {
             },
         ],
         result: int,
+        result_place: Default::default(),
         error: AbiErrorContract::Infallible,
         selection: ExportSelection {
             package_visible: true,
@@ -250,6 +256,7 @@ fn cross_target_surfaces_are_never_compared_as_compatible() {
         interface: ForeignInterfaceTemplate {
             types: table,
             routines: vec![routine],
+            releases: Vec::new(),
         }
         .resolve(fol_types::ResolvedTarget::resolve("x86_64-unknown-linux-musl").unwrap()),
     };

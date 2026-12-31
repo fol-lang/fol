@@ -22,7 +22,7 @@ pub(super) fn requested_exports(
         )
         .with_diagnostics(&problems)
     };
-    let set = expand_exports(lowered, &artifact.c_surface).map_err(refuse)?;
+    let set = expand_exports(lowered, &artifact.name, &artifact.c_surface).map_err(refuse)?;
     project_surface(lowered, &set).map_err(refuse)?;
     Ok(set)
 }

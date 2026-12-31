@@ -1,5 +1,6 @@
 //! Direct x86_64 ELF object emitter built on `asma`.
 
+mod abi_buffer;
 pub mod abi_export;
 pub mod assemble;
 mod constants;

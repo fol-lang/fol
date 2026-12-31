@@ -30,7 +30,7 @@ fn namespace_name(package: &LoweredPackage, unit: fol_resolver::SourceUnitId) ->
 }
 
 /// Replaces what a C identifier cannot contain.
-fn c_name_part(raw: &str) -> String {
+pub(super) fn c_name_part(raw: &str) -> String {
     raw.replace(|ch: char| !ch.is_ascii_alphanumeric(), "_")
 }
 
@@ -226,6 +226,7 @@ pub fn project_surface(
         &records,
         &set.exports,
         &set.handles,
+        &set.prefix,
         |path| resolve_signature(workspace, path),
     );
     if projection.is_clean() {

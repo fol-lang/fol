@@ -38,6 +38,21 @@ pub enum CandidateType {
     /// string raises who-frees-it, which is the owned-buffer contract in
     /// section 12.4 rather than a borrowed view.
     BorrowedString,
+    /// Elements the caller owns and lends for the duration of one call.
+    Slice {
+        element: Box<CandidateType>,
+        mutable: bool,
+    },
+    /// Text or elements that the callee allocates and gives to the caller.
+    /// `None` is text.
+    Owned {
+        element: Option<Box<CandidateType>>,
+    },
+    /// A fixed number of elements inside a record.
+    Array {
+        element: Box<CandidateType>,
+        len: u64,
+    },
     /// A named record with its fields in declaration order.
     Record {
         name: Option<String>,
@@ -158,6 +173,24 @@ pub fn verify_type_at(
             },
         ));
     }
+    if !matches!(candidate, CandidateType::Slice { .. }) && contains(candidate, &is_slice) {
+        found.push(AbiClassification::new(
+            vec![root.to_string()],
+            AbiRejection::UnsupportedLayout {
+                detail: "a borrowed list crosses only as a parameter of its own".to_string(),
+            },
+        ));
+    }
+    if matches!(candidate, CandidateType::Array { .. }) {
+        found.push(AbiClassification::new(
+            vec![root.to_string()],
+            AbiRejection::UnsupportedLayout {
+                detail: "an array crosses only as the field of a record, because C passes a \
+                         bare one as an address without its length"
+                    .to_string(),
+            },
+        ));
+    }
 
     if position.outlives_call() && borrows(candidate) {
         found.push(AbiClassification::new(
@@ -170,30 +203,57 @@ pub fn verify_type_at(
     found
 }
 
-/// Whether a type contains a callback anywhere in its graph.
-fn contains_callback(candidate: &CandidateType) -> bool {
+/// Whether `test` holds for a type or anything inside it.
+fn contains(candidate: &CandidateType, test: &dyn Fn(&CandidateType) -> bool) -> bool {
+    if test(candidate) {
+        return true;
+    }
     match candidate {
-        CandidateType::Callback { .. } => true,
         CandidateType::Record { fields, .. } => {
-            fields.iter().any(|(_, field)| contains_callback(field))
+            fields.iter().any(|(_, field)| contains(field, test))
         }
         CandidateType::Entry { variants, .. } => variants
             .iter()
-            .any(|(_, _, payload)| payload.as_ref().is_some_and(contains_callback)),
-        CandidateType::RawPointer { target, .. } => contains_callback(target),
+            .any(|(_, _, payload)| payload.as_ref().is_some_and(|one| contains(one, test))),
+        CandidateType::RawPointer { target, .. } => contains(target, test),
+        CandidateType::Array { element, .. } | CandidateType::Slice { element, .. } => {
+            contains(element, test)
+        }
+        CandidateType::Owned {
+            element: Some(element),
+        } => contains(element, test),
         _ => false,
     }
 }
 
+fn is_slice(candidate: &CandidateType) -> bool {
+    matches!(candidate, CandidateType::Slice { .. })
+}
+
+/// Whether a type contains a callback anywhere in its graph.
+fn contains_callback(candidate: &CandidateType) -> bool {
+    contains(candidate, &|one| {
+        matches!(one, CandidateType::Callback { .. })
+    })
+}
+
 /// Whether a type lends memory it does not own.
 fn borrows(candidate: &CandidateType) -> bool {
+    contains(candidate, &|one| {
+        is_slice(one) || matches!(one, CandidateType::BorrowedString)
+    })
+}
+
+/// Whether a value is its bytes and nothing else, so that many of them can lie
+/// in one block of memory that both sides read.
+fn is_plain(candidate: &CandidateType) -> bool {
     match candidate {
-        CandidateType::BorrowedString => true,
-        CandidateType::Record { fields, .. } => fields.iter().any(|(_, field)| borrows(field)),
-        CandidateType::Entry { variants, .. } => variants
-            .iter()
-            .any(|(_, _, payload)| payload.as_ref().is_some_and(borrows)),
-        CandidateType::RawPointer { target, .. } => borrows(target),
+        CandidateType::Int { .. }
+        | CandidateType::Float { .. }
+        | CandidateType::Bool
+        | CandidateType::Char { .. } => true,
+        CandidateType::Record { fields, .. } => fields.iter().all(|(_, field)| is_plain(field)),
+        CandidateType::Array { element, .. } => is_plain(element),
         _ => false,
     }
 }
@@ -263,6 +323,31 @@ fn walk(
         // the wrapper. Whether it is *legal here* is a position question, and
         // `verify_type_at` answers that one.
         CandidateType::BorrowedString => {}
+        CandidateType::Owned { element: None } => {}
+        CandidateType::Slice { element, .. }
+        | CandidateType::Owned {
+            element: Some(element),
+        }
+        | CandidateType::Array { element, .. } => {
+            let is_list = !matches!(candidate, CandidateType::Array { .. });
+            if is_list && !is_plain(element) {
+                reject(
+                    found,
+                    AbiRejection::UnsupportedLayout {
+                        detail: "a list crosses only when its elements are numbers, flags, \
+                                 characters, or records of those"
+                            .to_string(),
+                    },
+                );
+            }
+            if matches!(candidate, CandidateType::Array { len: 0, .. }) {
+                let detail = "C has no array of length 0".to_string();
+                reject(found, AbiRejection::UnsupportedLayout { detail });
+            }
+            let mut nested = path.clone();
+            nested.push("<element>".to_string());
+            walk(found, active, nested, element);
+        }
         CandidateType::Container { spelling } => reject(
             found,
             AbiRejection::InternalContainer {

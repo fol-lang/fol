@@ -136,7 +136,8 @@ pub(super) fn emit_driver_functions(ctx: &mut ModuleContext<'_>) -> BackendResul
         let frame = compute_call_ctx_layout(&abi)?;
         let symbol = call_symbol(id);
         let body = format!("{symbol}_body");
-        let thunk = emit_inner_call_thunk(&body, &ctx.routine_symbol(id)?, &abi, &frame, false);
+        let thunk =
+            emit_inner_call_thunk(None, &body, &ctx.routine_symbol(id)?, &abi, &frame, false);
         ctx.text.functions.push(thunk);
         emit_attempt(ctx, &symbol, &body);
     }

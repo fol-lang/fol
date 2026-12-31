@@ -554,7 +554,7 @@ fn portable_backends_reject_attached_asm_sources() {
                 symbol: "fol_demo_ping".to_string(),
                 ..Default::default()
             }],
-            handles: Vec::new(),
+            ..Default::default()
         }),
         artifact_plan: Some(make_plan(
             c_target.clone(),

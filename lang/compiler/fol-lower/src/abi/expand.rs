@@ -15,6 +15,8 @@ pub struct ExportSet {
     pub minor: u32,
     pub exports: Vec<ExportRequest>,
     pub handles: Vec<AbiHandleDomain>,
+    /// What the names of generated routines start with.
+    pub prefix: String,
 }
 
 /// One reason why a surface cannot be offered to C.
@@ -199,6 +201,7 @@ fn handle_type(
 /// Lists every routine that the declared surface offers to C.
 pub fn expand_exports(
     workspace: &LoweredWorkspace,
+    artifact: &str,
     declared: &SurfaceDeclaration,
 ) -> Result<ExportSet, Vec<AbiProblem>> {
     let mut problems = Vec::new();
@@ -247,6 +250,10 @@ pub fn expand_exports(
     if !problems.is_empty() {
         return Err(problems);
     }
+    let prefix = match declared.modules.first() {
+        Some(module) => module.prefix.clone(),
+        None => format!("{}_", super::surface::c_name_part(artifact)),
+    };
     let (major, minor) = declared.version.unwrap_or_default();
     // The order of the declarations does not reach the manifest.
     exports.sort_by(|left, right| left.symbol.cmp(&right.symbol));
@@ -255,5 +262,6 @@ pub fn expand_exports(
         minor,
         exports,
         handles,
+        prefix,
     })
 }

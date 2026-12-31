@@ -1681,6 +1681,47 @@ fn validate_direct_abi_type(
             *needs_runtime = true;
             Ok(())
         }
+        Some(fol_abi::AbiType::BorrowedSlice { element, .. })
+            if crossing == Crossing::In && top_level =>
+        {
+            *needs_runtime = true;
+            validate_direct_abi_type(
+                table,
+                *element,
+                crossing,
+                false,
+                false,
+                needs_runtime,
+                visiting,
+            )
+        }
+        Some(fol_abi::AbiType::OwnedString) if crossing == Crossing::Out && top_level => {
+            *needs_runtime = true;
+            Ok(())
+        }
+        Some(fol_abi::AbiType::OwnedSlice { element })
+            if crossing == Crossing::Out && top_level =>
+        {
+            *needs_runtime = true;
+            validate_direct_abi_type(
+                table,
+                *element,
+                crossing,
+                false,
+                false,
+                needs_runtime,
+                visiting,
+            )
+        }
+        Some(fol_abi::AbiType::Array { element, .. }) if !top_level => validate_direct_abi_type(
+            table,
+            *element,
+            crossing,
+            false,
+            false,
+            needs_runtime,
+            visiting,
+        ),
         Some(fol_abi::AbiType::OpaqueHandle { .. }) if crossing != Crossing::In || top_level => {
             *needs_runtime = true;
             Ok(())
