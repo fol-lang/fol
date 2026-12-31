@@ -1492,7 +1492,7 @@ pub(crate) fn ensure_assignable(
     Err(error)
 }
 
-fn peel_declared_alias(typed: &TypedProgram, mut id: CheckedTypeId) -> CheckedTypeId {
+pub(super) fn peel_declared_alias(typed: &TypedProgram, mut id: CheckedTypeId) -> CheckedTypeId {
     let mut seen = BTreeSet::new();
     while seen.insert(id) {
         if let Some(CheckedType::Declared {

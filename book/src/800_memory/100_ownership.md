@@ -429,6 +429,22 @@ Parameter spelling or casing never changes ownership semantics;
 observe clone-safe data, but it cannot return or forward a move-only value as
 an owned argument.
 
+A literal can be lent as well. It is built as the type that the parameter looks
+at, and it lives until the call is over:
+
+```fol
+fun[] total(items[bor]: vec[int]): int = {
+    var[mut] sum: int = 0;
+    for (item in items) { sum = sum + item; };
+    return sum;
+};
+
+fun[] main(): int = {
+    var first: int = 4;
+    return total([bor]{ first, 5 }) + total([bor]{});
+};
+```
+
 Borrowing is compile-time-only and legal in `core`. It does not allocate or add
 runtime reference bookkeeping.
 

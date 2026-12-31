@@ -848,6 +848,18 @@ fn mark_awaited_eventual_binding(
     Ok(())
 }
 
+/// What a borrow in the place of `expected` expects of the value it lends.
+fn lent_expectation(
+    typed: &TypedProgram,
+    expected: Option<crate::CheckedTypeId>,
+) -> Option<crate::CheckedTypeId> {
+    let expected = super::helpers::peel_declared_alias(typed, expected?);
+    match typed.type_table().get(expected) {
+        Some(CheckedType::Borrowed { inner, .. }) => Some(*inner),
+        _ => None,
+    }
+}
+
 /// Type the prefix ownership operation `[opt, ...]operand` — the only spelling
 /// of the transfer, borrow, and allocation operations. Each option combination
 /// maps onto the checked machinery for that operation.
@@ -1031,7 +1043,9 @@ pub(crate) fn type_ownership_op(
             // valid for the enclosing expression only, with no owner to lock. It
             // cannot be stored (rejected at the binding site) or returned
             // (rejected at the return site) because it would dangle.
-            let operand_raw = type_node(typed, resolved, context, operand)?;
+            let lent_type = lent_expectation(typed, expected_type);
+            let operand_raw =
+                super::type_node_with_expectation(typed, resolved, context, operand, lent_type)?;
             let operand_expr = plain_value_expr(
                 typed,
                 context,
