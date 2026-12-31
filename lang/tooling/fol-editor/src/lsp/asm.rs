@@ -14,7 +14,9 @@ use fol_parser::ast::{AsmOption, AstNode, FolType};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use super::asm_data;
 use super::semantic::SemanticSnapshot;
+use super::tokens::Tokens;
 use super::types::{
     EditorCompletionItem, LspCodeAction, LspCodeLens, LspCommand, LspDocumentHighlight,
     LspDocumentSymbol, LspFoldingRange, LspHover, LspInlayHint, LspParameterInformation,
@@ -166,16 +168,33 @@ pub(super) fn hover_asm_document(
         }
     }
 
-    let (func, analysis) = enclosing_function_with_analysis(module, report, target_line)?;
-    hover_in_function_line(
-        func,
-        analysis,
-        code_line,
-        tok_start,
-        &token,
-        target_line,
-        hover_range,
-    )
+    if let Some(about) = asm_data::directive_hover(code_line, tok_start, &token) {
+        return Some(LspHover {
+            contents: about.to_string(),
+            range: hover_range,
+        });
+    }
+    let in_function = enclosing_function_with_analysis(module, report, target_line).and_then(
+        |(func, analysis)| {
+            hover_in_function_line(
+                func,
+                analysis,
+                code_line,
+                tok_start,
+                &token,
+                target_line,
+                hover_range,
+            )
+        },
+    );
+    in_function.or_else(|| {
+        let labels = asm_data::data_labels(module);
+        let label = labels.iter().find(|label| label.name == token)?;
+        Some(LspHover {
+            contents: label.hover(),
+            range: hover_range,
+        })
+    })
 }
 
 fn hover_in_function_line(
@@ -1188,21 +1207,20 @@ pub(super) fn definition_asm_document(
     }
 
     let target_line = position.line + 1;
-    let func = enclosing_function(module, target_line)?;
-
-    if let Some(param_name) = token.strip_prefix('$') {
-        if param_name != "ret" {
-            let range = find_param_decl_range(&document.text, func, param_name)?;
-            return Some(LspLocation { uri, range });
+    let in_function = enclosing_function(module, target_line).and_then(|func| {
+        if let Some(param_name) = token.strip_prefix('$') {
+            return find_param_decl_range(&document.text, func, param_name);
         }
-    }
-
-    let (start_line, end_line) = function_line_bounds(&document.text, module, func);
-    if let Some(range) = find_label_decl_range(&document.text, start_line, end_line, &token) {
-        return Some(LspLocation { uri, range });
-    }
-
-    None
+        let (start_line, end_line) = function_line_bounds(&document.text, module, func);
+        find_label_decl_range(&document.text, start_line, end_line, &token)
+    });
+    let range = in_function.or_else(|| {
+        asm_data::data_labels(module)
+            .iter()
+            .find(|label| label.name == token)?
+            .range(&document.text)
+    })?;
+    Some(LspLocation { uri, range })
 }
 
 pub(super) fn references_asm_document(
@@ -1237,6 +1255,22 @@ pub(super) fn references_asm_document(
         return collect_token_occurrences(&document.text, 0, total_lines, &token)
             .into_iter()
             .filter(|range| include_declaration || Some(*range) != decl_range)
+            .map(|range| LspLocation {
+                uri: uri.clone(),
+                range,
+            })
+            .collect();
+    }
+
+    if let Some(label) = asm_data::data_labels(module)
+        .iter()
+        .find(|label| label.name == token)
+    {
+        let declared = label.range(&document.text);
+        let total_lines = document.text.split('\n').count() as u32;
+        return collect_token_occurrences(&document.text, 0, total_lines, &token)
+            .into_iter()
+            .filter(|range| include_declaration || Some(*range) != declared)
             .map(|range| LspLocation {
                 uri: uri.clone(),
                 range,
@@ -1360,7 +1394,7 @@ pub(super) fn completion_asm_document(
         }
     }
 
-    for directive in [".arch", ".abi", ".export", ".section", ".data", ".rodata"] {
+    for directive in asm_data::directive_names() {
         push(directive.to_string(), 14, "asm directive".to_string());
     }
 
@@ -1371,6 +1405,70 @@ pub(super) fn semantic_tokens_asm_document(
     document: &EditorDocument,
     cached: Option<&AsmSnapshot>,
 ) -> Vec<u32> {
+    let owned_module = cached
+        .is_none()
+        .then(|| asma::syntax::parse_module(&document.text).ok())
+        .flatten();
+    let module = cached.map(|s| &s.module).or(owned_module.as_ref());
+    let mut current_arch = module
+        .and_then(|m| m.functions().next().map(|f| f.arch))
+        .unwrap_or(Arch::X86_64);
+
+    let mut tokens = Tokens::default();
+    for (line, raw) in document.text.split('\n').enumerate() {
+        let line = line as u32;
+        if let Some(func) = module.and_then(|module| enclosing_function(module, line + 1)) {
+            current_arch = func.arch;
+        }
+        for (start, length, token_type) in line_tokens(raw, current_arch, module) {
+            tokens.add(line, start, length, token_type, 0);
+        }
+    }
+    tokens.encode()
+}
+
+/// The tokens inside the `asm[]` arms of a `.fol` file: line, column, length
+/// and type.
+pub(super) fn inline_asm_tokens(
+    text: &str,
+    program: &fol_resolver::ResolvedProgram,
+    path: &Path,
+) -> Vec<(u32, u32, u32, u32)> {
+    let path = path.to_string_lossy();
+    let units = &program.syntax().source_units;
+    let items = units
+        .iter()
+        .filter(|unit| unit.path == path)
+        .flat_map(|unit| &unit.items);
+    let mut tokens = Vec::new();
+    for arm in items
+        .filter_map(|item| extract_asm_decl(&item.node))
+        .flat_map(|decl| decl.arms)
+    {
+        let Some(arch) = Arch::parse(&arm.arch) else {
+            continue;
+        };
+        let first = arm.body_line.saturating_sub(1);
+        let count = arm.body.split('\n').count();
+        for (line, raw) in text.split('\n').enumerate().skip(first).take(count) {
+            let open = if line == first {
+                raw.find('{').map_or(raw.len(), |open| open + 1)
+            } else {
+                0
+            };
+            let body = strip_asm_comment(&raw[open..]);
+            let body = body.split('}').next().unwrap_or(body);
+            let shift = raw[..open].chars().count() as u32;
+            for (start, length, token_type) in line_tokens(body, arch, None) {
+                tokens.push((line as u32, shift + start, length, token_type));
+            }
+        }
+    }
+    tokens
+}
+
+/// The tokens of one line of assembly: column, length and type.
+fn line_tokens(raw: &str, arch: Arch, module: Option<&Module>) -> Vec<(u32, u32, u32)> {
     const TOK_TYPE: u32 = 1;
     const TOK_FUNCTION: u32 = 2;
     const TOK_PARAMETER: u32 = 3;
@@ -1379,144 +1477,97 @@ pub(super) fn semantic_tokens_asm_document(
     const TOK_PROPERTY: u32 = 9;
     const TOK_MACRO: u32 = 11;
 
-    let owned_module = cached
-        .is_none()
-        .then(|| asma::syntax::parse_module(&document.text).ok())
-        .flatten();
-    let module = cached.map(|s| &s.module).or(owned_module.as_ref());
-
-    let mut raw_tokens: Vec<(u32, u32, u32, u32, u32)> = Vec::new();
-    let mut current_arch = module
-        .and_then(|m| m.functions().next().map(|f| f.arch))
-        .unwrap_or(Arch::X86_64);
-
-    for (line_idx, raw_line) in document.text.split('\n').enumerate() {
-        let line_num = line_idx as u32;
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-        let code = strip_asm_comment(line);
-        let trimmed = code.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(m) = module {
-            if let Some(f) = enclosing_function(m, line_num + 1) {
-                current_arch = f.arch;
-            }
-        }
-
-        let chars: Vec<char> = code.chars().collect();
-        let mut tokens_on_line: Vec<(usize, usize, String)> = Vec::new();
-        let mut i = 0usize;
-        while i < chars.len() {
-            if is_asm_token_char(chars[i]) {
-                let start = i;
-                while i < chars.len() && is_asm_token_char(chars[i]) {
-                    i += 1;
-                }
-                tokens_on_line.push((start, i, chars[start..i].iter().collect()));
-            } else {
+    let code = strip_asm_comment(raw);
+    let chars: Vec<char> = code.chars().collect();
+    let mut words: Vec<(usize, usize, String)> = Vec::new();
+    let mut in_quote = false;
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '"' {
+            in_quote = !in_quote;
+        } else if in_quote && chars[i] == '\\' {
+            i += 1;
+        } else if !in_quote && is_asm_token_char(chars[i]) {
+            let start = i;
+            while i < chars.len() && is_asm_token_char(chars[i]) {
                 i += 1;
             }
-        }
-        if tokens_on_line.is_empty() {
+            words.push((start, i, chars[start..i].iter().collect()));
             continue;
         }
+        i += 1;
+    }
+    let Some((_, first_end, first)) = words.first() else {
+        return Vec::new();
+    };
+    let has_leading_label = chars[*first_end..].iter().find(|ch| !ch.is_whitespace()) == Some(&':');
+    let fn_idx = words.iter().position(|(_, _, word)| word == "fn");
+    let is_directive = fn_idx.is_none() && !has_leading_label && asm_data::is_directive(first);
+    let is_type = |word: &str| {
+        matches!(
+            word,
+            "i8" | "u8"
+                | "i16"
+                | "u16"
+                | "i32"
+                | "u32"
+                | "i64"
+                | "u64"
+                | "f32"
+                | "f64"
+                | "bool"
+                | "ptr"
+                | "void"
+        )
+    };
 
-        let first_end = tokens_on_line.first().map(|(_, end, _)| *end).unwrap_or(0);
-        let has_leading_label =
-            trimmed.ends_with(':') || chars.get(first_end).copied() == Some(':');
-        let fn_idx = tokens_on_line.iter().position(|(_, _, w)| w == "fn");
-        let is_directive = fn_idx.is_none()
-            && tokens_on_line.first().is_some_and(|(_, _, w)| {
-                matches!(
-                    w.as_str(),
-                    ".arch"
-                        | ".abi"
-                        | ".export"
-                        | ".section"
-                        | ".data"
-                        | ".rodata"
-                        | ".u8"
-                        | ".u16"
-                        | ".u32"
-                        | ".u64"
-                        | ".byte"
-                        | ".ascii"
-                        | ".asciz"
-                        | ".zero"
-                        | ".align"
-                )
-            });
-
-        for (idx, (start, end, word)) in tokens_on_line.iter().enumerate() {
-            let len = (*end - *start) as u32;
-            let in_bracket_meta = fn_idx.is_some()
-                && chars[..*start]
-                    .iter()
-                    .rev()
-                    .find(|c| matches!(c, '[' | ']'))
-                    == Some(&'[');
-            let token_type = if is_directive && idx == 0 {
-                Some(TOK_MACRO)
-            } else if let Some(fidx) = fn_idx {
-                if idx <= fidx {
-                    Some(TOK_MACRO)
-                } else if idx == fidx + 1 {
-                    Some(TOK_FUNCTION)
-                } else if in_bracket_meta
-                    || matches!(
-                        word.as_str(),
-                        "i8" | "u8"
-                            | "i16"
-                            | "u16"
-                            | "i32"
-                            | "u32"
-                            | "i64"
-                            | "u64"
-                            | "f32"
-                            | "f64"
-                            | "bool"
-                            | "ptr"
-                            | "void"
-                    )
-                {
-                    Some(TOK_TYPE)
-                } else {
-                    Some(TOK_PARAMETER)
-                }
-            } else if has_leading_label && idx == 0 {
-                Some(TOK_LABEL)
-            } else if idx == 0 || (has_leading_label && idx == 1) {
-                Some(TOK_METHOD)
-            } else if word.starts_with('$') {
-                Some(TOK_PARAMETER)
-            } else if word.starts_with('.') {
-                Some(TOK_LABEL)
-            } else if asma::arch::parse_register(current_arch, word).is_some() {
-                Some(TOK_PROPERTY)
-            } else if module.is_some_and(|m| m.functions().any(|f| f.name == *word)) {
-                Some(TOK_FUNCTION)
-            } else {
-                None
-            };
-            if let Some(tt) = token_type {
-                raw_tokens.push((line_num, *start as u32, len, tt, 0));
+    let mut tokens = Vec::new();
+    for (idx, (start, end, word)) in words.iter().enumerate() {
+        let in_options = || {
+            let bracket = chars[..*start]
+                .iter()
+                .rev()
+                .find(|c| matches!(c, '[' | ']'));
+            bracket == Some(&'[')
+        };
+        let token_type = if let Some(fn_idx) = fn_idx {
+            match idx {
+                _ if idx <= fn_idx => TOK_MACRO,
+                _ if idx == fn_idx + 1 => TOK_FUNCTION,
+                _ if in_options() || is_type(word) => TOK_TYPE,
+                _ => TOK_PARAMETER,
             }
-        }
+        } else if is_directive {
+            match idx {
+                0 => TOK_MACRO,
+                _ if asm_data::is_directive(word) => TOK_MACRO,
+                _ if first == ".sym" || first == ".export" => TOK_LABEL,
+                _ => continue,
+            }
+        } else if has_leading_label && idx == 0 {
+            TOK_LABEL
+        } else if idx == usize::from(has_leading_label) {
+            if asm_data::is_directive(word) {
+                TOK_MACRO
+            } else {
+                TOK_METHOD
+            }
+        } else if word.starts_with('$') {
+            TOK_PARAMETER
+        } else if word.starts_with('.') {
+            TOK_LABEL
+        } else if asma::arch::parse_register(arch, word).is_some() {
+            TOK_PROPERTY
+        } else if module.is_some_and(|m| m.functions().any(|f| f.name == *word)) {
+            TOK_FUNCTION
+        } else if module.is_some_and(|module| asm_data::is_data_label(module, word)) {
+            TOK_LABEL
+        } else {
+            continue;
+        };
+        tokens.push((*start as u32, (*end - *start) as u32, token_type));
     }
-
-    raw_tokens.sort_by_key(|t| (t.0, t.1));
-    let mut encoded = Vec::with_capacity(raw_tokens.len() * 5);
-    let mut prev_line = 0u32;
-    let mut prev_col = 0u32;
-    for (line, col, len, tt, mods) in raw_tokens {
-        let delta_line = line - prev_line;
-        let delta_col = if delta_line == 0 { col - prev_col } else { col };
-        encoded.extend_from_slice(&[delta_line, delta_col, len, tt, mods]);
-        prev_line = line;
-        prev_col = col;
-    }
-    encoded
+    tokens
 }
 
 pub(super) fn document_highlights_asm_document(
@@ -1723,7 +1774,7 @@ pub(super) fn prepare_rename_asm_document(
         return None;
     }
 
-    if module.functions().any(|f| f.name == token) {
+    if module.functions().any(|f| f.name == token) || asm_data::is_data_label(module, &token) {
         return Some(LspPrepareRenameResult {
             range,
             placeholder: token,
@@ -1906,76 +1957,142 @@ pub(super) fn code_actions_asm_document(
 
     let mut actions = Vec::new();
     for (func, analysis) in module.functions().zip(report.functions.iter()) {
-        if analysis.callee_saved_clobbered.is_empty() {
-            continue;
-        }
         let (start_line, end_line) = function_line_bounds(&document.text, module, func);
         if range.end.line < start_line || (end_line > start_line && range.start.line >= end_line) {
             continue;
         }
-        let entry_line = start_line + 1;
-        let ret_lines: Vec<u32> = (start_line..end_line)
-            .filter(|&l| {
-                asm_line(&document.text, l)
-                    .map(|raw| strip_asm_comment(raw).trim() == "ret")
-                    .unwrap_or(false)
-            })
-            .collect();
-        if ret_lines.is_empty() {
-            continue;
+        actions.extend(save_restore_actions(
+            &document.text,
+            func.arch,
+            &analysis.callee_saved_clobbered,
+            start_line + 1..end_line,
+            uri,
+        ));
+    }
+    actions
+}
+
+impl SemanticSnapshot {
+    /// Quick fixes for the `asm[]` arms of a `.fol` document.
+    pub(super) fn inline_asm_code_actions(
+        &self,
+        document: &EditorDocument,
+        uri: &str,
+        range: LspRange,
+    ) -> Vec<LspCodeAction> {
+        let (Some((_, program)), Some(path)) =
+            (self.current_resolved_package(), self.analyzed_path.as_ref())
+        else {
+            return Vec::new();
+        };
+        let path = path.to_string_lossy();
+        let units = &program.syntax().source_units;
+        let items = units
+            .iter()
+            .filter(|unit| unit.path == path)
+            .flat_map(|unit| &unit.items);
+        let mut actions = Vec::new();
+        for item in items {
+            let Some(decl) = extract_asm_decl(&item.node) else {
+                continue;
+            };
+            let header = program
+                .syntax_index()
+                .origin(item.node_id)
+                .map_or(u32::MAX, |origin| origin.line.saturating_sub(1) as u32);
+            for arm in decl.arms {
+                let start_line = arm.body_line.saturating_sub(1) as u32;
+                let end_line = start_line + arm.body.split('\n').count() as u32;
+                if range.end.line < start_line.min(header) || range.start.line >= end_line {
+                    continue;
+                }
+                let func = parse_inline_asm_arm(
+                    decl.name,
+                    decl.options,
+                    decl.params,
+                    decl.return_type,
+                    arm,
+                );
+                let Some(func) = func else {
+                    continue;
+                };
+                actions.extend(save_restore_actions(
+                    &document.text,
+                    func.arch,
+                    &asma::analyze::analyze_function(&func).callee_saved_clobbered,
+                    start_line + 1..end_line,
+                    uri,
+                ));
+            }
         }
-        for reg in &analysis.callee_saved_clobbered {
-            let (save_inst, restore_inst) = match func.arch {
-                Arch::X86_64 => (format!("    push {reg}\n"), format!("    pop {reg}\n")),
+        actions
+    }
+}
+
+/// One action per clobbered register: save it on entry and restore it before
+/// every `ret` of the body.
+fn save_restore_actions(
+    text: &str,
+    arch: Arch,
+    clobbered: &[String],
+    body: std::ops::Range<u32>,
+    uri: &str,
+) -> Vec<LspCodeAction> {
+    let code: Vec<&str> = text
+        .split('\n')
+        .skip(body.start as usize)
+        .take(body.len())
+        .map(strip_asm_comment)
+        .collect();
+    let first_return = code.iter().copied().find(|line| line.trim() == "ret");
+    let Some(first_return) = first_return else {
+        return Vec::new();
+    };
+    let indent = &first_return[..first_return.len() - first_return.trim_start().len()];
+    let insert = |line: u32, instructions: &[String]| {
+        let position = LspPosition { line, character: 0 };
+        LspTextEdit {
+            range: LspRange {
+                start: position,
+                end: position,
+            },
+            new_text: instructions
+                .iter()
+                .map(|instruction| format!("{indent}{instruction}\n"))
+                .collect(),
+        }
+    };
+    clobbered
+        .iter()
+        .map(|reg| {
+            let (save, restore) = match arch {
+                Arch::X86_64 => (vec![format!("push {reg}")], vec![format!("pop {reg}")]),
                 Arch::Aarch64 => (
-                    format!("    str {reg}, [sp, #-16]!\n"),
-                    format!("    ldr {reg}, [sp], #16\n"),
+                    vec![format!("str {reg}, [sp, #-16]!")],
+                    vec![format!("ldr {reg}, [sp], #16")],
                 ),
                 Arch::Riscv64 => (
-                    format!("    addi sp, sp, -16\n    sd {reg}, 0(sp)\n"),
-                    format!("    ld {reg}, 0(sp)\n    addi sp, sp, 16\n"),
+                    vec!["addi sp, sp, -16".to_string(), format!("sd {reg}, 0(sp)")],
+                    vec![format!("ld {reg}, 0(sp)"), "addi sp, sp, 16".to_string()],
                 ),
             };
-            let mut edits = vec![LspTextEdit {
-                range: LspRange {
-                    start: LspPosition {
-                        line: entry_line,
-                        character: 0,
-                    },
-                    end: LspPosition {
-                        line: entry_line,
-                        character: 0,
-                    },
-                },
-                new_text: save_inst,
-            }];
-            for &ret_line in &ret_lines {
-                edits.push(LspTextEdit {
-                    range: LspRange {
-                        start: LspPosition {
-                            line: ret_line,
-                            character: 0,
-                        },
-                        end: LspPosition {
-                            line: ret_line,
-                            character: 0,
-                        },
-                    },
-                    new_text: restore_inst.clone(),
-                });
+            let mut edits = vec![insert(body.start, &save)];
+            for (line, code) in (body.start..).zip(&code) {
+                if code.trim() == "ret" {
+                    edits.push(insert(line, &restore));
+                }
             }
-            let mut changes = BTreeMap::new();
-            changes.insert(uri.to_string(), edits);
-            actions.push(LspCodeAction {
+            LspCodeAction {
                 title: format!("Save/restore callee-saved register {reg}"),
                 kind: "quickfix".to_string(),
                 diagnostics: Vec::new(),
                 is_preferred: Some(true),
-                edit: LspWorkspaceEdit { changes },
-            });
-        }
-    }
-    actions
+                edit: LspWorkspaceEdit {
+                    changes: BTreeMap::from([(uri.to_string(), edits)]),
+                },
+            }
+        })
+        .collect()
 }
 
 pub(super) fn document_symbols_asm_document(
@@ -1993,32 +2110,43 @@ pub(super) fn document_symbols_asm_document(
             &owned_module
         }
     };
-    module
-        .functions()
-        .map(|func| {
-            let range = function_name_range(&document.text, func).unwrap_or_else(|| {
-                let line = func.span.map(|s| s.line.saturating_sub(1)).unwrap_or(0);
-                let col = func.span.map(|s| s.column.saturating_sub(1)).unwrap_or(0);
-                LspRange {
-                    start: LspPosition {
-                        line,
-                        character: col,
-                    },
-                    end: LspPosition {
-                        line,
-                        character: col + func.name.chars().count() as u32,
-                    },
-                }
-            });
-            LspDocumentSymbol {
-                name: func.name.clone(),
-                kind: 12,
-                range,
-                selection_range: range,
-                children: Vec::new(),
+    let functions = module.functions().map(|func| {
+        let range = function_name_range(&document.text, func).unwrap_or_else(|| {
+            let line = func.span.map(|s| s.line.saturating_sub(1)).unwrap_or(0);
+            let col = func.span.map(|s| s.column.saturating_sub(1)).unwrap_or(0);
+            LspRange {
+                start: LspPosition {
+                    line,
+                    character: col,
+                },
+                end: LspPosition {
+                    line,
+                    character: col + func.name.chars().count() as u32,
+                },
             }
+        });
+        LspDocumentSymbol {
+            name: func.name.clone(),
+            kind: 12,
+            range,
+            selection_range: range,
+            children: Vec::new(),
+        }
+    });
+    let labels = asm_data::data_labels(module);
+    let labels = labels.iter().filter_map(|label| {
+        let range = label.range(&document.text)?;
+        Some(LspDocumentSymbol {
+            name: label.name.to_string(),
+            kind: if label.is_constant() { 14 } else { 13 },
+            range,
+            selection_range: range,
+            children: Vec::new(),
         })
-        .collect()
+    });
+    let mut symbols: Vec<_> = functions.chain(labels).collect();
+    symbols.sort_by_key(|symbol| (symbol.range.start.line, symbol.range.start.character));
+    symbols
 }
 
 fn asm_line(text: &str, line: u32) -> Option<&str> {
@@ -2027,7 +2155,7 @@ fn asm_line(text: &str, line: u32) -> Option<&str> {
         .map(|line| line.strip_suffix('\r').unwrap_or(line))
 }
 
-fn strip_asm_comment(line: &str) -> &str {
+pub(super) fn strip_asm_comment(line: &str) -> &str {
     let bytes = line.as_bytes();
     let mut in_quote = false;
     let mut i = 0usize;
@@ -2150,47 +2278,42 @@ fn find_label_decl_range(
     end_line: u32,
     label: &str,
 ) -> Option<LspRange> {
-    for line_idx in start_line..end_line {
-        let Some(raw) = asm_line(text, line_idx) else {
-            break;
-        };
+    let lines = text.split('\n').enumerate();
+    let lines = lines
+        .skip(start_line as usize)
+        .take(end_line.saturating_sub(start_line) as usize);
+    for (line, raw) in lines {
         let code = strip_asm_comment(raw);
         let trimmed = code.trim_start();
-        let leading = code.chars().count() - trimmed.chars().count();
-        if let Some(name) = trimmed.strip_suffix(':') {
-            if name.trim() == label {
-                let len = label.chars().count();
-                return Some(LspRange {
-                    start: LspPosition {
-                        line: line_idx,
-                        character: leading as u32,
-                    },
-                    end: LspPosition {
-                        line: line_idx,
-                        character: (leading + len) as u32,
-                    },
-                });
-            }
+        let start = (code.chars().count() - trimmed.chars().count()) as u32;
+        let after = trimmed.strip_prefix(label).map(str::trim_start);
+        if after.is_some_and(|after| after.starts_with(':')) {
+            return Some(LspRange {
+                start: LspPosition {
+                    line: line as u32,
+                    character: start,
+                },
+                end: LspPosition {
+                    line: line as u32,
+                    character: start + label.chars().count() as u32,
+                },
+            });
         }
     }
     None
 }
 
 fn collect_label_names(text: &str, start_line: u32, end_line: u32) -> Vec<String> {
-    let mut labels = Vec::new();
-    for line_idx in start_line..end_line {
-        let Some(raw) = asm_line(text, line_idx) else {
-            break;
-        };
-        let code = strip_asm_comment(raw).trim();
-        if let Some(name) = code.strip_suffix(':') {
-            let name = name.trim();
-            if !name.is_empty() && name.chars().all(is_asm_token_char) {
-                labels.push(name.to_string());
-            }
-        }
-    }
-    labels
+    let lines = text.split('\n').skip(start_line as usize);
+    lines
+        .take(end_line.saturating_sub(start_line) as usize)
+        .filter_map(|raw| {
+            let code = strip_asm_comment(raw).trim_start();
+            let end = code.find(|ch| !is_asm_token_char(ch))?;
+            let is_label = end > 0 && code[end..].trim_start().starts_with(':');
+            is_label.then(|| code[..end].to_string())
+        })
+        .collect()
 }
 
 fn collect_token_occurrences(
@@ -2471,7 +2594,7 @@ fn join_regs(regs: &[asma::ir::Reg]) -> String {
     names.join(", ")
 }
 
-fn is_asm_token_char(c: char) -> bool {
+pub(super) fn is_asm_token_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '.' | '$')
 }
 

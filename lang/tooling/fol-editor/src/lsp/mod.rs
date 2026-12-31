@@ -1,10 +1,14 @@
 pub(crate) mod analysis;
 mod asm;
+mod asm_data;
+mod clauses;
 pub(crate) mod completion_helpers;
 mod foreign;
+mod proof_flow;
 mod proofs;
 mod rename;
 pub(crate) mod semantic;
+mod tokens;
 mod transport;
 mod types;
 
@@ -376,11 +380,11 @@ use std::sync::Arc;
 use transport::from_params;
 
 pub(crate) fn semantic_token_type_names() -> &'static [&'static str] {
-    semantic::semantic_token_types()
+    tokens::semantic_token_types()
 }
 
 pub(crate) fn semantic_token_modifier_names() -> &'static [&'static str] {
-    semantic::semantic_token_modifiers()
+    tokens::semantic_token_modifiers()
 }
 
 type DiagnosticGroups = std::collections::BTreeMap<String, Vec<crate::LspDiagnostic>>;
@@ -593,11 +597,11 @@ impl EditorLspServer {
                                 }),
                                 semantic_tokens_provider: Some(LspSemanticTokensOptions {
                                     legend: LspSemanticTokensLegend {
-                                        token_types: semantic::semantic_token_types()
+                                        token_types: tokens::semantic_token_types()
                                             .iter()
                                             .map(|kind| kind.to_string())
                                             .collect(),
-                                        token_modifiers: semantic::semantic_token_modifiers()
+                                        token_modifiers: tokens::semantic_token_modifiers()
                                             .iter()
                                             .map(|kind| kind.to_string())
                                             .collect(),
@@ -1678,6 +1682,7 @@ impl EditorLspServer {
             .reference_at(position)
             .as_ref()
             .and_then(|reference| snapshot.definition_for_reference(reference))
+            .or_else(|| snapshot.clause_definition_at(&document.text, position))
             .or_else(|| {
                 snapshot
                     .method_target_symbol_at(position)
@@ -1763,7 +1768,9 @@ impl EditorLspServer {
             });
             asm::code_actions_asm_document(&document, cached, uri.as_str(), range)
         } else {
-            snapshot.code_actions(&document, uri.as_str(), range, &diagnostics)
+            let mut found = snapshot.code_actions(&document, uri.as_str(), range, &diagnostics);
+            found.extend(snapshot.inline_asm_code_actions(&document, uri.as_str(), range));
+            found
         };
         for action in &mut actions {
             for diagnostic in &mut action.diagnostics {
@@ -2386,7 +2393,15 @@ impl EditorLspServer {
         let mut hints = if asm::is_asm_path(document.path.as_path()) {
             asm::inlay_hints_asm_document(&document, snapshot.asm_snapshot.as_ref(), range)
         } else if snapshot.resolved_workspace.is_some() {
-            snapshot.inlay_hints(&document, range)
+            let mut hints = snapshot.inlay_hints(&document, range);
+            if snapshot.typed_workspace.is_none() {
+                if let Some(last_good) = self.session.last_good_snapshots.get(uri.as_str()) {
+                    let mut typed = last_good.typed_inlay_hints(&document, range);
+                    typed.iter_mut().for_each(|hint| hint.text_edits.clear());
+                    hints.extend(typed);
+                }
+            }
+            hints
         } else if let Some(last_good) = self.session.last_good_snapshots.get(uri.as_str()) {
             let max_line = document.text.split('\n').count().saturating_sub(1) as u32;
             last_good
@@ -2770,29 +2785,30 @@ impl EditorLspServer {
         Ok(items)
     }
 
+    fn encoded_tokens(
+        &mut self,
+        uri: &EditorDocumentUri,
+        document: &EditorDocument,
+    ) -> EditorResult<Vec<u32>> {
+        let snapshot = self.semantic_snapshot(uri, document)?;
+        let last_good = self.session.last_good_snapshots.get(uri.as_str());
+        if asm::is_asm_path(document.path.as_path()) {
+            let cached = snapshot
+                .asm_snapshot
+                .as_ref()
+                .or_else(|| last_good.and_then(|last| last.asm_snapshot.as_ref()));
+            return Ok(asm::semantic_tokens_asm_document(document, cached));
+        }
+        let source = match last_good {
+            Some(last_good) if snapshot.resolved_workspace.is_none() => last_good,
+            _ => &snapshot,
+        };
+        Ok(source.semantic_tokens(&document.text))
+    }
+
     pub fn semantic_tokens(&mut self, uri: &EditorDocumentUri) -> EditorResult<LspSemanticTokens> {
         let document = self.open_document(uri)?.clone();
-        let snapshot = self.semantic_snapshot(uri, &document)?;
-        let data = if asm::is_asm_path(document.path.as_path()) {
-            let cached = snapshot.asm_snapshot.as_ref().or_else(|| {
-                self.session
-                    .last_good_snapshots
-                    .get(uri.as_str())
-                    .and_then(|s| s.asm_snapshot.as_ref())
-            });
-            asm::semantic_tokens_asm_document(&document, cached)
-        } else {
-            let tokens = snapshot.semantic_tokens_for_current_path();
-            if tokens.is_empty() && snapshot.resolved_workspace.is_none() {
-                self.session
-                    .last_good_snapshots
-                    .get(uri.as_str())
-                    .map(|last| last.semantic_tokens_for_current_path())
-                    .unwrap_or_default()
-            } else {
-                tokens
-            }
-        };
+        let data = self.encoded_tokens(uri, &document)?;
         Ok(LspSemanticTokens {
             data: crate::positions::scalar_semantic_tokens_to_utf16(&document.text, &data)
                 .unwrap_or(data),
@@ -2806,27 +2822,7 @@ impl EditorLspServer {
     ) -> EditorResult<LspSemanticTokens> {
         let document = self.open_document(uri)?.clone();
         let range = scalar_range_for_document(&document, range)?;
-        let snapshot = self.semantic_snapshot(uri, &document)?;
-        let full = if asm::is_asm_path(document.path.as_path()) {
-            let cached = snapshot.asm_snapshot.as_ref().or_else(|| {
-                self.session
-                    .last_good_snapshots
-                    .get(uri.as_str())
-                    .and_then(|s| s.asm_snapshot.as_ref())
-            });
-            asm::semantic_tokens_asm_document(&document, cached)
-        } else {
-            let tokens = snapshot.semantic_tokens_for_current_path();
-            if tokens.is_empty() && snapshot.resolved_workspace.is_none() {
-                self.session
-                    .last_good_snapshots
-                    .get(uri.as_str())
-                    .map(|last| last.semantic_tokens_for_current_path())
-                    .unwrap_or_default()
-            } else {
-                tokens
-            }
-        };
+        let full = self.encoded_tokens(uri, &document)?;
         let mut filtered = Vec::new();
         let mut line = 0u32;
         let mut col = 0u32;
@@ -3195,7 +3191,13 @@ impl EditorLspServer {
             self.session.config.async_proofs,
         )?);
         if self.session.documents.get(uri).is_some() {
-            if (snapshot.resolved_workspace.is_some() && snapshot.typed_workspace.is_some())
+            let has_typed = self
+                .session
+                .last_good_snapshots
+                .get(uri.as_str())
+                .is_some_and(|last_good| last_good.typed_workspace.is_some());
+            if (snapshot.resolved_workspace.is_some()
+                && (snapshot.typed_workspace.is_some() || !has_typed))
                 || snapshot.asm_snapshot.is_some()
             {
                 self.session

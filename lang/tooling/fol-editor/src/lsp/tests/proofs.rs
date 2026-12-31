@@ -599,3 +599,73 @@ fn lsp_signature_help_shows_param_names_and_logic_code_lens() {
 
     fs::remove_dir_all(root).ok();
 }
+
+/// The goal hints by line, for a theorem about a boolean split.
+fn goal_hints(label: &str, text: &str) -> Vec<(u32, String)> {
+    let (root, uri) = sample_package_root(label);
+    fs::write(root.join("src/main.fol"), text).unwrap();
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    open_document(&mut server, uri.clone(), text);
+    let uri = crate::EditorDocumentUri::parse(&uri).unwrap();
+    let everything = crate::LspRange {
+        start: LspPosition {
+            line: 0,
+            character: 0,
+        },
+        end: LspPosition {
+            line: text.lines().count() as u32,
+            character: 0,
+        },
+    };
+    let hints = server.inlay_hints(&uri, everything).unwrap();
+    fs::remove_dir_all(root).ok();
+    hints
+        .into_iter()
+        .filter(|hint| hint.kind.is_none())
+        .map(|hint| (hint.position.line, hint.label))
+        .collect()
+}
+
+#[test]
+fn goal_hints_never_show_one_cas_arm_on_the_line_of_another() {
+    let text = concat!(
+        "fun[] main(): int = { return 0; };\n",
+        "thm split(b: bol): b == true or b == false = prf {\n",
+        "    cas b {\n",
+        "        is true -> { lft; rfl; };\n",
+        "        is false -> {\n",
+        "            rgt;\n",
+        "            rfl;\n",
+        "        };\n",
+        "    };\n",
+        "};\n",
+    );
+    let hints = goal_hints("goal_hints_cas", text);
+    let at = |line: u32| {
+        hints
+            .iter()
+            .find(|(hint, _)| *hint == line)
+            .map(|(_, label)| label.as_str())
+            .unwrap_or("")
+    };
+    assert!(at(2).starts_with("2 goals: "), "{hints:?}");
+    assert_eq!(at(3), "✓", "{hints:?}");
+    assert_eq!(at(5), "⊢ false == false", "{hints:?}");
+    assert_eq!(at(6), "✓", "{hints:?}");
+}
+
+#[test]
+fn an_admitted_arm_and_an_open_proof_keep_their_own_hints() {
+    let text = concat!(
+        "fun[] main(): int = { return 0; };\n",
+        "thm split(b: bol): b == true or b == false = prf {\n",
+        "    cas b {\n",
+        "        is true -> { admit; };\n",
+        "        is false -> { rgt; rfl; };\n",
+        "    };\n",
+        "};\n",
+    );
+    let hints = goal_hints("goal_hints_admit", text);
+    assert!(hints.contains(&(3, "⚠ admitted".to_string())), "{hints:?}");
+    assert!(hints.contains(&(4, "✓".to_string())), "{hints:?}");
+}

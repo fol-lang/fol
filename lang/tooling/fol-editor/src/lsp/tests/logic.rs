@@ -229,3 +229,35 @@ fn formatting_the_logic_programs_is_idempotent_and_keeps_them_checking() {
         );
     }
 }
+
+#[test]
+fn a_clause_label_behind_its_relation_has_a_definition() {
+    let text = concat!(
+        "log[gho] odd(n: nat) = {\n",
+        "    zero => n == 1;\n",
+        "};\n",
+        "log[gho] even(n: nat) = {\n",
+        "    zero => n == 0;\n",
+        "    step => exi k: nat, n == k + 2 and even(k);\n",
+        "};\n",
+        "thm two_is_even: even(2) = prf {\n",
+        "    app even::step;\n",
+        "    app even::zero;\n",
+        "};\n",
+        "fun[] main(): int = { return 0; };\n",
+    );
+    let (root, uri) = sample_package_root("logic_clause_paths");
+    fs::write(root.join("src/main.fol"), text).unwrap();
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    let published = open_document(&mut server, uri.clone(), text);
+    assert!(published[0].diagnostics.is_empty(), "{published:?}");
+    for (line, column, target) in [(9, 14, (4, 4)), (8, 15, (5, 4))] {
+        let position = LspPosition {
+            line,
+            character: column,
+        };
+        let found = definition(&mut server, &uri, position).range.start;
+        assert_eq!((found.line, found.character), target);
+    }
+    fs::remove_dir_all(root).ok();
+}
