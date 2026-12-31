@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.10.1] - 2026-12-31
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Name the C header a rename stops at
+
+### <!-- 4 -->⚡ Performance
+
+- Halve the generated parser
+
+### <!-- 6 -->🧪 Testing
+
+- Expect tasks among the operands
+
+### <!-- 7 -->⚙️ Miscellaneous Tasks
+
+- Sync docs and grammar for v0.10.1
+- Publish the generated grammar
+
+### Build
+
+- Bump linc and gerc
+
 ## [0.10.0] - 2026-12-31
 
 ### <!-- 0 -->⛰️  Features

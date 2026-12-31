@@ -112,8 +112,10 @@ fn sep1_trail(item: Rule, separator: Rule) -> Rule {
     ])
 }
 
-fn routine_keyword(variants: [&'static str; 7]) -> Rule {
-    choice(variants.into_iter().map(s).collect::<Vec<_>>())
+/// The mark of visibility before a declaration keyword. It is a token of its own:
+/// states whose tokens overlap, as `+fun` and `+` do, cannot be merged.
+fn declaration_sigil() -> Rule {
+    choice([s("+"), s("-"), s("~"), s("!"), s("?"), s("@")])
 }
 
 fn lhs_expr() -> Rule {
@@ -129,6 +131,33 @@ fn declared_word() -> Rule {
 /// A declaration word that is an ordinary name where a value is read.
 fn contextual_name() -> Rule {
     alias(sym("contextual_name"), "identifier")
+}
+
+/// A value without an open end, such as the body of a routine: what follows it
+/// here is then no part of what can follow every expression.
+fn plain_value() -> Rule {
+    choice([
+        sym("identifier"),
+        contextual_name(),
+        sym("qualified_path"),
+        sym("field_access"),
+        sym("index_access"),
+        sym("slice_access"),
+        sym("channel_access"),
+        sym("call_expr"),
+        sym("dot_intrinsic"),
+        sym("template_expr"),
+        sym("paren_expr"),
+        sym("self_expr"),
+        sym("this_expr"),
+        sym("_quoted_literal"),
+        sym("float_literal"),
+        sym("integer_literal"),
+        sym("boolean_literal"),
+        sym("nil_literal"),
+        sym("record_literal"),
+        sym("container_literal"),
+    ])
 }
 
 struct GrammarSpec {
@@ -214,32 +243,9 @@ fn add_shared_helpers(g: &mut GrammarSpec) {
             sym("char_literal"),
         ]),
     );
-    g.rule(
-        "_fun_sigil_kw",
-        choice([
-            s("+fun"),
-            s("-fun"),
-            s("~fun"),
-            s("!fun"),
-            s("?fun"),
-            s("@fun"),
-        ]),
-    );
-    g.rule(
-        "_pro_sigil_kw",
-        choice([
-            s("+pro"),
-            s("-pro"),
-            s("~pro"),
-            s("!pro"),
-            s("?pro"),
-            s("@pro"),
-        ]),
-    );
-    g.rule(
-        "_log_kw",
-        routine_keyword(["log", "+log", "-log", "~log", "!log", "?log", "@log"]),
-    );
+    g.rule("_fun_sigil_kw", seq([declaration_sigil(), s("fun")]));
+    g.rule("_pro_sigil_kw", seq([declaration_sigil(), s("pro")]));
+    g.rule("_log_kw", seq([opt(declaration_sigil()), s("log")]));
     g.rule(
         "_return_and_error_type",
         choice([
@@ -454,8 +460,6 @@ fn add_declaration_rules(g: &mut GrammarSpec) {
             sym("def_decl"),
             sym("seg_decl"),
             sym("std_decl"),
-            sym("comment"),
-            sym("doc_comment"),
         ]),
     );
 
@@ -492,19 +496,7 @@ fn add_declaration_rules(g: &mut GrammarSpec) {
         ]),
     );
 
-    let sigil = choice([s("+"), s("-"), s("~"), s("!"), s("?"), s("@")]);
-    g.rule(
-        "_var_sigil_kw",
-        choice([
-            s("+var"),
-            s("~var"),
-            s("-var"),
-            s("!var"),
-            s("?var"),
-            s("@var"),
-            seq([sigil.clone(), s("var")]),
-        ]),
-    );
+    g.rule("_var_sigil_kw", seq([declaration_sigil(), s("var")]));
     g.rule(
         "_var_entries",
         prec_right(
@@ -530,7 +522,7 @@ fn add_declaration_rules(g: &mut GrammarSpec) {
             ]),
         ),
     );
-    g.rule("_con_sigil_kw", choice([s("-con"), seq([sigil, s("con")])]));
+    g.rule("_con_sigil_kw", seq([declaration_sigil(), s("con")]));
     g.rule(
         "_con_extra_names",
         rep1(seq([field("name", sym("_any_name")), s(",")])),
@@ -1013,8 +1005,6 @@ fn add_declaration_rules(g: &mut GrammarSpec) {
                 seq([sym("thm_decl"), s(";")]),
                 s(";"),
                 s(","),
-                sym("comment"),
-                sym("doc_comment"),
             ])),
             s("}"),
         ]),
@@ -1140,12 +1130,7 @@ fn add_logic_and_proof_rules(g: &mut GrammarSpec) {
     );
     g.rule(
         "proof_block",
-        seq([
-            s("prf"),
-            s("{"),
-            rep(choice([sym("tactic"), sym("comment"), sym("doc_comment")])),
-            s("}"),
-        ]),
+        seq([s("prf"), s("{"), rep(sym("tactic")), s("}")]),
     );
     g.rule(
         "_tactic_args",
@@ -1187,18 +1172,7 @@ fn add_logic_and_proof_rules(g: &mut GrammarSpec) {
     );
     g.rule(
         "tactic_arms",
-        prec(
-            1,
-            seq([
-                s("{"),
-                rep(choice([
-                    sym("tactic_arm"),
-                    sym("comment"),
-                    sym("doc_comment"),
-                ])),
-                s("}"),
-            ]),
-        ),
+        prec(1, seq([s("{"), rep(sym("tactic_arm")), s("}")])),
     );
     g.rule(
         "tactic_arm",
@@ -1212,25 +1186,10 @@ fn add_logic_and_proof_rules(g: &mut GrammarSpec) {
             ]),
         ]),
     );
-    g.rule(
-        "tactic_block",
-        seq([
-            s("{"),
-            rep(choice([sym("tactic"), sym("comment"), sym("doc_comment")])),
-            s("}"),
-        ]),
-    );
+    g.rule("tactic_block", seq([s("{"), rep(sym("tactic")), s("}")]));
     g.rule(
         "log_body",
-        seq([
-            s("{"),
-            rep(choice([
-                seq([sym("log_clause"), s(";")]),
-                sym("comment"),
-                sym("doc_comment"),
-            ])),
-            s("}"),
-        ]),
+        seq([s("{"), rep(seq([sym("log_clause"), s(";")])), s("}")]),
     );
     g.rule(
         "log_clause",
@@ -1453,8 +1412,6 @@ fn add_type_rules(g: &mut GrammarSpec) {
                 sym("record_field"),
                 s(";"),
                 s(","),
-                sym("comment"),
-                sym("doc_comment"),
                 sym("fun_decl"),
                 sym("pro_decl"),
                 sym("entry_variant"),
@@ -1609,7 +1566,7 @@ fn add_statement_rules(g: &mut GrammarSpec) {
         "deref_target",
         prec_right(
             4,
-            seq([s("["), s("drf"), s("]"), field("pointer", sym("expr_atom"))]),
+            seq([s("["), s("drf"), s("]"), field("pointer", plain_value())]),
         ),
     );
     g.rule(
@@ -1686,12 +1643,7 @@ fn add_statement_rules(g: &mut GrammarSpec) {
         "select_block",
         seq([
             s("{"),
-            rep(choice([
-                sym("select_arm"),
-                sym("select_default_arm"),
-                sym("comment"),
-                sym("doc_comment"),
-            ])),
+            rep(choice([sym("select_arm"), sym("select_default_arm")])),
             s("}"),
         ]),
     );
@@ -1818,8 +1770,6 @@ fn add_statement_rules(g: &mut GrammarSpec) {
                 sym("on_clause"),
                 sym("default_clause"),
                 sym("block"),
-                sym("comment"),
-                sym("doc_comment"),
             ])),
             s("}"),
         ]),
@@ -1936,7 +1886,6 @@ fn add_expression_rules(g: &mut GrammarSpec) {
             sym("when_expr"),
             sym("loop_expr"),
             sym("range_expr"),
-            sym("spawn_expr"),
             sym("anonymous_fun_expr"),
             sym("anonymous_pro_expr"),
             sym("quantified_expr"),
@@ -1987,7 +1936,6 @@ fn add_expression_rules(g: &mut GrammarSpec) {
                         sym("unary_expr"),
                         sym("ownership_op"),
                         sym("pipe_expr"),
-                        sym("spawn_expr"),
                     ]),
                 ),
                 s("|"),
@@ -2092,6 +2040,7 @@ fn add_expression_rules(g: &mut GrammarSpec) {
             contextual_name(),
             sym("template_expr"),
             sym("immediate_invoke_expr"),
+            sym("spawn_expr"),
             sym("while_stmt"),
             sym("each_stmt"),
         ]),
@@ -2439,7 +2388,7 @@ fn add_expression_rules(g: &mut GrammarSpec) {
                 opt(s("...")),
                 field("type", sym("type_expr")),
             ])),
-            opt(seq([s("="), field("default", sym("expr_atom"))])),
+            opt(seq([s("="), field("default", plain_value())])),
         ]),
     );
     g.rule(
@@ -2578,6 +2527,8 @@ fn add_conflicts(g: &mut GrammarSpec) {
         &["_group_binding", "_var_entry"],
         &["record_literal", "container_literal", "module_scope"],
         &["_con_sigil_kw", "con_decl"],
+        &["_fun_sigil_kw", "anonymous_fun_expr"],
+        &["_pro_sigil_kw", "anonymous_pro_expr"],
         &["stmt", "inquiry_scope"],
         &["_source_kind_args", "type_expr"],
         &["param", "type_expr"],

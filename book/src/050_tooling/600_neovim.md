@@ -57,15 +57,21 @@ vim.filetype.add({
 
 ## Tree-sitter Setup
 
-Generate the bundle into the folder where the generated `fol.lua` looks for it,
-and compile the parser there. This needs the `tree-sitter` CLI and a C compiler:
+Every release from 0.10.1 on has the generated bundle as
+`fol-tree-sitter-v<version>.tar.gz`. Unpack it into the folder where the
+generated `fol.lua` looks for it, and compile the parser there. This needs a C
+compiler:
 
 ```text
-fol tool tree generate ~/.local/share/nvim/fol/tree-sitter
+mkdir -p ~/.local/share/nvim/fol/tree-sitter/parser
 cd ~/.local/share/nvim/fol/tree-sitter
-mkdir -p parser
+curl -L https://github.com/fol-lang/fol/releases/download/v<version>/fol-tree-sitter-v<version>.tar.gz | tar xz
 cc -shared -fPIC -O2 -Isrc src/parser.c -o parser/fol.so
 ```
+
+With the `tree-sitter` CLI, `fol tool tree generate <folder>` makes the same
+bundle from the compiler that you have. Helix uses it as well; the
+`languages.toml` that `fol tool editor-setup helix` writes says how.
 
 `fol.lua` adds that folder to `runtimepath`. Neovim then finds
 `parser/fol.so` and the queries in `queries/fol/` and highlights `.fol` files

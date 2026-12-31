@@ -17,8 +17,8 @@
 | Crate | Repository | Pinned Revision |
 |---|---|---|
 | `follang-asma` | `https://github.com/fol-lang/asma` | `b72ddc47816c8bd4e7566e0211dd611393456f67` |
-| `follang-gerc` | `https://github.com/fol-lang/gerc` | `30254e3e846ee859a5618aa75e7ca72d8bd2cd0b` |
-| `follang-linc` | `https://github.com/fol-lang/linc` | `b257f30559b5f339d23733ed0b5a05b266a9660c` |
+| `follang-gerc` | `https://github.com/fol-lang/gerc` | `a14236aa33a1e5826717651dd0ef4929febcba1a` |
+| `follang-linc` | `https://github.com/fol-lang/linc` | `f651938764611d19a3f6bca2d8fe1beda5329bda` |
 | `follang-parc` | `https://github.com/fol-lang/parc` | `5ff60ac3540d1e53cbd85522ce4201427803f7fe` |
 
 All four revisions live on each repository's `nodeps` branch.

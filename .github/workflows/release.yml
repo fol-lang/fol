@@ -196,6 +196,23 @@ jobs:
             "SBOM-${{ matrix.target }}" \
             --clobber
 
+      # Generating the parser needs the tree-sitter CLI and 4 GB of memory, so
+      # editors get it ready to compile. It is the same for every target.
+      - name: Pack the tree-sitter grammar
+        if: matrix.target == 'x86_64-linux'
+        working-directory: fol
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          nix develop .#release --command \
+            "target/${{ matrix.triple }}/release/folc" tool tree generate "$PWD/target/fol-tree-sitter"
+          test -s target/fol-tree-sitter/src/parser.c
+          tar -czf "fol-tree-sitter-v${VERSION}.tar.gz" -C target/fol-tree-sitter .
+          sha256sum "fol-tree-sitter-v${VERSION}.tar.gz" > SHA256SUMS-tree-sitter
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber \
+            "fol-tree-sitter-v${VERSION}.tar.gz" SHA256SUMS-tree-sitter
+
   publish_release:
     needs: toolchain
     runs-on: ubuntu-24.04

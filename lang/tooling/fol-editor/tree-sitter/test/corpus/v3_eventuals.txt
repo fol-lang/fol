@@ -49,14 +49,15 @@ fun[] eventuals(): int = {
       (block
         (stmt
           (expr
-            (spawn_expr
-              (expr_atom
-                (call_expr
-                  (identifier)
-                  (call_arg
-                    (expr
-                      (expr_atom
-                        (integer_literal)))))))))
+            (expr_atom
+              (spawn_expr
+                (expr_atom
+                  (call_expr
+                    (identifier)
+                    (call_arg
+                      (expr
+                        (expr_atom
+                          (integer_literal))))))))))
         (stmt
           (var_decl
             (typed_binding
@@ -148,22 +149,23 @@ fun[] main(): int = {
       (block
         (stmt
           (expr
-            (spawn_expr
-              (expr_atom
-                (call_expr
-                  (qualified_path
-                    (identifier)
-                    (identifier)
-                    (identifier))
-                  (call_arg
-                    (expr
-                      (expr_atom
-                        (call_expr
-                          (identifier)
-                          (call_arg
-                            (expr
-                              (expr_atom
-                                (integer_literal)))))))))))))
+            (expr_atom
+              (spawn_expr
+                (expr_atom
+                  (call_expr
+                    (qualified_path
+                      (identifier)
+                      (identifier)
+                      (identifier))
+                    (call_arg
+                      (expr
+                        (expr_atom
+                          (call_expr
+                            (identifier)
+                            (call_arg
+                              (expr
+                                (expr_atom
+                                  (integer_literal))))))))))))))
         (stmt
           (var_decl
             (typed_binding

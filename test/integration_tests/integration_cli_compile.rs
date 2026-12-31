@@ -119,6 +119,10 @@ fn test_release_workflow_ships_fetchable_toolchain_artifacts() {
         release_workflow.contains("sha256sum"),
         "release workflow should compute the published digests"
     );
+    assert!(
+        release_workflow.contains("\"fol-tree-sitter-v${VERSION}.tar.gz\" SHA256SUMS-tree-sitter"),
+        "release workflow should publish the generated grammar that editor-setup points at"
+    );
 
     // A tag must not publish a tree that was never verified, and must not
     // disagree with the workspace version.

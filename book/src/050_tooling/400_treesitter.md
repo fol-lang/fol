@@ -91,19 +91,19 @@ A generation failure prints the conflict Tree-sitter could not resolve. Adding t
 
 ### Size of the generated parser
 
-`src/parser.c` is about 42 MB of C text, with about 26,000 parse states, and
-compiles to a library of 9 MB. Generating it takes between one and two minutes
-and 6 GB of memory. FOL lets a declaration, a statement and an expression stand
-in many of the same places, and the states come from there. These changes were
-measured, and none is worth its price:
+`src/parser.c` is about 20 MB of C text, with about 12,300 parse states, and
+compiles to a library of 4.5 MB. Generating it takes about a minute and a half
+and 4 GB of memory.
 
-| Change | States | `parser.c` | Cost |
-|---|---|---|---|
-| none | 26,189 | 42.5 MB | |
-| no declarations in `when` arms and pipe stages | 26,187 | 42.2 MB | valid code fails |
-| no module body in `def` values | 26,122 | 42.2 MB | valid code fails |
-| no `while`, `each`, short routine and template as an operand | 26,361 | 41.7 MB | valid code fails |
-| only expressions as pipe stages | 23,385 | 37.6 MB | valid code fails |
+The grammar has about 1,570 states that differ in what they mean. The rest are
+copies, which tree-sitter keeps apart when their tokens overlap or when a token
+that is possible in one of them would change how another reads. A rule stays
+small when:
+
+- a mark such as the `+` of `+fun` is a token of its own;
+- a rule does not list `comment`, which is allowed everywhere already;
+- a value with something special behind it, as the `=` behind `[drf]p`, is a
+  `plain_value` and not every expression, whose end can be a whole routine.
 
 The intended consumer path is:
 

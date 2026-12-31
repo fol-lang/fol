@@ -501,9 +501,16 @@ fn renameable(
             || mapping.package_root.is_none();
         let is_fetched = path.components().any(|part| part.as_os_str() == ".fol");
         if !is_ours || is_fetched {
+            let (start, end) = (name.range.start, name.range.end);
+            let line = document.line_slice(start.line).map(|(_, line)| line);
+            let written: String = line
+                .unwrap_or_default()
+                .chars()
+                .skip(start.character as usize)
+                .take(end.character.saturating_sub(start.character) as usize)
+                .collect();
             return Err(refused(format_args!(
-                "`{}` is declared outside the workspace, in {file}",
-                target.name
+                "`{written}` is declared outside the workspace, in {file}"
             )));
         }
     }

@@ -128,8 +128,7 @@ fun[] pointers(
         (stmt
           (assignment_stmt
             (deref_target
-              (expr_atom
-                (identifier)))
+              (identifier))
             (expr
               (expr_atom
                 (integer_literal)))))

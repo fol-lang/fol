@@ -1140,7 +1140,7 @@ mod tests {
         for needle in [
             "(use_decl \"use\" @keyword.import)",
             "(var_decl \"var\" @keyword)",
-            "(var_decl \"@var\" @keyword)",
+            "(var_decl [\"+\" \"-\" \"~\" \"!\" \"?\" \"@\"] @keyword)",
             "(con_decl \"con\" @keyword)",
             "(lab_decl \"lab\" @keyword)",
             "(fun_decl \"fun\" @keyword.function)",
@@ -1805,11 +1805,11 @@ mod tests {
             .lines()
             .filter(|line| line.contains("capture:"))
             .filter(|line| line.contains("keyword"))
-            .filter(|line| line.contains("text: `@var`"))
+            .filter(|line| line.contains("text: `@`"))
             .count();
         assert_eq!(
             owned_declarations, 2,
-            "both owned allocation declarations should capture '@var' as a keyword:\n{stdout}"
+            "both owned allocation declarations should capture '@' as a keyword:\n{stdout}"
         );
     }
 
