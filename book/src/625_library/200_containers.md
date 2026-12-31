@@ -174,7 +174,7 @@ fun[exp] heap_pop(T: ord + clone)(values: vec[T]): vec[T]
 fun[exp] heap_drain(T: ord + clone)(values: vec[T]): vec[T]
 
 typ[exp] Queue(T): rec = { slots: vec[opt[T]], head: int, count: int };
-typ[exp] QueuePop(T): rec = { value: opt[T], queue: Queue[T] };
+typ[exp] QueuePop(T): rec = { queue: Queue[T], value: opt[T] };
 fun[exp] queue_new(T)(): Queue[T]
 fun[exp] queue_len(T)(q[bor]: Queue[T]): int
 fun[exp] queue_is_empty(T)(q[bor]: Queue[T]): bol
@@ -184,7 +184,7 @@ fun[exp] queue_peek_front(T: clone)(q[bor]: Queue[T]): opt[T]
 fun[exp] queue_to_vec(T: clone)(q[bor]: Queue[T]): vec[T]
 
 typ[exp] Deque(T): rec = { slots: vec[opt[T]], head: int, count: int };
-typ[exp] DequePop(T): rec = { value: opt[T], deque: Deque[T] };
+typ[exp] DequePop(T): rec = { deque: Deque[T], value: opt[T] };
 fun[exp] deque_new(T)(): Deque[T]
 fun[exp] deque_len(T)(d[bor]: Deque[T]): int
 fun[exp] deque_is_empty(T)(d[bor]: Deque[T]): bol

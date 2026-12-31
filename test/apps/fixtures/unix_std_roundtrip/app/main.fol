@@ -130,7 +130,7 @@ pro[] main(): int = {
     var sh_args: vec[str] = { "-c", "exit 7" };
     var sh_env: vec[str] = { "FOL_CHILD_MARK=1" };
     var sh_io: vec[int] = { 0 - 1, 0 - 1, 0 - 1 };
-    var ch: std::os::Child = std::os::spawn_ex(
+    var[mut] ch: std::os::Child = std::os::spawn_ex(
         "/bin/sh",
         [bor]sh_args,
         root,
@@ -139,7 +139,7 @@ pro[] main(): int = {
         std::os::SPAWN_NEW_PGROUP,
     ) || std::os::child_from_handle(0 - 1);
     fails = fails + check_ok("spawn_ex", std::os::child_handle([bor]ch) > 0);
-    var wi: vec[int] = std::os::wait_info([bor]ch, true) || no_int();
+    var wi: vec[int] = std::os::wait_info([mut, bor]ch, true) || no_int();
     fails = fails + check_ok("wait_info exited 7", .len(wi) == 2 and wi[0] == 1 and wi[1] == 7);
 
     var un: vec[str] = std::os::uname() || no_str();

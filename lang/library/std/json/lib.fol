@@ -237,12 +237,12 @@ fun parse_hex4(bytes[bor]: vec[u8], start: Cursor): ParsedInt / Error = {
     var[mut] i: int = 0;
     loop (i < 4) {
         var b: u8 = bytes[c.pos];
-        c = step_byte(b, c);
         var d: int = chars::digit_value(.int_to_chr(.widen(b)));
         if (d < 0) {
             report cur_err(c, "invalid hex digit in \\u escape");
         } else {
         };
+        c = step_byte(b, c);
         unit = unit * 16 + d;
         i = i + 1;
     };
@@ -259,6 +259,7 @@ fun parse_string_raw(bytes[bor]: vec[u8], start: Cursor): ParsedStr / Error = {
     var[mut] out: vec[u8] = {};
     loop (c.pos < total) {
         var b: u8 = bytes[c.pos];
+        var cur_b: Cursor = c;
         c = step_byte(b, c);
         if (b == 34) {
             return { text = .str_from_bytes(out), cur = c };
@@ -266,7 +267,7 @@ fun parse_string_raw(bytes[bor]: vec[u8], start: Cursor): ParsedStr / Error = {
         };
         var bi: int = .widen(b);
         if (bi < 32) {
-            report cur_err(c, "unescaped control character in string");
+            report cur_err(cur_b, "unescaped control character in string");
         } else {
         };
         if (b == 92) {
@@ -275,6 +276,7 @@ fun parse_string_raw(bytes[bor]: vec[u8], start: Cursor): ParsedStr / Error = {
             } else {
             };
             var esc: u8 = bytes[c.pos];
+            var cur_esc: Cursor = c;
             c = step_byte(esc, c);
             if (esc == 34 or esc == 92 or esc == 47) {
                 out.push(esc);
@@ -320,7 +322,7 @@ fun parse_string_raw(bytes[bor]: vec[u8], start: Cursor): ParsedStr / Error = {
                                             out.push(part);
                                         };
                                     } else {
-                                        report cur_err(c, "invalid string escape");
+                                        report cur_err(cur_esc, "invalid string escape");
                                     };
                                 };
                             };

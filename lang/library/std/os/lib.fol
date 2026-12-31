@@ -182,7 +182,7 @@ typ[exp] Child()(fin): rec = {
 };
 
 pro[exp] (Child)finalize(): non = {
-    if (self.handle >= 0) {
+    if (self.handle > 0) {
         .child_wait(self.handle);
     } else {
     };
@@ -340,12 +340,12 @@ fun cmd_is_plain(cmd[bor]: Command): bol = {
 
 pro cmd_run_pipes(cmd[bor]: Command, has_stdin: bol, stdin_text: str): Output / Error = {
     var out_pipe: vec[int] = .pipe_open();
-    if (.len(out_pipe) < 2) {
+    if (.len(out_pipe) < 2 or out_pipe[0] < 0 or out_pipe[1] < 0) {
         report last_error();
     } else {
     };
     var err_pipe: vec[int] = .pipe_open();
-    if (.len(err_pipe) < 2) {
+    if (.len(err_pipe) < 2 or err_pipe[0] < 0 or err_pipe[1] < 0) {
         .file_close(out_pipe[0]);
         .file_close(out_pipe[1]);
         report last_error();
@@ -355,7 +355,7 @@ pro cmd_run_pipes(cmd[bor]: Command, has_stdin: bol, stdin_text: str): Output / 
     var[mut] in_write: int = 0 - 1;
     if (has_stdin) {
         var in_pipe: vec[int] = .pipe_open();
-        if (.len(in_pipe) < 2) {
+        if (.len(in_pipe) < 2 or in_pipe[0] < 0 or in_pipe[1] < 0) {
             .file_close(out_pipe[0]);
             .file_close(out_pipe[1]);
             .file_close(err_pipe[0]);
@@ -380,53 +380,112 @@ pro cmd_run_pipes(cmd[bor]: Command, has_stdin: bol, stdin_text: str): Output / 
     } else {
     };
     var[mut] child: Child = { handle = ch };
+    var in_bytes: vec[u8] = .str_bytes(stdin_text);
+    var in_total: int = .len(in_bytes);
+    var[mut] in_pos: int = 0;
+    var[mut] in_open: bol = false;
     if (in_write >= 0) {
-        var in_bytes: vec[u8] = .str_bytes(stdin_text);
-        if (.len(in_bytes) > 0) {
-            .file_write(in_write, [mov]in_bytes);
+        if (in_total > 0) {
+            .fd_set_nonblock(in_write, true);
+            in_open = true;
         } else {
+            .file_close(in_write);
+            in_write = 0 - 1;
         };
-        .file_close(in_write);
     } else {
     };
+    .fd_set_nonblock(out_pipe[0], true);
+    .fd_set_nonblock(err_pipe[0], true);
     var[mut] out_bytes: vec[u8] = {};
     var[mut] err_bytes: vec[u8] = {};
     var[mut] out_open: bol = true;
     var[mut] err_open: bol = true;
-    loop (out_open or err_open) {
+    loop (in_open or out_open or err_open) {
         var[mut] watch: vec[int] = {};
-        if (out_open) { watch.push(out_pipe[0]); };
-        if (err_open) { watch.push(err_pipe[0]); };
-        var ready: vec[int] = .file_poll_read([mov]watch, 100);
-        if (.len(ready) == 0 and failed()) {
-            out_open = false;
-            err_open = false;
+        var[mut] ev: vec[int] = {};
+        if (in_open) {
+            watch.push(in_write);
+            ev.push(4);
+        };
+        if (out_open) {
+            watch.push(out_pipe[0]);
+            ev.push(1);
+        };
+        if (err_open) {
+            watch.push(err_pipe[0]);
+            ev.push(1);
+        };
+        var rev: vec[int] = .fd_poll([cln]watch, [mov]ev, 100);
+        if (.len(rev) == 0 and failed()) {
+            if (error_kind() != ERR_INTERRUPTED) {
+                in_open = false;
+                out_open = false;
+                err_open = false;
+            };
         } else {
             var[mut] i: int = 0;
-            loop (i < .len(ready)) {
-                var h: int = ready[i];
-                if (h == out_pipe[0] and out_open) {
-                    var chunk: vec[u8] = .file_read(out_pipe[0], 4096);
-                    if (.len(chunk) == 0) {
-                        out_open = false;
-                    } else {
-                        each (b in chunk) { out_bytes.push(b); };
-                    };
-                } else {
-                    if (h == err_pipe[0] and err_open) {
-                        var echunk: vec[u8] = .file_read(err_pipe[0], 4096);
-                        if (.len(echunk) == 0) {
-                            err_open = false;
+            loop (i + 1 < .len(rev)) {
+                var h: int = rev[i];
+                var r: int = rev[i + 1];
+                if (r != 0) {
+                    if (h == in_write and in_open) {
+                        if (.bit_and(r, 24) != 0) {
+                            .file_close(in_write);
+                            in_write = 0 - 1;
+                            in_open = false;
                         } else {
-                            each (b in echunk) { err_bytes.push(b); };
+                            var[mut] piece: vec[u8] = {};
+                            var end: int = .min(in_pos + 4096, in_total);
+                            var[mut] k: int = in_pos;
+                            loop (k < end) {
+                                piece.push(in_bytes[k]);
+                                k = k + 1;
+                            };
+                            var wn: int = .file_write(in_write, [mov]piece);
+                            if (wn > 0) {
+                                in_pos = in_pos + wn;
+                                if (in_pos >= in_total) {
+                                    .file_close(in_write);
+                                    in_write = 0 - 1;
+                                    in_open = false;
+                                };
+                            } else {
+                                if (wn == 0 or (error_kind() != ERR_WOULD_BLOCK and error_kind() != ERR_INTERRUPTED)) {
+                                    .file_close(in_write);
+                                    in_write = 0 - 1;
+                                    in_open = false;
+                                };
+                            };
                         };
                     } else {
+                        if (h == out_pipe[0] and out_open) {
+                            var chunk: vec[u8] = .file_read(out_pipe[0], 4096);
+                            if (.len(chunk) > 0) {
+                                each (b in chunk) { out_bytes.push(b); };
+                            } else {
+                                if (not failed() or (error_kind() != ERR_WOULD_BLOCK and error_kind() != ERR_INTERRUPTED)) {
+                                    out_open = false;
+                                };
+                            };
+                        } else {
+                            if (h == err_pipe[0] and err_open) {
+                                var echunk: vec[u8] = .file_read(err_pipe[0], 4096);
+                                if (.len(echunk) > 0) {
+                                    each (b in echunk) { err_bytes.push(b); };
+                                } else {
+                                    if (not failed() or (error_kind() != ERR_WOULD_BLOCK and error_kind() != ERR_INTERRUPTED)) {
+                                        err_open = false;
+                                    };
+                                };
+                            };
+                        };
                     };
                 };
-                i = i + 1;
+                i = i + 2;
             };
         };
     };
+    if (in_write >= 0) { .file_close(in_write); };
     .file_close(out_pipe[0]);
     .file_close(err_pipe[0]);
     var status: int = await_child([mut, bor]child) || report;
@@ -542,7 +601,11 @@ pro[exp] wait_info(child[mut, bor]: Child, block: bol): vec[int] / Error = {
 
 pro[exp] signal_child(child[bor]: Child, signum: int): non / Error = {
     if (.child_kill(child.handle, signum) != 0) {
-        report last_error();
+        if (failed()) {
+            report last_error();
+        } else {
+        };
+        report make_error(ERR_INVALID_INPUT, "unknown child handle");
     } else {
     };
     return;

@@ -48,8 +48,16 @@ fun[exp] round_to(value: flt, decimals: int): flt = {
         return value;
     } else {
     };
+    if (.flt_abs(value) >= 4503599627370496.0) {
+        return value;
+    } else {
+    };
     if (decimals <= 0) {
-        return .int_to_flt(.flt_round(value));
+        if (value >= 0.0) {
+            return .flt_floor_f(value + 0.5);
+        } else {
+            return .flt_ceil_f(value - 0.5);
+        };
     } else {
     };
     var[mut] scale: flt = 1.0;
@@ -59,7 +67,16 @@ fun[exp] round_to(value: flt, decimals: int): flt = {
         scale = scale * 10.0;
         i = i + 1;
     };
-    return .int_to_flt(.flt_round(value * scale)) / scale;
+    var scaled: flt = value * scale;
+    if (.flt_is_finite(scaled) == false or .flt_abs(scaled) >= 4503599627370496.0) {
+        return value;
+    } else {
+    };
+    if (scaled >= 0.0) {
+        return .flt_floor_f(scaled + 0.5) / scale;
+    } else {
+        return .flt_ceil_f(scaled - 0.5) / scale;
+    };
 };
 
 // Integer and bitwise operations.

@@ -57,9 +57,9 @@ rz-=-1
 pto=[ok
 ]
 ptw=0
-pto-=[-1,-1,]
+pto-=[]
    pto- kind=13 invalid cols
-ptoh=[-1,-1,]
+ptoh=[]
    ptoh kind=13 invalid rows
 ck=5
 ad=5

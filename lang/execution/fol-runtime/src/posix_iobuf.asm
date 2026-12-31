@@ -12,17 +12,17 @@ iobuf_next:
 
 .section .text, align=16
 
-// Borrows a pinned buffer entry (users++), or returns -4110 if unknown.
+// Borrows a pinned buffer entry (users++), or returns -4202 if unknown.
 .export fn __fol_rt_iobuf_get(handle: i64) -> ptr {
     sub rsp, 8
-    mov rax, -4110
+    mov rax, -4202
     test rdi, rdi
     jle .done
     lea rsi, [rdi - 1]
     lea rdi, [rip + @iobuf_table]
     xor edx, edx
     call @__fol_rt_slots_load
-    mov rcx, -4110
+    mov rcx, -4202
     test rax, rax
     cmovz rax, rcx
 .done:
@@ -93,7 +93,7 @@ iobuf_next:
 // Detaches a pinned buffer handle; backing memory frees once all pins release.
 .export fn fol_rt_iobuf_free(handle: i64) -> i64 {
     sub rsp, 8
-    mov rax, -4110
+    mov rax, -4202
     test rdi, rdi
     jle .finish
     lea rsi, [rdi - 1]
@@ -101,7 +101,7 @@ iobuf_next:
     mov edx, 1
     call @__fol_rt_slots_load
     mov rdi, rax
-    mov rax, -4110
+    mov rax, -4202
     test rdi, rdi
     jz .finish
     call @__fol_rt_iobuf_put

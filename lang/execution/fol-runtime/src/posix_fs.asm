@@ -887,6 +887,11 @@ fn make_tree(path: ptr, len: u64) -> i64 {
 .export fn fol_rt_create_dir_exclusive(p: ptr, len: u64, mode: i64) -> i64 {
     push rbx; push r12; push r13
     mov r13, rdx
+    mov rax, -4142
+    test r13, r13
+    js .finish
+    cmp r13, 0xfff
+    ja .finish
     call @__fol_rt_cpath
     mov rbx, rax
     mov rax, -4100
@@ -894,7 +899,6 @@ fn make_tree(path: ptr, len: u64) -> i64 {
     jz .finish
     mov rdi, rbx
     mov rsi, r13
-    and esi, 0xfff
     mov eax, 83
     syscall
     mov r12, rax
@@ -1383,6 +1387,60 @@ fn temp_path() -> ptr {
     mov rdi, rax
     call @__fol_rt_finish
     pop r13; pop r12; pop rbx
+    ret
+}
+
+// Opens a file with explicit POSIX flags (O_CLOEXEC added) and permission mode.
+.export fn fol_rt_file_open_flags(p: ptr, len: u64, flags: i64, mode: i64) -> i64 {
+    push rbx; push r12; push r13; push r14; push r15
+    mov r12, rdi
+    mov r13, rsi
+    mov r14, rdx
+    mov r15, rcx
+    mov rax, -4141
+    test r14, r14
+    js .finish
+    movsxd rcx, r14d
+    cmp rcx, r14
+    jne .finish
+    mov rax, -4142
+    test r15, r15
+    js .finish
+    cmp r15, 0xfff
+    ja .finish
+    mov edi, 1
+    call @__fol_rt_fd_reserve
+    test rax, rax
+    js .finish
+    mov rbx, rax
+    mov rdi, r12
+    mov rsi, r13
+    call @__fol_rt_cpath
+    mov r12, rax
+    mov rax, -4100
+    test r12, r12
+    jz .finish
+    mov edi, 2
+    mov rsi, r12
+    mov edx, r14d
+    or edx, 0x80000
+    mov ecx, r15d
+    call @__fol_rt_retry
+    mov r13, rax
+    mov rdi, r12
+    call @__fol_rt_cpath_free
+    mov rax, r13
+    test rax, rax
+    js .finish
+    mov rdi, rbx
+    mov esi, eax
+    xor edx, edx
+    call @__fol_rt_fd_insert
+    mov rax, rbx
+.finish:
+    mov rdi, rax
+    call @__fol_rt_finish
+    pop r15; pop r14; pop r13; pop r12; pop rbx
     ret
 }
 

@@ -214,12 +214,6 @@ fun[exp] bytes_equal_ct(left[bor]: vec[u8], right[bor]: vec[u8]): bol = {
 
 // Overwrites every byte of `buf` in place with zero without dead-store elision.
 pro[exp] secure_zero(buf[mut, bor]: vec[u8]): non = {
-    var n: int = .len(buf);
-    var[mut] i: int = 0;
-    loop (i < n) {
-        buf[i] = 0;
-        i = i + 1;
-    };
-    var _fenced: int = .bytes_zero(buf);
+    var _wiped: int = .bytes_zero(buf);
     return;
 };

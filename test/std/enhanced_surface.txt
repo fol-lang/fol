@@ -89,3 +89,15 @@ ok fmt_align
 ok path_sep_rel
 ok csv_rfc4180_newline
 ok codec_bytes
+ok fs_create_dir_excl_ok
+ok fs_create_dir_excl_dup
+ok fs_open_flags
+ok fs_datasync
+ok fs_open_flags_read
+ok hash_secure_zero_inplace
+ok math_round_to_large
+ok csv_non_ascii_sep
+ok os_cmd_large_stdin
+ok unix_iobuf_double_free_err
+ok unix_iobuf_err_msg
+ok unix_uring_max_events_bound

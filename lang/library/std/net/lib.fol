@@ -393,7 +393,7 @@ pro[exp] udp_local_addr(sock[bor]: UdpSocket): str / Error = {
 
 pro[exp] udp_recv_from(sock[bor]: UdpSocket): UdpTextPacket / Error = {
     var pair: vec[str] = .udp_recv_from(sock.handle);
-    if (.len(pair) < 2) {
+    if (.len(pair) < 2 or os::failed()) {
         report os::last_error();
     } else {
     };
