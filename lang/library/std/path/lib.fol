@@ -3,7 +3,7 @@
 
 use strn: loc = {"../strn"};
 
-con SEP: str = "/";
+con[exp] SEP: str = "/";
 // A one-character literal infers as `chr` where nothing expects a `str`, so the
 // comparisons below go through typed constants rather than inline literals.
 con DOT: str = ".";
@@ -145,12 +145,46 @@ fun[exp] normalize(value: str): str = {
         };
         i = i + 1;
     };
-    var joined: str = strn::join(kept, SEP);
+    var joined: str = strn::join([bor]kept, SEP);
     if (rooted) {
         return SEP + joined;
     } else {
     };
     return joined;
+};
+
+// Computes the relative path from `base` to `target` using textual normalization.
+fun[exp] relative_to(target: str, base: str): str = {
+    var norm_target: str = normalize(target);
+    var norm_base: str = normalize(base);
+    if (is_absolute(norm_target) != is_absolute(norm_base)) {
+        return norm_target;
+    } else {
+    };
+    var t_parts: vec[str] = components(norm_target);
+    var b_parts: vec[str] = components(norm_base);
+    var t_len: int = .len(t_parts);
+    var b_len: int = .len(b_parts);
+    var[mut] common: int = 0;
+    loop (common < t_len and common < b_len and t_parts[common] == b_parts[common]) {
+        common = common + 1;
+    };
+    var[mut] out: vec[str] = {};
+    var[mut] up_idx: int = common;
+    loop (up_idx < b_len) {
+        out.push(UP);
+        up_idx = up_idx + 1;
+    };
+    var[mut] down: int = common;
+    loop (down < t_len) {
+        out.push(t_parts[down]);
+        down = down + 1;
+    };
+    if (.len(out) == 0) {
+        return DOT;
+    } else {
+    };
+    return strn::join([bor]out, SEP);
 };
 
 thm[exp] is_absolute_empty_false: is_absolute("") == false = prf {

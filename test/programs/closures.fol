@@ -31,16 +31,17 @@ fun (Pipeline)run(values: vec[int]): vec[int] = {
     var[mut] current: vec[int] = values;
     for (stage in self.stages) {
         when (stage) {
-            is (Stage::Map(step)) { current = std::iter::map_to(current, step); }
-            is (Stage::Keep(test)) { current = std::iter::filter(current, test); }
-            is (Stage::Limit(count)) { current = std::iter::take(current, count); }
+            is (Stage::Map(step)) { current = std::iter::map_to([bor]current, step); }
+            is (Stage::Keep(test)) { current = std::iter::filter([bor]current, test); }
+            is (Stage::Limit(count)) { current = std::iter::take([bor]current, count); }
         };
     };
     return current;
 };
 
 fun[] show(values: vec[int]): str = {
-    return std::strn::join(std::iter::map_to(values, std::fmt::int_to_str), " ");
+    var mapped: vec[str] = std::iter::map_to([bor]values, std::fmt::int_to_str);
+    return std::strn::join([bor]mapped, " ");
 };
 
 typ Rule: rec = { word: str, test: Test };
@@ -82,13 +83,13 @@ pro[] main(): int = {
     std::io::echo_str(show(odd_triples.run(numbers)));
     std::io::echo_str(show(shifted.run(numbers)));
     std::io::echo_int(.len(base.run(numbers)));
-    std::io::echo_str(show(std::iter::filter(numbers, both(divisible(2), negate(divisible(3))))));
+    std::io::echo_str(show(std::iter::filter([bor]numbers, both(divisible(2), negate(divisible(3))))));
     var grow: Step = repeat(chain(times(2), add(1)), 5);
     std::io::echo_int(grow(1));
     var rules: vec[Rule] = { { word = "fizz", test = divisible(3) }, { word = "buzz", test = divisible(5) } };
     var[mut] words: vec[str] = {};
-    for (n in std::iter::take(numbers, 15)) { words.push(fizz(rules, n)); };
-    std::io::echo_str(std::strn::join(words, " "));
+    for (n in std::iter::take([bor]numbers, 15)) { words.push(fizz(rules, n)); };
+    std::io::echo_str(std::strn::join([bor]words, " "));
     var root: flt = root_of(fun (x: flt): flt = { return x * x - 2.0; }, 1.0);
     std::io::echo_str(std::fmt::float_to_str(root, 6));
     var[mut] value: int = 5;

@@ -6,17 +6,17 @@
 
 (thm half_sum_max_returns () () (.ret (basic::half_sum 9223372036854775807 1)) evl)
 
-(thm sign_five_zero () () (== (std::nums::sign_int 5) 0) evl)
+(thm sign_five_zero () () (== (std::math::sign_int 5) 0) evl)
 
 (thm safe_div_zero_returns () ((a int)) (.ret (basic::safe_div a 0))
   (unf basic::safe_div) lia)
 
-(thm gcd_min_returns () () (.ret (std::nums::gcd (neg 9223372036854775808) 0)) evl)
+(thm gcd_min_returns () () (.ret (std::math::gcd (neg 9223372036854775808) 0)) evl)
 
-(thm every_int_even () ((v int)) (std::nums::is_even v)
-  (unf std::nums::is_even) lia)
+(thm every_int_even () ((v int)) (std::math::is_even v)
+  (unf std::math::is_even) lia)
 
-(thm clamp_below_low () ((v int) (lo int) (hi int)) (<= (std::nums::clamp_int v lo hi) lo)
-  (unf std::nums::clamp_int) lia)
+(thm clamp_below_low () ((v int) (lo int) (hi int)) (<= (std::math::clamp_int v lo hi) lo)
+  (unf std::math::clamp_int) lia)
 
 (thm safe_div_reports_eight () () (.rpt (basic::safe_div 1 0) 8) evl)

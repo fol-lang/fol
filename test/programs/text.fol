@@ -25,14 +25,14 @@ fun[] table(columns: vec[Column], rows: vec[vec[str]]): str = {
         head.push(fit(column.title, column));
         rule.push(std::strn::repeat("=", column.width));
     };
-    var[mut] lines: vec[str] = { std::strn::join(head, "|"), std::strn::join(rule, "+") };
+    var[mut] lines: vec[str] = { std::strn::join([bor]head, "|"), std::strn::join([bor]rule, "+") };
     for (row in rows) {
         var[mut] cells: vec[str] = {};
         var[mut] index: int = 0;
         for (cell in row) { cells.push(fit(cell, columns[index])); index = index + 1; };
-        lines.push(std::strn::join(cells, "|"));
+        lines.push(std::strn::join([bor]cells, "|"));
     };
-    return std::strn::join(lines, "\n");
+    return std::strn::join([bor]lines, "\n");
 };
 
 fun[] wrap(text: str, width: int): vec[str] = {
@@ -64,7 +64,9 @@ fun[] parse_document(source: str): vec[Block] = {
     var[mut] bullets: vec[str] = {};
     var[mut] code: vec[str] = {};
     var[mut] in_code: bol = false;
-    for (line in std::vecs::concat(std::strn::split(source, "\n"), { "" })) {
+    var raw_lines: vec[str] = std::strn::split(source, "\n");
+    var tail: vec[str] = { "" };
+    for (line in std::vecs::concat([bor]raw_lines, [bor]tail)) {
         var fence: bol = std::strn::starts_with(line, "~~~");
         if (in_code and not fence) {
             code.push(line);
@@ -74,11 +76,11 @@ fun[] parse_document(source: str): vec[Block] = {
             var plain: bol = not (bullet or fence or level > 0 or .len(line) == 0);
             if (not bullet and .len(bullets) > 0) { blocks.push(Block::Bullets(bullets)); bullets = {}; };
             if (not plain and .len(paragraph) > 0) {
-                blocks.push(Block::Paragraph(std::strn::join(paragraph, " ")));
+                blocks.push(Block::Paragraph(std::strn::join([bor]paragraph, " ")));
                 paragraph = {};
             };
             if (fence) {
-                if (in_code) { blocks.push(Block::Code(std::strn::join(code, "\n"))); code = {}; };
+                if (in_code) { blocks.push(Block::Code(std::strn::join([bor]code, "\n"))); code = {}; };
                 in_code = not in_code;
             } else if (bullet) {
                 bullets.push(std::strn::strip_prefix(line, "- "));
@@ -117,8 +119,8 @@ fun[] to_html(block: Block): str = {
         }
         is (Block::Paragraph(text)) { return "<p>" + emphasis(text) + "</p>"; }
         is (Block::Bullets(items)) {
-            var tagged: vec[str] = std::iter::map_to(items, fun (item: str): str = { return "<li>" + emphasis(item) + "</li>"; });
-            return "<ul>" + std::strn::join(tagged, "") + "</ul>";
+            var tagged: vec[str] = std::iter::map_to([bor]items, fun (item: str): str = { return "<li>" + emphasis(item) + "</li>"; });
+            return "<ul>" + std::strn::join([bor]tagged, "") + "</ul>";
         }
         is (Block::Code(text)) { return "<pre>" + escape(text) + "</pre>"; }
     };

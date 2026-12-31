@@ -14,15 +14,15 @@ use fol_proof::Session;
 const GATE_ROUTINES: &[&str] = &[
     "basic::half_sum",
     "basic::safe_div",
-    "std::nums::clamp_int",
-    "std::nums::sign_int",
-    "std::nums::is_even",
-    "std::nums::gcd",
+    "std::math::clamp_int",
+    "std::math::sign_int",
+    "std::math::is_even",
+    "std::math::gcd",
 ];
 
 fn reflected_session(ws: &fol_lower::LoweredWorkspace) -> (Session, Reflector<'_>) {
     let opts =
-        ReflectOptions::read("(dec std::nums::gcd 0 (big::nat_abs b))").expect("measures read");
+        ReflectOptions::read("(dec std::math::gcd 0 (big::nat_abs b))").expect("measures read");
     let mut s = common::session();
     let mut r = Reflector::new(ws, opts);
     for p in GATE_ROUTINES {
@@ -85,18 +85,18 @@ fn false_theorems_about_exec_code_are_refused() {
 fn show_prints_the_reflected_definition() {
     let ws = basic();
     let (mut s, r) = reflected_session(&ws);
-    let gcd = r.show(&mut s, "std::nums::gcd").expect("gcd is reflected");
+    let gcd = r.show(&mut s, "std::math::gcd").expect("gcd is reflected");
     assert!(
-        gcd.contains("fun std::nums::gcd(left: int, right: int): int = {"),
+        gcd.contains("fun std::math::gcd(left: int, right: int): int = {"),
         "{gcd}"
     );
     assert!(gcd.contains("check .abs(left) fits int;"), "{gcd}");
     assert!(
-        gcd.contains("fun std::nums::gcd::loop_b(a: int, b: int): int = {"),
+        gcd.contains("fun std::math::gcd::loop_b(a: int, b: int): int = {"),
         "{gcd}"
     );
     assert!(
-        gcd.contains("tail std::nums::gcd::loop_b(b, (a % b));"),
+        gcd.contains("tail std::math::gcd::loop_b(b, (a % b));"),
         "{gcd}"
     );
     let div = r

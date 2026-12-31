@@ -1,3 +1,7 @@
+use os: loc = {"../os"};
+
+ali[exp] Error: os::Error;
+
 fun[exp] sub(text: str, start: int, count: int): str = {
     return .str_sub(text, start, count);
 };
@@ -30,18 +34,18 @@ fun[exp] to_flt(text: str, fallback: flt): flt = {
     return .parse_flt(text, fallback);
 };
 
-fun[exp] parse_flt(text: str): flt / str = {
+fun[exp] parse_flt(text: str): flt / Error = {
     var value: flt = .parse_flt_strict(text);
     if (.flt_is_finite(value) == false) {
-        report "invalid finite float";
+        report os::make_error(os::ERR_PARSE, "invalid finite float");
     };
     return value;
 };
 
-fun[exp] parse_u64(text: str): u64 / str = {
+fun[exp] parse_u64(text: str): u64 / Error = {
     var total: int = .len(text);
     if (total == 0) {
-        report "empty unsigned integer";
+        report os::make_error(os::ERR_PARSE, "empty unsigned integer");
     };
     var max_div_10: u64 = 1844674407370955161;
     var max_mod_10: u64 = 5;
@@ -50,16 +54,44 @@ fun[exp] parse_u64(text: str): u64 / str = {
     loop (i < total) {
         var b: int = .str_byte(text, i);
         if (b < 48 or b > 57) {
-            report "invalid unsigned integer";
+            report os::make_error(os::ERR_PARSE, "invalid unsigned integer");
         };
-        var digit: u64 = .narrow(b - 48) || report "invalid digit";
+        var digit: u64 = .narrow(b - 48) || report os::make_error(os::ERR_PARSE, "invalid digit");
         if (acc > max_div_10 or (acc == max_div_10 and digit > max_mod_10)) {
-            report "unsigned integer overflow";
+            report os::make_error(os::ERR_PARSE, "unsigned integer overflow");
         };
         acc = acc * 10 + digit;
         i = i + 1;
     };
     return acc;
+};
+
+fun[exp] byte_len(text: str): int = {
+    return .str_byte_len(text);
+};
+
+fun[exp] char_len(text: str): int = {
+    return .str_char_len(text);
+};
+
+fun[exp] display_width(text: str): int = {
+    return .str_width(text);
+};
+
+fun[exp] is_valid_utf8(text: str): bol = {
+    return .str_valid_utf8(text);
+};
+
+fun[exp] bytes_valid_utf8(bytes[bor]: vec[u8]): bol = {
+    return .bytes_valid_utf8([cln]bytes);
+};
+
+fun[exp] to_bytes(text: str): vec[u8] = {
+    return .str_bytes(text);
+};
+
+fun[exp] from_bytes(bytes[bor]: vec[u8]): str = {
+    return .str_from_bytes([cln]bytes);
 };
 
 // Most of what follows is FOL over the primitives above. The exceptions are the
@@ -328,7 +360,7 @@ fun[exp] lines(text: str): vec[str] = {
 ");
 };
 
-fun[exp] join(parts: vec[str], sep: str): str = {
+fun[exp] join(parts[bor]: vec[str], sep: str): str = {
     var sep_bytes: vec[u8] = .str_bytes(sep);
     var[mut] built: vec[u8] = {};
     var[mut] i: int = 0;
@@ -414,4 +446,113 @@ fun[exp] same_text(left: str, right: str): bol = {
 // duplicate detection. Lossy by design.
 fun[exp] search_key(text: str): str = {
     return .str_lower(nfkc(text));
+};
+
+typ[exp] SplitPair: rec = {
+    before: str,
+    after: str,
+};
+
+fun[exp] split_once(text: str, sep: str): opt[SplitPair] = {
+    var width: int = .len(sep);
+    if (width == 0) {
+        return nil;
+    } else {
+    };
+    var hit: int = .str_find(text, sep);
+    if (hit < 0) {
+        return nil;
+    } else {
+    };
+    var before: str = .str_sub(text, 0, hit);
+    var after: str = .str_sub(text, hit + width, .len(text) - hit - width);
+    return { before = before, after = after };
+};
+
+fun[exp] split_n(text: str, sep: str, max_parts: int): vec[str] = {
+    var[mut] parts: vec[str] = {};
+    if (max_parts <= 0) {
+        return parts;
+    } else {
+    };
+    var width: int = .len(sep);
+    if (width == 0 or max_parts == 1) {
+        parts.push(text);
+        return parts;
+    } else {
+    };
+    var[mut] start: int = 0;
+    var[mut] taken: int = 1;
+    var[mut] hit: int = .str_find_from(text, sep, start);
+    loop (hit >= 0 and taken < max_parts) {
+        parts.push(.str_sub(text, start, hit - start));
+        start = hit + width;
+        taken = taken + 1;
+        hit = .str_find_from(text, sep, start);
+    };
+    parts.push(.str_sub(text, start, .len(text) - start));
+    return parts;
+};
+
+fun[exp] words(text: str): vec[str] = {
+    var chars: vec[chr] = .str_chars(text);
+    var total: int = .len(chars);
+    var[mut] out: vec[str] = {};
+    var[mut] cur: vec[chr] = {};
+    var[mut] i: int = 0;
+    loop (i < total) {
+        if (.chr_is_space(chars[i])) {
+            if (.len(cur) > 0) {
+                out.push(.str_from_chars([mov]cur));
+                cur = {};
+            } else {
+            };
+        } else {
+            cur.push(chars[i]);
+        };
+        i = i + 1;
+    };
+    if (.len(cur) > 0) {
+        out.push(.str_from_chars([mov]cur));
+    } else {
+    };
+    return out;
+};
+
+fun[exp] eq_ignore_case(left: str, right: str): bol = {
+    return .str_lower(left) == .str_lower(right);
+};
+
+// Greedy word wrap targeting `width` display columns per line.
+fun[exp] wrap(text: str, width: int): vec[str] = {
+    var[mut] out: vec[str] = {};
+    if (width <= 0) {
+        out.push(text);
+        return out;
+    } else {
+    };
+    var tokens: vec[str] = words(text);
+    var n: int = .len(tokens);
+    if (n == 0) {
+        return out;
+    } else {
+    };
+    var[mut] line: str = tokens[0];
+    var[mut] line_w: int = .str_width(line);
+    var[mut] i: int = 1;
+    loop (i < n) {
+        var w: str = tokens[i];
+        var ww: int = .str_width(w);
+        if (line_w + 1 + ww <= width) {
+            line = line + " " + w;
+            line_w = line_w + 1 + ww;
+        } else {
+            out.push(line);
+            line = w;
+            line_w = ww;
+        };
+        i = i + 1;
+    };
+    out.push(line);
+    return out;
 };

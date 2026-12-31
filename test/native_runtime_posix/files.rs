@@ -537,9 +537,22 @@ fn watched_changes(c: &Case) {
     c.note("flags", unsafe {
         (crate::fcntl(fd, 1), crate::fcntl(fd, 3))
     });
-    let read = |handle| {
+    let mut cookies = std::collections::BTreeMap::<Vec<u8>, Vec<u8>>::new();
+    let mut read = |handle| {
         let mut shown = texts(|out| (a.fol_rt_inotify_read)(handle, out));
         shown.truncate(3000);
+        for chunk in shown.chunks_exact_mut(4) {
+            if let Some(Text(raw)) = &mut chunk[2] {
+                if raw.as_slice() != b"0" {
+                    let next = cookies.len() + 1;
+                    let label = cookies
+                        .entry(raw.clone())
+                        .or_insert_with(|| format!("cookie#{next}").into_bytes())
+                        .clone();
+                    *raw = label;
+                }
+            }
+        }
         c.seen("changes", shown);
     };
     let watch = |name: &str, mask| {

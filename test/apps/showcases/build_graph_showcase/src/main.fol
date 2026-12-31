@@ -38,8 +38,8 @@ pro[] main(): int = {
     var manifest_path: str = arg_or(0, "config/manifest.txt");
     var policy_path: str = arg_or(1, "config/policy.txt");
 
-    var manifest_src: str = std::fs::read_file(manifest_path);
-    var policy_src: str = std::fs::read_file(policy_path);
+    var manifest_src: str = std::fs::read_file(manifest_path) || "";
+    var policy_src: str = std::fs::read_file(policy_path) || "";
     var rules: core::Policy = core::parse_policy(policy_src);
 
     std::io::echo_str("manifest-audit " + manifest_path);

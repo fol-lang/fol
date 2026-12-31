@@ -118,10 +118,9 @@ pro[] check_roundtrip(): int = {
     // directory, so a test cannot make its own output folder.
     var target: str = "test/roundtrip.out";
     var body: str = tmpl::render("{{greeting}} {{name}}{{punct}}", sample_vars()).body;
-    bad = bad + expect_int("write_file", std::fs::write_file(target, body), 0);
-    bad = bad + expect_str("read back", std::fs::read_file(target), "Hello Lin!");
-    var refused: int = std::fs::write_file("no/such/dir/x.txt", body);
-    bad = bad + expect_int("write to bad path", refused, -1);
+    bad = bad + expect_bol("write_file", not check(std::fs::write_file(target, body)), true);
+    bad = bad + expect_str("read back", std::fs::read_file(target) || "", "Hello Lin!");
+    bad = bad + expect_bol("write to bad path", check(std::fs::write_file("no/such/dir/x.txt", body)), true);
     return bad;
 };
 

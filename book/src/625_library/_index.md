@@ -49,8 +49,9 @@ and `[mut, bor]` receivers can. Because the pure library helpers are `fun`, a
 routine that "modifies" a container takes it and returns the new one:
 
 ```fol
-var members: vec[int] = std::sets::from_vec(std::vecs::range_int(0, 5));
-var larger: vec[int] = std::sets::insert(members, 9);
+var raw: vec[int] = std::vecs::range_int(0, 5);
+var members: std::sets::Set[int] = std::sets::from_vec([bor]raw);
+var larger: std::sets::Set[int] = std::sets::insert([bor]members, 9);
 ```
 
 `members` is unchanged; `larger` is the result. Where a routine has to carry
@@ -63,9 +64,9 @@ record pairing the new state with the value.
 are generic over the types they hold:
 
 ```fol
-var numbers: vec[int] = std::vecs::sort(measurements);
-var names: vec[str] = std::vecs::sort(labels);
-var places: vec[Point] = std::vecs::sort(waypoints);
+var numbers: vec[int] = std::vecs::sort([bor]measurements);
+var names: vec[str] = std::vecs::sort([bor]labels);
+var places: vec[Point] = std::vecs::sort([bor]waypoints);
 ```
 
 Two capability bounds do most of the work:
@@ -119,46 +120,47 @@ var sorted: vec[int] = std::vecs::sort({3, 1, 2});
 
 // bind it first, and the binding's type does the shaping
 var values: vec[int] = {3, 1, 2};
-var sorted: vec[int] = std::vecs::sort(values);
+var sorted: vec[int] = std::vecs::sort([bor]values);
 ```
 
-### A "set" here is a sorted vector
+### A "set" here is a typed sorted vector
 
-`std::sets` operates on `vec[T]` kept sorted with no duplicates, not on the
-builtin `set[...]` type. The builtin is a fixed tuple of member types — closer
-to a record than to a growable collection — so the growable set is built in FOL
-instead. Membership is a binary search, and the operations are single merges.
+`std::sets` wraps a sorted unique `vec[T]` inside `Set[T]`, distinct from the
+builtin `set[...]` type. Membership is a binary search, and the operations are
+single merges.
 
 ## The modules
 
 ```text
-  text        strn      strings: search, split, pad, case, normalization
-              chars     character classification and conversion
-              fmt       numbers to text, radix, padding
+  text        strn      strings: search, split, pad, wrap, case, normalization
+              chars     character classification, width, and conversion
+              fmt       numbers to text, radix, alignment, padding
 
-  containers  vecs      sort, search, slice, fold over vec
-              sets      growable sets over sorted vectors
-              maps      iteration and updates over map[K, V]
-              iter      map/filter/fold with routine values
-              heap      stack, queue, and binary min-heap
+  containers  vecs      sort, search, slice, chunk, window over vec
+              sets      typed growable sets over sorted vectors
+              maps      iteration, filtering, and updates over map[K, V]
+              iter      map/filter/fold/zip/partition/group_by with closures
+              heap      stack, ring-buffer Queue, Deque, and PriorityQueue
               grid      2D addressing over one flat vector
 
-  numbers     nums      clamp, gcd, sign, overflow-reporting arithmetic
-              rand      seeded, repeatable random numbers
+  numbers     math      constants, float/trig/bit math, stats, verified bits/rat/geom
+              rand      seeded xorshift64* PRNG, distributions, and OS randomness
 
-  data        json      JSON escaping, scanning, flat objects
-              jsondoc   a full JSON value tree
-              csv       RFC 4180 rows and fields
-              codec     hex, base64, CRC-32
-              hash      SHA-256 and FNV-1a
+  data        json      recursive Value tree, parser, path queries, stringify/pretty
+              csv       RFC 4180 2D tables, rows, fields, custom separators
+              codec     hex, base64 (text and bytes), CRC-32
+              hash      SHA-256, FNV-1a, SipHash, constant-time compare, secure_zero
 
-  system      io        console reads and writes
-              fs        files, whole and streaming
-              os        arguments, environment, shell
-              path      path surgery
-              term      terminal size and raw mode
-              time      clock and sleep
-              sync      atomic counters and thread facts
+  system      io        console reads/writes, BufReader, BufWriter
+              fs        RAII File, typed Error, streaming, walk, metadata, inotify
+              net       RAII TcpListener/TcpStream/UdpSocket, multicast, DNS, interfaces
+              os        unified Error, Command builder, RAII Child, env, signals, host info
+              path      path surgery and relative paths
+              term      RAII RawMode, terminal size, and PTYs
+              time      Duration, Instant, DateTime, RFC 3339, clocks, and sleep
+              sync      counters, Atomics, Once, WaitGroup, Semaphore, WorkerPool
+              unix      descriptors, epoll, AF_UNIX, RAII Mmap, IoBuf, IoUring
+              proof     reusable ghost proof lemmas and lawful standards
 ```
 
 Each group has its own page.

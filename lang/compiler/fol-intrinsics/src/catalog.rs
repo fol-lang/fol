@@ -2750,6 +2750,231 @@ const INTRINSICS: &[IntrinsicEntry] = &[
         IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
         IntrinsicLoweringMode::RuntimeHook, "return the raw OS file descriptor behind a runtime fd handle",
     ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(366), "atomic_free", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "release an atomic cell handle for reuse",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(367), "bytes_zero", &[], IntrinsicCategory::Conversion,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "overwrite every byte of a byte vector with zero",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(368), "file_datasync", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "flush file data to storage via fdatasync",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(369), "file_open_flags", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "open a path with explicit POSIX open flags and mode",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(370), "create_dir_exclusive", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "atomically create a single directory with mode, failing if it exists",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(371), "process_execve", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "replace the current process image with a program, args, and env",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(372), "timerfd_arm_ns", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "arm a timerfd with nanosecond initial and interval values",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(373), "pidfd_open", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "open a pidfd for a process id",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(374), "unix_connect_start", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "start a non-blocking Unix domain socket connection",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(375), "unix_accept_nb", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "accept a non-blocking connection on a Unix listener",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(376), "netlink_open", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "open an AF_NETLINK raw socket for the given protocol",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(377), "sock_open", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "create an unbound socket descriptor with family, kind, and nonblock",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(378), "sock_bind", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "bind a socket descriptor to a numeric IP:port address",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(379), "sock_listen", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "mark a bound socket as listening with the given backlog",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(380), "tcp_connect_start", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "start a non-blocking TCP connection and return its socket handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(381), "tcp_accept_nb", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "accept a non-blocking TCP connection on a listener",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(382), "udp_try_recv_from", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "non-blocking binary UDP receive; stores peer for udp_last_peer",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(383), "udp_last_peer", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(0),
+        IntrinsicLoweringMode::RuntimeHook, "return the peer ip:port recorded by the last udp_try_recv_from",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(384), "udp_try_send_to", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "non-blocking binary UDP send to an address",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(385), "udp_join_multicast", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "join an IPv4 or IPv6 multicast group on a UDP socket",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(386), "udp_leave_multicast", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "leave an IPv4 or IPv6 multicast group on a UDP socket",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(387), "net_interfaces", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(0),
+        IntrinsicLoweringMode::RuntimeHook, "enumerate local IPv4 and IPv6 interface addresses",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(388), "iobuf_alloc", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "allocate a pinned refcounted I/O byte buffer",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(389), "iobuf_free", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "release a pinned I/O byte buffer handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(390), "iobuf_len", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "return the byte length of a pinned I/O buffer",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(391), "iobuf_read", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "copy bytes out of a pinned I/O buffer",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(392), "iobuf_write", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "copy bytes into a pinned I/O buffer",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(393), "fd_read_buf", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(4),
+        IntrinsicLoweringMode::RuntimeHook, "read from an fd directly into a pinned I/O buffer",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(394), "fd_write_buf", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(4),
+        IntrinsicLoweringMode::RuntimeHook, "write directly from a pinned I/O buffer to an fd",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(395), "file_pread_buf", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(5),
+        IntrinsicLoweringMode::RuntimeHook, "pread from a file offset directly into a pinned I/O buffer",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(396), "file_pwrite_buf", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(5),
+        IntrinsicLoweringMode::RuntimeHook, "pwrite directly from a pinned I/O buffer to a file offset",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(397), "uring_open", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "create an io_uring instance with the requested queue depth",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(398), "uring_close", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "close an io_uring instance and release pinned resources",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(399), "uring_prep_nop", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "queue an io_uring NOP operation",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(400), "uring_prep_poll", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(4),
+        IntrinsicLoweringMode::RuntimeHook, "queue an io_uring POLL_ADD operation on an fd",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(401), "uring_prep_timeout", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "queue an io_uring relative timeout in nanoseconds",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(402), "uring_prep_cancel", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "queue an io_uring async cancel targeting a user_data tag",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(403), "uring_prep_read", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(7),
+        IntrinsicLoweringMode::RuntimeHook, "queue an io_uring READ into a pinned I/O buffer",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(404), "uring_prep_write", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(7),
+        IntrinsicLoweringMode::RuntimeHook, "queue an io_uring WRITE from a pinned I/O buffer",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(405), "uring_prep_accept", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(4),
+        IntrinsicLoweringMode::RuntimeHook, "queue an io_uring ACCEPT on a listening socket",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(406), "uring_prep_connect", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(4),
+        IntrinsicLoweringMode::RuntimeHook, "queue an io_uring CONNECT to an IP:port or Unix path",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(407), "uring_prep_fsync", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(4),
+        IntrinsicLoweringMode::RuntimeHook, "queue an io_uring FSYNC or FDATASYNC on an fd",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(408), "uring_prep_close", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "queue an io_uring CLOSE taking ownership of an unborrowed fd handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(409), "uring_submit", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "submit queued io_uring SQEs without waiting",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(410), "uring_wait", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "submit pending io_uring SQEs, wait for completions, and reap CQEs",
+    ),
 ];
 
 pub fn is_rv64_user_device(entry: &IntrinsicEntry) -> bool {
@@ -2864,7 +3089,7 @@ pub fn backend_role_for_intrinsic(id: IntrinsicId) -> Option<IntrinsicBackendRol
         // 235 = widen: it goes through the hook dispatch but emits an inline
         // cast, because its target width comes from the destination local and
         // no runtime function could know it.
-        8 | 11 | 23 | 24 | 30 | 36..=46 | 49..=54 | 57..=197 | 200..=243 | 261..=365 => {
+        8 | 11 | 23 | 24 | 30 | 36..=46 | 49..=54 | 57..=197 | 200..=243 | 261..=410 => {
             Some(IntrinsicBackendRole::RuntimeHook)
         }
         13 => Some(IntrinsicBackendRole::ControlEffect),

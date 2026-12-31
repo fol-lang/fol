@@ -59,11 +59,14 @@ pro[] main(): int = {
 // A missing store is an empty book, not a failure: `taskbook add` on a fresh
 // machine has to work. Only a write that fails is an I/O error.
 pro load(path: str): str = {
-    return std::fs::read_file(path);
+    return std::fs::read_file(path) || "";
 };
 
 pro save(path: str, doc: str): int = {
-    return std::fs::write_file(path, doc);
+    when(check(std::fs::write_file(path, doc))) {
+        case(true) { return 0 - 1; }
+        * { return 0; }
+    }
 };
 
 pro complain(message: str, status: int): int = {

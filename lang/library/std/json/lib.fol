@@ -1,34 +1,58 @@
-// JSON string escaping, scanning, and flat-object decoding, written in FOL.
-//
-// This module is the flat, allocation-light layer: exact escaping, a
-// well-formedness scanner, and `decode_flat` for the common case of a one-level
-// object. `std::jsondoc` builds the full value tree on top of the scanning
-// helpers here.
-//
-// `decode_flat` renders every scalar as its source text: `1` stays `"1"`,
-// `true` stays `"true"`, `null` stays `"null"`. Callers convert with
-// `strn::to_int` or `.parse_flt`. Nested objects and arrays are returned as
-// their raw source text, so nothing is silently dropped — pass one back to
-// `decode_flat`, or use `std::jsondoc` when the shape is not known up front.
+// Recursive JSON Value parser, typed getters, path lookup, and serializer.
 
 use strn: loc = {"../strn"};
 use chars: loc = {"../chars"};
 
+con[exp] MAX_DEPTH: int = 512;
+
 con QUOTE: str = "\"";
-con BACKSLASH: str = "\\";
-// A one-character literal infers as `chr` where nothing expects a `str`, so
-// every single-character comparison below goes through a typed constant.
-con ESC_N: str = "n";
-con ESC_R: str = "r";
-con ESC_T: str = "t";
-con ESC_U: str = "u";
-con OPEN_OBJ: str = "{";
-con CLOSE_OBJ: str = "}";
 con OPEN_ARR: str = "[";
 con CLOSE_ARR: str = "]";
-con COMMA: str = ",";
-con COLON: str = ":";
 
+typ[exp] Error: rec = {
+    message: str,
+    line: int,
+    column: int,
+};
+
+typ[exp] Value: ent = {
+    con Null;
+    con Bool: bol;
+    con Num: flt;
+    con Str: str;
+    con Arr: vec[Value];
+    con Obj: map[str, Value];
+};
+
+fun[exp] null_value(): Value = {
+    return Value::Null;
+};
+
+fun[exp] bool_value(value: bol): Value = {
+    return Value::Bool(value);
+};
+
+fun[exp] num_value(value: flt): Value = {
+    return Value::Num(value);
+};
+
+fun[exp] int_value(value: int): Value = {
+    return Value::Num(.int_to_flt(value));
+};
+
+fun[exp] str_value(value: str): Value = {
+    return Value::Str(value);
+};
+
+fun[exp] arr_value(items: vec[Value]): Value = {
+    return Value::Arr([mov]items);
+};
+
+fun[exp] obj_value(entries: map[str, Value]): Value = {
+    return Value::Obj([mov]entries);
+};
+
+// String escaping and unescaping.
 fun[exp] escape(text: str): str = {
     var[mut] out: vec[u8] = {};
     var source: vec[u8] = .str_bytes(text);
@@ -44,6 +68,8 @@ fun[exp] escape(text: str): str = {
                 if (b == 10) { code = 110; };
                 if (b == 13) { code = 114; };
                 if (b == 9) { code = 116; };
+                if (b == 8) { code = 98; };
+                if (b == 12) { code = 102; };
                 out.push(92);
                 out.push(code);
                 if (code == 117) {
@@ -60,7 +86,6 @@ fun[exp] escape(text: str): str = {
     return .str_from_bytes(out);
 };
 
-// The UTF-16 unit of the four-digit escape that starts at `at`, or -1.
 fun unit_at(source[bor]: vec[u8], at_byte: int): int = {
     if (at_byte + 6 > .len(source) or source[at_byte] != 92 or source[at_byte + 1] != 117) {
         return 0 - 1;
@@ -80,7 +105,6 @@ fun unit_at(source[bor]: vec[u8], at_byte: int): int = {
     return unit;
 };
 
-// The byte a one-letter escape stands for; any other byte stands for itself.
 fun escaped_byte(letter: u8): u8 = {
     if (letter == 110) { return 10; };
     if (letter == 114) { return 13; };
@@ -90,8 +114,6 @@ fun escaped_byte(letter: u8): u8 = {
     return letter;
 };
 
-// A four-digit escape gives its character, and a surrogate pair gives the one
-// character both halves encode. Half a pair is kept as its escape text.
 fun[exp] unescape(text: str): str = {
     var[mut] out: vec[u8] = {};
     var source: vec[u8] = .str_bytes(text);
@@ -139,291 +161,760 @@ fun[exp] encode_string(text: str): str = {
     return QUOTE + escape(text) + QUOTE;
 };
 
-// Balanced-delimiter check that respects strings and their escapes, so a brace
-// inside `"{"` does not count. A brace closes only a brace and a bracket only a
-// bracket. This is a well-formedness screen, not a full grammar check: it does
-// not verify that values follow colons.
-fun[exp] is_balanced(text: str): bol = {
-    var[mut] open: vec[u8] = {};
-    var[mut] in_string: bol = false;
-    var[mut] escaped: bol = false;
-    var[mut] i: int = 0;
-    var total: int = .len(text);
-    loop (i < total) {
-        var b: int = .str_byte(text, i);
-        if (escaped) {
-            escaped = false;
-        } else {
-            if (in_string) {
-                if (b == 92) {
-                    escaped = true;
-                } else {
-                    in_string = b != 34;
-                };
-            } else {
-                if (b == 34) { in_string = true; };
-                if (b == 123) { open.push(125); };
-                if (b == 91) { open.push(93); };
-                if (b == 125 or b == 93) {
-                    var depth: int = .len(open);
-                    if (depth == 0) {
-                        return false;
-                    } else {
-                    };
-                    var wanted: int = .widen(open[depth - 1]);
-                    if (wanted != b) {
-                        return false;
-                    } else {
-                    };
-                    open.truncate(depth - 1);
-                };
-            };
-        };
-        i = i + 1;
-    };
-    return .len(open) == 0 and in_string == false;
+// Pure recursive-descent JSON parser with line and column tracking.
+typ Cursor: rec = {
+    pos: int,
+    line: int,
+    col: int,
+    depth: int,
 };
 
-// The deepest nesting the text reaches, walked iteratively. `jsondoc::parse`
-// descends recursively, so a document deeper than the machine stack aborts the
-// process rather than faulting -- this is how that is refused up front.
-fun[exp] max_depth(text: str): int = {
-    var[mut] depth: int = 0;
-    var[mut] deepest: int = 0;
-    var[mut] in_string: bol = false;
-    var[mut] escaped: bol = false;
-    var[mut] i: int = 0;
-    var total: int = .len(text);
-    loop (i < total) {
-        var b: int = .str_byte(text, i);
-        if (escaped) {
-            escaped = false;
-        } else {
-            if (in_string) {
-                if (b == 92) {
-                    escaped = true;
-                } else {
-                    if (b == 34) {
-                        in_string = false;
-                    } else {
-                    };
-                };
-            } else {
-                if (b == 34) {
-                    in_string = true;
-                } else {
-                    if (b == 123 or b == 91) {
-                        depth = depth + 1;
-                        if (depth > deepest) {
-                            deepest = depth;
-                        } else {
-                        };
-                    } else {
-                        if (b == 125 or b == 93) {
-                            depth = depth - 1;
-                        } else {
-                        };
-                    };
-                };
-            };
-        };
-        i = i + 1;
-    };
-    return deepest;
+typ ParsedVal: rec = {
+    value: Value,
+    cur: Cursor,
 };
 
-// Split the body of an object or array on top-level commas, ignoring commas
-// nested inside strings, braces or brackets.
-//
-// The scan records where each part STARTS and slices once at the comma.
-// Accumulating the part character by character instead copies the whole
-// accumulator on every character, which is quadratic in the body length -- and
-// this runs over untrusted input, where quadratic is a denial of service.
-fun[exp] split_top_level(text: str): vec[str] = {
-    var[mut] parts: vec[str] = {};
-    var[mut] start: int = 0;
-    var[mut] depth: int = 0;
-    var[mut] in_string: bol = false;
-    var[mut] escaped: bol = false;
-    var[mut] i: int = 0;
-    var total: int = .len(text);
-    loop (i < total) {
-        var b: int = .str_byte(text, i);
-        if (escaped) {
-            escaped = false;
+typ ParsedStr: rec = {
+    text: str,
+    cur: Cursor,
+};
+
+typ ParsedInt: rec = {
+    value: int,
+    cur: Cursor,
+};
+
+fun cur_err(c: Cursor, msg: str): Error = {
+    return { message = msg, line = c.line, column = c.col };
+};
+
+fun step_byte(b: u8, c: Cursor): Cursor = {
+    if (b == 10) {
+        return { pos = c.pos + 1, line = c.line + 1, col = 1, depth = c.depth };
+    } else {
+    };
+    return { pos = c.pos + 1, line = c.line, col = c.col + 1, depth = c.depth };
+};
+
+fun skip_ws(bytes[bor]: vec[u8], start: Cursor): Cursor = {
+    var total: int = .len(bytes);
+    var[mut] c: Cursor = start;
+    loop (c.pos < total) {
+        var b: u8 = bytes[c.pos];
+        if (b == 32 or b == 9 or b == 10 or b == 13) {
+            c = step_byte(b, c);
         } else {
-            if (in_string) {
-                if (b == 92) {
-                    escaped = true;
-                } else {
-                    if (b == 34) {
-                        in_string = false;
-                    } else {
-                    };
-                };
+            return c;
+        };
+    };
+    return c;
+};
+
+fun expect_literal(bytes[bor]: vec[u8], start: Cursor, expected: str): Cursor / Error = {
+    var target: vec[u8] = .str_bytes(expected);
+    var total: int = .len(bytes);
+    var[mut] c: Cursor = start;
+    var[mut] i: int = 0;
+    loop (i < .len(target)) {
+        if (c.pos >= total or bytes[c.pos] != target[i]) {
+            report cur_err(c, "expected '" + expected + "'");
+        } else {
+        };
+        c = step_byte(bytes[c.pos], c);
+        i = i + 1;
+    };
+    return c;
+};
+
+fun parse_hex4(bytes[bor]: vec[u8], start: Cursor): ParsedInt / Error = {
+    var total: int = .len(bytes);
+    if (start.pos + 4 > total) {
+        report cur_err(start, "incomplete \\u escape");
+    } else {
+    };
+    var[mut] c: Cursor = start;
+    var[mut] unit: int = 0;
+    var[mut] i: int = 0;
+    loop (i < 4) {
+        var b: u8 = bytes[c.pos];
+        c = step_byte(b, c);
+        var d: int = chars::digit_value(.int_to_chr(.widen(b)));
+        if (d < 0) {
+            report cur_err(c, "invalid hex digit in \\u escape");
+        } else {
+        };
+        unit = unit * 16 + d;
+        i = i + 1;
+    };
+    return { value = unit, cur = c };
+};
+
+fun parse_string_raw(bytes[bor]: vec[u8], start: Cursor): ParsedStr / Error = {
+    var total: int = .len(bytes);
+    if (start.pos >= total or bytes[start.pos] != 34) {
+        report cur_err(start, "expected '\"'");
+    } else {
+    };
+    var[mut] c: Cursor = step_byte(34, start);
+    var[mut] out: vec[u8] = {};
+    loop (c.pos < total) {
+        var b: u8 = bytes[c.pos];
+        c = step_byte(b, c);
+        if (b == 34) {
+            return { text = .str_from_bytes(out), cur = c };
+        } else {
+        };
+        var bi: int = .widen(b);
+        if (bi < 32) {
+            report cur_err(c, "unescaped control character in string");
+        } else {
+        };
+        if (b == 92) {
+            if (c.pos >= total) {
+                report cur_err(c, "unterminated escape sequence");
             } else {
-                if (b == 34) {
-                    in_string = true;
-                } else {
-                    if (b == 123 or b == 91) {
-                        depth = depth + 1;
-                    } else {
-                        if (b == 125 or b == 93) {
-                            depth = depth - 1;
-                        } else {
-                            if (b == 44 and depth == 0) {
-                                parts.push(strn::trim(.str_sub(text, start, i - start)));
-                                start = i + 1;
-                            } else {
+            };
+            var esc: u8 = bytes[c.pos];
+            c = step_byte(esc, c);
+            if (esc == 34 or esc == 92 or esc == 47) {
+                out.push(esc);
+            } else {
+                if (esc == 98) { out.push(8); }
+                else {
+                    if (esc == 102) { out.push(12); }
+                    else {
+                        if (esc == 110) { out.push(10); }
+                        else {
+                            if (esc == 114) { out.push(13); }
+                            else {
+                                if (esc == 116) { out.push(9); }
+                                else {
+                                    if (esc == 117) {
+                                        var h1: ParsedInt = parse_hex4(bytes, c) || report;
+                                        c = h1.cur;
+                                        var unit: int = h1.value;
+                                        var[mut] point: int = unit;
+                                        if (unit >= 55296 and unit <= 56319) {
+                                            if (c.pos + 2 > total or bytes[c.pos] != 92 or bytes[c.pos + 1] != 117) {
+                                                report cur_err(c, "unpaired high surrogate");
+                                            } else {
+                                            };
+                                            c = step_byte(92, c);
+                                            c = step_byte(117, c);
+                                            var h2: ParsedInt = parse_hex4(bytes, c) || report;
+                                            c = h2.cur;
+                                            var low: int = h2.value;
+                                            if (low < 56320 or low > 57343) {
+                                                report cur_err(c, "invalid low surrogate");
+                                            } else {
+                                            };
+                                            point = 65536 + (unit - 55296) * 1024 + low - 56320;
+                                        } else {
+                                            if (unit >= 56320 and unit <= 57343) {
+                                                report cur_err(c, "unexpected low surrogate");
+                                            } else {
+                                            };
+                                        };
+                                        var encoded: vec[u8] = .str_bytes(.chr_to_str(.int_to_chr(point)));
+                                        each (part in encoded) {
+                                            out.push(part);
+                                        };
+                                    } else {
+                                        report cur_err(c, "invalid string escape");
+                                    };
+                                };
                             };
                         };
                     };
                 };
             };
+        } else {
+            out.push(b);
         };
-        i = i + 1;
     };
-    var last: str = strn::trim(.str_sub(text, start, total - start));
-    if (.len(last) > 0) {
-        parts.push(last);
-    } else {
-    };
-    return parts;
+    report cur_err(c, "unterminated string");
 };
 
-fun strip_outer(text: str, open: str, close: str): str = {
-    var body: str = strn::trim(text);
-    if (strn::starts_with(body, open) and strn::ends_with(body, close)) {
-        return .str_sub(body, 1, .len(body) - 2);
-    } else {
-    };
-    return body;
+fun is_digit_byte(b: u8): bol = {
+    return b >= 48 and b <= 57;
 };
 
-// Whether the text is one quoted string, closed by its last byte.
-fun is_quoted(text: str): bol = {
-    var last: int = .len(text) - 1;
-    if (last < 1 or .str_byte(text, 0) != 34) {
-        return false;
+fun parse_number(bytes[bor]: vec[u8], start: Cursor): ParsedVal / Error = {
+    var total: int = .len(bytes);
+    var[mut] c: Cursor = start;
+    var[mut] raw: vec[u8] = {};
+    if (c.pos < total and bytes[c.pos] == 45) {
+        raw.push(45);
+        c = step_byte(45, c);
     } else {
     };
-    var[mut] i: int = 1;
-    loop (i < last) {
-        var b: int = .str_byte(text, i);
-        if (b == 34) {
-            return false;
+    if (c.pos >= total or is_digit_byte(bytes[c.pos]) == false) {
+        report cur_err(c, "expected digit in number");
+    } else {
+    };
+    if (bytes[c.pos] == 48) {
+        raw.push(48);
+        c = step_byte(48, c);
+    } else {
+        loop (c.pos < total and is_digit_byte(bytes[c.pos])) {
+            var d: u8 = bytes[c.pos];
+            raw.push(d);
+            c = step_byte(d, c);
+        };
+    };
+    if (c.pos < total and bytes[c.pos] == 46) {
+        raw.push(46);
+        c = step_byte(46, c);
+        if (c.pos >= total or is_digit_byte(bytes[c.pos]) == false) {
+            report cur_err(c, "expected fractional digit");
         } else {
         };
-        if (b == 92) {
-            i = i + 1;
-        } else {
+        loop (c.pos < total and is_digit_byte(bytes[c.pos])) {
+            var d: u8 = bytes[c.pos];
+            raw.push(d);
+            c = step_byte(d, c);
         };
-        i = i + 1;
-    };
-    return i == last and .str_byte(text, last) == 34;
-};
-
-fun unquote(text: str): str = {
-    var body: str = strn::trim(text);
-    if (is_quoted(body)) {
-        return unescape(.str_sub(body, 1, .len(body) - 2));
     } else {
     };
-    return body;
-};
-
-// One level of an object into `map[str, str]`. Scalars keep their source text;
-// a nested object or array is kept as its raw text so the caller can recurse
-// with `decode_flat` again rather than losing it. Unbalanced text, such as a
-// document that was cut off, gives an empty map.
-fun[exp] decode_flat(text: str): map[str, str] = {
-    var[mut] out: map[str, str] = {};
-    if (is_balanced(text) == false) {
-        return out;
-    } else {
-    };
-    var body: str = strip_outer(text, OPEN_OBJ, CLOSE_OBJ);
-    var entries: vec[str] = split_top_level(body);
-    var[mut] i: int = 0;
-    var total: int = .len(entries);
-    loop (i < total) {
-        var entry: str = entries[i];
-        var cut: int = key_split_point(entry);
-        if (cut > 0) {
-            var key: str = unquote(.str_sub(entry, 0, cut));
-            var value: str = strn::trim(.str_sub(entry, cut + 1, .len(entry) - cut - 1));
-            out.insert(key, unquote(value));
+    if (c.pos < total and (bytes[c.pos] == 101 or bytes[c.pos] == 69)) {
+        var e_b: u8 = bytes[c.pos];
+        raw.push(e_b);
+        c = step_byte(e_b, c);
+        if (c.pos < total and (bytes[c.pos] == 43 or bytes[c.pos] == 45)) {
+            var s_b: u8 = bytes[c.pos];
+            raw.push(s_b);
+            c = step_byte(s_b, c);
         } else {
         };
-        i = i + 1;
+        if (c.pos >= total or is_digit_byte(bytes[c.pos]) == false) {
+            report cur_err(c, "expected exponent digit");
+        } else {
+        };
+        loop (c.pos < total and is_digit_byte(bytes[c.pos])) {
+            var d: u8 = bytes[c.pos];
+            raw.push(d);
+            c = step_byte(d, c);
+        };
+    } else {
     };
-    return out;
+    var num_text: str = .str_from_bytes(raw);
+    var val: flt = .parse_flt_strict(num_text);
+    if (.flt_is_finite(val) == false) {
+        report cur_err(start, "number out of float range");
+    } else {
+    };
+    return { value = Value::Num(val), cur = c };
 };
 
-// The first colon that is not inside a string.
-fun[exp] key_split_point(entry: str): int = {
-    var[mut] in_string: bol = false;
-    var[mut] escaped: bol = false;
-    var[mut] i: int = 0;
-    var total: int = .len(entry);
-    loop (i < total) {
-        var b: int = .str_byte(entry, i);
-        if (escaped) {
-            escaped = false;
-        } else {
-            if (b == 92) {
-                escaped = true;
+typ ParseFrame: rec = {
+    is_obj: bol,
+    items: vec[Value],
+    entries: map[str, Value],
+    key: str,
+};
+
+fun parse_scalar(bytes[bor]: vec[u8], c: Cursor): ParsedVal / Error = {
+    var b: u8 = bytes[c.pos];
+    if (b == 34) {
+        var s: ParsedStr = parse_string_raw(bytes, c) || report;
+        return { value = Value::Str(s.text), cur = s.cur };
+    } else {
+    };
+    if (b == 116) {
+        var next_c: Cursor = expect_literal(bytes, c, "true") || report;
+        return { value = Value::Bool(true), cur = next_c };
+    } else {
+    };
+    if (b == 102) {
+        var next_c2: Cursor = expect_literal(bytes, c, "false") || report;
+        return { value = Value::Bool(false), cur = next_c2 };
+    } else {
+    };
+    if (b == 110) {
+        var next_c3: Cursor = expect_literal(bytes, c, "null") || report;
+        return { value = Value::Null, cur = next_c3 };
+    } else {
+    };
+    if (b == 45 or is_digit_byte(b)) {
+        return parse_number(bytes, c) || report;
+    } else {
+    };
+    report cur_err(c, "unexpected character in JSON value");
+};
+
+fun parse_obj_key(bytes[bor]: vec[u8], start: Cursor): ParsedStr / Error = {
+    var total: int = .len(bytes);
+    if (start.pos >= total or bytes[start.pos] != 34) {
+        report cur_err(start, "expected string key in object");
+    } else {
+    };
+    var key_res: ParsedStr = parse_string_raw(bytes, start) || report;
+    var after_key: Cursor = skip_ws(bytes, key_res.cur);
+    if (after_key.pos >= total or bytes[after_key.pos] != 58) {
+        report cur_err(after_key, "expected ':' after object key");
+    } else {
+    };
+    var after_colon: Cursor = skip_ws(bytes, step_byte(58, after_key));
+    return { text = key_res.text, cur = after_colon };
+};
+
+fun[exp] parse(text: str): Value / Error = {
+    var bytes: vec[u8] = .str_bytes(text);
+    var total: int = .len(bytes);
+    var[mut] c: Cursor = { pos = 0, line = 1, col = 1, depth = 0 };
+    var[mut] stack: vec[ParseFrame] = {};
+    var[mut] expecting_value: bol = true;
+    var[mut] root_done: bol = false;
+    var[mut] root_val: Value = Value::Null;
+
+    loop (root_done == false) {
+        if (expecting_value) {
+            c = skip_ws([bor]bytes, c);
+            if (c.pos >= total) {
+                report cur_err(c, "unexpected end of JSON input");
             } else {
-                if (b == 34) {
-                    in_string = in_string == false;
+            };
+            var b: u8 = bytes[c.pos];
+            if (b == 91) {
+                if (.len(stack) >= MAX_DEPTH) {
+                    report cur_err(c, "maximum JSON nesting depth exceeded");
                 } else {
-                    if (b == 58 and in_string == false) {
-                        return i;
+                };
+                c = skip_ws([bor]bytes, step_byte(91, c));
+                if (c.pos < total and bytes[c.pos] == 93) {
+                    c = step_byte(93, c);
+                    var empty_arr: vec[Value] = {};
+                    var finished_arr: Value = Value::Arr([mov]empty_arr);
+                    var slen: int = .len(stack);
+                    if (slen == 0) {
+                        root_val = [mov]finished_arr;
+                        root_done = true;
+                    } else {
+                        var top: int = slen - 1;
+                        if (stack[top].is_obj) {
+                            stack[top].entries.insert(stack[top].key, [mov]finished_arr);
+                        } else {
+                            stack[top].items.push([mov]finished_arr);
+                        };
+                        expecting_value = false;
+                    };
+                } else {
+                    var init_items: vec[Value] = {};
+                    var init_entries: map[str, Value] = {};
+                    stack.push({
+                        is_obj = false,
+                        items = [mov]init_items,
+                        entries = [mov]init_entries,
+                        key = "",
+                    });
+                };
+            } else {
+                if (b == 123) {
+                    if (.len(stack) >= MAX_DEPTH) {
+                        report cur_err(c, "maximum JSON nesting depth exceeded");
                     } else {
                     };
+                    c = skip_ws([bor]bytes, step_byte(123, c));
+                    if (c.pos < total and bytes[c.pos] == 125) {
+                        c = step_byte(125, c);
+                        var empty_obj: map[str, Value] = {};
+                        var finished_obj: Value = Value::Obj([mov]empty_obj);
+                        var slen2: int = .len(stack);
+                        if (slen2 == 0) {
+                            root_val = [mov]finished_obj;
+                            root_done = true;
+                        } else {
+                            var top2: int = slen2 - 1;
+                            if (stack[top2].is_obj) {
+                                stack[top2].entries.insert(stack[top2].key, [mov]finished_obj);
+                            } else {
+                                stack[top2].items.push([mov]finished_obj);
+                            };
+                            expecting_value = false;
+                        };
+                    } else {
+                        var first_key: ParsedStr = parse_obj_key([bor]bytes, c) || report;
+                        c = first_key.cur;
+                        var init_items2: vec[Value] = {};
+                        var init_entries2: map[str, Value] = {};
+                        stack.push({
+                            is_obj = true,
+                            items = [mov]init_items2,
+                            entries = [mov]init_entries2,
+                            key = first_key.text,
+                        });
+                    };
+                } else {
+                    var scalar: ParsedVal = parse_scalar([bor]bytes, c) || report;
+                    c = scalar.cur;
+                    var slen3: int = .len(stack);
+                    if (slen3 == 0) {
+                        root_val = [mov]scalar.value;
+                        root_done = true;
+                    } else {
+                        var top3: int = slen3 - 1;
+                        if (stack[top3].is_obj) {
+                            stack[top3].entries.insert(stack[top3].key, [mov]scalar.value);
+                        } else {
+                            stack[top3].items.push([mov]scalar.value);
+                        };
+                        expecting_value = false;
+                    };
                 };
+            };
+        } else {
+            c = skip_ws([bor]bytes, c);
+            if (c.pos >= total) {
+                report cur_err(c, "unterminated JSON container");
+            } else {
+            };
+            var sep: u8 = bytes[c.pos];
+            var top_idx: int = .len(stack) - 1;
+            if (stack[top_idx].is_obj == false) {
+                if (sep == 44) {
+                    c = skip_ws([bor]bytes, step_byte(44, c));
+                    expecting_value = true;
+                } else {
+                    if (sep != 93) {
+                        report cur_err(c, "expected ',' or ']' in array");
+                    } else {
+                    };
+                    c = step_byte(93, c);
+                    when(stack.pop()) {
+                        on(frame) {
+                            var closed_arr: Value = Value::Arr([mov]frame.items);
+                            var rem: int = .len(stack);
+                            if (rem == 0) {
+                                root_val = [mov]closed_arr;
+                                root_done = true;
+                            } else {
+                                var p_idx: int = rem - 1;
+                                if (stack[p_idx].is_obj) {
+                                    stack[p_idx].entries.insert(stack[p_idx].key, [mov]closed_arr);
+                                } else {
+                                    stack[p_idx].items.push([mov]closed_arr);
+                                };
+                            };
+                        }
+                        * {
+                            report cur_err(c, "internal parser stack underflow");
+                        }
+                    }
+                };
+            } else {
+                if (sep == 44) {
+                    c = skip_ws([bor]bytes, step_byte(44, c));
+                    var next_key: ParsedStr = parse_obj_key([bor]bytes, c) || report;
+                    c = next_key.cur;
+                    stack[top_idx].key = next_key.text;
+                    expecting_value = true;
+                } else {
+                    if (sep != 125) {
+                        report cur_err(c, "expected ',' or '}' in object");
+                    } else {
+                    };
+                    c = step_byte(125, c);
+                    when(stack.pop()) {
+                        on(frame2) {
+                            var closed_obj: Value = Value::Obj([mov]frame2.entries);
+                            var rem2: int = .len(stack);
+                            if (rem2 == 0) {
+                                root_val = [mov]closed_obj;
+                                root_done = true;
+                            } else {
+                                var p_idx2: int = rem2 - 1;
+                                if (stack[p_idx2].is_obj) {
+                                    stack[p_idx2].entries.insert(stack[p_idx2].key, [mov]closed_obj);
+                                } else {
+                                    stack[p_idx2].items.push([mov]closed_obj);
+                                };
+                            };
+                        }
+                        * {
+                            report cur_err(c, "internal parser stack underflow");
+                        }
+                    }
+                };
+            };
+        };
+    };
+
+    var tail: Cursor = skip_ws([bor]bytes, c);
+    if (tail.pos < total) {
+        report cur_err(tail, "trailing content after JSON value");
+    } else {
+    };
+    return root_val;
+};
+
+// Typed getters and navigation.
+fun[exp] is_null(value[bor]: Value): bol = {
+    when(value) {
+        is(Value::Null) { return true; }
+        * { return false; }
+    }
+};
+
+fun[exp] as_bool(value[bor]: Value): opt[bol] = {
+    when(value) {
+        is(Value::Bool(b)) { return b; }
+        * { return nil; }
+    }
+};
+
+fun[exp] as_flt(value[bor]: Value): opt[flt] = {
+    when(value) {
+        is(Value::Num(x)) { return x; }
+        * { return nil; }
+    }
+};
+
+fun[exp] as_int(value[bor]: Value): opt[int] = {
+    when(value) {
+        is(Value::Num(x)) { return .flt_to_int(x); }
+        * { return nil; }
+    }
+};
+
+fun[exp] as_str(value[bor]: Value): opt[str] = {
+    when(value) {
+        is(Value::Str(s)) { return s; }
+        * { return nil; }
+    }
+};
+
+fun[exp] as_arr(value[bor]: Value): opt[vec[Value]] = {
+    when(value) {
+        is(Value::Arr(items)) { return [cln]items; }
+        * { return nil; }
+    }
+};
+
+fun[exp] as_obj(value[bor]: Value): opt[map[str, Value]] = {
+    when(value) {
+        is(Value::Obj(entries)) { return [cln]entries; }
+        * { return nil; }
+    }
+};
+
+fun[exp] get_field(value[bor]: Value, key: str): opt[Value] = {
+    when(value) {
+        is(Value::Obj(entries)) { return entries.get(key); }
+        * { return nil; }
+    }
+};
+
+fun[exp] get_index(value[bor]: Value, index: int): opt[Value] = {
+    when(value) {
+        is(Value::Arr(items)) {
+            if (index < 0 or index >= .len(items)) {
+                return nil;
+            } else {
+            };
+            return [cln]items[index];
+        }
+        * { return nil; }
+    }
+};
+
+fun[exp] get_path(root[bor]: Value, query: str): opt[Value] = {
+    if (.len(query) == 0) {
+        return [cln]root;
+    } else {
+    };
+    var[mut] cur: Value = [cln]root;
+    var steps: vec[str] = strn::split(query, ".");
+    var[mut] i: int = 0;
+    loop (i < .len(steps)) {
+        var step: str = steps[i];
+        var open: int = strn::find(step, OPEN_ARR);
+        if (open < 0) {
+            when(get_field([bor]cur, step)) {
+                on(next) { cur = next; }
+                * { return nil; }
+            }
+        } else {
+            if (open > 0) {
+                var name: str = .str_sub(step, 0, open);
+                when(get_field([bor]cur, name)) {
+                    on(next) { cur = next; }
+                    * { return nil; }
+                }
+            } else {
+            };
+            var[mut] pos: int = open;
+            var step_len: int = .len(step);
+            loop (pos < step_len) {
+                if (.str_byte(step, pos) != 91) {
+                    return nil;
+                } else {
+                };
+                var close: int = strn::find_from(step, CLOSE_ARR, pos + 1);
+                if (close < 0) {
+                    return nil;
+                } else {
+                };
+                var digits: str = .str_sub(step, pos + 1, close - pos - 1);
+                var idx: int = strn::to_int(digits, 0 - 1);
+                when(get_index([bor]cur, idx)) {
+                    on(next) { cur = next; }
+                    * { return nil; }
+                }
+                pos = close + 1;
             };
         };
         i = i + 1;
     };
-    return 0 - 1;
+    return cur;
 };
 
-// The items of an array, by the rules of `decode_flat`.
-fun[exp] decode_array(text: str): vec[str] = {
-    var[mut] out: vec[str] = {};
-    if (is_balanced(text) == false) {
-        return out;
-    } else {
+// Compact and pretty-printed serialization.
+fun push_text(buf: vec[u8], text: str): vec[u8] = {
+    var[mut] out: vec[u8] = [mov]buf;
+    var bytes: vec[u8] = .str_bytes(text);
+    each (b in bytes) {
+        out.push(b);
     };
-    var body: str = strip_outer(text, OPEN_ARR, CLOSE_ARR);
-    var items: vec[str] = split_top_level(body);
+    return out;
+};
+
+fun push_spaces(buf: vec[u8], count: int): vec[u8] = {
+    var[mut] out: vec[u8] = [mov]buf;
     var[mut] i: int = 0;
-    var total: int = .len(items);
-    loop (i < total) {
-        out.push(unquote(items[i]));
+    loop (i < count) {
+        out.push(32);
         i = i + 1;
     };
     return out;
 };
 
-fun[exp] encode_flat(values: map[str, str]): str = {
-    var keys: vec[str] = values.keys();
-    var[mut] out: str = OPEN_OBJ;
-    var[mut] i: int = 0;
-    var total: int = .len(keys);
-    loop (i < total) {
-        if (i > 0) {
-            out = out + COMMA;
-        } else {
-        };
-        var key: str = keys[i];
-        var found: opt[str] = values.get(key);
-        when(found) {
-            on(value) { out = out + encode_string(key) + COLON + encode_string(value); }
+fun format_number(x: flt): str = {
+    if (.flt_is_finite(x) == false) {
+        return "null";
+    } else {
+    };
+    var truncated: int = .flt_to_int(x);
+    if (.int_to_flt(truncated) == x and x >= -9007199254740992.0 and x <= 9007199254740992.0) {
+        return .int_to_str(truncated);
+    } else {
+    };
+    return .flt_to_str_exact(x);
+};
+
+typ SerVal: rec = {
+    value: Value,
+    level: int,
+};
+
+typ SerTask: ent = {
+    con Emit: SerVal;
+    con Raw: str;
+    con Pad: int;
+};
+
+fun write_value(root[bor]: Value, indent: int): str = {
+    var[mut] out: vec[u8] = {};
+    var[mut] tasks: vec[SerTask] = {};
+    tasks.push(SerTask::Emit({ value = [cln]root, level = 0 }));
+    loop (.len(tasks) > 0) {
+        when(tasks.pop()) {
+            on(task) {
+                when(task) {
+                    is(SerTask::Raw(text)) {
+                        out = push_text([mov]out, text);
+                    }
+                    is(SerTask::Pad(spaces)) {
+                        out.push(10);
+                        out = push_spaces([mov]out, spaces);
+                    }
+                    is(SerTask::Emit(item)) {
+                        var level: int = item.level;
+                        when(item.value) {
+                            is(Value::Null) {
+                                out = push_text([mov]out, "null");
+                            }
+                            is(Value::Bool(b)) {
+                                if (b) { out = push_text([mov]out, "true"); } else { out = push_text([mov]out, "false"); };
+                            }
+                            is(Value::Num(x)) {
+                                out = push_text([mov]out, format_number(x));
+                            }
+                            is(Value::Str(s)) {
+                                out = push_text([mov]out, encode_string(s));
+                            }
+                            is(Value::Arr(items)) {
+                                var n: int = .len(items);
+                                if (n == 0) {
+                                    out = push_text([mov]out, "[]");
+                                } else {
+                                    out.push(91);
+                                    tasks.push(SerTask::Raw("]"));
+                                    if (indent > 0) {
+                                        tasks.push(SerTask::Pad(level * indent));
+                                    };
+                                    var[mut] i: int = n - 1;
+                                    loop (i >= 0) {
+                                        tasks.push(SerTask::Emit({ value = [cln]items[i], level = level + 1 }));
+                                        if (indent > 0) {
+                                            tasks.push(SerTask::Pad((level + 1) * indent));
+                                        };
+                                        if (i > 0) {
+                                            tasks.push(SerTask::Raw(","));
+                                        };
+                                        i = i - 1;
+                                    };
+                                };
+                            }
+                            is(Value::Obj(entries)) {
+                                var keys: vec[str] = entries.keys();
+                                var n: int = .len(keys);
+                                if (n == 0) {
+                                    out = push_text([mov]out, "{}");
+                                } else {
+                                    out.push(123);
+                                    tasks.push(SerTask::Raw("}"));
+                                    if (indent > 0) {
+                                        tasks.push(SerTask::Pad(level * indent));
+                                    };
+                                    var[mut] i: int = n - 1;
+                                    loop (i >= 0) {
+                                        var k: str = keys[i];
+                                        when(entries.get(k)) {
+                                            on(v) { tasks.push(SerTask::Emit({ value = v, level = level + 1 })); }
+                                            * { tasks.push(SerTask::Raw("null")); }
+                                        }
+                                        if (indent > 0) {
+                                            tasks.push(SerTask::Raw(encode_string(k) + ": "));
+                                            tasks.push(SerTask::Pad((level + 1) * indent));
+                                        } else {
+                                            tasks.push(SerTask::Raw(encode_string(k) + ":"));
+                                        };
+                                        if (i > 0) {
+                                            tasks.push(SerTask::Raw(","));
+                                        };
+                                        i = i - 1;
+                                    };
+                                };
+                            }
+                        }
+                    }
+                }
+            }
             * { }
         }
-        i = i + 1;
     };
-    return out + CLOSE_OBJ;
+    return .str_from_bytes(out);
+};
+
+fun[exp] stringify(value[bor]: Value): str = {
+    return write_value(value, 0);
+};
+
+fun[exp] pretty(value[bor]: Value, indent: int): str = {
+    var[mut] spaces: int = indent;
+    if (spaces < 1) {
+        spaces = 2;
+    } else {
+    };
+    return write_value(value, spaces);
 };

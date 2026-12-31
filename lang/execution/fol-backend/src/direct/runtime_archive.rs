@@ -90,6 +90,8 @@ const LINUX_MODULES: &[(&str, &str)] = runtime_modules![
     "posix_sock",
     "posix_tz",
     "posix_trace",
+    "posix_iobuf",
+    "posix_uring",
     "image",
     "unwind",
     "stack",

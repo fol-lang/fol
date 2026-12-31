@@ -28,4 +28,4 @@ stored=[3]
 mapped=[3]
 closed=[0]
 fol runtime fault: index out of bounds: the len is 0 but the index is 0
-  at src/main.fol:85
+  at src/main.fol:88

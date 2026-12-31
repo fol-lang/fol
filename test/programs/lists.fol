@@ -113,7 +113,7 @@ pro[] main(): int = {
     };
     var[mut] keys: vec[int] = {};
     walk([bor]root, [mut, bor]keys);
-    std::io::echo_bool(std::vecs::is_sorted(keys));
+    std::io::echo_bool(std::vecs::is_sorted([bor]keys));
     for (key in keys) { std::io::write(std::fmt::int_to_str(key) + " "); };
     std::io::write("\n");
     std::io::echo_int(height([bor]root));

@@ -22,7 +22,7 @@ pro[] child(): int = {
 };
 
 pro[] children(): non = {
-    std::os::set_env("FOL_CHILD", "passed on");
+    std::os::set_env("FOL_CHILD", "passed on") || on (_e) {};
     var arguments: vec[str] = {"child", "two words", "", "say \"hi\"", "back\\slash\\", "a\\\"b", "žemė"};
     var got: vec[str] = .run_capture(std::os::program(), arguments);
     line("status", got[0]);
@@ -32,44 +32,47 @@ pro[] children(): non = {
     line("absent", absent[0]);
     line("shell", std::strn::trim(.shell_out("echo from the shell")));
     number("code", std::os::shell("exit 7"));
-    var ends: vec[int] = std::fs::pipe();
+    var no_fds: vec[int] = {};
+    var ends: vec[int] = std::fs::pipe() || no_fds;
     var words: vec[str] = {"child", "piped"};
     var streams: vec[int] = {0, ends[1], 0};
-    var started: int = std::os::spawn_io(std::os::program(), words, streams);
-    number("ended", std::os::await_child(started));
+    var[mut] started: std::os::Child = std::os::spawn_io(std::os::program(), [bor]words, [bor]streams) || on (_e) { return; };
+    number("ended", std::os::await_child([mut, bor]started) || 0 - 1);
     return;
 };
 
 pro[] files(): non = {
-    var file: str = std::fs::temp_path("fol");
+    var file: str = std::fs::temp_path("fol") || "";
     var place: str = file + "-folder";
     number("deleted", .remove_file(file));
     number("made", .make_dir(place + "/one/two"));
-    number("wrote", std::fs::write_file(place + "/one/ž.txt", "0123456789"));
-    number("again", std::fs::write_atomic(place + "/one/ž.txt", "abcdefghij"));
-    line("read", std::fs::read_file(place + "/one/ž.txt"));
-    line("names", std::strn::replace(std::fs::dir_list(place + "/one"), "\n", " "));
-    var shared: int = std::fs::open_update(place + "/one/ž.txt");
+    number("wrote", when (check(std::fs::write_file(place + "/one/ž.txt", "0123456789"))) { is true -> 0 - 1; * -> 0; });
+    number("again", when (check(std::fs::write_atomic(place + "/one/ž.txt", "abcdefghij"))) { is true -> 0 - 1; * -> 0; });
+    line("read", std::fs::read_file(place + "/one/ž.txt") || "");
+    line("names", std::strn::replace(std::fs::dir_list(place + "/one") || "", "\n", " "));
+    var[mut] shared: std::fs::File = std::fs::open_update(place + "/one/ž.txt") || on (_e) { return; };
     var digits: vec[u8] = {49, 50};
-    number("placed", std::fs::pwrite(shared, 3, digits));
-    number("taken", .len(std::fs::pread(shared, 8, 100)));
-    number("where", std::fs::seek(shared, 0, 1));
-    number("shut", std::fs::close(shared));
-    line("mixed", std::fs::read_file(place + "/one/ž.txt"));
+    var no_bytes: vec[u8] = {};
+    number("placed", std::fs::pwrite([bor]shared, 3, [bor]digits) || 0 - 1);
+    number("taken", .len(std::fs::pread([bor]shared, 8, 100) || no_bytes));
+    number("where", std::fs::seek([bor]shared, 0, 1) || 0 - 1);
+    number("shut", when (check(std::fs::close([mut, bor]shared))) { is true -> 0 - 1; * -> 0; });
+    line("mixed", std::fs::read_file(place + "/one/ž.txt") || "");
     number("removed", .remove_dir_all(place));
-    line("gone", std::fs::read_file(place + "/one/ž.txt"));
+    line("gone", std::fs::read_file(place + "/one/ž.txt") || "");
     line("why", std::os::error());
     return;
 };
 
 pro[] mapped(): non = {
-    var file: int = std::unix::memfd_create("fol", 4096);
-    var map: int = std::unix::mmap_open(file, 0, 4096, 3, true);
+    var file: int = std::unix::memfd_create("fol", 4096) || 0 - 1;
+    var[mut] map: std::unix::Mmap = std::unix::mmap_open(file, 0, 4096, 3, true) || on (_e) { return; };
     var bytes: vec[u8] = {102, 111, 108};
-    number("stored", std::unix::mmap_write_bytes(map, 8, bytes));
-    var found: vec[u8] = std::unix::mmap_read_bytes(map, 8, 3);
+    var no_bytes: vec[u8] = {};
+    number("stored", std::unix::mmap_write_bytes([bor]map, 8, [bor]bytes) || 0 - 1);
+    var found: vec[u8] = std::unix::mmap_read_bytes([bor]map, 8, 3) || no_bytes;
     number("mapped", .len(found));
-    number("closed", std::unix::mmap_close(map));
+    number("closed", when (check(std::unix::mmap_close([mut, bor]map))) { is true -> 0 - 1; * -> 0; });
     return;
 };
 

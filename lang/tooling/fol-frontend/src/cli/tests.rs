@@ -1360,9 +1360,9 @@ fn proof_tool_parses_axioms_show_and_goals() {
         }
     );
     assert_eq!(
-        parse(&["fol", "tool", "proof", "show", "std::nums::gcd"]),
+        parse(&["fol", "tool", "proof", "show", "std::math::gcd"]),
         ProofSubcommand::Show {
-            path: "std::nums::gcd".to_string()
+            path: "std::math::gcd".to_string()
         }
     );
     assert_eq!(

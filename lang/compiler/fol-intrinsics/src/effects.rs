@@ -75,7 +75,9 @@ pub const fn intrinsic_effect(entry: &IntrinsicEntry) -> Option<IntrinsicEffect>
         | 307
         | 333..=337
         | 339..=340
-        | 351..=352 => Process,
+        | 351..=352
+        | 371
+        | 373 => Process,
         212 | 213 | 277..=278 | 338 => Signals,
         71
         | 72
@@ -92,10 +94,15 @@ pub const fn intrinsic_effect(entry: &IntrinsicEntry) -> Option<IntrinsicEffect>
         | 326..=332
         | 359
         | 361
-        | 363..=365 => Filesystem,
-        121..=127 | 178..=186 | 233 | 239..=243 | 261..=262 | 285..=291 | 343..=344 => Network,
+        | 363..=365
+        | 368..=370
+        | 372
+        | 388..=410 => Filesystem,
+        121..=127 | 178..=186 | 233 | 239..=243 | 261..=262 | 285..=291 | 343..=344 | 374..=387 => {
+            Network
+        }
         143..=145 => Randomness,
-        190..=194 => Atomics,
+        190..=194 | 366 => Atomics,
         218 | 219 | 362 => HostError,
         197 => CallStack,
         _ => return None,

@@ -1,141 +1,154 @@
-// Growable sets, represented as a SORTED vector with no duplicates.
-//
-// The builtin `set[...]` is the tuple-member form — one element per declared
-// member type, so `set[int]` holds exactly one value. That is a different thing
-// from a growable set, and rather than add a second builtin container type
-// (which would touch the parser, typecheck, the backend and the grammar), the
-// growable form is built here out of `vec` plus ordering.
-//
-// Keeping the representation sorted is what makes membership a halving search
-// and union/intersection a single merge pass.
-//
-// `from_vec` is the only routine that establishes that invariant. Every other
-// one assumes it, so build sets with it rather than passing a raw vector.
+// Typed sorted unique Set[T] with borrowed set operations.
 
 use vecs: loc = {"../vecs"};
 
-fun[exp] from_vec(T: ord + clone)(values: vec[T]): vec[T] = {
-    return vecs::dedup_sorted(vecs::sort(values));
+typ[exp] Set(T): rec = {
+    items: vec[T],
 };
 
-fun[exp] contains(T: ord + clone)(members: vec[T], value: T): bol = {
-    return vecs::binary_search(members, [cln]value) >= 0;
+fun[exp] empty(T)(): Set[T] = {
+    var[mut] items: vec[T] = {};
+    return { items = [mov]items };
 };
 
-// Inserts `value` in sorted order, leaving `members` unchanged if already present.
-fun[exp] insert(T: ord + clone)(members: vec[T], value: T): vec[T] = {
-    var total: int = .len(members);
+fun[exp] from_vec(T: ord + clone)(values[bor]: vec[T]): Set[T] = {
+    var sorted: vec[T] = vecs::sort(values);
+    return { items = vecs::dedup_sorted([bor]sorted) };
+};
+
+fun[exp] to_vec(T: clone)(set[bor]: Set[T]): vec[T] = {
+    return [cln]set.items;
+};
+
+fun items_len(T)(xs[bor]: vec[T]): int = {
+    return .len(xs);
+};
+
+fun[exp] len(T)(set[bor]: Set[T]): int = {
+    return items_len([bor]set.items);
+};
+
+fun[exp] is_empty(T)(set[bor]: Set[T]): bol = {
+    return items_len([bor]set.items) == 0;
+};
+
+fun[exp] contains(T: ord + clone)(set[bor]: Set[T], value: T): bol = {
+    return vecs::binary_search([bor]set.items, [cln]value) >= 0;
+};
+
+fun[exp] insert(T: ord + clone)(set[bor]: Set[T], value: T): Set[T] = {
+    var total: int = items_len([bor]set.items);
     var[mut] low: int = 0;
     var[mut] high: int = total;
     loop (low < high) {
         var mid: int = low + (high - low) / 2;
-        if (members[mid] == value) {
-            return members;
+        if (set.items[mid] == value) {
+            return { items = [cln]set.items };
         } else {
-            if (members[mid] < value) {
+            if (set.items[mid] < value) {
                 low = mid + 1;
             } else {
                 high = mid;
             };
         };
     };
-    var[mut] out: vec[T] = [mov]members;
+    var[mut] out: vec[T] = [cln]set.items;
     out.push([cln]value);
     var[mut] i: int = total;
     loop (i > low) {
         out.swap(i, i - 1);
         i = i - 1;
     };
-    return out;
+    return { items = [mov]out };
 };
 
-fun[exp] remove(T: ord + clone)(members: vec[T], value: T): vec[T] = {
-    var pos: int = vecs::binary_search(members, [cln]value);
+fun[exp] remove(T: ord + clone)(set[bor]: Set[T], value: T): Set[T] = {
+    var pos: int = vecs::binary_search([bor]set.items, [cln]value);
     if (pos < 0) {
-        return members;
+        return { items = [cln]set.items };
     } else {
     };
-    var total: int = .len(members);
+    var total: int = items_len([bor]set.items);
     var[mut] out: vec[T] = {};
     out.reserve(total - 1);
     var[mut] i: int = 0;
     loop (i < total) {
         if (i != pos) {
-            out.push([cln]members[i]);
+            out.push([cln]set.items[i]);
         } else {
         };
         i = i + 1;
     };
-    return out;
+    return { items = [mov]out };
 };
 
-fun[exp] union(T: ord + clone)(left: vec[T], right: vec[T]): vec[T] = {
-    var n: int = .len(left);
-    var m: int = .len(right);
+fun[exp] union(T: ord + clone)(left[bor]: Set[T], right[bor]: Set[T]): Set[T] = {
+    var n: int = .len(left.items);
+    var m: int = .len(right.items);
     var[mut] out: vec[T] = {};
     out.reserve(n + m);
     var[mut] i: int = 0;
     var[mut] j: int = 0;
     loop (i < n and j < m) {
-        if (left[i] < right[j]) {
-            out.push([cln]left[i]);
+        if (left.items[i] < right.items[j]) {
+            out.push([cln]left.items[i]);
             i = i + 1;
         } else {
-            if (right[j] < left[i]) {
-                out.push([cln]right[j]);
+            if (right.items[j] < left.items[i]) {
+                out.push([cln]right.items[j]);
                 j = j + 1;
             } else {
-                out.push([cln]left[i]);
+                out.push([cln]left.items[i]);
                 i = i + 1;
                 j = j + 1;
             };
         };
     };
     loop (i < n) {
-        out.push([cln]left[i]);
+        out.push([cln]left.items[i]);
         i = i + 1;
     };
     loop (j < m) {
-        out.push([cln]right[j]);
+        out.push([cln]right.items[j]);
         j = j + 1;
     };
-    return out;
+    return { items = [mov]out };
 };
 
-fun[exp] intersect(T: ord + clone)(left: vec[T], right: vec[T]): vec[T] = {
+fun[exp] intersect(T: ord + clone)(left[bor]: Set[T], right[bor]: Set[T]): Set[T] = {
     var[mut] out: vec[T] = {};
     var[mut] i: int = 0;
     var[mut] j: int = 0;
-    var n: int = .len(left);
-    var m: int = .len(right);
+    var n: int = .len(left.items);
+    var m: int = .len(right.items);
     loop (i < n and j < m) {
-        if (left[i] < right[j]) {
+        if (left.items[i] < right.items[j]) {
             i = i + 1;
         } else {
-            if (right[j] < left[i]) {
+            if (right.items[j] < left.items[i]) {
                 j = j + 1;
             } else {
-                out.push([cln]left[i]);
+                out.push([cln]left.items[i]);
                 i = i + 1;
                 j = j + 1;
             };
         };
     };
-    return out;
+    return { items = [mov]out };
 };
 
-fun[exp] difference(T: ord + clone)(left: vec[T], right: vec[T]): vec[T] = {
+fun[exp] difference(T: ord + clone)(left[bor]: Set[T], right[bor]: Set[T]): Set[T] = {
     var[mut] out: vec[T] = {};
     var[mut] i: int = 0;
     var[mut] j: int = 0;
-    var n: int = .len(left);
-    var m: int = .len(right);
+    var n: int = .len(left.items);
+    var m: int = .len(right.items);
     loop (i < n and j < m) {
-        if (left[i] < right[j]) {
-            out.push([cln]left[i]);
+        if (left.items[i] < right.items[j]) {
+            out.push([cln]left.items[i]);
             i = i + 1;
         } else {
-            if (right[j] < left[i]) {
+            if (right.items[j] < left.items[i]) {
                 j = j + 1;
             } else {
                 i = i + 1;
@@ -144,22 +157,53 @@ fun[exp] difference(T: ord + clone)(left: vec[T], right: vec[T]): vec[T] = {
         };
     };
     loop (i < n) {
-        out.push([cln]left[i]);
+        out.push([cln]left.items[i]);
         i = i + 1;
     };
-    return out;
+    return { items = [mov]out };
 };
 
-fun[exp] is_subset(T: ord + clone)(inner: vec[T], outer: vec[T]): bol = {
+fun[exp] symmetric_difference(T: ord + clone)(left[bor]: Set[T], right[bor]: Set[T]): Set[T] = {
+    var[mut] out: vec[T] = {};
     var[mut] i: int = 0;
     var[mut] j: int = 0;
-    var n: int = .len(inner);
-    var m: int = .len(outer);
+    var n: int = .len(left.items);
+    var m: int = .len(right.items);
     loop (i < n and j < m) {
-        if (inner[i] < outer[j]) {
+        if (left.items[i] < right.items[j]) {
+            out.push([cln]left.items[i]);
+            i = i + 1;
+        } else {
+            if (right.items[j] < left.items[i]) {
+                out.push([cln]right.items[j]);
+                j = j + 1;
+            } else {
+                i = i + 1;
+                j = j + 1;
+            };
+        };
+    };
+    loop (i < n) {
+        out.push([cln]left.items[i]);
+        i = i + 1;
+    };
+    loop (j < m) {
+        out.push([cln]right.items[j]);
+        j = j + 1;
+    };
+    return { items = [mov]out };
+};
+
+fun[exp] is_subset(T: ord + clone)(inner[bor]: Set[T], outer[bor]: Set[T]): bol = {
+    var[mut] i: int = 0;
+    var[mut] j: int = 0;
+    var n: int = .len(inner.items);
+    var m: int = .len(outer.items);
+    loop (i < n and j < m) {
+        if (inner.items[i] < outer.items[j]) {
             return false;
         } else {
-            if (outer[j] < inner[i]) {
+            if (outer.items[j] < inner.items[i]) {
                 j = j + 1;
             } else {
                 i = i + 1;

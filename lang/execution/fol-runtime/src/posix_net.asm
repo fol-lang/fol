@@ -688,3 +688,658 @@ fn socket_name(handle: i64, kinds: u32, number: u64, out: ptr) -> void {
     add rsp, 8
     ret
 }
+
+// Opens an unbound IPv4 (2) or IPv6 (10) stream (1) or datagram (2) socket.
+.export fn fol_rt_sock_open(family: i64, kind: i64, nonblock: u8) -> i64 {
+    push rbx; push r12
+    sub rsp, 8
+    mov rax, -22
+    cmp rdi, 2
+    je .fam_ok
+    cmp rdi, 10
+    jne .finish
+.fam_ok:
+    mov ebx, 3
+    cmp rsi, 1
+    je .kind_ok
+    mov ebx, 4
+    cmp rsi, 2
+    jne .finish
+.kind_ok:
+    mov r12d, esi
+    or r12d, 0x80000
+    test dl, dl
+    jz .open
+    or r12d, 0x800
+.open:
+    mov esi, r12d
+    xor edx, edx
+    mov eax, 41
+    syscall
+    mov rdi, rax
+    mov esi, ebx
+    call @__fol_rt_fd_add
+.finish:
+    mov rdi, rax
+    call @__fol_rt_finish
+    add rsp, 8
+    pop r12; pop rbx
+    ret
+}
+
+// Binds an open socket handle to a numeric "ip:port" or "[ip]:port" address.
+.export fn fol_rt_sock_bind(handle: i64, addr: ptr, len: u64) -> i64 {
+    push rbx; push r12; push r13
+    sub rsp, 64
+    mov rbx, rdi
+    mov rdi, rsi
+    mov rsi, rdx
+    mov rdx, rsp
+    call @__fol_rt_text
+    mov rdi, [rsp]
+    mov rsi, [rsp + 8]
+    add rsi, rdi
+    lea rdx, [rsp + 24]
+    call @__fol_rt_numeric_address
+    mov r12, rax
+    mov rax, -4132
+    test r12, r12
+    jz .free_text
+    mov rdi, rbx
+    mov esi, 28
+    mov rdx, -4098
+    call @__fol_rt_fd_get
+    test rax, rax
+    js .free_text
+    mov r13, rax
+    mov edi, [rax + 8]
+    lea rsi, [rsp + 24]
+    mov rdx, r12
+    mov eax, 49
+    syscall
+    mov rdi, r13
+    mov r13, rax
+    call @__fol_rt_fd_put
+    mov rax, r13
+.free_text:
+    mov rbx, rax
+    mov rdi, rsp
+    call @__fol_rt_text_free
+    mov rdi, rbx
+    call @__fol_rt_finish
+    add rsp, 64
+    pop r13; pop r12; pop rbx
+    ret
+}
+
+// Marks a bound TCP socket as a listener and upgrades its handle kind to 2.
+.export fn fol_rt_sock_listen(handle: i64, backlog: i64) -> i64 {
+    push rbx; push r12
+    sub rsp, 8
+    mov r12, rsi
+    mov esi, 12
+    mov rdx, -4098
+    call @__fol_rt_fd_get
+    test rax, rax
+    js .refuse
+    mov rbx, rax
+    mov esi, 128
+    movsxd rax, r12d
+    cmp rax, r12
+    cmove esi, r12d
+    mov eax, 1
+    cmp esi, eax
+    cmovl esi, eax
+    mov edi, [rbx + 8]
+    mov eax, 50
+    syscall
+    test rax, rax
+    js .finish
+    mov dword ptr [rbx + 12], 2
+.finish:
+    mov rdi, rbx
+    mov rsi, rax
+    call @__fol_rt_fd_finish
+    jmp .done
+.refuse:
+    mov rdi, rax
+    call @__fol_rt_finish
+.done:
+    add rsp, 8
+    pop r12; pop rbx
+    ret
+}
+
+// Starts a non-blocking TCP connect (SOCK_NONBLOCK | SOCK_CLOEXEC); succeeds
+// on 0 or EINPROGRESS (-115).
+.export fn fol_rt_tcp_connect_start(p: ptr, len: u64) -> i64 {
+    push rbx; push r12
+    sub rsp, 72
+    mov rdx, rsp
+    call @__fol_rt_text
+    mov rdi, [rsp]
+    mov rsi, [rsp + 8]
+    add rsi, rdi
+    lea rdx, [rsp + 24]
+    call @__fol_rt_numeric_address
+    mov r12, rax
+    mov rbx, -4194
+    test r12, r12
+    jz .finish
+    movzx edi, word ptr [rsp + 24]
+    mov esi, 0x80801
+    xor edx, edx
+    mov eax, 41
+    syscall
+    mov rbx, rax
+    test rax, rax
+    js .finish
+    mov edi, ebx
+    lea rsi, [rsp + 24]
+    mov rdx, r12
+    mov eax, 42
+    syscall
+    test rax, rax
+    jns .register
+    cmp rax, -115
+    je .register
+    mov r12, rax
+    mov edi, ebx
+    call @__fol_rt_close
+    mov rbx, r12
+    jmp .finish
+.register:
+    mov rdi, rbx
+    mov esi, 3
+    call @__fol_rt_fd_add
+    mov rbx, rax
+.finish:
+    mov rdi, rsp
+    call @__fol_rt_text_free
+    mov rdi, rbx
+    call @__fol_rt_finish
+    add rsp, 72
+    pop r12; pop rbx
+    ret
+}
+
+// Accepts a peer without blocking (SOCK_NONBLOCK | SOCK_CLOEXEC).
+.export fn fol_rt_tcp_accept_nb(handle: i64) -> i64 {
+    push rbx
+    mov esi, 2
+    mov rdx, -4098
+    call @__fol_rt_socket_get
+    test rax, rax
+    js .refuse
+    mov rbx, rax
+.again:
+    mov edi, [rbx + 8]
+    xor esi, esi
+    xor edx, edx
+    mov r10d, 0x80800
+    mov eax, 288
+    syscall
+    cmp rax, -4
+    je .again
+    mov rdi, rax
+    mov esi, 3
+    call @__fol_rt_fd_add
+    mov rdi, rbx
+    mov rsi, rax
+    call @__fol_rt_fd_finish
+    jmp .done
+.refuse:
+    mov rdi, rax
+    call @__fol_rt_finish
+.done:
+    pop rbx
+    ret
+}
+
+// Non-blocking binary-safe UDP receive. Records sender via __fol_rt_set_udp_peer.
+// Frame: +0 buf(24), +24 addr(28), +52 addrlen(4), +56 peer text(64).
+.export fn fol_rt_udp_try_recv_from(handle: i64, limit: i64, out: ptr) -> void {
+    push rbx; push r12; push r13; push r14; push r15
+    sub rsp, 128
+    mov r12, rsi
+    mov r13, rdx
+    xor eax, eax
+    mov [rsp], rax
+    mov [rsp + 8], rax
+    mov [rsp + 16], rax
+    lea rdx, [r12 - 1]
+    mov rax, -4131
+    cmp rdx, 65536
+    jae .finish
+    mov esi, 4
+    mov rdx, -4131
+    call @__fol_rt_socket_get
+    test rax, rax
+    js .finish
+    mov rbx, rax
+    lea rdi, [r12 + 1]
+    mov esi, 1
+    call @fol_rt_alloc
+    mov [rsp], rax
+    mov qword ptr [rsp + 8], 0
+    lea rcx, [r12 + 1]
+    mov [rsp + 16], rcx
+    mov dword ptr [rsp + 52], 28
+    mov edi, [rbx + 8]
+    mov rsi, rax
+    mov rdx, rcx
+    mov r10d, 64
+    lea r8, [rsp + 24]
+    lea r9, [rsp + 52]
+    mov eax, 45
+    syscall
+    mov r14, rax
+    mov rdi, rbx
+    call @__fol_rt_fd_put
+    mov rax, r14
+    test rax, rax
+    js .clear_peer
+    cmp rax, r12
+    jle .ok
+    mov rax, -4196
+.clear_peer:
+    mov r15, rax
+    xor edi, edi
+    xor esi, esi
+    call @__fol_rt_set_udp_peer
+    mov rax, r15
+    jmp .finish
+.ok:
+    mov [rsp + 8], rax
+    lea rdi, [rsp + 56]
+    lea rsi, [rsp + 24]
+    call @__fol_rt_format_address
+    lea rdi, [rsp + 56]
+    sub rax, rdi
+    mov rsi, rax
+    call @__fol_rt_set_udp_peer
+    mov rax, r14
+.finish:
+    mov rdi, r13
+    mov rsi, rsp
+    mov rdx, rax
+    call @__fol_rt_finish_bytes
+    add rsp, 128
+    pop r15; pop r14; pop r13; pop r12; pop rbx
+    ret
+}
+
+// Non-blocking binary-safe UDP sendto (MSG_DONTWAIT | MSG_NOSIGNAL).
+.export fn fol_rt_udp_try_send_to(handle: i64, addr: ptr, len: u64, bytes: ptr) -> i64 {
+    push rbx; push r12; push r13; push r14
+    sub rsp, 56
+    mov rbx, rdi
+    mov r14, rcx
+    mov rdi, rsi
+    mov rsi, rdx
+    mov rdx, rsp
+    call @__fol_rt_text
+    mov rdi, [rsp]
+    mov rsi, [rsp + 8]
+    add rsi, rdi
+    lea rdx, [rsp + 24]
+    call @__fol_rt_numeric_address
+    mov r12, rax
+    mov rax, -4132
+    test r12, r12
+    jz .free_text
+    mov rdi, rbx
+    mov esi, 4
+    mov rdx, -4131
+    call @__fol_rt_socket_get
+    test rax, rax
+    js .free_text
+    mov r13, rax
+    mov rdi, r14
+    mov esi, 1
+    call @__fol_rt_vec_slice
+    mov rsi, -4131
+    cmp rdx, 65536
+    ja .put
+    mov edi, [r13 + 8]
+    mov rsi, rax
+    mov ecx, 0x4040
+    lea r8, [rsp + 24]
+    mov r9, r12
+    call @__fol_rt_send
+    mov rsi, rax
+.put:
+    mov rdi, r13
+    mov r13, rsi
+    call @__fol_rt_fd_put
+    mov rax, r13
+.free_text:
+    mov rbx, rax
+    mov rdi, rsp
+    call @__fol_rt_text_free
+    mov rdi, rbx
+    call @__fol_rt_finish
+    add rsp, 56
+    pop r14; pop r13; pop r12; pop rbx
+    ret
+}
+
+// Joins (join=1) or leaves (join=0) an IPv4 or IPv6 multicast group.
+// Frame: +0 grp_txt(24), +24 if_txt(24), +48 grp_ip(28), +80 if_ip(28), +112 mreq(24).
+fn udp_multicast(handle: i64, grp: ptr, glen: u64, iface: ptr, ilen: u64, join: u32) -> i64 {
+    push rbx; push r12; push r13; push r14; push r15
+    sub rsp, 144
+    mov rbx, rdi
+    mov r12, rcx
+    mov r13, r8
+    mov r14d, r9d
+    mov rdi, rsi
+    mov rsi, rdx
+    mov rdx, rsp
+    call @__fol_rt_text
+    mov rdi, r12
+    mov rsi, r13
+    lea rdx, [rsp + 24]
+    call @__fol_rt_text
+    mov rdi, [rsp]
+    mov rsi, [rsp + 8]
+    add rsi, rdi
+    lea rdx, [rsp + 48]
+    call @__fol_rt_parse_ip
+    mov r15, rax
+    mov rax, -4132
+    test r15, r15
+    jz .free_texts
+    mov rdi, rbx
+    mov esi, 4
+    mov rdx, -4098
+    call @__fol_rt_socket_get
+    test rax, rax
+    js .free_texts
+    mov rbx, rax
+    lea rdi, [rsp + 112]
+    mov esi, 24
+    call @__fol_rt_zero
+    cmp r15, 28
+    je .v6
+    // IPv4 ip_mreq: +0 multiaddr(4), +4 interface(4)
+    mov eax, [rsp + 52]
+    mov [rsp + 112], eax
+    cmp qword ptr [rsp + 32], 0
+    je .v4_call
+    mov rdi, [rsp + 24]
+    mov rsi, [rsp + 32]
+    add rsi, rdi
+    lea rdx, [rsp + 80]
+    call @__fol_rt_parse_ip
+    cmp rax, 16
+    jne .bad_if
+    mov eax, [rsp + 84]
+    mov [rsp + 116], eax
+.v4_call:
+    mov edi, [rbx + 8]
+    xor esi, esi
+    mov edx, 36
+    mov eax, 35
+    test r14d, r14d
+    cmovnz edx, eax
+    lea r10, [rsp + 112]
+    mov r8d, 8
+    mov eax, 54
+    syscall
+    jmp .put
+.v6:
+    // IPv6 ipv6_mreq: +0 multiaddr(16), +16 ifindex(4)
+    movdqu xmm0, [rsp + 56]
+    movdqu [rsp + 112], xmm0
+    // Optional decimal ifindex in iface string; empty -> 0.
+    xor eax, eax
+    mov rcx, [rsp + 32]
+    test rcx, rcx
+    jz .v6_call
+    mov rdi, [rsp + 24]
+.v6_dig:
+    movzx edx, byte ptr [rdi]
+    sub edx, 48
+    cmp edx, 9
+    ja .bad_if
+    imul eax, eax, 10
+    add eax, edx
+    inc rdi
+    dec rcx
+    jnz .v6_dig
+    mov [rsp + 128], eax
+.v6_call:
+    mov edi, [rbx + 8]
+    mov esi, 41
+    mov edx, 21
+    mov eax, 20
+    test r14d, r14d
+    cmovnz edx, eax
+    lea r10, [rsp + 112]
+    mov r8d, 20
+    mov eax, 54
+    syscall
+    jmp .put
+.bad_if:
+    mov rax, -4132
+.put:
+    mov rdi, rbx
+    mov rbx, rax
+    call @__fol_rt_fd_put
+    mov rax, rbx
+.free_texts:
+    mov rbx, rax
+    lea rdi, [rsp + 24]
+    call @__fol_rt_text_free
+    mov rdi, rsp
+    call @__fol_rt_text_free
+    mov rdi, rbx
+    call @__fol_rt_finish
+    add rsp, 144
+    pop r15; pop r14; pop r13; pop r12; pop rbx
+    ret
+}
+
+.export fn fol_rt_udp_join_multicast(handle: i64, grp: ptr, glen: u64, iface: ptr, ilen: u64) -> i64 {
+    sub rsp, 8
+    mov r9d, 1
+    call @udp_multicast
+    add rsp, 8
+    ret
+}
+
+.export fn fol_rt_udp_leave_multicast(handle: i64, grp: ptr, glen: u64, iface: ptr, ilen: u64) -> i64 {
+    sub rsp, 8
+    xor r9d, r9d
+    call @udp_multicast
+    add rsp, 8
+    ret
+}
+
+// Enumerates local IPv4/IPv6 addresses via Linux NETLINK_ROUTE RTM_GETADDR
+// as "<ifindex>:<ip>/<prefix>" strings.
+// Frame: +0 list(24), +24 req(24), +48 sockaddr_nl(12), +64 addr_scratch(32), +96 text(96).
+.export fn fol_rt_net_interfaces(out: ptr) -> void {
+    push rbx; push rbp; push r12; push r13; push r14; push r15
+    sub rsp, 200
+    mov r15, rdi
+    xor eax, eax
+    mov [rsp], rax
+    mov [rsp + 8], rax
+    mov [rsp + 16], rax
+    xor r14d, r14d
+    // socket(AF_NETLINK=16, SOCK_RAW|SOCK_CLOEXEC=0x80003, NETLINK_ROUTE=0)
+    mov edi, 16
+    mov esi, 0x80003
+    xor edx, edx
+    mov eax, 41
+    syscall
+    test rax, rax
+    js .finish
+    mov rbx, rax
+    // Build nlmsghdr(16) + rtgenmsg(4) = 20B RTM_GETADDR dump request.
+    lea rdi, [rsp + 24]
+    mov esi, 36
+    call @__fol_rt_zero
+    mov dword ptr [rsp + 24], 20
+    mov word ptr [rsp + 28], 22
+    mov word ptr [rsp + 30], 0x301
+    mov dword ptr [rsp + 32], 1
+    mov word ptr [rsp + 48], 16
+    mov edi, ebx
+    lea rsi, [rsp + 24]
+    mov edx, 20
+    xor ecx, ecx
+    lea r8, [rsp + 48]
+    mov r9d, 12
+    call @__fol_rt_send
+    test rax, rax
+    js .close
+    mov edi, 16384
+    mov esi, 8
+    call @fol_rt_alloc
+    mov r14, rax
+.recv_loop:
+    mov edi, ebx
+    mov rsi, r14
+    mov edx, 16384
+    xor r10d, r10d
+    xor r8d, r8d
+    xor r9d, r9d
+    mov eax, 45
+    syscall
+    cmp rax, -4
+    je .recv_loop
+    test rax, rax
+    jle .done_recv
+    mov r12, r14
+    lea r13, [r14 + rax]
+.msg:
+    lea rax, [r12 + 16]
+    cmp rax, r13
+    ja .recv_loop
+    mov ebp, [r12]
+    cmp ebp, 16
+    jb .recv_loop
+    lea rax, [r12 + rbp]
+    cmp rax, r13
+    ja .recv_loop
+    movzx eax, word ptr [r12 + 4]
+    cmp eax, 3
+    je .done_ok
+    cmp eax, 2
+    je .done_ok
+    cmp eax, 20
+    jne .next_msg
+    // RTM_NEWADDR(20): ifaddrmsg at r12+16 (8B): +0 family, +1 prefixlen, +4 index
+    cmp ebp, 24
+    jb .next_msg
+    movzx eax, byte ptr [r12 + 16]
+    cmp eax, 2
+    je .scan_attrs
+    cmp eax, 10
+    jne .next_msg
+.scan_attrs:
+    // Walk rtattr starting at r12+24; prefer IFA_LOCAL(2), fallback IFA_ADDRESS(1).
+    lea r8, [r12 + 24]
+    lea r9, [r12 + rbp]
+    xor r10d, r10d
+    xor r11d, r11d
+.attr:
+    lea rcx, [r8 + 4]
+    cmp rcx, r9
+    ja .emit_addr
+    movzx ecx, word ptr [r8]
+    cmp ecx, 4
+    jb .emit_addr
+    lea rdx, [r8 + rcx]
+    cmp rdx, r9
+    ja .emit_addr
+    movzx edx, word ptr [r8 + 2]
+    cmp edx, 2
+    jne .chk_addr
+    mov r10, r8
+    jmp .adv_attr
+.chk_addr:
+    cmp edx, 1
+    jne .adv_attr
+    mov r11, r8
+.adv_attr:
+    add ecx, 3
+    and ecx, -4
+    add r8, rcx
+    jmp .attr
+.emit_addr:
+    test r10, r10
+    cmovz r10, r11
+    test r10, r10
+    jz .next_msg
+    lea rdi, [rsp + 64]
+    mov esi, 28
+    call @__fol_rt_zero
+    movzx eax, byte ptr [r12 + 16]
+    mov word ptr [rsp + 64], ax
+    movzx ecx, word ptr [r10]
+    cmp eax, 10
+    je .copy_v6
+    cmp ecx, 8
+    jb .next_msg
+    mov eax, [r10 + 4]
+    mov [rsp + 68], eax
+    jmp .fmt_entry
+.copy_v6:
+    cmp ecx, 20
+    jb .next_msg
+    movdqu xmm0, [r10 + 4]
+    movdqu [rsp + 72], xmm0
+.fmt_entry:
+    lea rdi, [rsp + 96]
+    mov esi, [r12 + 20]
+    xor edx, edx
+    call @__fol_rt_fmt_u128
+    mov byte ptr [rax], 58
+    lea rdi, [rax + 1]
+    lea rsi, [rsp + 64]
+    call @__fol_rt_format_host
+    mov byte ptr [rax], 47
+    lea rdi, [rax + 1]
+    movzx esi, byte ptr [r12 + 17]
+    xor edx, edx
+    call @__fol_rt_fmt_u128
+    lea rsi, [rsp + 96]
+    sub rax, rsi
+    mov rdi, rsp
+    mov rdx, rax
+    call @__fol_rt_list_push
+.next_msg:
+    add ebp, 3
+    and ebp, -4
+    add r12, rbp
+    jmp .msg
+.done_ok:
+    xor eax, eax
+.done_recv:
+    mov r12, rax
+    test r14, r14
+    jz .close
+    mov rdi, r14
+    mov esi, 16384
+    mov edx, 8
+    call @fol_rt_free
+    mov rax, r12
+.close:
+    mov r12, rax
+    mov edi, ebx
+    call @__fol_rt_close
+    mov rax, r12
+.finish:
+    mov rdi, rax
+    call @__fol_rt_finish
+    mov rdi, rsp
+    mov rsi, r15
+    call @__fol_rt_list_take
+    add rsp, 200
+    pop r15; pop r14; pop r13; pop r12; pop rbp; pop rbx
+    ret
+}

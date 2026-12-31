@@ -47,7 +47,7 @@ External dependencies stay separate from bundled std.
 
 ## Shipped Modules
 
-Bundled `std` ships 26 FOL modules under `lang/library/std/`. Most modules use
+Bundled `std` ships 25 FOL modules under `lang/library/std/`. Most modules use
 `lib.fol` as their entry file; `fmt` uses `fmt/root.fol`.
 
 - `std::chars`
@@ -61,10 +61,9 @@ Bundled `std` ships 26 FOL modules under `lang/library/std/`. Most modules use
 - `std::io`
 - `std::iter`
 - `std::json`
-- `std::jsondoc`
 - `std::maps`
 - `std::math`
-- `std::nums`
+- `std::net`
 - `std::os`
 - `std::path`
 - `std::proof`

@@ -150,7 +150,7 @@ One import reaches every module of `std`; name the one you want after the alias:
 use std: pkg = {"std"};
 
 fun[] main(): int = {
-    return std::nums::gcd(84, 36);
+    return std::math::gcd(84, 36);
 };
 ```
 

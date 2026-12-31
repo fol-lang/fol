@@ -464,7 +464,7 @@ tables, so the answers do not depend on the machine a program runs on.
   It takes the **instant** because the offset is not a constant: the same zone is
   `3600` in January and `7200` in July. The whole zone database applies,
   including the daylight-saving rule in force at that moment, which is the part
-  a hand-rolled reader gets wrong. `std::time::local_parts(...)` combines the two
+  a hand-rolled reader gets wrong. `std::time::local_from_epoch_ms(...)` combines the two
 - `.random_int(low, high)` / `.random_flt()` — from the operating system, so
   unpredictable and unrepeatable
 - `.random_bytes(count)` — raw entropy
@@ -566,7 +566,10 @@ whole-file forms cannot do either:
 - `.file_write(handle, bytes)` — the byte count written, or `-1`
 - `.file_seek(handle, offset, whence)` — `whence` `0` start, `1` current, `2`
   end; returns the new absolute position
-- `.file_flush(handle)` / `.file_close(handle)`
+- `.file_flush(handle)` / `.file_close(handle)` / `.file_datasync(handle)`
+- `.file_open_flags(path, flags, mode)` — open with explicit POSIX flags and mode
+- `.create_dir_exclusive(path, mode)` — atomically create a single directory, failing if it exists
+- `.file_pread_buf(fd, file_off, buf, buf_off, count)` / `.file_pwrite_buf(fd, file_off, buf, buf_off, count)` — zero-copy positional I/O against a pinned `IoBuf`
 - `.pipe_open()` — an anonymous byte pipe as `[read_handle, write_handle]` on
   Unix, or `[-1, -1]` on failure. Both ends use the file read/write/close API.
   `std::fs::pipe()` wraps it
@@ -609,6 +612,18 @@ size.
   filter-shaped program (`sort`, `sha256sum`, `git hash-object --stdin`) needs
   this one
 - `.exit_process(status)`
+- `.process_execve(program, args, env)` — replace the current process image via `execve`
+
+Additional Linux/POSIX runtime hooks wrapped by `std::sync`, `std::hash`, `std::net`, and `std::unix`:
+
+- `.atomic_free(handle)` — release an atomic cell handle for reuse
+- `.bytes_zero(bytes)` — overwrite a byte vector with zero using an unoptimizable fence
+- `.timerfd_arm_ns(fd, initial_ns, interval_ns)` and `.pidfd_open(pid, nonblock)`
+- `.sock_open(family, kind, nonblock)`, `.sock_bind(fd, addr)`, `.sock_listen(fd, backlog)`
+- `.tcp_connect_start(addr)`, `.tcp_accept_nb(listener)`, `.unix_connect_start(path, kind)`, `.unix_accept_nb(listener)`, `.netlink_open(protocol)`
+- `.udp_try_recv_from(sock, limit)`, `.udp_last_peer()`, `.udp_try_send_to(sock, addr, bytes)`, `.udp_join_multicast(sock, group, iface)`, `.udp_leave_multicast(sock, group, iface)`, `.net_interfaces()`
+- `.iobuf_alloc(len)`, `.iobuf_free(buf)`, `.iobuf_len(buf)`, `.iobuf_read(buf, off, count)`, `.iobuf_write(buf, off, bytes)`, `.fd_read_buf(fd, buf, off, count)`, `.fd_write_buf(fd, buf, off, count)`
+- `.uring_open(entries)`, `.uring_close(ring)`, `.uring_prep_nop`, `.uring_prep_poll`, `.uring_prep_timeout`, `.uring_prep_cancel`, `.uring_prep_read`, `.uring_prep_write`, `.uring_prep_accept`, `.uring_prep_connect`, `.uring_prep_fsync`, `.uring_prep_close`, `.uring_submit`, `.uring_wait`
 
 Supervised children. `.run_capture(...)`, `.run_status(...)` and
 `.run_input(...)` all block until the child exits — right for a filter, useless

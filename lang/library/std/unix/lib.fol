@@ -1,4 +1,8 @@
-// Linux file-descriptor multiplexing, AF_UNIX sockets, and shared memory.
+// Linux descriptors, epoll, io_uring, pinned IoBuf, AF_UNIX, netlink, and mmap.
+
+use os: loc = {"../os"};
+
+ali[exp] Error: os::Error;
 
 con[exp] POLL_IN: int = 1;
 con[exp] POLL_PRI: int = 2;
@@ -23,201 +27,743 @@ con[exp] SOCK_STREAM: int = 1;
 con[exp] SOCK_DGRAM: int = 2;
 con[exp] SOCK_SEQPACKET: int = 5;
 
+con[exp] NETLINK_ROUTE: int = 0;
+con[exp] NETLINK_KOBJECT_UEVENT: int = 15;
+
 con[exp] PROT_READ: int = 1;
 con[exp] PROT_WRITE: int = 2;
 
-pro[exp] poll(handles: vec[int], events: vec[int], timeout_ms: int): vec[int] = {
-    return .fd_poll(handles, events, timeout_ms);
+// Low-level descriptor operations.
+pro[exp] poll(handles[bor]: vec[int], events[bor]: vec[int], timeout_ms: int): vec[int] / Error = {
+    var out: vec[int] = .fd_poll([cln]handles, [cln]events, timeout_ms);
+    if (os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return out;
 };
 
-pro[exp] set_nonblock(handle: int, enable: bol): int = {
-    return .fd_set_nonblock(handle, enable);
+pro[exp] set_nonblock(handle: int, enable: bol): non / Error = {
+    if (.fd_set_nonblock(handle, enable) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
 };
 
-pro[exp] read(handle: int, count: int): vec[u8] = {
-    return .fd_read(handle, count);
+pro[exp] read(handle: int, count: int): vec[u8] / Error = {
+    var out: vec[u8] = .fd_read(handle, count);
+    if (.len(out) == 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return out;
 };
 
-pro[exp] write(handle: int, bytes: vec[u8]): int = {
-    return .fd_write(handle, bytes);
+pro[exp] write(handle: int, bytes[bor]: vec[u8]): int / Error = {
+    var n: int = .fd_write(handle, [cln]bytes);
+    if (n < 0) {
+        report os::last_error();
+    } else {
+    };
+    return n;
 };
 
-pro[exp] close(handle: int): int = {
-    return .fd_close(handle);
+pro[exp] close(handle: int): non / Error = {
+    if (.fd_close(handle) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
 };
 
-pro[exp] dup(handle: int): int = {
-    return .fd_dup(handle);
+pro[exp] dup(handle: int): int / Error = {
+    var h: int = .fd_dup(handle);
+    if (h < 0) {
+        report os::last_error();
+    } else {
+    };
+    return h;
 };
 
-pro[exp] dup2(from: int, to_fd: int): int = {
-    return .fd_dup2(from, to_fd);
+pro[exp] dup2(from: int, to_fd: int): non / Error = {
+    if (.fd_dup2(from, to_fd) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
 };
 
-pro[exp] adopt_fd(raw_fd: int): int = {
-    return .fd_adopt(raw_fd);
+pro[exp] adopt_fd(raw: int): int / Error = {
+    var h: int = .fd_adopt(raw);
+    if (h < 0) {
+        report os::last_error();
+    } else {
+    };
+    return h;
 };
 
-pro[exp] raw_fd(handle: int): int = {
-    return .fd_raw(handle);
+pro[exp] raw_fd(handle: int): int / Error = {
+    var r: int = .fd_raw(handle);
+    if (r < 0) {
+        report os::last_error();
+    } else {
+    };
+    return r;
 };
 
-pro[exp] ioctl(handle: int, req: int, arg[mut, bor]: vec[u8]): int = {
+pro[exp] ioctl(handle: int, req: int, arg[mut, bor]: vec[u8]): int / Error = {
     var out: vec[u8] = .fd_ioctl(handle, req, [cln]arg);
     var rc: int = .fd_ioctl_rc();
-    if (rc >= 0) {
-        arg = out;
+    if (rc < 0) {
+        report os::last_error();
+    } else {
+    };
+    arg = out;
+    return rc;
+};
+
+pro[exp] ioctl_int(handle: int, req: int, value: int): int / Error = {
+    var rc: int = .fd_ioctl_int(handle, req, value);
+    if (rc < 0) {
+        report os::last_error();
+    } else {
     };
     return rc;
 };
 
-pro[exp] ioctl_int(handle: int, req: int, value: int): int = {
-    return .fd_ioctl_int(handle, req, value);
+// Epoll, signalfd, timerfd, eventfd, and pidfd.
+pro[exp] epoll_open(): int / Error = {
+    var ep: int = .epoll_open();
+    if (ep < 0) {
+        report os::last_error();
+    } else {
+    };
+    return ep;
 };
 
-pro[exp] epoll_open(): int = {
-    return .epoll_open();
+pro[exp] epoll_ctl(ep: int, op: int, fd: int, events: int): non / Error = {
+    if (.epoll_ctl(ep, op, fd, events) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
 };
 
-pro[exp] epoll_ctl(ep: int, op: int, fd: int, events: int): int = {
-    return .epoll_ctl(ep, op, fd, events);
+pro[exp] epoll_wait(ep: int, max_events: int, timeout_ms: int): vec[int] / Error = {
+    var out: vec[int] = .epoll_wait(ep, max_events, timeout_ms);
+    if (os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return out;
 };
 
-pro[exp] epoll_wait(ep: int, max_events: int, timeout_ms: int): vec[int] = {
-    return .epoll_wait(ep, max_events, timeout_ms);
+pro[exp] signalfd_open(signals[bor]: vec[int]): int / Error = {
+    var h: int = .signalfd_open([cln]signals);
+    if (h < 0) {
+        report os::last_error();
+    } else {
+    };
+    return h;
 };
 
-pro[exp] signalfd_open(signals: vec[int]): int = {
-    return .signalfd_open(signals);
+pro[exp] signalfd_read(handle: int): vec[int] / Error = {
+    var out: vec[int] = .signalfd_read(handle);
+    if (.len(out) == 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return out;
 };
 
-pro[exp] signalfd_read(handle: int): vec[int] = {
-    return .signalfd_read(handle);
+pro[exp] timerfd_open(monotonic: bol): int / Error = {
+    var h: int = .timerfd_open(monotonic);
+    if (h < 0) {
+        report os::last_error();
+    } else {
+    };
+    return h;
 };
 
-pro[exp] timerfd_open(monotonic: bol): int = {
-    return .timerfd_open(monotonic);
+pro[exp] timerfd_arm(handle: int, initial_ms: int, interval_ms: int): non / Error = {
+    if (.timerfd_arm(handle, initial_ms, interval_ms) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
 };
 
-pro[exp] timerfd_arm(handle: int, initial_ms: int, interval_ms: int): int = {
-    return .timerfd_arm(handle, initial_ms, interval_ms);
+pro[exp] timerfd_arm_ns(handle: int, initial_ns: int, interval_ns: int): non / Error = {
+    if (.timerfd_arm_ns(handle, initial_ns, interval_ns) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
 };
 
-pro[exp] timerfd_read(handle: int): int = {
-    return .timerfd_read(handle);
+pro[exp] timerfd_read(handle: int): int / Error = {
+    var n: int = .timerfd_read(handle);
+    if (n < 0) {
+        report os::last_error();
+    } else {
+    };
+    return n;
 };
 
-pro[exp] eventfd_open(initial: int): int = {
-    return .eventfd_open(initial);
+pro[exp] eventfd_open(initial: int): int / Error = {
+    var h: int = .eventfd_open(initial);
+    if (h < 0) {
+        report os::last_error();
+    } else {
+    };
+    return h;
 };
 
-pro[exp] eventfd_signal(handle: int, value: int): int = {
-    return .eventfd_signal(handle, value);
+pro[exp] eventfd_signal(handle: int, value: int): non / Error = {
+    if (.eventfd_signal(handle, value) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
 };
 
-pro[exp] eventfd_read(handle: int): int = {
-    return .eventfd_read(handle);
+pro[exp] eventfd_read(handle: int): int / Error = {
+    var n: int = .eventfd_read(handle);
+    if (n < 0) {
+        report os::last_error();
+    } else {
+    };
+    return n;
 };
 
-pro[exp] connect(path: str, kind: int): int = {
-    return .unix_connect(path, kind);
+pro[exp] pidfd_open(pid: int, nonblock: bol): int / Error = {
+    var h: int = .pidfd_open(pid, nonblock);
+    if (h < 0) {
+        report os::last_error();
+    } else {
+    };
+    return h;
 };
 
-pro[exp] listen(path: str, kind: int, backlog: int): int = {
-    return .unix_listen(path, kind, backlog);
+// AF_UNIX and AF_NETLINK sockets.
+pro[exp] connect(target: str, kind: int): int / Error = {
+    var h: int = .unix_connect(target, kind);
+    if (h < 0) {
+        report os::last_error();
+    } else {
+    };
+    return h;
 };
 
-pro[exp] accept(listener: int): int = {
-    return .unix_accept(listener);
+pro[exp] connect_start(target: str, kind: int): int / Error = {
+    var h: int = .unix_connect_start(target, kind);
+    if (h < 0) {
+        report os::last_error();
+    } else {
+    };
+    return h;
 };
 
-pro[exp] socketpair(kind: int): vec[int] = {
-    return .unix_socketpair(kind);
+pro[exp] listen(target: str, kind: int, backlog: int): int / Error = {
+    var h: int = .unix_listen(target, kind, backlog);
+    if (h < 0) {
+        report os::last_error();
+    } else {
+    };
+    return h;
 };
 
-pro[exp] send_fds(sock: int, bytes: vec[u8], fds: vec[int]): int = {
-    return .unix_send_fds(sock, bytes, fds);
+pro[exp] accept(listener: int): int / Error = {
+    var h: int = .unix_accept(listener);
+    if (h < 0) {
+        report os::last_error();
+    } else {
+    };
+    return h;
 };
 
-pro[exp] recv_fds(sock: int, max_bytes: int, max_fds: int): vec[int] = {
-    return .unix_recv_fds(sock, max_bytes, max_fds);
+pro[exp] accept_nb(listener: int): opt[int] / Error = {
+    var h: int = .unix_accept_nb(listener);
+    if (h < 0) {
+        if (os::error_kind() == os::ERR_WOULD_BLOCK) {
+            return nil;
+        } else {
+        };
+        report os::last_error();
+    } else {
+    };
+    return h;
 };
 
-pro[exp] peer_cred(sock: int): vec[int] = {
-    return .unix_peer_cred(sock);
+pro[exp] socketpair(kind: int): vec[int] / Error = {
+    var pair: vec[int] = .unix_socketpair(kind);
+    if (.len(pair) < 2) {
+        report os::last_error();
+    } else {
+    };
+    return pair;
 };
 
-pro[exp] memfd_create(name: str, initial_size: int): int = {
-    return .memfd_create(name, initial_size);
+pro[exp] send_fds(sock: int, bytes[bor]: vec[u8], fds[bor]: vec[int]): int / Error = {
+    var n: int = .unix_send_fds(sock, [cln]bytes, [cln]fds);
+    if (n < 0) {
+        report os::last_error();
+    } else {
+    };
+    return n;
 };
 
-// mode: 0 opens existing, 1 creates if missing, 2 creates exclusively.
-pro[exp] shm_open(name: str, mode: int, size: int): int = {
-    return .shm_open(name, mode, size);
+pro[exp] recv_fds(sock: int, max_bytes: int, max_fds: int): vec[int] / Error = {
+    var out: vec[int] = .unix_recv_fds(sock, max_bytes, max_fds);
+    if (.len(out) == 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return out;
 };
 
-pro[exp] shm_unlink(name: str): int = {
-    return .shm_unlink(name);
+pro[exp] peer_cred(sock: int): vec[int] / Error = {
+    var out: vec[int] = .unix_peer_cred(sock);
+    if (.len(out) == 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return out;
 };
 
-pro[exp] mmap_open(fd: int, offset: int, length: int, prot: int, shared: bol): int = {
-    return .mmap_open(fd, offset, length, prot, shared);
+pro[exp] netlink_open(protocol: int): int / Error = {
+    var h: int = .netlink_open(protocol);
+    if (h < 0) {
+        report os::last_error();
+    } else {
+    };
+    return h;
 };
 
-pro[exp] mmap_close(map: int): int = {
-    return .mmap_close(map);
+// Shared memory and typed self-closing Mmap handles.
+pro[exp] memfd_create(name: str, initial_size: int): int / Error = {
+    var h: int = .memfd_create(name, initial_size);
+    if (h < 0) {
+        report os::last_error();
+    } else {
+    };
+    return h;
 };
 
-pro[exp] mmap_len(map: int): int = {
-    return .mmap_len(map);
+pro[exp] shm_open(name: str, mode: int, size: int): int / Error = {
+    var h: int = .shm_open(name, mode, size);
+    if (h < 0) {
+        report os::last_error();
+    } else {
+    };
+    return h;
 };
 
-pro[exp] mmap_sync(map: int): int = {
-    return .mmap_sync(map);
+pro[exp] shm_unlink(name: str): non / Error = {
+    if (.shm_unlink(name) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
 };
 
-pro[exp] mmap_read_bytes(map: int, offset: int, count: int): vec[u8] = {
-    return .mmap_read_bytes(map, offset, count);
+typ[exp] Mmap()(fin): rec = {
+    handle: int,
 };
 
-pro[exp] mmap_write_bytes(map: int, offset: int, bytes: vec[u8]): int = {
-    return .mmap_write_bytes(map, offset, bytes);
+pro[exp] (Mmap)finalize(): non = {
+    if (self.handle > 0) {
+        .mmap_close(self.handle);
+    } else {
+    };
+    return;
 };
 
-pro[exp] mmap_read_u32(map: int, byte_offset: int): int = {
-    return .mmap_read_u32(map, byte_offset);
+fun[exp] mmap_from_handle(handle: int): Mmap = {
+    return { handle = handle };
 };
 
-pro[exp] mmap_write_u32(map: int, byte_offset: int, value: int): int = {
-    return .mmap_write_u32(map, byte_offset, value);
+fun[exp] mmap_handle(mapping[bor]: Mmap): int = {
+    return mapping.handle;
 };
 
-pro[exp] mmap_fill_u32(map: int, byte_offset: int, count: int, value: int): int = {
-    return .mmap_fill_u32(map, byte_offset, count, value);
+pro[exp] mmap_open(fd: int, offset: int, length: int, prot: int, shared: bol): Mmap / Error = {
+    var h: int = .mmap_open(fd, offset, length, prot, shared);
+    if (h < 0) {
+        report os::last_error();
+    } else {
+    };
+    return { handle = h };
+};
+
+pro[exp] mmap_close(mapping[mut, bor]: Mmap): non / Error = {
+    if (mapping.handle <= 0) {
+        return;
+    } else {
+    };
+    var h: int = mapping.handle;
+    mapping.handle = 0;
+    if (.mmap_close(h) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] mmap_len(mapping[bor]: Mmap): int / Error = {
+    var n: int = .mmap_len(mapping.handle);
+    if (n < 0) {
+        report os::last_error();
+    } else {
+    };
+    return n;
+};
+
+pro[exp] mmap_sync(mapping[bor]: Mmap): non / Error = {
+    if (.mmap_sync(mapping.handle) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] mmap_read_bytes(mapping[bor]: Mmap, offset: int, count: int): vec[u8] / Error = {
+    var out: vec[u8] = .mmap_read_bytes(mapping.handle, offset, count);
+    if (.len(out) == 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return out;
+};
+
+pro[exp] mmap_write_bytes(mapping[bor]: Mmap, offset: int, bytes[bor]: vec[u8]): int / Error = {
+    var n: int = .mmap_write_bytes(mapping.handle, offset, [cln]bytes);
+    if (n < 0) {
+        report os::last_error();
+    } else {
+    };
+    return n;
+};
+
+pro[exp] mmap_read_u32(mapping[bor]: Mmap, byte_offset: int): int / Error = {
+    var val: int = .mmap_read_u32(mapping.handle, byte_offset);
+    if (val < 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return val;
+};
+
+pro[exp] mmap_write_u32(mapping[bor]: Mmap, byte_offset: int, value: int): non / Error = {
+    if (.mmap_write_u32(mapping.handle, byte_offset, value) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] mmap_fill_u32(mapping[bor]: Mmap, byte_offset: int, count: int, value: int): non / Error = {
+    if (.mmap_fill_u32(mapping.handle, byte_offset, count, value) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
 };
 
 pro[exp] mmap_fill_rect_u32(
-    map: int,
+    mapping[bor]: Mmap,
     stride_px: int,
     x: int,
     y: int,
     w: int,
     h: int,
     color: int,
-): int = {
-    return .mmap_fill_rect_u32(map, stride_px, x, y, w, h, color);
+): non / Error = {
+    if (.mmap_fill_rect_u32(mapping.handle, stride_px, x, y, w, h, color) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
 };
 
 pro[exp] mmap_blit_alpha(
-    map: int,
+    mapping[bor]: Mmap,
     stride_px: int,
     x: int,
     y: int,
     w: int,
     h: int,
-    alpha: vec[u8],
+    alpha[bor]: vec[u8],
     fg_rgb: int,
     bg_rgb: int,
-): int = {
-    return .mmap_blit_alpha(map, stride_px, x, y, w, h, alpha, fg_rgb, bg_rgb);
+): non / Error = {
+    if (.mmap_blit_alpha(mapping.handle, stride_px, x, y, w, h, [cln]alpha, fg_rgb, bg_rgb) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+// Pinned refcounted IoBuf handles for zero-alloc epoll and safe io_uring transfers.
+typ[exp] IoBuf()(fin): rec = {
+    handle: int,
+};
+
+pro[exp] (IoBuf)finalize(): non = {
+    if (self.handle > 0) {
+        .iobuf_free(self.handle);
+    } else {
+    };
+    return;
+};
+
+fun[exp] iobuf_from_handle(handle: int): IoBuf = {
+    return { handle = handle };
+};
+
+fun[exp] iobuf_handle(buf[bor]: IoBuf): int = {
+    return buf.handle;
+};
+
+pro[exp] iobuf_alloc(length: int): IoBuf / Error = {
+    var h: int = .iobuf_alloc(length);
+    if (h < 0) {
+        report os::last_error();
+    } else {
+    };
+    return { handle = h };
+};
+
+pro[exp] iobuf_free(buf[mut, bor]: IoBuf): non / Error = {
+    if (buf.handle <= 0) {
+        return;
+    } else {
+    };
+    var h: int = buf.handle;
+    buf.handle = 0;
+    if (.iobuf_free(h) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] iobuf_len(buf[bor]: IoBuf): int / Error = {
+    var n: int = .iobuf_len(buf.handle);
+    if (n < 0) {
+        report os::last_error();
+    } else {
+    };
+    return n;
+};
+
+pro[exp] iobuf_read(buf[bor]: IoBuf, offset: int, count: int): vec[u8] / Error = {
+    var out: vec[u8] = .iobuf_read(buf.handle, offset, count);
+    if (.len(out) == 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    return out;
+};
+
+pro[exp] iobuf_write(buf[bor]: IoBuf, offset: int, bytes[bor]: vec[u8]): int / Error = {
+    var n: int = .iobuf_write(buf.handle, offset, [cln]bytes);
+    if (n < 0) {
+        report os::last_error();
+    } else {
+    };
+    return n;
+};
+
+pro[exp] fd_read_buf(fd: int, buf[bor]: IoBuf, offset: int, count: int): int / Error = {
+    var n: int = .fd_read_buf(fd, buf.handle, offset, count);
+    if (n < 0) {
+        report os::last_error();
+    } else {
+    };
+    return n;
+};
+
+pro[exp] fd_write_buf(fd: int, buf[bor]: IoBuf, offset: int, count: int): int / Error = {
+    var n: int = .fd_write_buf(fd, buf.handle, offset, count);
+    if (n < 0) {
+        report os::last_error();
+    } else {
+    };
+    return n;
+};
+
+// Native Linux io_uring handles with automatic fd and IoBuf pinning.
+typ[exp] IoUring()(fin): rec = {
+    handle: int,
+};
+
+pro[exp] (IoUring)finalize(): non = {
+    if (self.handle > 0) {
+        .uring_close(self.handle);
+    } else {
+    };
+    return;
+};
+
+fun[exp] uring_from_handle(handle: int): IoUring = {
+    return { handle = handle };
+};
+
+fun[exp] uring_handle(ring[bor]: IoUring): int = {
+    return ring.handle;
+};
+
+typ[exp] UringCqe: rec = {
+    user_data: int,
+    res: int,
+    flags: int,
+};
+
+pro[exp] uring_open(entries: int): IoUring / Error = {
+    var h: int = .uring_open(entries);
+    if (h < 0) {
+        report os::last_error();
+    } else {
+    };
+    return { handle = h };
+};
+
+pro[exp] uring_close(ring[mut, bor]: IoUring): non / Error = {
+    if (ring.handle <= 0) {
+        return;
+    } else {
+    };
+    var h: int = ring.handle;
+    ring.handle = 0;
+    if (.uring_close(h) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] uring_prep_nop(ring[bor]: IoUring, user_data: int): non / Error = {
+    if (.uring_prep_nop(ring.handle, user_data) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] uring_prep_poll(ring[bor]: IoUring, fd: int, events: int, user_data: int): non / Error = {
+    if (.uring_prep_poll(ring.handle, fd, events, user_data) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] uring_prep_timeout(ring[bor]: IoUring, timeout_ns: int, user_data: int): non / Error = {
+    if (.uring_prep_timeout(ring.handle, timeout_ns, user_data) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] uring_prep_cancel(ring[bor]: IoUring, target_user_data: int, user_data: int): non / Error = {
+    if (.uring_prep_cancel(ring.handle, target_user_data, user_data) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] uring_prep_read(
+    ring[bor]: IoUring,
+    fd: int,
+    buf[bor]: IoBuf,
+    buf_off: int,
+    count: int,
+    file_off: int,
+    user_data: int,
+): non / Error = {
+    if (.uring_prep_read(ring.handle, fd, buf.handle, buf_off, count, file_off, user_data) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] uring_prep_write(
+    ring[bor]: IoUring,
+    fd: int,
+    buf[bor]: IoBuf,
+    buf_off: int,
+    count: int,
+    file_off: int,
+    user_data: int,
+): non / Error = {
+    if (.uring_prep_write(ring.handle, fd, buf.handle, buf_off, count, file_off, user_data) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] uring_prep_accept(ring[bor]: IoUring, listener: int, nonblock: bol, user_data: int): non / Error = {
+    if (.uring_prep_accept(ring.handle, listener, nonblock, user_data) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] uring_prep_connect(ring[bor]: IoUring, sock: int, addr: str, user_data: int): non / Error = {
+    if (.uring_prep_connect(ring.handle, sock, addr, user_data) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] uring_prep_fsync(ring[bor]: IoUring, fd: int, datasync: bol, user_data: int): non / Error = {
+    if (.uring_prep_fsync(ring.handle, fd, datasync, user_data) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] uring_prep_close(ring[bor]: IoUring, fd: int, user_data: int): non / Error = {
+    if (.uring_prep_close(ring.handle, fd, user_data) != 0) {
+        report os::last_error();
+    } else {
+    };
+    return;
+};
+
+pro[exp] uring_submit(ring[bor]: IoUring): int / Error = {
+    var n: int = .uring_submit(ring.handle);
+    if (n < 0) {
+        report os::last_error();
+    } else {
+    };
+    return n;
+};
+
+pro[exp] uring_wait(ring[bor]: IoUring, min_complete: int, max_events: int): vec[UringCqe] / Error = {
+    var raw: vec[int] = .uring_wait(ring.handle, min_complete, max_events);
+    if (.len(raw) == 0 and os::failed()) {
+        report os::last_error();
+    } else {
+    };
+    var[mut] out: vec[UringCqe] = {};
+    var[mut] i: int = 0;
+    loop (i + 2 < .len(raw)) {
+        out.push({
+            user_data = raw[i],
+            res = raw[i + 1],
+            flags = raw[i + 2],
+        });
+        i = i + 3;
+    };
+    return out;
 };

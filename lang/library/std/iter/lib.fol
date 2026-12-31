@@ -9,7 +9,7 @@
 
 use proof: loc = {"../proof"};
 
-fun[exp] map_to(T: clone, U: clone)(values: vec[T], step: {fun (value: T): U}): vec[U] = {
+fun[exp] map_to(T: clone, U: clone)(values[bor]: vec[T], step: {fun (value: T): U}): vec[U] = {
     var[mut] out: vec[U] = {};
     var[mut] i: int = 0;
     loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
@@ -19,7 +19,7 @@ fun[exp] map_to(T: clone, U: clone)(values: vec[T], step: {fun (value: T): U}): 
     return out;
 };
 
-fun[exp] filter(T: clone)(values: vec[T], keep: {fun (value: T): bol}): vec[T] = {
+fun[exp] filter(T: clone)(values[bor]: vec[T], keep: {fun (value: T): bol}): vec[T] = {
     var[mut] out: vec[T] = {};
     var[mut] i: int = 0;
     loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
@@ -35,7 +35,7 @@ fun[exp] filter(T: clone)(values: vec[T], keep: {fun (value: T): bol}): vec[T] =
 // The accumulator is its own parameter, so a fold may change the type: summing
 // to an `int`, or joining to a `str`.
 fun[exp] fold(T: clone, A: clone)(
-    values: vec[T],
+    values[bor]: vec[T],
     start: A,
     step: {fun (carried: A, value: T): A},
 ): A = {
@@ -48,7 +48,7 @@ fun[exp] fold(T: clone, A: clone)(
     return carried;
 };
 
-fun[exp] any(T: clone)(values: vec[T], test: {fun (value: T): bol}): bol = {
+fun[exp] any(T: clone)(values[bor]: vec[T], test: {fun (value: T): bol}): bol = {
     var[mut] i: int = 0;
     loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
         if (test([cln]values[i])) {
@@ -60,7 +60,7 @@ fun[exp] any(T: clone)(values: vec[T], test: {fun (value: T): bol}): bol = {
     return false;
 };
 
-fun[exp] every(T: clone)(values: vec[T], test: {fun (value: T): bol}): bol = {
+fun[exp] every(T: clone)(values[bor]: vec[T], test: {fun (value: T): bol}): bol = {
     var[mut] i: int = 0;
     loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
         if (test([cln]values[i])) {
@@ -73,7 +73,7 @@ fun[exp] every(T: clone)(values: vec[T], test: {fun (value: T): bol}): bol = {
 };
 
 // -1 when nothing matches, matching `vecs::index_of`.
-fun[exp] position(T: clone)(values: vec[T], test: {fun (value: T): bol}): int = {
+fun[exp] position(T: clone)(values[bor]: vec[T], test: {fun (value: T): bol}): int = {
     var[mut] i: int = 0;
     loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
         if (test([cln]values[i])) {
@@ -85,7 +85,7 @@ fun[exp] position(T: clone)(values: vec[T], test: {fun (value: T): bol}): int = 
     return 0 - 1;
 };
 
-fun[exp] count_if(T: clone)(values: vec[T], test: {fun (value: T): bol}): int = {
+fun[exp] count_if(T: clone)(values[bor]: vec[T], test: {fun (value: T): bol}): int = {
     var[mut] total: int = 0;
     var[mut] i: int = 0;
     loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
@@ -98,7 +98,7 @@ fun[exp] count_if(T: clone)(values: vec[T], test: {fun (value: T): bol}): int = 
     return total;
 };
 
-fun[exp] take(T: clone)(values: vec[T], count: int): vec[T] = {
+fun[exp] take(T: clone)(values[bor]: vec[T], count: int): vec[T] = {
     var[mut] out: vec[T] = {};
     var[mut] i: int = 0;
     loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < count and i < .len(values)) {
@@ -108,7 +108,7 @@ fun[exp] take(T: clone)(values: vec[T], count: int): vec[T] = {
     return out;
 };
 
-fun[exp] skip(T: clone)(values: vec[T], count: int): vec[T] = {
+fun[exp] skip(T: clone)(values[bor]: vec[T], count: int): vec[T] = {
     var[mut] out: vec[T] = {};
     var[mut] i: int = .max(0, count);
     loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
@@ -119,7 +119,7 @@ fun[exp] skip(T: clone)(values: vec[T], count: int): vec[T] = {
 };
 
 // Stops at the first element that fails, unlike `filter`, which tests them all.
-fun[exp] take_while(T: clone)(values: vec[T], test: {fun (value: T): bol}): vec[T] = {
+fun[exp] take_while(T: clone)(values[bor]: vec[T], test: {fun (value: T): bol}): vec[T] = {
     var[mut] out: vec[T] = {};
     var[mut] i: int = 0;
     loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
@@ -133,7 +133,7 @@ fun[exp] take_while(T: clone)(values: vec[T], test: {fun (value: T): bol}): vec[
     return out;
 };
 
-fun[exp] skip_while(T: clone)(values: vec[T], test: {fun (value: T): bol}): vec[T] = {
+fun[exp] skip_while(T: clone)(values[bor]: vec[T], test: {fun (value: T): bol}): vec[T] = {
     var[mut] out: vec[T] = {};
     var[mut] i: int = 0;
     var[mut] dropping: bol = true;
@@ -155,7 +155,7 @@ fun[exp] skip_while(T: clone)(values: vec[T], test: {fun (value: T): bol}): vec[
 // Integers specifically: adding needs a numeric bound, which FOL does not have.
 // For any other element type, pair the vectors with `fold` and supply the
 // combining step yourself.
-fun[exp] zip_add_int(left: vec[int], right: vec[int]): vec[int] = {
+fun[exp] zip_add_int(left[bor]: vec[int], right[bor]: vec[int]): vec[int] = {
     var[mut] out: vec[int] = {};
     var[mut] i: int = 0;
     loop[dec = big::nat_abs(big::ofNat(lst::len(left)) - i)](i < .len(left) and i < .len(right)) {
@@ -163,6 +163,95 @@ fun[exp] zip_add_int(left: vec[int], right: vec[int]): vec[int] = {
         i = i + 1;
     };
     return out;
+};
+
+typ[exp] ZipPair(A, B): rec = {
+    left: A,
+    right: B,
+};
+
+typ[exp] Indexed(T): rec = {
+    index: int,
+    value: T,
+};
+
+typ[exp] Partition(T): rec = {
+    matched: vec[T],
+    rest: vec[T],
+};
+
+fun[exp] zip(A: clone, B: clone)(left[bor]: vec[A], right[bor]: vec[B]): vec[ZipPair[A, B]] = {
+    var[mut] out: vec[ZipPair[A, B]] = {};
+    var limit: int = .min(.len(left), .len(right));
+    var[mut] i: int = 0;
+    loop (i < limit) {
+        out.push({ left = [cln]left[i], right = [cln]right[i] });
+        i = i + 1;
+    };
+    return out;
+};
+
+fun[exp] enumerate(T: clone)(values[bor]: vec[T]): vec[Indexed[T]] = {
+    var[mut] out: vec[Indexed[T]] = {};
+    var[mut] i: int = 0;
+    loop (i < .len(values)) {
+        out.push({ index = i, value = [cln]values[i] });
+        i = i + 1;
+    };
+    return out;
+};
+
+fun[exp] flat_map(T: clone, U: clone)(
+    values[bor]: vec[T],
+    step: {fun (value: T): vec[U]},
+): vec[U] = {
+    var[mut] out: vec[U] = {};
+    var[mut] i: int = 0;
+    loop (i < .len(values)) {
+        var chunk: vec[U] = step([cln]values[i]);
+        var[mut] j: int = 0;
+        loop (j < .len(chunk)) {
+            out.push([cln]chunk[j]);
+            j = j + 1;
+        };
+        i = i + 1;
+    };
+    return out;
+};
+
+fun[exp] partition(T: clone)(values[bor]: vec[T], test: {fun (value: T): bol}): Partition[T] = {
+    var[mut] matched: vec[T] = {};
+    var[mut] rest: vec[T] = {};
+    var[mut] i: int = 0;
+    loop (i < .len(values)) {
+        if (test([cln]values[i])) {
+            matched.push([cln]values[i]);
+        } else {
+            rest.push([cln]values[i]);
+        };
+        i = i + 1;
+    };
+    return { matched = [mov]matched, rest = [mov]rest };
+};
+
+fun[exp] group_by(T: clone, K: ord + clone)(
+    values[bor]: vec[T],
+    key_fn: {fun (value: T): K},
+): map[K, vec[T]] = {
+    var[mut] groups: map[K, vec[T]] = {};
+    var[mut] i: int = 0;
+    loop (i < .len(values)) {
+        var k: K = key_fn([cln]values[i]);
+        var[mut] bucket: vec[T] = {};
+        when(groups.get([cln]k)) {
+            on(existing) { bucket = existing; }
+            * { }
+        }
+        bucket.push([cln]values[i]);
+        groups.insert(k, [mov]bucket);
+        i = i + 1;
+    };
+    return groups;
 };
 
 thm[exp] map_to_empty(T, U)(step: {fun(value: T): out[U, nvr]}):

@@ -125,7 +125,7 @@ fun[] fibonacci(n: int): Big = {
 
 fun[] ratio(top, bottom: int): Ratio / str = {
     if (bottom == 0) { report "division by zero"; };
-    var common: int = std::nums::gcd(.abs(top), .abs(bottom)) * std::nums::sign_int(bottom);
+    var common: int = std::math::gcd(.abs(top), .abs(bottom)) * std::math::sign_int(bottom);
     return { top = top / common, bottom = bottom / common };
 };
 

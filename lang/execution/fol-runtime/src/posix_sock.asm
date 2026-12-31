@@ -4,10 +4,11 @@
 // Local sockets, descriptor passing and socket options.
 
 .section .rodata, align=8
-// Options 1 to 11 as level, name and whether the value is a time.
+// Options 1 to 16 as level, name and whether the value is a time.
 options:
     .byte 1, 2, 0, 1, 15, 0, 1, 9, 0, 6, 1, 0, 1, 8, 0, 1, 7, 0
     .byte 1, 20, 1, 1, 21, 1, 1, 16, 0, 41, 26, 0, 1, 4, 0
+    .byte 1, 6, 0, 0, 10, 0, 0, 33, 0, 0, 34, 0, 0, 13, 0
 
 .section .text, align=16
 
@@ -294,6 +295,116 @@ fn unix_open(p: ptr, len: u64, kind: i64, attach: u32, backlog: i64) -> i64 {
     ret
 }
 
+// Starts a non-blocking AF_UNIX connect (SOCK_NONBLOCK | SOCK_CLOEXEC);
+// succeeds on 0 or EINPROGRESS (-115).
+.export fn fol_rt_unix_connect_start(p: ptr, len: u64, kind: i64) -> i64 {
+    push rbx; push r12; push r13
+    sub rsp, 112
+    mov r12, rdi
+    mov rbx, rsi
+    mov rdi, rdx
+    call @unix_type
+    test rax, rax
+    js .finish
+    mov r13, rax
+    mov rdi, r12
+    mov rsi, rbx
+    mov rdx, rsp
+    call @unix_address
+    test rax, rax
+    js .finish
+    mov r12, rax
+    mov edi, 1
+    mov esi, r13d
+    or esi, 0x80800
+    xor edx, edx
+    mov eax, 41
+    syscall
+    test rax, rax
+    js .finish
+    mov ebx, eax
+    mov edi, ebx
+    mov rsi, rsp
+    mov rdx, r12
+    mov eax, 42
+    syscall
+    test rax, rax
+    jns .register
+    cmp rax, -115
+    je .register
+    cmp rax, -11
+    je .register
+    mov r12, rax
+    mov edi, ebx
+    call @__fol_rt_close
+    mov rax, r12
+    jmp .finish
+.register:
+    mov rdi, r13
+    call @unix_handle
+    mov esi, eax
+    mov rdi, rbx
+    call @__fol_rt_fd_add
+.finish:
+    mov rdi, rax
+    call @__fol_rt_finish
+    add rsp, 112
+    pop r13; pop r12; pop rbx
+    ret
+}
+
+// Accepts a peer on a Unix listener without blocking (SOCK_NONBLOCK | SOCK_CLOEXEC).
+.export fn fol_rt_unix_accept_nb(handle: i64) -> i64 {
+    push rbx
+    call @__fol_rt_fd_resolve
+    test rax, rax
+    js .refuse
+    mov rbx, rax
+.again:
+    mov edi, [rbx + 8]
+    xor esi, esi
+    xor edx, edx
+    mov r10d, 0x80800
+    mov eax, 288
+    syscall
+    cmp rax, -4
+    je .again
+    mov rdi, rax
+    mov esi, 6
+    call @__fol_rt_fd_add
+    mov rdi, rbx
+    mov rsi, rax
+    call @__fol_rt_fd_finish
+    jmp .done
+.refuse:
+    mov rdi, rax
+    call @__fol_rt_finish
+.done:
+    pop rbx
+    ret
+}
+
+// Opens an AF_NETLINK raw socket (protocol 0..=31) in the unified fd table.
+.export fn fol_rt_netlink_open(protocol: i64) -> i64 {
+    sub rsp, 8
+    mov rax, -22
+    cmp rdi, 31
+    ja .finish
+    mov edx, edi
+    mov edi, 16
+    mov esi, 0x80003
+    mov eax, 41
+    syscall
+    mov rdi, rax
+    mov esi, 16
+    call @__fol_rt_fd_add
+.finish:
+    mov rdi, rax
+    call @__fol_rt_finish
+    add rsp, 8
+    ret
+}
+
 // Waits for a peer and returns the handle of its stream.
 .export fn fol_rt_unix_accept(handle: i64) -> i64 {
     push rbx
@@ -466,7 +577,7 @@ fn find_option(option: i64, count: u64) -> i64 {
     mov [rsp], rax
     mov [rsp + 8], rax
     mov rdi, rsi
-    mov esi, 11
+    mov esi, 16
     xor ebx, ebx
     call @find_option
     test rax, rax
@@ -515,7 +626,10 @@ fn find_option(option: i64, count: u64) -> i64 {
     js .refuse
     mov rdi, rbx
     mov rbx, rax
-    mov esi, 10
+    mov rax, -4189
+    cmp rdi, 11
+    je .finish
+    mov esi, 16
     call @find_option
     test rax, rax
     js .finish

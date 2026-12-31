@@ -5,91 +5,58 @@ pro[] s(name: str, v: str): non = {
     return;
 };
 
-pro[] n(name: str, v: int): non = {
-    std::io::write(name + "=" + .int_to_str(v) + "\n");
-    return;
-};
-
 pro[] b(name: str, v: bol): non = {
     std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
     return;
 };
 
-pro[] vi(name: str, v: vec[int]): non = {
-    var[mut] o: str = "";
-    var[mut] i: int = 0;
-    loop (i < .len(v)) {
-        o = o + .int_to_str(v[i]) + ",";
-        i = i + 1;
-    };
-    s(name, o);
-    return;
-};
-
-pro[] vs(name: str, v: vec[str]): non = {
-    var[mut] o: str = "";
-    var[mut] i: int = 0;
-    loop (i < .len(v)) {
-        o = o + "<" + v[i] + ">";
-        i = i + 1;
-    };
-    s(name, o);
-    return;
-};
-
 pro[] d(src: str): non = {
-    var doc: std::jsondoc::Doc = std::jsondoc::parse(src);
-    var root: int = doc.root;
-    s(src, std::jsondoc::render([bor]doc, root));
-    std::io::write(" k=" + .int_to_str(std::jsondoc::kind_of([bor]doc, root)) + " k0=" + .int_to_str(std::jsondoc::kind_of([bor]doc, 0)) + " n=" + .int_to_str(0) + " len=" + .int_to_str(std::jsondoc::length_of([bor]doc, root)) + " t=" + std::jsondoc::text_of([bor]doc, root) + "\n");
+    if (check(std::json::parse(src))) {
+        s(src, "ERR");
+    } else {
+        var doc: std::json::Value = std::json::parse(src) || std::json::null_value();
+        s(src, std::json::stringify([bor]doc));
+    };
+    return;
+};
+
+pro[] d2(src: str): non = {
+    if (check(std::json::parse(src))) {
+        b("deep_ok", false);
+    } else {
+        var doc: std::json::Value = std::json::parse(src) || std::json::null_value();
+        b("deep_ok", true);
+        b("same", std::json::stringify([bor]doc) == src);
+    };
     return;
 };
 
 pro[] main(): int = {
-    var lo: int = 0 - 9223372036854775807 - 1;
     var ts: vec[str] = {"", "  ", "null", "true", "0", "-1.5e3", "\"\"", "\"a\"", "\"a\"b", "\"a\" \"b\"", "\"", "\"\\", "\\", "hello", "[]", "{}", "[ ]", "{ }", "[1,2,]", "[,1]", "[,]", "[1 2]", "{\"a\":1}", "{\"a\":1,}", "{\"a\"}", "{\"a\":}", "{a:1}", "{:1}", "{\"\":1}", "{\"a\":1,\"a\":2}", "[}", "{]", "[1]]", "[[1]", "[1]x", "[1]x]", "{\"a\":[{\"b\":{}}],\"c\":\"\\u00e9\\n\"}", "[\"]\",\"}\"]", "[\"\\\\\"]", "][", "]", "\u{feff}[1]", "[\u{e9}]", "[1]\u{e9}", "{\"a\":1}\u{e9}", "[\"a\"b]", "{\"a\"x:1}", "// c\n1", "\"a\\", "[nul,TRUE]", "\"\\ud83d\\ude00\"", "{\"a\\\"b\":1}", "{\"a\":\"b\":1}"};
     var[mut] i: int = 0;
     loop (i < .len(ts)) {
         d(ts[i]);
         i = i + 1;
     };
-    var doc: std::jsondoc::Doc = std::jsondoc::parse("{\"user\":{\"name\":\"Ann\",\"tags\":[\"x\",[\"y\",\"z\"]],\"\":5},\"a.b\":1,\"m\":[[1],[2]]}");
+    var doc: std::json::Value = std::json::parse("{\"user\":{\"name\":\"Ann\",\"tags\":[\"x\",[\"y\",\"z\"]],\"\":5},\"a.b\":1,\"m\":[[1],[2]]}") || std::json::null_value();
     var ps: vec[str] = {"", "user", "user.name", "user.tags[0]", "user.tags[1][1]", "user.tags[1][2]", "user.tags[-1]", "user.tags[]", "user.tags[x]", "user.tags[0", "user.tags[0]x", "user.tags[9223372036854775807]", "user..", "user.", "a.b", "[0]", "m[1][0]", "nope.x", "user.name.x", "user.name[0]", "m[ 1]", "m[+1][0]", ".user", "m[0][0][0]", "user[0]"};
     i = 0;
     loop (i < .len(ps)) {
-        var ix: int = std::jsondoc::path([bor]doc, ps[i]);
-        s(ps[i], .int_to_str(ix) + " " + std::jsondoc::render([bor]doc, ix));
+        when(std::json::get_path([bor]doc, ps[i])) {
+            on(v) { s(ps[i], std::json::stringify([bor]v)); }
+            * { s(ps[i], "NONE"); }
+        }
         i = i + 1;
     };
-    var ar: std::jsondoc::Doc = std::jsondoc::parse("[[10,20],3]");
-    var arx: int = std::jsondoc::path([bor]ar, "[0][1]");
-    s("ra", std::jsondoc::render([bor]ar, arx));
-    n("kk", std::jsondoc::kind_of([bor]doc, lo));
-    n("kh", std::jsondoc::kind_of([bor]doc, 9223372036854775807));
-    s("tt", std::jsondoc::text_of([bor]doc, -1));
-    vi("ci", std::jsondoc::child_indices([bor]doc, 0));
-    vi("ci-", std::jsondoc::child_indices([bor]doc, -1));
-    n("mv", std::jsondoc::member_value([bor]doc, 1));
-    n("mv-", std::jsondoc::member_value([bor]doc, 999));
-    n("fi", std::jsondoc::field([bor]doc, 0, "m"));
-    n("fi-", std::jsondoc::field([bor]doc, -1, "m"));
-    var mm: int = std::jsondoc::field([bor]doc, 0, "m");
-    n("el", std::jsondoc::element([bor]doc, mm, 1));
-    n("el-", std::jsondoc::element([bor]doc, 0, lo));
-    n("lo", std::jsondoc::length_of([bor]doc, 0));
-    n("no", std::jsondoc::none());
+    var ar: std::json::Value = std::json::parse("[[10,20],3]") || std::json::null_value();
+    when(std::json::get_path([bor]ar, "[0][1]")) {
+        on(v) { s("ra", std::json::stringify([bor]v)); }
+        * { s("ra", "NONE"); }
+    }
     var deep: str = std::strn::repeat("[", 512) + std::strn::repeat("]", 512);
     d2(deep);
     d2("[" + deep + "]");
     d2(std::strn::repeat("[", 100000) + std::strn::repeat("]", 100000));
     d2(std::strn::repeat("{\"a\":", 512) + "1" + std::strn::repeat("}", 512));
     return 0;
-};
-
-pro[] d2(src: str): non = {
-    var doc: std::jsondoc::Doc = std::jsondoc::parse(src);
-    var root: int = doc.root;
-    n("deep", .len(doc.nodes));
-    b("same", std::jsondoc::render([bor]doc, root) == src);
-    return;
 };

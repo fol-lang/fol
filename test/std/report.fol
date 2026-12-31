@@ -15,36 +15,14 @@ pro[] b(name: str, v: bol): non = {
     return;
 };
 
-pro[] vi(name: str, v: vec[int]): non = {
-    var[mut] o: str = "";
-    var[mut] i: int = 0;
-    loop (i < .len(v)) {
-        o = o + .int_to_str(v[i]) + ",";
-        i = i + 1;
-    };
-    s(name, o);
-    return;
-};
-
-pro[] vs(name: str, v: vec[str]): non = {
-    var[mut] o: str = "";
-    var[mut] i: int = 0;
-    loop (i < .len(v)) {
-        o = o + "<" + v[i] + ">";
-        i = i + 1;
-    };
-    s(name, o);
-    return;
-};
-
 typ Item: rec = { sku: str, qty: int, cents: int };
 
 fun[] load(text: str): vec[Item] = {
     var[mut] out: vec[Item] = {};
-    var rows: vec[str] = std::csv::parse(text);
+    var rows: vec[vec[str]] = std::csv::parse(text);
     var[mut] i: int = 1;
     loop (i < .len(rows)) {
-        var c: vec[str] = std::csv::parse_row(rows[i]);
+        var c: vec[str] = [cln]rows[i];
         if (.len(c) == 3) {
             var it: Item = { sku = c[0], qty = std::strn::to_int(c[1], -1), cents = std::strn::to_int(c[2], 0) };
             if (it.qty >= 0) {
@@ -61,18 +39,18 @@ fun[] load(text: str): vec[Item] = {
 pro[] main(): int = {
     var csv: str = "sku,qty,price\n\"nut, m3\",100,5\nbolt,x,7\n\"say \"\"hi\"\"\",3,250\nshort,1\ncafé,2,325\r\n";
     var items: vec[Item] = load(csv);
-    var[mut] m: map[str, str] = {};
+    var[mut] m: map[str, std::json::Value] = {};
     var[mut] total: int = 0;
     each (it in items) {
         total = total + it.qty * it.cents;
-        m.insert([cln]it.sku, std::fmt::with_thousands(it.qty * it.cents, ","));
+        m.insert([cln]it.sku, std::json::str_value(std::fmt::with_thousands(it.qty * it.cents, ",")));
     };
     n("total", total);
-    var js: str = std::json::encode_flat(m);
+    var obj: std::json::Value = std::json::obj_value(m);
+    var js: str = std::json::stringify([bor]obj);
     s("json", js);
-    var doc: std::jsondoc::Doc = std::jsondoc::parse(js);
-    var root: int = doc.root;
-    b("round", std::jsondoc::render([bor]doc, root) == js);
+    var doc: std::json::Value = std::json::parse(js) || std::json::null_value();
+    b("round", std::json::stringify([bor]doc) == js);
     s("sha", std::hash::sha256_hex(js));
     var log: str = "GET /a 200\nGET /b 404\nPOST /a 200\n\nbad";
     var[mut] codes: vec[str] = {};
@@ -83,7 +61,7 @@ pro[] main(): int = {
         } else {
         };
     };
-    var t: map[str, int] = std::maps::tally(codes);
+    var t: map[str, int] = std::maps::tally([bor]codes);
     n("200", t["200"]);
     n("404", t["404"]);
     return 0;

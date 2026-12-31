@@ -4,11 +4,11 @@ FOL ships its standard library source with the toolchain.
 
 Current phase:
 
-- bundled `std` ships 26 FOL modules under `lang/library/std/`
+- bundled `std` ships 25 FOL modules under `lang/library/std/`
 - during `fol code check` and `fol code build`, the frontend loads only the
   `std::*` submodules referenced by the package (and its `loc` siblings and
-  transitive `std` dependencies); set `FOL_FULL_STD=1` to force loading all 26
-  modules (the LSP always loads all 26 for completions)
+  transitive `std` dependencies); set `FOL_FULL_STD=1` to force loading all 25
+  modules (the LSP always loads all 25 for completions)
 - only actually shipped public names should be documented as available
 - internal runtime rename work is implementation cleanup, not a new public
   library tier
@@ -138,35 +138,34 @@ chapter for the full `fol` / `folc` split and the release asset contract.
 
 ## Shipped Modules
 
-The bundled standard library ships 26 modules under `lang/library/std/`
+The bundled standard library ships 25 modules under `lang/library/std/`
 (`fmt` uses `fmt/root.fol` as its entry file; the remaining modules use `lib.fol`):
 
-- `std::chars` — ASCII and Unicode character classification and conversion
-- `std::codec` — hex and Base64 encoding and decoding, and CRC-32
-- `std::csv` — RFC 4180 CSV parsing and encoding
-- `std::fmt` — number and text formatting (`fmt/root.fol`)
-- `std::fs` — files, paths, streaming handles, and directory listing
+- `std::chars` — ASCII and Unicode character classification, width, and conversion
+- `std::codec` — hex and Base64 encoding/decoding (text and bytes), and CRC-32
+- `std::csv` — RFC 4180 2D CSV/TSV parsing and encoding
+- `std::fmt` — number and text formatting and column alignment (`fmt/root.fol`)
+- `std::fs` — RAII `File`, typed `Error`, streaming, locking, metadata, walk, and inotify
 - `std::grid` — 2D grid indexing and neighborhood helpers
-- `std::hash` — SHA-256 and FNV-1a hashing
-- `std::heap` — binary min-heap helpers over vectors
-- `std::io` — standard output/error helpers and raw key input
-- `std::iter` — slice, filter, map, and fold helpers over vectors
-- `std::json` — flat JSON escaping, scanning, and key-value helpers
-- `std::jsondoc` — arena-backed nested JSON parser and path queries
-- `std::maps` — map construction and lookup utilities
-- `std::math` — integer/float math, bit operations, and rationals
-- `std::nums` — clamping, sign, gcd/lcm, powers, and overflow-reporting sums
-- `std::os` — arguments, environment, child processes, and sockets
-- `std::path` — POSIX path joining, splitting, and normalization
+- `std::hash` — SHA-256, FNV-1a, SipHash, constant-time compare, and `secure_zero`
+- `std::heap` — stack/queue/min-heap helpers plus `Queue`, `Deque`, and `PriorityQueue`
+- `std::io` — standard output/error helpers, raw key input, `BufReader`, and `BufWriter`
+- `std::iter` — eager map, filter, fold, zip, enumerate, flat_map, partition, and group_by
+- `std::json` — recursive `Value` tree parser, path queries, `stringify`, and `pretty`
+- `std::maps` — map queries, updates, filter, map_values, and tally utilities
+- `std::math` — constants, scalar/float/trig/bit math, statistics, and verified bits/rationals/geometry
+- `std::net` — RAII TCP/UDP sockets, non-blocking I/O, multicast, DNS, and network interfaces
+- `std::os` — unified `Error`, arguments, environment, `Command` builder, RAII `Child`, signals, and host info
+- `std::path` — POSIX path joining, splitting, normalization, and relative paths
 - `std::proof` — reusable proof lemmas for standard-library routines
-- `std::rand` — deterministic PRNG helpers
-- `std::sets` — sorted set operations over vectors
-- `std::strn` — string slicing, search, splitting, and replacement
-- `std::sync` — synchronization helpers over runtime concurrency primitives
-- `std::term` — terminal raw mode and dimensions
-- `std::time` — monotonic/wall clocks and sleep
-- `std::unix` — Linux/POSIX file descriptors, polling, PTYs, signals, and shm
-- `std::vecs` — sorting, searching, and transforming vectors
+- `std::rand` — deterministic xorshift64* PRNG, distributions, generic sampling, and OS randomness
+- `std::sets` — typed `Set[T]` over sorted unique vectors
+- `std::strn` — string slicing, search, UTF-8 metrics, splitting, wrapping, and normalization
+- `std::sync` — counters, `AtomicInt`/`AtomicBool`/`AtomicU64`, `Once`, `WaitGroup`, `Semaphore`, and `WorkerPool`
+- `std::term` — RAII `RawMode`, terminal dimensions, and PTYs
+- `std::time` — `Duration`, `Instant`, `DateTime`, RFC 3339, clocks, and sleep
+- `std::unix` — Linux/POSIX descriptors, epoll, AF_UNIX, RAII `Mmap`, `IoBuf`, and `IoUring`
+- `std::vecs` — sorting, custom comparators, searching, slicing, chunking, and windowing
 
 See the sibling chapters in this section (`100_text.md` through `500_system.md`)
 for the complete routine signatures of every exported `std` function.

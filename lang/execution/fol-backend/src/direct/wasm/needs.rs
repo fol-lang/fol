@@ -369,6 +369,30 @@ impl Calls for Silent {
     fn give(&mut self, _: &Callee, _: Var, _: Need) {}
 }
 
+/// Follows an `Enter` block straight to the synthetic loop switch entry it selects.
+fn switch_target(lift: &Lift, number: usize) -> Option<usize> {
+    let block = &lift.blocks[number];
+    let End::Jump(to) = block.end else {
+        return None;
+    };
+    let target = &lift.blocks[to];
+    if !target.actions.is_empty() || !target.state.is_empty() {
+        return None;
+    }
+    let End::Switch(selector, ways) = &target.end else {
+        return None;
+    };
+    let Node::Get(var) = lift.graph.node(*selector) else {
+        return None;
+    };
+    let value = block
+        .state
+        .iter()
+        .find_map(|&(set, id)| (set == var).then_some(id))?;
+    let index = usize::try_from(lift.graph.constant(value)?).ok()?;
+    ways.get(index).copied()
+}
+
 /// The registers that a function computes with although the call before promises
 /// nothing about them, with the functions called.
 pub fn undefined(lift: &Lift, width: Width) -> Vec<(Var, Callee)> {
@@ -384,7 +408,10 @@ pub fn undefined(lift: &Lift, width: Width) -> Vec<(Var, Callee)> {
         found.clear();
         for &number in order.iter().rev() {
             let block = &lift.blocks[number];
-            let mut out = after(lift, &blocks, number);
+            let mut out = match switch_target(lift, number) {
+                Some(to) => blocks[to].clone(),
+                None => after(lift, &blocks, number),
+            };
             let nodes = within(lift, number, &out, &gives, width, &mut calls);
             for (var, _) in &block.state {
                 out[usize::from(*var)] = 0;

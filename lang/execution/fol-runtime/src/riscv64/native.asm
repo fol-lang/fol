@@ -14,7 +14,7 @@
     mv t5, a4
     mv a3, a7
     li t3, 333
-    bgeu a6, t3, .missing
+    bgeu a6, t3, .high
     la t6, @riscv_numbers
     slli t3, a6, 1
     add t6, t6, t3
@@ -32,6 +32,13 @@
     mv a7, t4
     mv a4, t5
     ret
+.high:
+    li t3, 424
+    bltu a6, t3, .missing
+    li t3, 447
+    bgeu a6, t3, .missing
+    mv a7, a6
+    j .call
 .missing:
     addi a6, zero, -38
     ret

@@ -11,7 +11,8 @@ typ Parsed: rec = { node: int, next: int };
 
 fun[] tokens_of(source: str): vec[str] = {
     var spaced: str = std::strn::replace(std::strn::replace(source, "(", " ( "), ")", " ) ");
-    return std::iter::filter(std::strn::split(spaced, " "), fun (word: str): bol = { return .len(word) > 0; });
+    var parts: vec[str] = std::strn::split(spaced, " ");
+    return std::iter::filter([bor]parts, fun (word: str): bol = { return .len(word) > 0; });
 };
 
 pro (Machine[mut, bor])node(kind: Kind): int = {
@@ -53,7 +54,8 @@ fun (Machine[bor])find(name: str, scope: int): Data / str = {
         when (self.scopes[place].names.get(name)) { on (value) { return value; } * {} };
         place = self.scopes[place].parent;
     };
-    if (std::vecs::contains({ "+", "-", "*", "<", "=" }, name)) { return Data::Builtin(name); };
+    var builtins: vec[str] = { "+", "-", "*", "<", "=" };
+    if (std::vecs::contains([bor]builtins, name)) { return Data::Builtin(name); };
     report "unknown name " + name;
 };
 
@@ -129,7 +131,7 @@ pro (Machine[mut, bor])eval(node: int, scope: int): Data / str = {
             };
             var function: Data = self.eval(items[0], scope) || report;
             var[mut] args: vec[Data] = {};
-            for (item in std::iter::skip(items, 1)) { args.push(self.eval(item, scope) || report); };
+            for (item in std::iter::skip([bor]items, 1)) { args.push(self.eval(item, scope) || report); };
             return self.call(function, args) || report;
         }
     };

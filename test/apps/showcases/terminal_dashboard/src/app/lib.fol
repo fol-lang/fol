@@ -138,8 +138,8 @@ fun[exp] runnable_procs(text: str): int = {
 // One pass over /proc. A missing or unreadable file degrades to zeroes rather
 // than aborting the dashboard.
 pro[exp] sample(): reading = {
-    var loadavg: str = std::fs::read_file("/proc/loadavg");
-    var meminfo: str = std::fs::read_file("/proc/meminfo");
+    var loadavg: str = std::fs::read_file("/proc/loadavg") || "";
+    var meminfo: str = std::fs::read_file("/proc/meminfo") || "";
     var total: int = kb_field(meminfo, "MemTotal:");
     var available: int = kb_field(meminfo, "MemAvailable:");
     var used_pct: int = percent_used(total, available);

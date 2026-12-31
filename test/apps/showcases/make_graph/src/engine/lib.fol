@@ -53,7 +53,7 @@ pro[exp] (table::Make[mut, bor]) circles(): non = {
 // stamp cannot distinguish from a file that is there and empty.
 pro[exp] (table::Make[mut, bor]) modtime(node: int): non = {
     var path: str = self.name_of(node);
-    var text: str = std::fs::read_file(path);
+    var text: str = std::fs::read_file(path) || "";
     self.set_stamp(node, reader::stamp(text), .file_mtime(path) >= 0);
     return;
 };

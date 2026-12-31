@@ -29,7 +29,7 @@ fun[] knapsack(items: vec[Item], room: int): Pick = {
         };
         row = row - 1;
     };
-    return { value = table[.len(items) * width + room], names = std::vecs::sort(names) };
+    return { value = table[.len(items) * width + room], names = std::vecs::sort([bor]names) };
 };
 
 pro (Memo[mut, bor])ways(amount, coin: int, coins: vec[int]): int = {
@@ -87,7 +87,7 @@ fun[] rising(values: vec[int]): vec[int] = {
     };
     var[mut] found: vec[int] = {};
     while (last >= 0) { found.push(values[last]); last = before[last]; };
-    return std::vecs::reverse(found);
+    return std::vecs::reverse([bor]found);
 };
 
 fun[] triangle(size: int): vec[vec[int]] = {
@@ -103,7 +103,10 @@ fun[] triangle(size: int): vec[vec[int]] = {
     return rows;
 };
 
-fun[] text_of(values: vec[int]): str = { return std::strn::join(std::iter::map_to(values, std::fmt::int_to_str), " "); };
+fun[] text_of(values: vec[int]): str = {
+    var strs: vec[str] = std::iter::map_to([bor]values, std::fmt::int_to_str);
+    return std::strn::join([bor]strs, " ");
+};
 
 pro[] main(): int = {
     var items: vec[Item] = {
@@ -114,7 +117,7 @@ pro[] main(): int = {
     };
     for (room in { 8, 100, 200 }) {
         var pick: Pick = knapsack(items, room);
-        std::io::echo_str(std::fmt::int_to_str(pick.value) + " " + std::strn::join(pick.names, ","));
+        std::io::echo_str(std::fmt::int_to_str(pick.value) + " " + std::strn::join([bor]pick.names, ","));
     };
     var[mut] memo: Memo = { known = {}, misses = 0 };
     std::io::echo_int(memo.ways(200, 0, { 200, 100, 50, 20, 10, 5, 2, 1 }));
@@ -123,6 +126,7 @@ pro[] main(): int = {
     std::io::echo_str(text_of(rising({ 10, 9, 2, 5, 3, 7, 101, 18 })));
     var rows: vec[vec[int]] = triangle(9);
     std::io::echo_str(text_of(rows[8]));
-    std::io::echo_int(std::vecs::sum_int(rows[7]));
+    var row7: vec[int] = rows[7];
+    std::io::echo_int(std::vecs::sum_int([bor]row7));
     return .len(rows);
 };

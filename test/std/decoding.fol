@@ -44,7 +44,8 @@ pro[] fd(name: str, bytes: vec[u8]): non = {
         var[mut] o: str = "";
         var[mut] i: int = 0;
         loop (i < .len(bytes)) {
-            st = std::fs::feed(st, std::vecs::slice(bytes, i, sz));
+            var piece: vec[u8] = std::vecs::slice([bor]bytes, i, sz);
+            st = std::fs::feed(st, [bor]piece);
             o = o + st.text;
             i = i + sz;
         };

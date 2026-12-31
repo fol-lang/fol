@@ -44,7 +44,7 @@ pro[] main(): int = {
         n("x", hi);
     };
     var[mut] h: vec[int] = {};
-    n("pk", std::heap::heap_peek(h, 42));
+    n("pk", std::heap::heap_peek([bor]h, 42));
     vi("pop", std::heap::heap_pop(h));
     vi("dr", std::heap::heap_drain(h));
     var sd: vec[int] = {5, 3, hi, lo, 3, 0, -1, 9, 8, 7, 3};
@@ -62,7 +62,7 @@ pro[] main(): int = {
     vi("qp", std::heap::queue_pop(o));
     vi("qe", std::heap::queue_pop(std::heap::queue_pop(o)));
     var e: vec[int] = {};
-    n("qf", std::heap::queue_front(e, 6));
+    n("qf", std::heap::queue_front([bor]e, 6));
     vi("sp", std::heap::stack_push(e, 1));
     vi("qpu", std::heap::queue_push(o, 2));
     var st: vec[str] = {"x", "a", "m"};

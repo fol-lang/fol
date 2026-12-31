@@ -95,7 +95,7 @@ fun (Library[bor])search(wanted: {fun (book: Book): bol}): vec[str] = {
         var book: Book = self.books[id];
         if (wanted(book)) { found.push(book.title); };
     };
-    return std::vecs::sort(found);
+    return std::vecs::sort([bor]found);
 };
 
 fun[] is_genre(book: Book, genre: Genre): bol = {
@@ -137,9 +137,12 @@ pro[] main(): int = {
     attempt([mut, bor]library, "ann", 4);
     var again: int = library.take_back("ben", 2) || on (failure) { std::io::echo_str(explain(failure)); 0; };
     var year: int = 1965;
-    std::io::echo_str(std::strn::join(library.search(fun (book: Book)[year[cpy]]: bol = { return book.year == year; }), ","));
-    std::io::echo_str(std::strn::join(library.search(fun (book: Book): bol = { return is_genre(book, Genre::Novel); }), ","));
-    std::io::echo_str(std::strn::join(library.search(fun (book: Book): bol = { return book.copies > 1; }), ","));
+    var y1965: vec[str] = library.search(fun (book: Book)[year[cpy]]: bol = { return book.year == year; });
+    std::io::echo_str(std::strn::join([bor]y1965, ","));
+    var novels: vec[str] = library.search(fun (book: Book): bol = { return is_genre(book, Genre::Novel); });
+    std::io::echo_str(std::strn::join([bor]novels, ","));
+    var multi: vec[str] = library.search(fun (book: Book): bol = { return book.copies > 1; });
+    std::io::echo_str(std::strn::join([bor]multi, ","));
     for (line in library.journal) { std::io::echo_str("- " + line); };
     return .len(library.journal);
 };

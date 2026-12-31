@@ -54,7 +54,7 @@ pro (Checker[mut, bor])infer(term: int, scope: vec[Binding]): Type / str = {
         is (Term::Truth(_)) { return Type::Bool; }
         is (Term::Word(_)) { return Type::Text; }
         is (Term::Name(name)) {
-            for (binding in std::vecs::reverse(scope)) { if (binding.name == name) { return binding.kind; }; };
+            for (binding in std::vecs::reverse([bor]scope)) { if (binding.name == name) { return binding.kind; }; };
             report "unknown " + name;
         }
         is (Term::Plus(two)) {

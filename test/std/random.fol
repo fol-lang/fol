@@ -26,17 +26,6 @@ pro[] vi(name: str, v: vec[int]): non = {
     return;
 };
 
-pro[] vs(name: str, v: vec[str]): non = {
-    var[mut] o: str = "";
-    var[mut] i: int = 0;
-    loop (i < .len(v)) {
-        o = o + "<" + v[i] + ">";
-        i = i + 1;
-    };
-    s(name, o);
-    return;
-};
-
 pro[] main(): int = {
     var hi: int = 9223372036854775807;
     var lo: int = 0 - hi - 1;
@@ -76,17 +65,17 @@ pro[] main(): int = {
         n("w6", w6.value);
         var w7: std::rand::Draw = std::rand::next_range(w6.rng, lo, lo + 1);
         n("w7", w7.value);
-        var bo: std::rand::Draw = std::rand::next_bool(w7.rng);
-        n("b", bo.value);
+        var bo: std::rand::DrawBool = std::rand::next_bool(w7.rng);
+        if (bo.value) { n("b", 1); } else { n("b", 0); };
         var v: vec[int] = {1,2,3,4,5,6,7,8};
-        var sh: std::rand::DrawVec = std::rand::shuffle_int(bo.rng, v);
+        var sh: std::rand::DrawList[int] = std::rand::shuffle(bo.rng, [cln]v);
         vi("sh", sh.values);
-        var ch: std::rand::Draw = std::rand::choice_int(rng, v, -1);
+        var ch: std::rand::DrawItem[int] = std::rand::choice(rng, [bor]v, -1);
         n("ch", ch.value);
         var e: vec[int] = {};
-        var c2: std::rand::Draw = std::rand::choice_int(rng, e, -1);
+        var c2: std::rand::DrawItem[int] = std::rand::choice(rng, [bor]e, -1);
         n("ce", c2.value);
-        var s2: std::rand::DrawVec = std::rand::shuffle_int(rng, e);
+        var s2: std::rand::DrawList[int] = std::rand::shuffle(rng, e);
         vi("she", s2.values);
         i = i + 1;
     };

@@ -1,20 +1,11 @@
-// RFC 4180 CSV, written in FOL.
-//
-// Quoted fields are handled properly, including the doubled `""` escape and
-// commas inside quotes, because a splitter that ignores quoting is worse than
-// none: it fails silently on exactly the data that needed a parser.
-//
-// Embedded newlines inside quoted fields are NOT supported. Splitting records
-// on newline before parsing fields is what makes the row parser streamable, and
-// the alternative needs a character-level state machine over the whole
-// document. That boundary is deliberate, not an oversight.
+// RFC 4180 CSV parser and encoder returning rows of fields with custom delimiter support.
 
 use strn: loc = {"../strn"};
 
-con COMMA: str = ",";
 con QUOTE: str = "\"";
 
-fun[exp] parse_row(line: str): vec[str] = {
+fun[exp] parse_row_sep(line: str, sep: chr): vec[str] = {
+    var sep_code: int = .chr_to_int(sep);
     var[mut] fields: vec[str] = {};
     var[mut] current: vec[u8] = {};
     var bytes: vec[u8] = .str_bytes(line);
@@ -27,7 +18,6 @@ fun[exp] parse_row(line: str): vec[str] = {
         var b: int = .widen(byte);
         if (quoted) {
             if (b == 34) {
-                // A doubled quote inside a quoted field is one literal quote.
                 if (i + 1 < total and bytes[i + 1] == 34) {
                     current.push(34);
                     i = i + 1;
@@ -42,7 +32,7 @@ fun[exp] parse_row(line: str): vec[str] = {
                 quoted = true;
                 in_field = true;
             } else {
-                if (b == 44) {
+                if (b == sep_code) {
                     fields.push(.str_from_bytes(current));
                     current = {};
                     in_field = false;
@@ -58,15 +48,19 @@ fun[exp] parse_row(line: str): vec[str] = {
     return fields;
 };
 
-// Quotes fields containing commas, quotes, or line breaks.
-fun[exp] encode_field(value: str): str = {
+fun[exp] parse_row(line: str): vec[str] = {
+    return parse_row_sep(line, ',');
+};
+
+fun encode_field_sep(value: str, sep: chr): str = {
+    var sep_code: int = .chr_to_int(sep);
     var bytes: vec[u8] = .str_bytes(value);
     var[mut] needs_quote: bol = false;
     var[mut] i: int = 0;
     var total: int = .len(bytes);
     loop (i < total and needs_quote == false) {
         var b: int = .widen(bytes[i]);
-        if (b == 44 or b == 34 or b == 10 or b == 13) {
+        if (b == sep_code or b == 34 or b == 10 or b == 13) {
             needs_quote = true;
         } else {
         };
@@ -79,16 +73,23 @@ fun[exp] encode_field(value: str): str = {
     return value;
 };
 
-fun[exp] encode_row(fields: vec[str]): str = {
+fun[exp] encode_field(value: str): str = {
+    return encode_field_sep(value, ',');
+};
+
+fun[exp] encode_row_sep(fields[bor]: vec[str], sep: chr): str = {
+    var sep_bytes: vec[u8] = .str_bytes(.chr_to_str(sep));
     var[mut] out: vec[u8] = {};
     var[mut] i: int = 0;
     var total: int = .len(fields);
     loop (i < total) {
         if (i > 0) {
-            out.push(44);
+            each (sb in sep_bytes) {
+                out.push(sb);
+            };
         } else {
         };
-        var encoded: vec[u8] = .str_bytes(encode_field(fields[i]));
+        var encoded: vec[u8] = .str_bytes(encode_field_sep(fields[i], sep));
         each (byte in encoded) {
             out.push(byte);
         };
@@ -97,30 +98,91 @@ fun[exp] encode_row(fields: vec[str]): str = {
     return .str_from_bytes(out);
 };
 
-fun strip_cr(line: str): str = {
-    var n: int = .len(line);
-    if (n > 0 and .str_byte(line, n - 1) == 13) {
-        return .str_sub(line, 0, n - 1);
-    } else {
-    };
-    return line;
+fun[exp] encode_row(fields[bor]: vec[str]): str = {
+    return encode_row_sep(fields, ',');
 };
 
-// Splits CSV text into rows, stripping trailing CR and ignoring a final empty line.
-fun[exp] parse(text: str): vec[str] = {
-    var lines: vec[str] = strn::lines(text);
-    var[mut] out: vec[str] = {};
+fun[exp] parse_sep(text: str, sep: chr): vec[vec[str]] = {
+    var sep_code: int = .chr_to_int(sep);
+    var bytes: vec[u8] = .str_bytes(text);
+    var total: int = .len(bytes);
+    var[mut] out: vec[vec[str]] = {};
+    if (total == 0) {
+        return out;
+    } else {
+    };
+    var[mut] row: vec[str] = {};
+    var[mut] current: vec[u8] = {};
+    var[mut] quoted: bol = false;
+    var[mut] in_field: bol = false;
     var[mut] i: int = 0;
-    var total: int = .len(lines);
     loop (i < total) {
-        var row: str = strip_cr(lines[i]);
-        if (i == total - 1 and .len(row) == 0) {
+        var byte: u8 = bytes[i];
+        var b: int = .widen(byte);
+        if (quoted) {
+            if (b == 34) {
+                if (i + 1 < total and bytes[i + 1] == 34) {
+                    current.push(34);
+                    i = i + 1;
+                } else {
+                    quoted = false;
+                };
+            } else {
+                current.push(byte);
+            };
         } else {
-            out.push(row);
+            if (b == 34 and in_field == false) {
+                quoted = true;
+                in_field = true;
+            } else {
+                if (b == sep_code) {
+                    row.push(.str_from_bytes(current));
+                    current = {};
+                    in_field = false;
+                } else {
+                    if (b == 13 or b == 10) {
+                        if (b == 13 and i + 1 < total and bytes[i + 1] == 10) {
+                            i = i + 1;
+                        } else {
+                        };
+                        row.push(.str_from_bytes(current));
+                        out.push([mov]row);
+                        row = {};
+                        current = {};
+                        in_field = false;
+                    } else {
+                        current.push(byte);
+                        in_field = true;
+                    };
+                };
+            };
         };
         i = i + 1;
     };
+    if (in_field or .len(row) > 0) {
+        row.push(.str_from_bytes(current));
+        out.push([mov]row);
+    } else {
+    };
     return out;
+};
+
+fun[exp] parse(text: str): vec[vec[str]] = {
+    return parse_sep(text, ',');
+};
+
+fun[exp] encode_sep(rows[bor]: vec[vec[str]], sep: chr): str = {
+    var[mut] lines: vec[str] = {};
+    var[mut] i: int = 0;
+    loop (i < .len(rows)) {
+        lines.push(encode_row_sep([bor]rows[i], sep));
+        i = i + 1;
+    };
+    return strn::join([bor]lines, "\n");
+};
+
+fun[exp] encode(rows[bor]: vec[vec[str]]): str = {
+    return encode_sep(rows, ',');
 };
 
 fun[exp] field_at(line: str, index: int, fallback: str): str = {

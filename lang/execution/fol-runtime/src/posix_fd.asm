@@ -413,6 +413,47 @@ fd_standard:
     ret
 }
 
+// Removes a handle when it has no other borrowers and returns its raw fd
+// without closing it; returns -16 (-EBUSY) if still borrowed, or a negative error.
+.export fn __fol_rt_fd_take_raw(handle: i64) -> i64 {
+    push rbx; push r12; push r13
+    mov rax, -4138
+    cmp rdi, 2
+    jbe .done
+    lea rbx, [rdi - 100]
+    mov edi, 9
+    call @__fol_rt_shared_lock
+    lea r12, [rip + @fd_table]
+    mov r13, -4096
+    cmp rbx, [r12 + 8]
+    jae .unlock
+    mov rcx, [r12]
+    lea rcx, [rcx + rbx*8]
+    mov rdx, [rcx]
+    test rdx, rdx
+    jz .unlock
+    mov r13, -16
+    cmp qword ptr [rdx], 1
+    jne .unlock
+    mov qword ptr [rcx], 0
+    mov r13, rdx
+.unlock:
+    mov edi, 9
+    call @__fol_rt_shared_unlock
+    mov rax, r13
+    test rax, rax
+    js .done
+    mov ebx, [r13 + 8]
+    mov rdi, r13
+    mov esi, 16
+    mov edx, 8
+    call @fol_rt_free
+    mov rax, rbx
+.done:
+    pop r13; pop r12; pop rbx
+    ret
+}
+
 // Copies a text argument as a NUL-terminated string and gives its length in
 // rdx. Returns null when the text holds a NUL byte.
 .export fn __fol_rt_cpath(p: ptr, len: u64) -> ptr {

@@ -60,6 +60,10 @@ fun[exp] to_lower(value: chr): chr = {
     return .chr_lower(value);
 };
 
+fun[exp] display_width(value: chr): int = {
+    return .chr_width(value);
+};
+
 // The numeric value of a digit character, or -1 when it is not one. Hex letters
 // count, so this also reads `a`-`f`.
 fun[exp] digit_value(value: chr): int = {

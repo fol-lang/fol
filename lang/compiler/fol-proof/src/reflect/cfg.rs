@@ -170,7 +170,7 @@ pub fn uses_defs(
             }
             locals
         }
-        K::DropLocal { local } => vec![*local],
+        K::DropLocal { .. } => Vec::new(),
         _ => Vec::new(),
     };
     (uses, defs)

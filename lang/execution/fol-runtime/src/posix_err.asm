@@ -402,7 +402,7 @@ fn error_record_own() -> ptr {
     mov rbx, rax
     test rax, rax
     jnz .found
-    mov edi, 40
+    mov edi, 112
     mov esi, 8
     call @fol_rt_alloc
     mov rbx, rax
@@ -420,6 +420,7 @@ fn error_record_own() -> ptr {
     mov [rbx + 16], r12
     mov qword ptr [rbx + 24], 0
     mov qword ptr [rbx + 32], 0
+    mov qword ptr [rbx + 40], 0
 .done:
     mov rax, rbx
     add rsp, 8
@@ -499,6 +500,60 @@ fn error_field(offset: u64) -> i64 {
     mov edi, 32
     call @error_field
     add rsp, 8
+    ret
+}
+
+// Records the last UDP peer address string for the calling thread.
+.export fn __fol_rt_set_udp_peer(p: ptr, len: u64) -> void {
+    push rbx; push r12; push r13
+    mov r12, rdi
+    mov r13, rsi
+    cmp r13, 64
+    jbe .capped
+    mov r13d, 64
+.capped:
+    call @error_record_own
+    mov rbx, rax
+    mov [rbx + 40], r13
+    test r13, r13
+    jz .done
+    lea rdi, [rbx + 48]
+    mov rsi, r12
+    mov rdx, r13
+    call @__fol_rt_memcpy
+.done:
+    pop r13; pop r12; pop rbx
+    ret
+}
+
+// Returns the peer address from the last udp_try_recv_from on this thread.
+.export fn fol_rt_udp_last_peer(out: ptr) -> void {
+    push rbx; push r12
+    sub rsp, 8
+    mov rbx, rdi
+    test rbx, rbx
+    jz .done
+    call @error_record
+    test rax, rax
+    jz .empty
+    mov r12, rax
+    mov eax, 186
+    syscall
+    cmp rax, [r12 + 16]
+    jne .empty
+    mov rdx, [r12 + 40]
+    lea rsi, [r12 + 48]
+    mov rdi, rbx
+    call @__fol_rt_out_text
+    jmp .done
+.empty:
+    mov rdi, rbx
+    xor esi, esi
+    xor edx, edx
+    call @__fol_rt_out_text
+.done:
+    add rsp, 8
+    pop r12; pop rbx
     ret
 }
 

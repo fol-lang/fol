@@ -104,7 +104,7 @@ fun[] neighbour(room: Room, way: Direction): opt[Room] = {
 };
 
 fun (Player[bor])carries(thing: str): bol = {
-    return std::vecs::contains(self.bag, thing);
+    return std::vecs::contains([bor]self.bag, thing);
 };
 
 pro (World[mut, bor])go(way: Direction): str = {
@@ -160,7 +160,7 @@ pro (World[mut, bor])step(command: Command): opt[str] = {
                 if (self.things[thing] == room_name(self.player.room)) { seen.push(thing); };
             };
             if (.len(seen) == 0) { return "nothing here"; };
-            return "you see " + std::strn::join(seen, ", ");
+            return "you see " + std::strn::join([bor]seen, ", ");
         }
         is (Command::Quit) { return nil; }
         is (Command::Unknown(line)) { return "cannot '" + line + "'"; }
@@ -189,7 +189,7 @@ pro[] main(): int = {
         };
         index = index + 1;
     };
-    std::io::echo_str(std::strn::join(world.player.bag, "+"));
+    std::io::echo_str(std::strn::join([bor]world.player.bag, "+"));
     std::io::echo_int(world.player.moves);
     if (world.player.carries("gold")) { return 0; };
     return 1;

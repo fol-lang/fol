@@ -1,10 +1,15 @@
 .arch x86_64
 .abi sysv64
 
-// Shared 64-bit cells behind handles 1 and up. Block n of the directory holds
-// 1024 << n cells and is made when its first handle is.
+// Shared 64-bit cells behind handles 1 and up. Each 16-byte slot holds
+// +0 value and +8 state (-1 live, 0+ next free handle). Block n of the
+// directory holds 1024 << n slots and is made when its first handle is.
 
 .section .data, align=8
+cell_lock:
+    .quad 0
+cell_free:
+    .quad 0
 cell_next:
     .quad 1
 cell_blocks:
@@ -12,20 +17,20 @@ cell_blocks:
 
 .section .text, align=16
 
-// Block of a cell: rax is its directory slot, rdx the cell's byte offset and
+// Block of a cell: rax is its directory slot, rdx the slot's byte offset and
 // rcx the block's number.
 fn cell_place(handle: i64) -> ptr {
     lea rdx, [rdi + 1023]
     bsr rcx, rdx
     btr rdx, rcx
-    shl rdx, 3
+    shl rdx, 4
     sub ecx, 10
     lea rax, [rip + @cell_blocks]
     lea rax, [rax + rcx*8]
     ret
 }
 
-// Address of a cell, or null for a handle never given out.
+// Address of a live cell, or null for an unknown or freed handle.
 fn cell_find(handle: i64) -> ptr {
     xor eax, eax
     test rdi, rdi
@@ -39,6 +44,9 @@ fn cell_find(handle: i64) -> ptr {
     test rax, rax
     jz .done
     add rax, rdx
+    cmp qword ptr [rax + 8], -1
+    je .done
+    xor eax, eax
 .done:
     ret
 }
@@ -47,8 +55,29 @@ fn cell_find(handle: i64) -> ptr {
     push rbx; push r12; push r13; push r14
     sub rsp, 8
     mov r12, rdi
-    mov ebx, 1
-    lock xadd [rip + @cell_next], rbx
+    lea rdi, [rip + @cell_lock]
+    call @__fol_rt_lock
+    mov rbx, [rip + @cell_free]
+    test rbx, rbx
+    jz .fresh
+    mov rdi, rbx
+    call @cell_place
+    mov rax, [rax]
+    add rax, rdx
+    mov rcx, [rax + 8]
+    mov [rip + @cell_free], rcx
+    mov [rax], r12
+    mov qword ptr [rax + 8], -1
+    lea rdi, [rip + @cell_lock]
+    call @__fol_rt_unlock
+    mov rax, rbx
+    add rsp, 8
+    pop r14; pop r13; pop r12; pop rbx
+    ret
+.fresh:
+    mov rbx, [rip + @cell_next]
+    lea rcx, [rbx + 1]
+    mov [rip + @cell_next], rcx
     mov rdi, rbx
     call @cell_place
     mov r13, rax
@@ -56,24 +85,56 @@ fn cell_find(handle: i64) -> ptr {
     mov rax, [r13]
     test rax, rax
     jnz .store
-    mov edi, 8192
+    mov edi, 16384
     shl rdi, cl
     mov esi, 8
     mov edx, 1
     call @__fol_rt_heap_alloc
-    mov rdi, rax
-    xor eax, eax
-    lock cmpxchg [r13], rdi
-    jz .published
-    // Another thread made the block first.
-    call @__fol_rt_heap_free
-.published:
-    mov rax, [r13]
+    mov [r13], rax
 .store:
-    mov [rax + r14], r12
+    add rax, r14
+    mov [rax], r12
+    mov qword ptr [rax + 8], -1
+    lea rdi, [rip + @cell_lock]
+    call @__fol_rt_unlock
     mov rax, rbx
     add rsp, 8
     pop r14; pop r13; pop r12; pop rbx
+    ret
+}
+
+// Releases a cell back to the freelist: 0 on success, -1 if unknown/already free.
+.export fn fol_rt_atomic_free(handle: i64) -> i64 {
+    push rbx; push r12
+    sub rsp, 8
+    mov rbx, rdi
+    mov r12, -1
+    test rbx, rbx
+    jle .done
+    lea rdi, [rip + @cell_lock]
+    call @__fol_rt_lock
+    cmp rbx, [rip + @cell_next]
+    jge .unlock
+    mov rdi, rbx
+    call @cell_place
+    mov rax, [rax]
+    test rax, rax
+    jz .unlock
+    add rax, rdx
+    cmp qword ptr [rax + 8], -1
+    jne .unlock
+    mov qword ptr [rax], 0
+    mov rcx, [rip + @cell_free]
+    mov [rax + 8], rcx
+    mov [rip + @cell_free], rbx
+    xor r12d, r12d
+.unlock:
+    lea rdi, [rip + @cell_lock]
+    call @__fol_rt_unlock
+.done:
+    mov rax, r12
+    add rsp, 8
+    pop r12; pop rbx
     ret
 }
 

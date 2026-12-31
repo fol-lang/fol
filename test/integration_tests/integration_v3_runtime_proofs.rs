@@ -12,16 +12,16 @@ struct TimedOutput {
 fn process_pipes_compile_and_preserve_binary_data() {
     let source = r#"
 use std: pkg = {"std"};
-pro[] main(): int = {
-    var input: vec[int] = std::fs::pipe();
+pro run_pipes(): int / std::os::Error = {
+    var input: vec[int] = std::fs::pipe() || report;
     var link: vec[int] = .pipe_open();
     var output: vec[int] = .pipe_open();
     var args: vec[str] = {};
     var first_streams: vec[int] = { input[0], link[1], 0 - 1 };
     var second_streams: vec[int] = { link[0], output[1], 0 - 1 };
-    var first: int = std::os::spawn_io("cat", args, first_streams);
+    var[mut] first: std::os::Child = std::os::spawn_io("cat", [bor]args, [bor]first_streams) || report;
     var second: int = .child_spawn_io("cat", args, second_streams);
-    assert first > 0 and second > 0 and first != second;
+    assert std::os::child_handle([bor]first) > 0 and second > 0 and std::os::child_handle([bor]first) != second;
     .file_close(input[0]); .file_close(link[0]); .file_close(link[1]); .file_close(output[1]);
     var bytes: vec[u8] = { 0, 255, 206, 187, 10 };
     assert .file_write(input[1], bytes) == 5;
@@ -37,13 +37,17 @@ pro[] main(): int = {
     };
     assert .len(result) == 5;
     assert result[0] == 0 and result[1] == 255 and result[2] == 206 and result[3] == 187 and result[4] == 10;
-    assert .child_wait(first) == 0 and .child_wait(second) == 0;
+    var st1: int = std::os::await_child([mut, bor]first) || report;
+    assert st1 == 0 and .child_wait(second) == 0;
     assert .file_close(output[0]) == 0;
     var invalid: vec[int] = { 0 - 2, 0, 0 };
     assert .child_spawn_io("cat", args, invalid) == 0 - 1;
     assert .os_error_kind() == 13;
     .write("pipes-ok\n");
     return 0;
+};
+pro[] main(): int = {
+    return run_pipes() || 1;
 };
 "#;
     let root = write_hosted_app("process_pipes_compile", source);
@@ -1034,13 +1038,13 @@ fn filesystem_hooks_list_and_read() {
         &("use std: pkg = {\"std\"};\n".to_string()
             + &format!(
                 "pro[] main(): int = {{\n\
-             \x20   var entries: str = std::fs::dir_list(\"{dir}\");\n\
+             \x20   var entries: str = std::fs::dir_list(\"{dir}\") || \"\";\n\
              \x20   var shown: str = std::io::echo_str(entries);\n\
-             \x20   var source: str = std::fs::read_file(\"{dir}/note.txt\");\n\
+             \x20   var source: str = std::fs::read_file(\"{dir}/note.txt\") || \"\";\n\
              \x20   if (source == \"steep\") {{\n\
              \x20       std::io::echo_int(1);\n\
              \x20   }}\n\
-             \x20   std::io::echo_int(.len(std::fs::read_file(\"no/such/file\")));\n\
+             \x20   std::io::echo_int(.len(std::fs::read_file(\"no/such/file\") || \"\"));\n\
              \x20   return 0;\n\
              }};\n",
                 dir = staging.display()
@@ -1121,9 +1125,9 @@ fn string_number_and_write_hooks_back_real_cli_work() {
              \x20   std::io::echo_int(std::strn::to_int(\"42\", 0));\n\
              \x20   std::io::echo_int(std::strn::to_int(\"not a number\", -7));\n\
              \x20   std::io::echo_str(std::fmt::float_to_str(3.14159, 2));\n\
-             \x20   std::io::echo_int(std::fs::write_file(\"{path}\", \"written\"));\n\
-             \x20   std::io::echo_str(std::fs::read_file(\"{path}\"));\n\
-             \x20   std::io::echo_int(std::fs::write_file(\"/no/such/dir/x\", \"nope\"));\n\
+             \x20   std::io::echo_int(when(check(std::fs::write_file(\"{path}\", \"written\"))) {{ is true -> 0 - 1; * -> 0; }});\n\
+             \x20   std::io::echo_str(std::fs::read_file(\"{path}\") || \"\");\n\
+             \x20   std::io::echo_int(when(check(std::fs::write_file(\"/no/such/dir/x\", \"nope\"))) {{ is true -> 0 - 1; * -> 0; }});\n\
              \x20   return 0;\n\
              }};\n",
                 path = target.display()
@@ -2112,23 +2116,23 @@ fn std_monotonic_signal_create_new_and_strict_number_parsers() {
         "v3_std_host_and_parsers",
         "use std: pkg = {\"std\"};\n\
          pro[] main(): int = {\n\
-             var t0: u64 = std::time::monotonic_ns();\n\
+             var t0: int = std::time::mono_ns();\n\
              std::time::sleep_ms(2);\n\
-             var t1: u64 = std::time::monotonic_ns();\n\
-             std::io::echo_bool(t0 > 0 and t1 >= t0);\n\
-             var trap_rc: int = std::os::trap_signal(std::os::SIGUSR1);\n\
+             var t1: int = std::time::mono_ns();\n\
+             std::io::echo_bool(t0 >= 0 and t1 > t0);\n\
+             var trap_ok: bol = not check(std::os::trap_signal(std::os::SIGUSR1));\n\
              var pid: int = .process_id();\n\
-             var _k: int = std::os::kill_pid(pid, std::os::SIGUSR1);\n\
+             var _k: bol = check(std::os::kill_pid(pid, std::os::SIGUSR1));\n\
              var sig: int = std::os::pending_signal();\n\
              var cleared: int = std::os::pending_signal();\n\
-             std::io::echo_bool(trap_rc == 0 and sig == std::os::SIGUSR1 and cleared == 0);\n\
+             std::io::echo_bool(trap_ok and sig == std::os::SIGUSR1 and cleared == 0);\n\
              var path: str = std::path::join(.temp_dir(), \"fol_create_new_test_\" + .int_to_str(pid) + \".tmp\");\n\
              var _rm0: int = .remove_file(path);\n\
-             var c1: int = std::fs::create_new(path, \"hello\");\n\
-             var c2: int = std::fs::create_new(path, \"again\");\n\
+             var c1_ok: bol = not check(std::fs::create_new(path, \"hello\"));\n\
+             var c2_err: bol = check(std::fs::create_new(path, \"again\"));\n\
              var err_kind: int = std::os::error_kind();\n\
              var _rm1: int = .remove_file(path);\n\
-             std::io::echo_bool(c1 == 0 and c2 == (0 - 1) and err_kind == std::os::ERR_EXISTS);\n\
+             std::io::echo_bool(c1_ok and c2_err and err_kind == std::os::ERR_EXISTS);\n\
              var f_ok: flt = std::strn::parse_flt(\"3.25\") || 0.0;\n\
              var f_ws: flt = std::strn::parse_flt(\" 3.25\") || (0.0 - 1.0);\n\
              var f_nan: flt = std::strn::parse_flt(\"NaN\") || (0.0 - 2.0);\n\

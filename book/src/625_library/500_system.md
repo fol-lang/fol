@@ -1,191 +1,124 @@
 # System
 
-These modules are thin. Most are a named wrapper over one intrinsic, and the
-value is the name: `std::os::env("HOME")` says what it does where
-`.env_var("HOME")` says where it comes from. Prefer the wrappers — they are
-where shared behaviour accumulates, and `std::fs`'s streaming decoder is already
-an example of a wrapper doing real work.
+System modules wrap OS primitives with three consistent guarantees:
 
-## `std::io` — console
+1. **Unified typed errors (`std::os::Error`)** — fallible procedures return
+   `T / Error` instead of magic sentinels like `-1` or `""`.
+2. **RAII finalizers (`fin`)** — `fs::File`, `os::Child`, `net::TcpListener`,
+   `net::TcpStream`, `net::UdpSocket`, `term::RawMode`, `unix::Mmap`,
+   `unix::IoBuf`, and `unix::IoUring` release their OS handles automatically at
+   scope exit, while still allowing explicit close when you want to observe
+   close errors.
+3. **Borrowed reads (`[bor]`)** — buffers and handle wrappers are passed by
+   borrow so ownership stays with the caller.
+
+## `std::io` — console and buffered I/O
 
 <!-- fol: fragment -->
 ```fol
+ali[exp] Error: os::Error;
+
 pro[exp] write(value: str): str
 pro[exp] write_err(value: str): str
+pro[exp] write_bytes(bytes[bor]: vec[u8]): int / Error
+pro[exp] flush(): non
 pro[exp] read_key(): int
 pro[exp] read_key_ms(timeout: int): int
+pro[exp] read_line(): str / Error
+pro[exp] read_all(): str / Error
+pro[exp] poll_read(handles[bor]: vec[int], timeout_ms: int): vec[int] / Error
 pro[exp] echo_int(value: int): int
+pro[exp] echo_flt(value: flt): flt
 pro[exp] echo_str(value: str): str
 pro[exp] echo_bool(value: bol): bol
 pro[exp] echo_chr(value: chr): chr
+
+typ[exp] BufReader: rec = { handle: int, buf: vec[u8], pos: int, chunk_size: int, eof: bol };
+fun[exp] buf_reader(handle: int, chunk_size: int): BufReader
+pro[exp] buf_read_line(reader[mut, bor]: BufReader): opt[str] / Error
+pro[exp] buf_read_bytes(reader[mut, bor]: BufReader, count: int): vec[u8] / Error
+pro[exp] buf_read_all(reader[mut, bor]: BufReader): vec[u8] / Error
+
+typ[exp] BufWriter: rec = { handle: int, buf: vec[u8], capacity: int };
+fun[exp] buf_writer(handle: int, capacity: int): BufWriter
+pro[exp] buf_flush(writer[mut, bor]: BufWriter): non / Error
+pro[exp] buf_write(writer[mut, bor]: BufWriter, bytes[bor]: vec[u8]): int / Error
+pro[exp] buf_write_str(writer[mut, bor]: BufWriter, text: str): int / Error
 ```
 
-`write` adds no newline and flushes, and returns its argument unchanged so it
-can sit inside an expression. The `echo_*` family prints a value in its FOL
-form and forwards it, which suits tracing.
+## `std::fs` — files, metadata, directory walking, and inotify
 
-`read_key` blocks for one byte and yields `-1` at end of input. `read_key_ms`
-gives up after the timeout, yielding `-2` — a distinct value, so a timeout is
-not mistaken for a closed stream.
-
-## `std::fs` — files
-
-Whole-file access:
+`File` carries a `fin` finalizer that closes its handle when dropped; call
+`close([mut, bor]file)` explicitly when you want to inspect the close result.
 
 <!-- fol: fragment -->
 ```fol
-pro[exp] read_file(path: str): str
-pro[exp] write_file(path: str, contents: str): int
-pro[exp] create_new(path: str, contents: str): int
-pro[exp] dir_list(path: str): str
-```
+typ[exp] File()(fin): rec = { handle: int };
+fun[exp] file_from_handle(handle: int): File
+fun[exp] file_handle(file[bor]: File): int
 
-`read_file` returns `""` for a missing file, an empty file, **and** a file that
-is not valid UTF-8. When those need telling apart, or the file is not text, read
-it as bytes with the `.read_bytes(...)` intrinsic and convert with
-`.str_from_bytes(...)`.
+pro[exp] exists(target: str): bol
+pro[exp] is_file(target: str): bol
+pro[exp] is_dir(target: str): bol
+pro[exp] is_link(target: str): bol
+pro[exp] file_size(target: str): int / Error
+pro[exp] file_mtime(target: str): int / Error
+pro[exp] current_dir(): str / Error
+pro[exp] set_current_dir(target: str): non / Error
+pro[exp] home_dir(): str / Error
+pro[exp] temp_dir(): str / Error
+pro[exp] dir_list(target: str): str / Error
+pro[exp] dir_entries(target: str): vec[str] / Error
+pro[exp] walk(root: str): vec[str] / Error
+pro[exp] read_file(target: str): str / Error
+pro[exp] read_bytes(target: str): vec[u8] / Error
+pro[exp] write_file(target: str, contents: str): non / Error
+pro[exp] write_bytes(target: str, bytes[bor]: vec[u8]): non / Error
+pro[exp] append_file(target: str, contents: str): non / Error
+pro[exp] create_new(target: str, contents: str): non / Error
+pro[exp] copy_file(src: str, dst: str): non / Error
+pro[exp] rename_file(src: str, dst: str): non / Error
+pro[exp] remove_file(target: str): non / Error
+pro[exp] make_dir(target: str): non / Error
+pro[exp] create_dir_exclusive(target: str, mode: int): non / Error
+pro[exp] remove_dir_all(target: str): non / Error
+pro[exp] read_link(target: str): str / Error
+pro[exp] permissions(target: str): int / Error
+pro[exp] set_permissions(target: str, mode: int): non / Error
+pro[exp] resolve(target: str): str / Error
+pro[exp] temp_path(prefix: str): str / Error
+pro[exp] temp_path_in(dir: str, prefix: str): str / Error
+pro[exp] pipe(): vec[int] / Error
+pro[exp] poll_read(handles[bor]: vec[int], timeout_ms: int): vec[int] / Error
 
-### Streaming
+pro[exp] open_read(target: str): File / Error
+pro[exp] open_write(target: str): File / Error
+pro[exp] open_append(target: str): File / Error
+pro[exp] open_update(target: str): File / Error
+pro[exp] open_flags(target: str, flags: int, mode: int): File / Error
+pro[exp] read_chunk(file[bor]: File, count: int): vec[u8] / Error
+pro[exp] write_chunk(file[bor]: File, bytes[bor]: vec[u8]): int / Error
+pro[exp] write_text(file[bor]: File, text: str): int / Error
+pro[exp] seek(file[bor]: File, offset: int, whence: int): int / Error
+pro[exp] rewind(file[bor]: File): int / Error
+pro[exp] flush(file[bor]: File): non / Error
+pro[exp] sync(file[bor]: File): non / Error
+pro[exp] datasync(file[bor]: File): non / Error
+pro[exp] close(file[mut, bor]: File): non / Error
 
-A file larger than memory, or one still being written, cannot be handled by the
-whole-file routines at all.
-
-<!-- fol: fragment -->
-```fol
-con[exp] MODE_READ: int = 0;
-con[exp] MODE_WRITE: int = 1;
-con[exp] MODE_APPEND: int = 2;
-con[exp] MODE_UPDATE: int = 3;
-
-con[exp] FROM_START: int = 0;
-con[exp] FROM_HERE: int = 1;
-con[exp] FROM_END: int = 2;
-
-pro[exp] open_read(path: str): int
-pro[exp] pipe(): vec[int]
-pro[exp] open_write(path: str): int
-pro[exp] open_append(path: str): int
-pro[exp] open_update(path: str): int
-pro[exp] read_chunk(handle: int, count: int): vec[u8]
-pro[exp] write_chunk(handle: int, bytes: vec[u8]): int
-pro[exp] write_text(handle: int, text: str): int
-pro[exp] seek(handle: int, offset: int, whence: int): int
-pro[exp] rewind(handle: int): int
-pro[exp] flush(handle: int): int
-pro[exp] sync(handle: int): int
-pro[exp] close(handle: int): int
-```
-
-A handle is an integer. The `open_*` routines exist because the underlying
-`.file_open(path, mode)` takes an integer mode, matching the selector arguments
-elsewhere on that surface; these give the modes names.
-
-Reads and writes are **bytes**, which keeps the surface binary-safe.
-
-`pipe()` creates an anonymous binary pipe and returns `[read_handle, write_handle]`.
-The handles use the same read/write/close operations as files. Failure returns
-`[-1, -1]` and sets `.os_error_kind()`. Close both handles when finished; a
-reader cannot observe EOF while any copy of the write end remains open.
-Pipe creation requires hosted `std` and is a procedure, not a pure function.
-
-A positive-sized `read_chunk` returning no bytes means EOF only when
-`.os_error_kind()` is zero. Read/write/open/close failures set that error
-channel, and successful operations clear it. Check it immediately, before
-another host operation can replace it. A short nonempty read is not EOF.
-
-`write_chunk` and `write_text` answer the **number of bytes written**, not a
-status code -- `-1` is the failure value, so test for that rather than for zero.
-A short write is possible on a pipe or a full disk, which is why the count is
-returned at all. `flush`, `seek`, `rewind` and `close` do answer `0` on success.
-
-### Decoding a chunked read
-
-This is the trap, and it is worth stating plainly. A fixed-size read splits
-multi-byte characters across chunk boundaries, and a chunk that ends
-mid-character is not valid UTF-8 — so converting each chunk on its own **silently
-loses those characters**. Reading `héllo` two bytes at a time yields `lo`.
-
-`Decoder` holds the partial character until the rest of it arrives:
-
-<!-- fol: fragment -->
-```fol
 typ[exp] Decoder: rec = { carry: vec[u8], text: str };
-
 fun[exp] decoder(): Decoder
-fun[exp] feed(state: Decoder, chunk: vec[u8]): Decoder
-pro[exp] read_streamed(path: str, chunk: int): str
-```
+fun[exp] feed(state: Decoder, chunk[bor]: vec[u8]): Decoder
+pro[exp] read_streamed(target: str, chunk: int): str / Error
+pro[exp] read_lines(target: str): vec[str] / Error
+pro[exp] write_atomic(target: str, contents: str): non / Error
+pro[exp] make_link(target: str, link: str): non / Error
+pro[exp] lock_exclusive(file[bor]: File): non / Error
+pro[exp] try_lock_exclusive(file[bor]: File): bol / Error
+pro[exp] lock_shared(file[bor]: File): non / Error
+pro[exp] unlock(file[bor]: File): non / Error
 
-`feed` returns the new state, whose `text` is what became decodable from that
-chunk. `read_streamed` wraps the whole pattern and is lossless at every chunk
-size:
-
-```fol
-var whole: str = std::fs::read_streamed(path, 4096);
-```
-
-Use it in preference to hand-rolling the loop. A chunk size below one and a
-directory give `""` with the reason in `std::os::error_kind()`.
-
-### Paths, atomic writes, and locking
-
-<!-- fol: fragment -->
-```fol
-pro[exp] resolve(path: str): str
-pro[exp] temp_path(prefix: str): str
-pro[exp] temp_path_in(dir: str, prefix: str): str
-pro[exp] write_atomic(target: str, contents: str): int
-pro[exp] make_link(target: str, link: str): int
-pro[exp] lock_exclusive(handle: int): int
-pro[exp] try_lock_exclusive(handle: int): int
-pro[exp] lock_shared(handle: int): int
-pro[exp] unlock(handle: int): int
-```
-
-`resolve` asks the filesystem, so symlinks and `..` come out resolved as they
-really are. `std::path::normalize` does it textually and is a different answer
-whenever a symlink is involved — use `resolve` for any decision about whether a
-path stays inside an allowed directory.
-
-`write_atomic` creates a temporary file in the target's parent directory via
-`temp_path_in`, writes the payload, calls `sync`, and renames it over the target
-on the same filesystem so a reader never sees a half-written file:
-
-```fol
-var wrote: int = std::fs::write_atomic("config.toml", rendered);
-```
-
-An empty target or a directory gives `-1` with the reason in
-`std::os::error_kind()`.
-
-Atomic visibility is separate from durable publication. `std::fs::flush`
-flushes buffers; `std::fs::sync(handle)` asks the OS to synchronize data and
-metadata and returns `-1` on error. To publish a staged Linux file durably,
-sync the staged file, rename it, and sync its containing directory using an
-open directory handle. Treat a directory sync failure after rename as an
-unconfirmed publication, not as evidence that the old file remains visible.
-
-### POSIX metadata, positional I/O, and inotify
-
-<!-- fol: fragment -->
-```fol
-typ[exp] Stat: rec = {
-    dev: int,
-    ino: int,
-    mode: int,
-    nlink: int,
-    uid: int,
-    gid: int,
-    rdev: int,
-    size: int,
-    blksize: int,
-    blocks: int,
-    atime_ns: int,
-    mtime_ns: int,
-    ctime_ns: int,
-};
-
-fun[exp] stat_from_vec(raw: vec[int]): Stat
+fun[exp] stat_from_vec(raw[bor]: vec[int]): Stat
 fun[exp] is_reg(mode: int): bol
 fun[exp] is_dir_mode(mode: int): bol
 fun[exp] is_lnk(mode: int): bol
@@ -193,229 +126,192 @@ fun[exp] is_fifo(mode: int): bol
 fun[exp] is_sock(mode: int): bol
 fun[exp] is_chr(mode: int): bol
 fun[exp] is_blk(mode: int): bol
-
-pro[exp] stat(target: str): vec[int]
-pro[exp] lstat(target: str): vec[int]
-pro[exp] fstat(handle: int): vec[int]
-pro[exp] chmod(target: str, mode: int): int
-pro[exp] fchmod(handle: int, mode: int): int
-pro[exp] chown(target: str, uid: int, gid: int, follow: bol): int
-pro[exp] fchown(handle: int, uid: int, gid: int): int
-pro[exp] truncate(target: str, length: int): int
-pro[exp] ftruncate(handle: int, length: int): int
-pro[exp] hard_link(src: str, dst: str): int
-pro[exp] mkfifo(target: str, mode: int): int
-pro[exp] utimens(target: str, atime_ns: int, mtime_ns: int): int
+pro[exp] stat(target: str): Stat / Error
+pro[exp] lstat(target: str): Stat / Error
+pro[exp] fstat(file[bor]: File): Stat / Error
+pro[exp] chmod(target: str, mode: int): non / Error
+pro[exp] fchmod(file[bor]: File, mode: int): non / Error
+pro[exp] chown(target: str, uid: int, gid: int, follow: bol): non / Error
+pro[exp] fchown(file[bor]: File, uid: int, gid: int): non / Error
+pro[exp] truncate(target: str, length: int): non / Error
+pro[exp] ftruncate(file[bor]: File, length: int): non / Error
+pro[exp] hard_link(src: str, dst: str): non / Error
+pro[exp] mkfifo(target: str, mode: int): non / Error
+pro[exp] utimens(target: str, atime_ns: int, mtime_ns: int): non / Error
 pro[exp] umask(mask: int): int
-pro[exp] statvfs(target: str): vec[int]
-pro[exp] pread(handle: int, offset: int, count: int): vec[u8]
-pro[exp] pwrite(handle: int, offset: int, bytes: vec[u8]): int
+pro[exp] statvfs(target: str): vec[int] / Error
+pro[exp] pread(file[bor]: File, offset: int, count: int): vec[u8] / Error
+pro[exp] pwrite(file[bor]: File, offset: int, bytes[bor]: vec[u8]): int / Error
+pro[exp] pread_buf(file[bor]: File, file_off: int, buf_handle: int, buf_off: int, count: int): int / Error
+pro[exp] pwrite_buf(file[bor]: File, file_off: int, buf_handle: int, buf_off: int, count: int): int / Error
 
-pro[exp] inotify_open(): int
-pro[exp] inotify_watch(handle: int, target: str, mask: int): int
-pro[exp] inotify_unwatch(handle: int, wd: int): int
-pro[exp] inotify_read(handle: int): vec[str]
+typ[exp] InotifyEvent: rec = { wd: int, mask: int, cookie: int, name: str };
+pro[exp] inotify_open(): int / Error
+pro[exp] inotify_watch(handle: int, target: str, mask: int): int / Error
+pro[exp] inotify_unwatch(handle: int, wd: int): non / Error
+pro[exp] inotify_read(handle: int): vec[InotifyEvent] / Error
 ```
 
-`stat`, `lstat`, and `fstat` return a 13-element vector matching the `Stat`
-record fields; `stat_from_vec` unpacks it, and `is_reg` through `is_blk` inspect
-the mode bits. `pread` and `pwrite` transfer bytes at a fixed file offset
-without advancing the file cursor. `inotify_open` returns a unified descriptor
-handle that can be registered directly with `std::unix::poll` or
-`std::unix::epoll_ctl`; `inotify_read` drains pending events as flat triples `[wd, mask, name, ...]`.
+## `std::net` — TCP, UDP, multicast, DNS, and network interfaces
 
-`try_lock_exclusive` returns `-1` immediately instead of blocking, which is how a
-program reports "already running" rather than hanging:
-
-```fol
-var handle: int = std::fs::open_update("/tmp/mytool.lock");
-if (std::fs::try_lock_exclusive(handle) != 0) {
-    std::io::write("another instance is running\n");
-    return 1;
-} else {
-};
-```
-
-The lock is **advisory**: it binds only processes that also ask, and does not
-stop an unrelated writer.
-
-## `std::os` — errors, process, environment
-
-### Why the last call failed
-
-Every fallible routine in `std` reports failure as a sentinel — `-1`, or an
-empty string — which says that something went wrong and nothing about what.
-These read the reason afterwards:
+`TcpListener`, `TcpStream`, and `UdpSocket` carry `fin` finalizers so sockets
+close automatically when dropped.
 
 <!-- fol: fragment -->
 ```fol
+typ[exp] TcpListener()(fin): rec = { handle: int };
+typ[exp] TcpStream()(fin): rec = { handle: int };
+typ[exp] UdpSocket()(fin): rec = { handle: int };
+typ[exp] UdpPacket: rec = { data: vec[u8], peer: str };
+typ[exp] UdpTextPacket: rec = { text: str, peer: str };
+
+fun[exp] tcp_listener_from_handle(handle: int): TcpListener
+fun[exp] tcp_listener_handle(listener[bor]: TcpListener): int
+fun[exp] tcp_stream_from_handle(handle: int): TcpStream
+fun[exp] tcp_stream_handle(stream[bor]: TcpStream): int
+fun[exp] udp_socket_from_handle(handle: int): UdpSocket
+fun[exp] udp_socket_handle(sock[bor]: UdpSocket): int
+
+pro[exp] sock_open(family: int, kind: int, nonblock: bol): int / Error
+pro[exp] sock_bind(handle: int, addr: str): non / Error
+pro[exp] sock_listen(handle: int, backlog: int): non / Error
+pro[exp] sock_set_opt(handle: int, opt: int, value: int): non / Error
+pro[exp] sock_get_opt(handle: int, opt: int): int / Error
+
+pro[exp] tcp_listen(addr: str): TcpListener / Error
+pro[exp] tcp_listener_addr(listener[bor]: TcpListener): str / Error
+pro[exp] tcp_listener_close(listener[mut, bor]: TcpListener): non / Error
+pro[exp] tcp_accept(listener[bor]: TcpListener): TcpStream / Error
+pro[exp] tcp_accept_nb(listener[bor]: TcpListener): opt[TcpStream] / Error
+pro[exp] tcp_connect(addr: str): TcpStream / Error
+pro[exp] tcp_connect_timeout(addr: str, millis: int): TcpStream / Error
+pro[exp] tcp_connect_start(addr: str): TcpStream / Error
+pro[exp] tcp_read(stream[bor]: TcpStream): str / Error
+pro[exp] tcp_try_read(stream[bor]: TcpStream): opt[str] / Error
+pro[exp] tcp_read_bytes(stream[bor]: TcpStream, count: int): vec[u8] / Error
+pro[exp] tcp_try_read_bytes(stream[bor]: TcpStream, count: int): opt[vec[u8]] / Error
+pro[exp] tcp_write(stream[bor]: TcpStream, text: str): int / Error
+pro[exp] tcp_write_bytes(stream[bor]: TcpStream, bytes[bor]: vec[u8]): int / Error
+pro[exp] tcp_try_write_bytes(stream[bor]: TcpStream, bytes[bor]: vec[u8], offset: int): int / Error
+pro[exp] tcp_shutdown(stream[bor]: TcpStream, how: int): non / Error
+pro[exp] tcp_close(stream[mut, bor]: TcpStream): non / Error
+pro[exp] tcp_local_addr(stream[bor]: TcpStream): str / Error
+pro[exp] tcp_peer_addr(stream[bor]: TcpStream): str / Error
+pro[exp] tcp_set_nodelay(stream[bor]: TcpStream, enable: bol): non / Error
+pro[exp] tcp_set_timeout(stream[bor]: TcpStream, millis: int): non / Error
+
+pro[exp] udp_bind(addr: str): UdpSocket / Error
+pro[exp] udp_close(sock[mut, bor]: UdpSocket): non / Error
+pro[exp] udp_local_addr(sock[bor]: UdpSocket): str / Error
+pro[exp] udp_recv_from(sock[bor]: UdpSocket): UdpTextPacket / Error
+pro[exp] udp_send_to(sock[bor]: UdpSocket, addr: str, text: str): int / Error
+pro[exp] udp_recv_bytes(sock[bor]: UdpSocket, limit: int): vec[u8] / Error
+pro[exp] udp_send_bytes(sock[bor]: UdpSocket, addr: str, bytes[bor]: vec[u8]): int / Error
+pro[exp] udp_try_recv_from(sock[bor]: UdpSocket, limit: int): opt[UdpPacket] / Error
+pro[exp] udp_try_send_to(sock[bor]: UdpSocket, addr: str, bytes[bor]: vec[u8]): int / Error
+pro[exp] udp_join_multicast(sock[bor]: UdpSocket, group: str, iface: str): non / Error
+pro[exp] udp_leave_multicast(sock[bor]: UdpSocket, group: str, iface: str): non / Error
+pro[exp] dns_resolve(host: str): vec[str] / Error
+pro[exp] interfaces(): vec[str] / Error
+```
+
+`std::net` exports `AF_INET`, `AF_INET6`, `SOCK_STREAM`, `SOCK_DGRAM`,
+`SHUT_RD`, `SHUT_WR`, `SHUT_RDWR`, and `OPT_*` socket option constants
+(including `OPT_BROADCAST`, `OPT_IP_MTU_DISCOVER`, `OPT_IP_MULTICAST_TTL`,
+`OPT_IP_MULTICAST_LOOP`, and `OPT_IP_RECVTOS`).
+
+## `std::os` — errors, environment, commands, children, and host inspection
+
+`std::os::Error` is the unified error record (`{ kind: int, message: str }`)
+re-exported across `std::fs`, `std::io`, `std::net`, `std::term`, `std::unix`,
+`std::time`, `std::strn`, and `std::codec`.
+
+<!-- fol: fragment -->
+```fol
+typ[exp] Error: rec = { kind: int, message: str };
+fun[exp] make_error(kind: int, message: str): Error
+pro[exp] last_error(): Error
 pro[exp] error(): str
 pro[exp] error_kind(): int
 pro[exp] failed(): bol
 pro[exp] not_found(): bol
 pro[exp] denied(): bol
-```
 
-```fol
-var text: str = std::fs::read_file(path);
-if (std::os::not_found()) {
-    std::io::write("no such file: " + path + "\n");
-} else {
-};
-```
-
-A successful call clears them, so a stale reason is never mistaken for a fresh
-one. Prefer the predicates and the `ERR_*` constants over matching `error()`
-text — the message is the operating system's wording, not a contract.
-
-`ERR_NONE`, `ERR_NOT_FOUND`, `ERR_DENIED`, `ERR_EXISTS`, `ERR_REFUSED`,
-`ERR_RESET`, `ERR_ABORTED`, `ERR_NOT_CONNECTED`, `ERR_ADDR_IN_USE`,
-`ERR_ADDR_UNAVAILABLE`, `ERR_BROKEN_PIPE`, `ERR_WOULD_BLOCK`, `ERR_TIMED_OUT`,
-`ERR_INVALID_INPUT`, `ERR_INVALID_DATA`, `ERR_UNEXPECTED_EOF`,
-`ERR_INTERRUPTED`, `ERR_WRITE_ZERO`, `ERR_OTHER`.
-
-### Byte sockets
-
-<!-- fol: fragment -->
-```fol
-pro[exp] tcp_connect_timeout(address: str, millis: int): int
-pro[exp] tcp_read_bytes(handle: int, count: int): vec[u8]
-pro[exp] tcp_try_read_bytes(handle: int, count: int): vec[u8]
-pro[exp] tcp_write_bytes(handle: int, bytes: vec[u8]): int
-pro[exp] tcp_try_write_bytes(handle: int, bytes: vec[u8], offset: int): int
-pro[exp] udp_recv_bytes(handle: int, limit: int): vec[u8]
-pro[exp] udp_send_bytes(handle: int, address: str, bytes: vec[u8]): int
-```
-
-These `std::os` functions work on the handles returned by the network
-intrinsics. TCP has byte offsets, not message boundaries. A write can be short;
-retry only its unwritten suffix. TCP EOF returns an empty vector and no error.
-The try-read operation reports `ERR_WOULD_BLOCK` when nothing is ready.
-
-UDP receives exactly one datagram per call; an empty datagram is valid, while
-an over-limit datagram is discarded with `ERR_INVALID_DATA`. For these
-functions, inspect `std::os::error_kind()` immediately after the operation.
-
-### Arguments and environment
-
-<!-- fol: fragment -->
-```fol
+pro[exp] env(name: str): str
+pro[exp] env_vars(): vec[str]
+pro[exp] set_env(name: str, value: str): non / Error
+pro[exp] unset_env(name: str): non / Error
 pro[exp] arg_count(): int
 pro[exp] arg(index: int): str
 pro[exp] program(): str
-pro[exp] env(name: str): str
-pro[exp] set_env(name: str, value: str): int
-pro[exp] unset_env(name: str): int
-pro[exp] shell(command: str): int
-```
-
-`arg` excludes the program name, and an index past the end reads as `""`.
-`program()` is argv[0] — what a usage message should name.
-
-`unset_env` is not `set_env(name, "")`: an empty value is still a present
-variable, and a child can tell the difference.
-
-### Supervised children
-
-<!-- fol: fragment -->
-```fol
-con[exp] SIGNAL_KILL: int = 0;
-con[exp] SIGNAL_TERM: int = 15;
-
-fun[exp] still_running(): int          // the -2 sentinel
-pro[exp] spawn(program: str, args: vec[str]): int
-pro[exp] spawn_io(program: str, args: vec[str], streams: vec[int]): int
-pro[exp] child_id(handle: int): int
-pro[exp] child_status(handle: int): int
-pro[exp] child_running(handle: int): bol
-pro[exp] await_child(handle: int): int
-pro[exp] signal_child(handle: int, signum: int): int
-```
-
-`shell` and the `run_*` intrinsics block until the child finishes. These do not,
-so a program can start something, watch it, and stop it:
-
-```fol
-var args: vec[str] = {"9000"};
-var server: int = std::os::spawn("./serve", args);
-loop (std::os::child_running(server)) {
-    std::time::sleep_ms(100);
-};
-var status: int = std::os::await_child(server);
-```
-
-`child_status` returns three things — the exit status, `still_running()` while
-it is going, or `-1` for an unknown handle — so a poll loop cannot confuse "not
-yet" with "gone". A **polled** child keeps its status, which is what makes the
-loop above safe: `await_child` after the poll returns the same value rather than
-failing on a handle the poll consumed. `await_child` is the collecting call, so it
-releases the handle -- `child_status` afterwards answers `-1`, the unknown-handle
-value. Poll as often as you like; await once. `signal_child` with `SIGNAL_TERM`
-lets the child clean up;
-`SIGNAL_KILL` cannot be caught.
-
-`spawn_io` takes exactly three stream selectors: `[stdin, stdout, stderr]`.
-Zero inherits the corresponding parent stream, -1 selects the null device,
-and a positive value duplicates an existing file or pipe handle. Invalid
-selectors or a failed spawn return -1 with `.os_error_kind()` set. The caller
-retains its handles; close unused parent pipe ends after spawning. Arguments
-are passed directly, without a shell. Drain output while feeding input to
-avoid backpressure deadlocks. These are direct-child handles, not automatic
-process-group or descendant supervision.
-
-`still_running()` is a routine rather than a constant because a global binding
-needs a *literal* initializer and `-2` is a negation.
-
-`shell` runs through `sh -c` and returns the exit status: `128 + signal` when a
-signal killed it, `127` when the shell could not start. Because it is a shell,
-the command is subject to quoting and word-splitting — when the arguments come
-from user input, use the `.run_capture(...)` or `.run_status(...)` intrinsics
-instead, which execute a program directly with no shell in between.
-
-### Signals, job control, socket options, and host inspection
-
-<!-- fol: fragment -->
-```fol
+pro[exp] process_id(): int
 pro[exp] ppid(): int
 pro[exp] ids(): vec[int]
-pro[exp] getpgid(pid: int): int
-pro[exp] setpgid(pid: int, pgid: int): int
-pro[exp] setsid(): int
-pro[exp] kill_pid(pid: int, signum: int): int
-pro[exp] spawn_ex(program: str, args: vec[str], cwd: str, env: vec[str], stdio: vec[int], flags: int): int
-pro[exp] wait_info(handle: int, block: bol): vec[int]
-pro[exp] set_name(name: str): int
-pro[exp] set_pdeathsig(signum: int): int
-pro[exp] trap_signal(signum: int): int
+pro[exp] exit_process(code: int): nev
+pro[exp] backtrace(): str
+fun[exp] size_of(T)(value[bor]: T): int
+fun[exp] type_name(T)(value[bor]: T): str
+pro[exp] shell(command: str): int
+pro[exp] shell_out(command: str): str / Error
+
+typ[exp] Child()(fin): rec = { handle: int };
+typ[exp] Output: rec = { status: int, stdout: str, stderr: str };
+typ[exp] Command: rec = { program: str, args: vec[str], cwd: str, env: vec[str], stdio: vec[int], flags: int };
+
+fun[exp] child_from_handle(handle: int): Child
+fun[exp] child_handle(child[bor]: Child): int
+fun[exp] still_running(): int
+pro[exp] run_capture(program: str, args[bor]: vec[str]): Output / Error
+pro[exp] run_input(program: str, args[bor]: vec[str], stdin_text: str): Output / Error
+pro[exp] run_status(program: str, args[bor]: vec[str]): int / Error
+pro[exp] execve(program: str, args[bor]: vec[str], env[bor]: vec[str]): non / Error
+
+fun[exp] command(program: str): Command
+fun[exp] cmd_arg(cmd: Command, value: str): Command
+fun[exp] cmd_args(cmd: Command, values[bor]: vec[str]): Command
+fun[exp] cmd_cwd(cmd: Command, dir: str): Command
+fun[exp] cmd_env(cmd: Command, entry: str): Command
+fun[exp] cmd_clear_env(cmd: Command): Command
+fun[exp] cmd_stdio(cmd: Command, stdin_fd: int, stdout_fd: int, stderr_fd: int): Command
+fun[exp] cmd_flags(cmd: Command, flags: int): Command
+pro[exp] cmd_capture(cmd[bor]: Command): Output / Error
+pro[exp] cmd_input(cmd[bor]: Command, stdin_text: str): Output / Error
+pro[exp] cmd_status(cmd[bor]: Command): int / Error
+pro[exp] cmd_spawn(cmd[bor]: Command): Child / Error
+
+pro[exp] spawn(program: str, args[bor]: vec[str]): Child / Error
+pro[exp] spawn_io(program: str, args[bor]: vec[str], streams[bor]: vec[int]): Child / Error
+pro[exp] spawn_ex(program: str, args[bor]: vec[str], cwd: str, env[bor]: vec[str], stdio[bor]: vec[int], flags: int): Child / Error
+pro[exp] child_id(child[bor]: Child): int
+pro[exp] child_status(child[bor]: Child): int
+pro[exp] child_running(child[bor]: Child): bol
+pro[exp] await_child(child[mut, bor]: Child): int / Error
+pro[exp] wait_info(child[mut, bor]: Child, block: bol): vec[int] / Error
+pro[exp] signal_child(child[bor]: Child, signum: int): non / Error
+
+pro[exp] getpgid(pid: int): int / Error
+pro[exp] setpgid(pid: int, pgid: int): non / Error
+pro[exp] setsid(): int / Error
+pro[exp] kill_pid(pid: int, signum: int): non / Error
+pro[exp] trap_signal(signum: int): non / Error
 pro[exp] pending_signal(): int
-
-pro[exp] sock_set_opt(handle: int, opt: int, value: int): int
-pro[exp] sock_get_opt(handle: int, opt: int): int
-
-pro[exp] uname(): vec[str]
-pro[exp] hostname(): str
-pro[exp] getrlimit(resource: int): vec[int]
-pro[exp] setrlimit(resource: int, soft: int, hard: int): int
-pro[exp] getrusage(children: bol): vec[int]
-pro[exp] sysconf(name: int): int
+pro[exp] set_name(name: str): non / Error
+pro[exp] set_pdeathsig(signum: int): non / Error
+pro[exp] uname(): vec[str] / Error
+pro[exp] hostname(): str / Error
+pro[exp] getrlimit(resource: int): vec[int] / Error
+pro[exp] setrlimit(resource: int, soft: int, hard: int): non / Error
+pro[exp] getrusage(children: bol): vec[int] / Error
+pro[exp] sysconf(name: int): int / Error
 ```
-
-POSIX signal constants `SIGHUP`, `SIGINT`, `SIGQUIT`, `SIGKILL`, `SIGUSR1`,
-`SIGUSR2`, `SIGPIPE`, `SIGALRM`, `SIGTERM`, `SIGCHLD`, `SIGCONT`, `SIGSTOP`,
-`SIGTSTP`, and `SIGWINCH` are exported alongside `SPAWN_NEW_PGROUP`,
-`SPAWN_NEW_SESSION`, `SPAWN_CLEAR_ENV`, `OPT_*`, `RLIMIT_*`, and `SC_*`.
-`wait_info` returns `[kind, value]` where `kind` is `0` (running), `1`
-(exited with exit code `value`), or `2` (killed by signal `value`). `kill_pid`
-accepts a positive pid or a negative process-group id.
 
 ## `std::path` — path surgery
 
-Pure string manipulation. It never touches the filesystem, so it works on paths
-that do not exist yet.
+Pure string manipulation that never touches the filesystem.
 
 <!-- fol: fragment -->
 ```fol
-con SEP: str = "/";
+con[exp] SEP: str = "/";
 
 fun[exp] is_absolute(value: str): bol
 fun[exp] join(left: str, right: str): str
@@ -426,155 +322,192 @@ fun[exp] file_stem(value: str): str
 fun[exp] with_extension(value: str, ext: str): str
 fun[exp] components(value: str): vec[str]
 fun[exp] normalize(value: str): str
+fun[exp] relative_to(target: str, base: str): str
 ```
 
-`normalize` resolves `.` and `..` textually. That is not the same as resolving
-symlinks — a `..` after a symlink means something different on disk — so use it
-for tidying displayed paths, not for security decisions. A relative path that
-cancels out, such as `a/..`, becomes `""`.
+## `std::term` — terminal RAII raw mode and PTYs
 
-`extension` returns `""` when there is no dot, and `file_stem` is the file name
-without it. `with_extension` returns a path without a file name, such as `a/` or
-`..`, unchanged.
-
-## `std::term` — terminal and PTYs
+`enter_raw_mode` returns a `RawMode` guard with a `fin` finalizer that restores
+the terminal automatically on scope exit.
 
 <!-- fol: fragment -->
 ```fol
-con[exp] STDIN: int = 0;
-con[exp] STDOUT: int = 1;
-con[exp] STDERR: int = 2;
+typ[exp] RawMode()(fin): rec = { active: bol };
 
-con[exp] TCSANOW: int = 0;
-con[exp] TCSADRAIN: int = 1;
-con[exp] TCSAFLUSH: int = 2;
-
+pro[exp] enter_raw_mode(): RawMode / Error
+pro[exp] leave_raw_mode(guard[mut, bor]: RawMode): non
 pro[exp] raw_mode(enable: bol): bol
 pro[exp] cols(): int
 pro[exp] rows(): int
-pro[exp] pty_open(cols: int, rows: int, xpixel: int, ypixel: int): vec[int]
-pro[exp] pty_spawn(slave: int, program: str, args: vec[str], cwd: str, env: vec[str]): int
-pro[exp] pty_resize(master: int, cols: int, rows: int, xpixel: int, ypixel: int): int
+pro[exp] pty_open(cols: int, rows: int, xpixel: int, ypixel: int): vec[int] / Error
+pro[exp] pty_spawn(slave: int, program: str, args[bor]: vec[str], cwd: str, env[bor]: vec[str]): os::Child / Error
+pro[exp] pty_resize(master: int, cols: int, rows: int, xpixel: int, ypixel: int): non / Error
 pro[exp] isatty(handle: int): bol
-pro[exp] tty_name(handle: int): str
-pro[exp] tty_size(handle: int): vec[int]
-pro[exp] getattr(handle: int): vec[int]
-pro[exp] setattr(handle: int, action: int, attrs: vec[int]): int
-pro[exp] getpgrp(handle: int): int
-pro[exp] setpgrp(handle: int, pgid: int): int
+pro[exp] tty_name(handle: int): str / Error
+pro[exp] tty_size(handle: int): vec[int] / Error
+pro[exp] getattr(handle: int): vec[int] / Error
+pro[exp] setattr(handle: int, action: int, attrs[bor]: vec[int]): non / Error
+pro[exp] getpgrp(handle: int): int / Error
+pro[exp] setpgrp(handle: int, pgid: int): non / Error
 ```
 
-`cols` and `rows` report 80×24 when the size cannot be determined, so a
-redirected program still gets usable numbers.
+## `std::unix` — descriptors, epoll, AF_UNIX, mmap, IoBuf, and io_uring
 
-Column counts are **not** string lengths: pad with `.str_width(...)`, since
-`日本` occupies four columns while `.len(...)` reports six bytes.
-
-`pty_open` returns `[master, slave]` as unified descriptor handles. `pty_spawn`
-starts a child in its own session with the slave attached as controlling TTY and
-stdin/stdout/stderr; close the parent's slave handle after spawning so EOF
-propagates when the child exits. `pty_resize` updates the PTY window dimensions
-and delivers `SIGWINCH` to the child foreground group.
-
-## `std::unix` — descriptors, epoll, AF_UNIX, and shared memory
-
-Unified file-descriptor handles cover stdio (`0`, `1`, `2`), files, pipes, TCP
-and UDP sockets, AF_UNIX sockets, PTYs, memfds, epoll, signalfd, timerfd,
-eventfd, and inotify descriptors. Every handle opened by the runtime sets
-`CLOEXEC` unconditionally.
+`Mmap`, `IoBuf`, and `IoUring` carry `fin` finalizers so mappings, pinned
+buffers, and io_uring instances are cleaned up on scope exit.
 
 <!-- fol: fragment -->
 ```fol
-pro[exp] poll(handles: vec[int], events: vec[int], timeout_ms: int): vec[int]
-pro[exp] set_nonblock(handle: int, enable: bol): int
-pro[exp] read(handle: int, count: int): vec[u8]
-pro[exp] write(handle: int, bytes: vec[u8]): int
-pro[exp] close(handle: int): int
-pro[exp] dup(handle: int): int
-pro[exp] dup2(from: int, to_fd: int): int
-pro[exp] adopt_fd(raw_fd: int): int
-pro[exp] raw_fd(handle: int): int
-pro[exp] ioctl(handle: int, req: int, arg[mut, bor]: vec[u8]): int
-pro[exp] ioctl_int(handle: int, req: int, value: int): int
+pro[exp] poll(handles[bor]: vec[int], events[bor]: vec[int], timeout_ms: int): vec[int] / Error
+pro[exp] set_nonblock(handle: int, enable: bol): non / Error
+pro[exp] read(handle: int, count: int): vec[u8] / Error
+pro[exp] write(handle: int, bytes[bor]: vec[u8]): int / Error
+pro[exp] close(handle: int): non / Error
+pro[exp] dup(handle: int): int / Error
+pro[exp] dup2(from: int, to_fd: int): non / Error
+pro[exp] adopt_fd(raw_fd: int): int / Error
+pro[exp] raw_fd(handle: int): int / Error
+pro[exp] ioctl(handle: int, req: int, arg[mut, bor]: vec[u8]): int / Error
+pro[exp] ioctl_int(handle: int, req: int, value: int): int / Error
 
-pro[exp] epoll_open(): int
-pro[exp] epoll_ctl(ep: int, op: int, fd: int, events: int): int
-pro[exp] epoll_wait(ep: int, max_events: int, timeout_ms: int): vec[int]
+pro[exp] epoll_open(): int / Error
+pro[exp] epoll_ctl(ep: int, op: int, fd: int, events: int): non / Error
+pro[exp] epoll_wait(ep: int, max_events: int, timeout_ms: int): vec[int] / Error
 
-pro[exp] signalfd_open(signals: vec[int]): int
-pro[exp] signalfd_read(handle: int): vec[int]
-pro[exp] timerfd_open(monotonic: bol): int
-pro[exp] timerfd_arm(handle: int, initial_ms: int, interval_ms: int): int
-pro[exp] timerfd_read(handle: int): int
-pro[exp] eventfd_open(initial: int): int
-pro[exp] eventfd_signal(handle: int, value: int): int
-pro[exp] eventfd_read(handle: int): int
+pro[exp] signalfd_open(signals[bor]: vec[int]): int / Error
+pro[exp] signalfd_read(handle: int): vec[int] / Error
+pro[exp] timerfd_open(monotonic: bol): int / Error
+pro[exp] timerfd_arm(handle: int, initial_ms: int, interval_ms: int): non / Error
+pro[exp] timerfd_arm_ns(handle: int, initial_ns: int, interval_ns: int): non / Error
+pro[exp] timerfd_read(handle: int): int / Error
+pro[exp] eventfd_open(initial: int): int / Error
+pro[exp] eventfd_signal(handle: int, value: int): non / Error
+pro[exp] eventfd_read(handle: int): int / Error
+pro[exp] pidfd_open(pid: int, nonblock: bol): int / Error
 
-pro[exp] connect(path: str, kind: int): int
-pro[exp] listen(path: str, kind: int, backlog: int): int
-pro[exp] accept(listener: int): int
-pro[exp] socketpair(kind: int): vec[int]
-pro[exp] send_fds(sock: int, bytes: vec[u8], fds: vec[int]): int
-pro[exp] recv_fds(sock: int, max_bytes: int, max_fds: int): vec[int]
-pro[exp] peer_cred(sock: int): vec[int]
+pro[exp] connect(target: str, kind: int): int / Error
+pro[exp] connect_start(target: str, kind: int): int / Error
+pro[exp] listen(target: str, kind: int, backlog: int): int / Error
+pro[exp] accept(listener: int): int / Error
+pro[exp] accept_nb(listener: int): opt[int] / Error
+pro[exp] socketpair(kind: int): vec[int] / Error
+pro[exp] send_fds(sock: int, bytes[bor]: vec[u8], fds[bor]: vec[int]): int / Error
+pro[exp] recv_fds(sock: int, max_bytes: int, max_fds: int): vec[int] / Error
+pro[exp] peer_cred(sock: int): vec[int] / Error
+pro[exp] netlink_open(protocol: int): int / Error
 
-pro[exp] memfd_create(name: str, initial_size: int): int
-pro[exp] shm_open(name: str, mode: int, size: int): int
-pro[exp] shm_unlink(name: str): int
-pro[exp] mmap_open(fd: int, offset: int, length: int, prot: int, shared: bol): int
-pro[exp] mmap_close(map: int): int
-pro[exp] mmap_len(map: int): int
-pro[exp] mmap_sync(map: int): int
-pro[exp] mmap_read_bytes(map: int, offset: int, count: int): vec[u8]
-pro[exp] mmap_write_bytes(map: int, offset: int, bytes: vec[u8]): int
-pro[exp] mmap_read_u32(map: int, byte_offset: int): int
-pro[exp] mmap_write_u32(map: int, byte_offset: int, value: int): int
-pro[exp] mmap_fill_u32(map: int, byte_offset: int, count: int, value: int): int
-pro[exp] mmap_fill_rect_u32(map: int, stride_px: int, x: int, y: int, w: int, h: int, color: int): int
-pro[exp] mmap_blit_alpha(map: int, stride_px: int, x: int, y: int, w: int, h: int, alpha: vec[u8], fg_rgb: int, bg_rgb: int): int
+pro[exp] memfd_create(name: str, initial_size: int): int / Error
+pro[exp] shm_open(name: str, mode: int, size: int): int / Error
+pro[exp] shm_unlink(name: str): non / Error
+
+typ[exp] Mmap()(fin): rec = { handle: int };
+fun[exp] mmap_from_handle(handle: int): Mmap
+fun[exp] mmap_handle(mapping[bor]: Mmap): int
+pro[exp] mmap_open(fd: int, offset: int, length: int, prot: int, shared: bol): Mmap / Error
+pro[exp] mmap_close(mapping[mut, bor]: Mmap): non / Error
+pro[exp] mmap_len(mapping[bor]: Mmap): int / Error
+pro[exp] mmap_sync(mapping[bor]: Mmap): non / Error
+pro[exp] mmap_read_bytes(mapping[bor]: Mmap, offset: int, count: int): vec[u8] / Error
+pro[exp] mmap_write_bytes(mapping[bor]: Mmap, offset: int, bytes[bor]: vec[u8]): int / Error
+pro[exp] mmap_read_u32(mapping[bor]: Mmap, byte_offset: int): int / Error
+pro[exp] mmap_write_u32(mapping[bor]: Mmap, byte_offset: int, value: int): non / Error
+pro[exp] mmap_fill_u32(mapping[bor]: Mmap, byte_offset: int, count: int, value: int): non / Error
+pro[exp] mmap_fill_rect_u32(mapping[bor]: Mmap, stride_px: int, x: int, y: int, w: int, h: int, color: int): non / Error
+pro[exp] mmap_blit_alpha(mapping[bor]: Mmap, stride_px: int, x: int, y: int, w: int, h: int, alpha[bor]: vec[u8], fg_rgb: int, bg_rgb: int): non / Error
+
+typ[exp] IoBuf()(fin): rec = { handle: int };
+fun[exp] iobuf_from_handle(handle: int): IoBuf
+fun[exp] iobuf_handle(buf[bor]: IoBuf): int
+pro[exp] iobuf_alloc(length: int): IoBuf / Error
+pro[exp] iobuf_free(buf[mut, bor]: IoBuf): non / Error
+pro[exp] iobuf_len(buf[bor]: IoBuf): int / Error
+pro[exp] iobuf_read(buf[bor]: IoBuf, offset: int, count: int): vec[u8] / Error
+pro[exp] iobuf_write(buf[bor]: IoBuf, offset: int, bytes[bor]: vec[u8]): int / Error
+pro[exp] fd_read_buf(fd: int, buf[bor]: IoBuf, offset: int, count: int): int / Error
+pro[exp] fd_write_buf(fd: int, buf[bor]: IoBuf, offset: int, count: int): int / Error
+
+typ[exp] IoUring()(fin): rec = { handle: int };
+typ[exp] UringCqe: rec = { user_data: int, res: int, flags: int };
+fun[exp] uring_from_handle(handle: int): IoUring
+fun[exp] uring_handle(ring[bor]: IoUring): int
+pro[exp] uring_open(entries: int): IoUring / Error
+pro[exp] uring_close(ring[mut, bor]: IoUring): non / Error
+pro[exp] uring_prep_nop(ring[bor]: IoUring, user_data: int): non / Error
+pro[exp] uring_prep_poll(ring[bor]: IoUring, fd: int, events: int, user_data: int): non / Error
+pro[exp] uring_prep_timeout(ring[bor]: IoUring, timeout_ns: int, user_data: int): non / Error
+pro[exp] uring_prep_cancel(ring[bor]: IoUring, target_user_data: int, user_data: int): non / Error
+pro[exp] uring_prep_read(ring[bor]: IoUring, fd: int, buf[bor]: IoBuf, buf_off: int, count: int, file_off: int, user_data: int): non / Error
+pro[exp] uring_prep_write(ring[bor]: IoUring, fd: int, buf[bor]: IoBuf, buf_off: int, count: int, file_off: int, user_data: int): non / Error
+pro[exp] uring_prep_accept(ring[bor]: IoUring, listener: int, nonblock: bol, user_data: int): non / Error
+pro[exp] uring_prep_connect(ring[bor]: IoUring, sock: int, addr: str, user_data: int): non / Error
+pro[exp] uring_prep_fsync(ring[bor]: IoUring, fd: int, datasync: bol, user_data: int): non / Error
+pro[exp] uring_prep_close(ring[bor]: IoUring, fd: int, user_data: int): non / Error
+pro[exp] uring_submit(ring[bor]: IoUring): int / Error
+pro[exp] uring_wait(ring[bor]: IoUring, min_complete: int, max_events: int): vec[UringCqe] / Error
 ```
 
-`std::unix` exports `POLL_*`, `EPOLL_*`, `SOCK_*`, and `PROT_*` constants.
-AF_UNIX paths prefixed with `@` bind or connect in the Linux abstract socket
-namespace. `send_fds` and `recv_fds` pass descriptors via `SCM_RIGHTS` with
-`MSG_CMSG_CLOEXEC` enforced on received handles. `mmap_*` operations enforce
-runtime bounds and write-protection checks without exposing raw pointers.
-
-## `std::time` — clock
+## `std::time` — Duration, Instant, DateTime, and RFC 3339
 
 <!-- fol: fragment -->
 ```fol
+typ[exp] Duration: rec = { nanos: int };
+typ[exp] Instant: rec = { nanos: int };
+typ[exp] DateTime: rec = {
+    year: int,
+    month: int,
+    day: int,
+    hour: int,
+    minute: int,
+    second: int,
+    millisecond: int,
+    offset_secs: int,
+};
+
+fun[exp] from_nanos(nanos: int): Duration
+fun[exp] from_micros(micros: int): Duration
+fun[exp] from_millis(millis: int): Duration
+fun[exp] from_secs(secs: int): Duration
+fun[exp] as_nanos(d: Duration): int
+fun[exp] as_micros(d: Duration): int
+fun[exp] as_millis(d: Duration): int
+fun[exp] as_secs(d: Duration): int
+fun[exp] duration_add(left: Duration, right: Duration): Duration
+fun[exp] duration_sub(left: Duration, right: Duration): Duration
+
+pro[exp] sleep_ms(ms: int): int
+pro[exp] sleep_ns(nanos: int): int
+pro[exp] sleep(d: Duration): int
 pro[exp] now_ms(): int
 pro[exp] now_ns(): int
 pro[exp] mono_ns(): int
-pro[exp] monotonic_ns(): u64
-pro[exp] sleep_ms(ms: int): int
-pro[exp] sleep_ns(nanos: int): int
+pro[exp] instant_now(): Instant
+pro[exp] elapsed(since: Instant): Duration
+fun[exp] instant_diff(later: Instant, earlier: Instant): Duration
+fun[exp] instant_add(point: Instant, delta: Duration): Instant
+fun[exp] instant_sub(point: Instant, delta: Duration): Instant
 pro[exp] local_offset(epoch_secs: int): int
-pro[exp] local_parts(epoch_secs: int): vec[int]
+fun[exp] utc_from_epoch_ms(epoch_ms: int): DateTime
+pro[exp] local_from_epoch_ms(epoch_ms: int): DateTime
+pro[exp] utc_now(): DateTime
+pro[exp] local_now(): DateTime
+fun[exp] to_epoch_ms(dt: DateTime): int / Error
+fun[exp] datetime_add(dt: DateTime, delta: Duration): DateTime / Error
+fun[exp] datetime_sub(dt: DateTime, delta: Duration): DateTime / Error
+fun[exp] weekday(dt: DateTime): int
+fun[exp] format_rfc3339(dt: DateTime): str
+fun[exp] parse_rfc3339(text: str): DateTime / Error
 ```
 
-`now_ms` is wall-clock, so it can jump backwards when the system clock is
-adjusted. To measure a duration use the `.mono_ns()` intrinsic, which cannot.
+## `std::sync` — atomics, Once, WaitGroup, Semaphore, and WorkerPool
 
-`.time_parts(...)` is UTC-only, so a timestamp shown to a reader needs the local
-offset. `local_parts` applies it for you:
-
-```fol
-var fields: vec[int] = std::time::local_parts(std::time::now_ms() / 1000);
-```
-
-`local_offset` takes the instant because the offset is not a constant — the same
-zone is `3600` in January and `7200` in July, and the daylight-saving rule in
-force at that moment decides which.
-
-## `std::sync` — shared counters
+All atomic cells support explicit `*_free(...)` recycling via the runtime
+freelist so short-lived synchronization primitives do not exhaust atomic slots.
 
 <!-- fol: fragment -->
 ```fol
 typ[exp] Counter: rec = { handle: int };
-
 pro[exp] counter(initial: int): Counter
+pro[exp] counter_free(slot: Counter): int
 pro[exp] read(slot: Counter): int
 pro[exp] write(slot: Counter, value: int): int
 pro[exp] add(slot: Counter, delta: int): int
@@ -582,32 +515,63 @@ pro[exp] next(slot: Counter): int
 pro[exp] compare_swap(slot: Counter, expected: int, desired: int): int
 pro[exp] swapped(slot: Counter, expected: int, desired: int): bol
 pro[exp] add_saturating(slot: Counter, delta: int, ceiling: int): int
+
+typ[exp] AtomicInt: rec = { handle: int };
+pro[exp] atomic_int(initial: int): AtomicInt
+pro[exp] atomic_int_load(cell: AtomicInt): int
+pro[exp] atomic_int_store(cell: AtomicInt, value: int): int
+pro[exp] atomic_int_add(cell: AtomicInt, delta: int): int
+pro[exp] atomic_int_sub(cell: AtomicInt, delta: int): int
+pro[exp] atomic_int_cas(cell: AtomicInt, expected: int, desired: int): bol
+pro[exp] atomic_int_free(cell: AtomicInt): int
+
+typ[exp] AtomicBool: rec = { handle: int };
+pro[exp] atomic_bool(initial: bol): AtomicBool
+pro[exp] atomic_bool_load(cell: AtomicBool): bol
+pro[exp] atomic_bool_store(cell: AtomicBool, value: bol): int
+pro[exp] atomic_bool_swap(cell: AtomicBool, value: bol): bol
+pro[exp] atomic_bool_cas(cell: AtomicBool, expected: bol, desired: bol): bol
+pro[exp] atomic_bool_free(cell: AtomicBool): int
+
+typ[exp] AtomicU64: rec = { handle: int };
+pro[exp] atomic_u64(initial: int): AtomicU64
+pro[exp] atomic_u64_load(cell: AtomicU64): int
+pro[exp] atomic_u64_store(cell: AtomicU64, value: int): int
+pro[exp] atomic_u64_add(cell: AtomicU64, delta: int): int
+pro[exp] atomic_u64_cas(cell: AtomicU64, expected: int, desired: int): bol
+pro[exp] atomic_u64_free(cell: AtomicU64): int
+
+typ[exp] Once: rec = { handle: int };
+pro[exp] once_new(): Once
+pro[exp] once_call(cell: Once, init: {pro (): non}): non
+pro[exp] once_is_done(cell: Once): bol
+pro[exp] once_free(cell: Once): int
+
+typ[exp] WaitGroup: rec = { handle: int };
+pro[exp] wait_group(): WaitGroup
+pro[exp] wg_add(wg: WaitGroup, delta: int): int
+pro[exp] wg_done(wg: WaitGroup): int
+pro[exp] wg_count(wg: WaitGroup): int
+pro[exp] wg_wait(wg: WaitGroup): non
+pro[exp] wg_free(wg: WaitGroup): int
+
+typ[exp] Semaphore: rec = { handle: int };
+pro[exp] semaphore(permits: int): Semaphore
+pro[exp] sem_try_acquire(sem: Semaphore): bol
+pro[exp] sem_acquire(sem: Semaphore): non
+pro[exp] sem_release(sem: Semaphore): int
+pro[exp] sem_available(sem: Semaphore): int
+pro[exp] sem_free(sem: Semaphore): int
+
+typ[exp] WorkerPool: rec = { cursor: Counter, total: int, wg: WaitGroup, closed: AtomicBool };
+pro[exp] worker_pool(total_jobs: int, workers: int): WorkerPool
+pro[exp] pool_claim(pool: WorkerPool): int
+pro[exp] pool_worker_done(pool: WorkerPool): non
+pro[exp] pool_cancel(pool: WorkerPool): non
+pro[exp] pool_wait(pool: WorkerPool): non
+pro[exp] pool_free(pool: WorkerPool): non
+
 pro[exp] cores(): int
 pro[exp] this_thread(): int
 pro[exp] relax(): int
 ```
-
-A `Counter` is a **handle**, so copying it shares the count rather than
-duplicating it — which is what lets one cross a `[spn]` boundary with no
-reference threading:
-
-```fol
-var tally: std::sync::Counter = std::sync::counter(0);
-[spn]worker::run(tally);
-```
-
-This is deliberately narrower than `mux[T]`. A mutex protects arbitrary compound
-state and costs a lock; these compile to one instruction and cannot deadlock,
-because there is no window in which the value is held. The moment two fields
-have to agree, use `mux[T]`.
-
-`add` and `next` return the value **before** the addition, so concurrent callers
-each receive a distinct number — that is what makes `next` a ticket dispenser.
-`compare_swap` returns the value it **found**: equal to `expected` means the swap
-happened, anything else is the current value to retry against. `add_saturating`
-shows the retry loop that is built from it.
-
-`cores` is what a worker pool should size itself from; more threads than that
-adds scheduling cost without adding throughput. Counters are never freed — they
-live until the process exits, which suits program-wide tallies and not
-per-request state.

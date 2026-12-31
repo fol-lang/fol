@@ -15,86 +15,92 @@ pro[] b(name: str, v: bol): non = {
     return;
 };
 
-pro[] vi(name: str, v: vec[int]): non = {
-    var[mut] o: str = "";
-    var[mut] i: int = 0;
-    loop (i < .len(v)) {
-        o = o + .int_to_str(v[i]) + ",";
-        i = i + 1;
-    };
-    s(name, o);
-    return;
-};
-
-pro[] vs(name: str, v: vec[str]): non = {
-    var[mut] o: str = "";
-    var[mut] i: int = 0;
-    loop (i < .len(v)) {
-        o = o + "<" + v[i] + ">";
-        i = i + 1;
-    };
-    s(name, o);
-    return;
-};
-
 pro[] e(name: str): non = {
     var k: int = std::os::error_kind();
     std::io::write("   " + name + " kind=" + .int_to_str(k) + " " + std::os::error() + "\n");
     return;
 };
 
+pro[] ok_or_neg(name: str, failed: bol): non = {
+    if (failed) { n(name, 0 - 1); } else { n(name, 0); };
+    return;
+};
+
+fun[] no_u8(): vec[u8] = { return {}; };
+fun[] no_str(): vec[str] = { return {}; };
+
 pro[] main(): int = {
     var hi: int = 9223372036854775807;
-    var lo: int = 0 - hi - 1;
-    var l: int = .tcp_listen("127.0.0.1:0");
-    var a: str = .tcp_local_addr(l);
-    var c: int = std::os::tcp_connect_timeout(a, 2000);
-    b("c", c > 0);
-    var v: int = .tcp_accept(l);
-    n("tr0", .len(std::os::tcp_try_read_bytes(v, 10)));
+    var[mut] l: std::net::TcpListener = std::net::tcp_listen("127.0.0.1:0") || std::net::tcp_listener_from_handle(0 - 1);
+    var a: str = std::net::tcp_listener_addr([bor]l) || "";
+    var[mut] c: std::net::TcpStream = std::net::tcp_connect_timeout(a, 2000) || std::net::tcp_stream_from_handle(0 - 1);
+    b("c", std::net::tcp_stream_handle([bor]c) > 0);
+    var[mut] v: std::net::TcpStream = std::net::tcp_accept([bor]l) || std::net::tcp_stream_from_handle(0 - 1);
+    when(std::net::tcp_try_read_bytes([bor]v, 10) || nil) {
+        on(got) { n("tr0", .len(got)); }
+        * { n("tr0", 0); }
+    }
     e("wb");
-    n("w", std::os::tcp_write_bytes(c, .str_bytes("hello")));
-    s("r", .str_from_bytes(std::os::tcp_read_bytes(v, 3)));
-    s("tr", .str_from_bytes(std::os::tcp_try_read_bytes(v, 10)));
-    n("tw", std::os::tcp_try_write_bytes(v, .str_bytes("abcd"), 2));
-    s("rc", .str_from_bytes(std::os::tcp_read_bytes(c, 100)));
-    n("tw-", std::os::tcp_try_write_bytes(v, .str_bytes("abcd"), 9));
+    var hello_b: vec[u8] = .str_bytes("hello");
+    n("w", std::net::tcp_write_bytes([bor]c, [bor]hello_b) || (0 - 1));
+    s("r", .str_from_bytes(std::net::tcp_read_bytes([bor]v, 3) || no_u8()));
+    when(std::net::tcp_try_read_bytes([bor]v, 10) || nil) {
+        on(got) { s("tr", .str_from_bytes(got)); }
+        * { s("tr", ""); }
+    }
+    var abcd: vec[u8] = .str_bytes("abcd");
+    n("tw", std::net::tcp_try_write_bytes([bor]v, [bor]abcd, 2) || (0 - 1));
+    s("rc", .str_from_bytes(std::net::tcp_read_bytes([bor]c, 100) || no_u8()));
+    n("tw-", std::net::tcp_try_write_bytes([bor]v, [bor]abcd, 9) || (0 - 1));
     e("tw-");
-    n("tw--", std::os::tcp_try_write_bytes(v, .str_bytes("abcd"), -1));
+    n("tw--", std::net::tcp_try_write_bytes([bor]v, [bor]abcd, -1) || (0 - 1));
     e("tw--");
-    n("r0", .len(std::os::tcp_read_bytes(c, 0)));
+    n("r0", .len(std::net::tcp_read_bytes([bor]c, 0) || no_u8()));
     e("r0");
-    n("rh", .len(std::os::tcp_read_bytes(c, hi)));
+    n("rh", .len(std::net::tcp_read_bytes([bor]c, hi) || no_u8()));
     e("rh");
     var bigv: vec[u8] = .str_bytes(std::strn::repeat("a", 65537));
-    n("big", std::os::tcp_write_bytes(c, bigv));
+    n("big", std::net::tcp_write_bytes([bor]c, [bor]bigv) || (0 - 1));
     e("big");
-    n("nd", std::os::sock_set_opt(c, std::os::OPT_TCP_NODELAY, 1));
-    n("nd", std::os::sock_get_opt(c, std::os::OPT_TCP_NODELAY));
-    n("op-", std::os::sock_set_opt(c, 77, 1));
+    var ch: int = std::net::tcp_stream_handle([bor]c);
+    ok_or_neg("nd", check(std::net::sock_set_opt(ch, std::net::OPT_TCP_NODELAY, 1)));
+    n("nd", std::net::sock_get_opt(ch, std::net::OPT_TCP_NODELAY) || (0 - 1));
+    ok_or_neg("op-", check(std::net::sock_set_opt(ch, 77, 1)));
     e("op-");
-    .tcp_close(c);
-    n("eof", .len(std::os::tcp_read_bytes(v, 10)));
+    var _cc: bol = check(std::net::tcp_close([mut, bor]c));
+    n("eof", .len(std::net::tcp_read_bytes([bor]v, 10) || no_u8()));
     e("eof");
-    .tcp_close(v);
-    n("wc", std::os::tcp_write_bytes(v, .str_bytes("x")));
+    var _cv: bol = check(std::net::tcp_close([mut, bor]v));
+    var xb: vec[u8] = .str_bytes("x");
+    n("wc", std::net::tcp_write_bytes([bor]v, [bor]xb) || (0 - 1));
     e("wc");
-    .tcp_close(l);
-    n("ref", std::os::tcp_connect_timeout(a, 500));
+    var _cl: bol = check(std::net::tcp_listener_close([mut, bor]l));
+    b("ref", check(std::net::tcp_connect_timeout(a, 500)));
     e("ref");
-    n("cb", std::os::tcp_connect_timeout("nonsense", 500));
+    b("cb", check(std::net::tcp_connect_timeout("nonsense", 500)));
     e("cb");
-    n("ct", std::os::tcp_connect_timeout(a, 0));
+    b("ct", check(std::net::tcp_connect_timeout(a, 0)));
     e("ct");
-    n("cp", std::os::tcp_connect_timeout("127.0.0.1:99999", 10));
+    b("cp", check(std::net::tcp_connect_timeout("127.0.0.1:99999", 10)));
     e("cp");
-    var u: int = .udp_bind("127.0.0.1:0");
-    var u2: int = .udp_bind("127.0.0.1:0");
-    s("ua", std::strn::sub(.tcp_local_addr(u), 0, 10));
-    e("ua");
-    n("ub", std::os::udp_send_bytes(u2, "bad", .str_bytes("x")));
+    var[mut] u: std::net::UdpSocket = std::net::udp_bind("127.0.0.1:0") || std::net::udp_socket_from_handle(0 - 1);
+    var[mut] u2: std::net::UdpSocket = std::net::udp_bind("127.0.0.1:0") || std::net::udp_socket_from_handle(0 - 1);
+    var u_addr: str = std::net::udp_local_addr([bor]u) || "";
+    s("ua", std::strn::sub(u_addr, 0, 10));
+    var ping: vec[u8] = .str_bytes("ping");
+    n("usend", std::net::udp_try_send_to([bor]u2, u_addr, [bor]ping) || (0 - 1));
+    when(std::net::udp_try_recv_from([bor]u, 64) || nil) {
+        on(pkt) {
+            s("upkt", .str_from_bytes(pkt.data));
+            b("upeer", std::strn::starts_with(pkt.peer, "127.0.0.1:"));
+        }
+        * { s("upkt", "NONE"); }
+    }
+    n("ub", std::net::udp_send_bytes([bor]u2, "bad", [bor]xb) || (0 - 1));
     e("ub");
-    n("ul", .len(std::os::udp_recv_bytes(u, 0)));
+    n("ul", .len(std::net::udp_recv_bytes([bor]u, 0) || no_u8()));
     e("ul");
+    var ifaces: vec[str] = std::net::interfaces() || no_str();
+    b("ifaces", .len(ifaces) > 0);
     return 0;
 };

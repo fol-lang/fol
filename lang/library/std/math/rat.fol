@@ -36,7 +36,7 @@ rat_neg(r: Rat): Rat = {
     return { num = 0 - r.num, den = r.den };
 };
 
-fun[exp] gcd(a: int, b: int): int = {
+fun gcd_pos(a: int, b: int): int = {
     if (b <= 0) {
         return 1;
     } else {
@@ -61,7 +61,7 @@ fun[exp] rat_reduce(r: Rat): Rat = {
         return { num = 0, den = 1 };
     } else {
     };
-    var g: int = gcd(r.num, r.den);
+    var g: int = gcd_pos(r.num, r.den);
     return { num = r.num / g, den = r.den / g };
 };
 
@@ -229,12 +229,12 @@ thm gcd_loop_spec(k: nat):
     all x, y: int,
         big::nat_abs(y) < k ->
         0 < x -> 0 <= y -> y < x ->
-        out::holds(gcd::loop_y(x, y), fun(g: int) => 0 < g and g <= x and rat_divides(g, x) and rat_divides(g, y)) = prf {
+        out::holds(gcd_pos::loop_y(x, y), fun(g: int) => 0 < g and g <= x and rat_divides(g, x) and rat_divides(g, y)) = prf {
     ind k {
         is zero -> { fix x, y, hk, hx, hy0, hyx; exf; lia; };
         is succ(m, ih) -> {
             fix x, y, hk, hx, hy0, hyx;
-            unf gcd::loop_y;
+            unf gcd_pos::loop_y;
             cas big::decEq(y, 0) {
                 is isTrue(hyz) -> {
                     shw 0 < x and x <= x and rat_divides(x, x) and rat_divides(x, y);
@@ -306,9 +306,9 @@ thm gcd_loop_spec(k: nat):
 
 thm gcd_spec(a, b: int):
     0 < b ->
-    out::holds(gcd(a, b), fun(g: int) => 0 < g and g <= b and rat_divides(g, a) and rat_divides(g, b)) = prf {
+    out::holds(gcd_pos(a, b), fun(g: int) => 0 < g and g <= b and rat_divides(g, a) and rat_divides(g, b)) = prf {
     fix hb;
-    unf gcd;
+    unf gcd_pos;
     cas big::decLe(b, 0) {
         is isTrue(hbad) -> { exf; lia; };
         is isFalse(hbgt) -> {

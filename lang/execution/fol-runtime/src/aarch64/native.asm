@@ -40,7 +40,7 @@
     mov x3, x9
     movz x15, #333
     cmp x8, x15
-    b.hs .missing
+    b.hs .high
     adrp x15, @native_numbers
     add x15, x15, lo12(@native_numbers)
     ldrh w15, [x15, x8, lsl #1]
@@ -55,6 +55,13 @@
     mov x2, x13
     mov x4, x14
     ret
+.high:
+    movz x15, #424
+    cmp x8, x15
+    b.lo .missing
+    movz x15, #447
+    cmp x8, x15
+    b.lo .call
 .missing:
     movn x8, #37
     ret

@@ -140,14 +140,14 @@ fun[] render(doc: Doc, place: int): str = {
         is (Value::List(items)) {
             var[mut] parts: vec[str] = {};
             for (item in items) { parts.push(render(doc, item)); };
-            return "[" + std::strn::join(parts, ",") + "]";
+            return "[" + std::strn::join([bor]parts, ",") + "]";
         }
         is (Value::Object(members)) {
             var[mut] parts: vec[str] = {};
             for (member in members) {
                 parts.push(std::json::encode_string(member.name) + ":" + render(doc, member.value));
             };
-            return "{" + std::strn::join(parts, ",") + "}";
+            return "{" + std::strn::join([bor]parts, ",") + "}";
         }
     };
 };

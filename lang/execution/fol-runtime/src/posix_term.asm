@@ -14,7 +14,8 @@ path_pts:
 ioctl_requests:
     .u32 0x541b, 4, 0x5411, 4, 0x540f, 4, 0x5410, 4, 0x5415, 4, 0x5416, 4
     .u32 0x5417, 4, 0x5418, 4, 0x5421, 4, 0x5413, 8, 0x5414, 8
-    .u32 0x5422, 0, 0x540c, 0, 0x540d, 0, 0x5451, 0, 0x5450, 0, 0, 0
+    .u32 0x5422, 0, 0x540c, 0, 0x540d, 0, 0x5451, 0, 0x5450, 0
+    .u32 0x400454ca, 40, 0x8913, 40, 0x8914, 40, 0x8916, 40, 0x891c, 40, 0x8922, 40, 0, 0
 
 .section .data, align=8
 // Terminal held in raw mode: its descriptor plus one, and the saved settings.
@@ -68,7 +69,7 @@ fn control(fd: i32, request: u64, arg: ptr) -> i64 {
 // stores the copy, updated on success.
 .export fn fol_rt_fd_ioctl(handle: i64, request: i64, bytes: ptr, out: ptr) -> void {
     push rbx; push r12; push r13; push r14; push r15
-    sub rsp, 32
+    sub rsp, 64
     mov rbx, rdi
     mov r12, rsi
     mov r15, rcx
@@ -123,7 +124,7 @@ fn control(fd: i32, request: u64, arg: ptr) -> i64 {
     mov rsi, r13
     mov rdx, r14
     call @__fol_rt_out_bytes
-    add rsp, 32
+    add rsp, 64
     pop r15; pop r14; pop r13; pop r12; pop rbx
     ret
 }

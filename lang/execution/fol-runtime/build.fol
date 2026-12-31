@@ -77,6 +77,8 @@ pro[] build(): non = {
     lib.add_asm("src/posix_sock.asm");
     lib.add_asm("src/posix_tz.asm");
     lib.add_asm("src/posix_trace.asm");
+    lib.add_asm("src/posix_iobuf.asm");
+    lib.add_asm("src/posix_uring.asm");
     lib.add_asm("src/image.asm");
     lib.add_asm("src/unwind.asm");
     lib.add_asm("src/stack.asm");

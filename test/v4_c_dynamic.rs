@@ -577,15 +577,16 @@ fn std_unix_ioctl_end_to_end_from_fol_program() {
         root.join("src/main.fol"),
         "use std: pkg = {\"std\"};\n\n\
          pro[] main(): int = {\n\
-             var pair: vec[int] = std::unix::socketpair(std::unix::SOCK_STREAM);\n\
+             var no_fds: vec[int] = {};\n\
+             var pair: vec[int] = std::unix::socketpair(std::unix::SOCK_STREAM) || no_fds;\n\
              var payload: vec[u8] = {10, 20, 30, 40, 50};\n\
-             var _w: int = std::unix::write(pair[1], payload);\n\
+             var _w: int = std::unix::write(pair[1], [bor]payload) || 0 - 1;\n\
              var[mut] buf: vec[u8] = {0, 0, 0, 0};\n\
-             var rc_ok: int = std::unix::ioctl(pair[0], 21531, [mut, bor]buf);\n\
+             var rc_ok: int = std::unix::ioctl(pair[0], 21531, [mut, bor]buf) || 0 - 1;\n\
              var avail: int = .widen(buf[0]);\n\
-             var rc_bad: int = std::unix::ioctl(-1, 21531, [mut, bor]buf);\n\
-             var _c0: int = std::unix::close(pair[0]);\n\
-             var _c1: int = std::unix::close(pair[1]);\n\
+             var rc_bad: int = std::unix::ioctl(-1, 21531, [mut, bor]buf) || 0 - 1;\n\
+             std::unix::close(pair[0]) || on (_e) {};\n\
+             std::unix::close(pair[1]) || on (_e) {};\n\
              std::io::echo_str(\n\
                  \"ioctl:\" + .int_to_str(rc_ok) + \":\" + .int_to_str(avail) + \":\" + .int_to_str(rc_bad)\n\
              );\n\

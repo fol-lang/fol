@@ -69,12 +69,12 @@ pro[] main(): int = {
     vs("ln", std::strn::lines("a\nb\r\n\nc\n"));
     vs("ln0", std::strn::lines(""));
     var p: vec[str] = {"a", "", "c"};
-    s("jn", std::strn::join(p, ", "));
-    s("jne", std::strn::join(p, ""));
+    s("jn", std::strn::join([bor]p, ", "));
+    s("jne", std::strn::join([bor]p, ""));
     var em: vec[str] = {};
-    s("jn0", std::strn::join(em, ","));
+    s("jn0", std::strn::join([bor]em, ","));
     var one: vec[str] = {"\u{65e5}"};
-    s("jn1", std::strn::join(one, ","));
+    s("jn1", std::strn::join([bor]one, ","));
     s("up", std::strn::to_upper("stra\u{df}e \u{149} \u{fb01} \u{1c6}"));
     s("lo", std::strn::to_lower("\u{130}I \u{3a3}\u{3a3} \u{39f}\u{394}\u{39f}\u{3a3} \u{1c5}"));
     n("ti", std::strn::to_int("42", -1));

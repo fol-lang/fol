@@ -56,7 +56,7 @@ fun (Graph[bor])dijkstra(start: int): Route = {
     var first: Visit = { distance = 0, node = start };
     var[mut] heap: vec[Visit] = { first };
     while (.len(heap) > 0) {
-        var next: Visit = std::heap::heap_peek(heap, first);
+        var next: Visit = std::heap::heap_peek([bor]heap, first);
         heap = std::heap::heap_pop(heap);
         if (next.distance <= distance[next.node]) {
             for (edge in self.edges[next.node]) {
@@ -86,7 +86,7 @@ fun[] path_to(route: Route, target: int): vec[int] = {
 fun (Graph[bor])label(nodes: vec[int]): str = {
     var[mut] words: vec[str] = {};
     for (node in nodes) { words.push(self.names[node]); };
-    return std::strn::join(words, " > ");
+    return std::strn::join([bor]words, " > ");
 };
 
 pro[] main(): int = {
