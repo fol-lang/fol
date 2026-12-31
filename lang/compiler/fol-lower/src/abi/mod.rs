@@ -17,7 +17,7 @@ use crate::types::{LoweredBuiltinType, LoweredType, LoweredTypeTable};
 use fol_abi::{
     AbiClassification, AbiDirection, AbiEffects, AbiErrorContract, AbiFacing, AbiParameter,
     AbiRejection, AbiRelease, AbiResultPlace, AbiScalar, AbiSourceOrigin, AbiType, AbiTypeId,
-    AbiTypeTable, BufferMode, CandidateType, ExportRequest, ExportSelection,
+    AbiTypeTable, BufferMode, CandidateType, ExportRequest, ExportSelection, ExportStyle,
     ForeignInterfaceTemplate, ForeignRoutine, HandleRole,
 };
 
@@ -914,19 +914,30 @@ pub fn project_exports(
             template.types.get(result_id),
             Some(AbiType::OwnedString | AbiType::OwnedSlice { .. })
         );
-        let result_place = match request.buffer {
-            BufferMode::Library => AbiResultPlace::OutPointer,
-            BufferMode::Caller if is_owned => AbiResultPlace::CallerBuffer,
-            BufferMode::Caller => {
-                rejections.push(AbiClassification::new(
-                    vec![request.routine.clone()],
-                    AbiRejection::UnsupportedLayout {
-                        detail: "buffer_mode is for a routine that returns text or a list"
-                            .to_string(),
-                    },
-                ));
-                continue;
+        let refused = match (request.style, request.buffer) {
+            (ExportStyle::Direct, _) if error.is_some() => {
+                Some("style \"direct\" has no place for what the routine reports")
             }
+            (ExportStyle::Direct, BufferMode::Caller) => {
+                Some("buffer_mode \"caller\" needs the status that style \"direct\" leaves out")
+            }
+            (_, BufferMode::Caller) if !is_owned => {
+                Some("buffer_mode is for a routine that returns text or a list")
+            }
+            _ => None,
+        };
+        if let Some(detail) = refused {
+            let detail = detail.to_string();
+            rejections.push(AbiClassification::new(
+                vec![request.routine.clone()],
+                AbiRejection::UnsupportedLayout { detail },
+            ));
+            continue;
+        }
+        let result_place = match (request.style, request.buffer) {
+            (ExportStyle::Direct, _) => AbiResultPlace::Returned,
+            (_, BufferMode::Library) => AbiResultPlace::OutPointer,
+            (_, BufferMode::Caller) => AbiResultPlace::CallerBuffer,
         };
 
         template.push_routine(ForeignRoutine {
@@ -972,7 +983,7 @@ pub fn project_exports(
 /// One release for each kind of value that the routines allocate for C.
 fn release_routines(template: &ForeignInterfaceTemplate, prefix: &str) -> Vec<AbiRelease> {
     let results = template.routines.iter().filter_map(|routine| {
-        (routine.result_place == AbiResultPlace::OutPointer).then_some(routine.result)
+        (routine.result_place != AbiResultPlace::CallerBuffer).then_some(routine.result)
     });
     let errors = template
         .routines

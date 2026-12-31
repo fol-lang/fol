@@ -149,6 +149,7 @@ fn module_requests(
         requests.push(ExportRequest {
             routine: path_of(routine),
             symbol: format!("{}{}", module.prefix, name.join("_")),
+            style: module.style,
             ..ExportRequest::default()
         });
     }

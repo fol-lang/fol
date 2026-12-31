@@ -3,8 +3,8 @@
 use super::BuildBodyExecutor;
 use crate::eval::BuildEvaluationError;
 use fol_abi::{
-    BufferMode, ConstantDeclaration, ExportHandle, ExportRequest, HandleDeclaration, HandleRole,
-    ModuleDeclaration, SurfaceDeclaration,
+    BufferMode, ConstantDeclaration, ExportHandle, ExportRequest, ExportStyle, HandleDeclaration,
+    HandleRole, ModuleDeclaration, SurfaceDeclaration,
 };
 use fol_parser::ast::{AstNode, RecordInitField};
 
@@ -41,6 +41,7 @@ impl BuildBodyExecutor {
                 prefix: self.required_text(method, fields, "prefix")?,
                 module: self.resolve_field_string(fields, "module"),
                 exclude: self.resolve_field_string_list(fields, "exclude")?,
+                style: self.resolve_style(method, fields)?,
             }),
         }
         Ok(part)
@@ -54,6 +55,20 @@ impl BuildBodyExecutor {
     ) -> Result<String, BuildEvaluationError> {
         self.resolve_field_string(fields, name)
             .ok_or_else(|| self.invalid_config(method, format!("missing string field '{name}'")))
+    }
+
+    fn resolve_style(
+        &self,
+        method: &str,
+        fields: &[RecordInitField],
+    ) -> Result<ExportStyle, BuildEvaluationError> {
+        let Some(word) = self.resolve_field_string(fields, "style") else {
+            return Ok(ExportStyle::default());
+        };
+        ExportStyle::from_keyword(&word).ok_or_else(|| {
+            let wrong = "a style is status or direct";
+            self.invalid_config(method, format!("{wrong}, not '{word}'"))
+        })
     }
 
     fn resolve_export(
@@ -85,6 +100,7 @@ impl BuildBodyExecutor {
             routine: self.required_text(method, fields, "routine")?,
             symbol: self.required_text(method, fields, "symbol")?,
             handle,
+            style: self.resolve_style(method, fields)?,
             buffer,
             c_strings: self.resolve_field_string_list(fields, "c_string")?,
         })

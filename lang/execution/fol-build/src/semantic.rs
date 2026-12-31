@@ -670,6 +670,7 @@ pub fn canonical_artifact_config_shapes() -> Vec<BuildSemanticRecordShape> {
                 BuildSemanticRecordField::optional("handle"),
                 BuildSemanticRecordField::optional("handle_role"),
                 BuildSemanticRecordField::optional("destroy"),
+                BuildSemanticRecordField::optional("style"),
                 BuildSemanticRecordField::optional("buffer_mode"),
                 BuildSemanticRecordField::optional("c_string"),
             ],
@@ -687,6 +688,7 @@ pub fn canonical_artifact_config_shapes() -> Vec<BuildSemanticRecordShape> {
                 BuildSemanticRecordField::required("prefix"),
                 BuildSemanticRecordField::optional("module"),
                 BuildSemanticRecordField::optional("exclude"),
+                BuildSemanticRecordField::optional("style"),
             ],
         ),
         // Section 4.15 freezes this record. Adding a field here means adding

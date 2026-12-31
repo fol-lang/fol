@@ -10,6 +10,7 @@ use super::emit::{
     mem_base, mem_rbp, mem_rsp, reg32, reg64, reg8, FnBuilder, R10, R11, R12, R13, R14, R15, R8,
     RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP, SYSV_GPR_ARGS,
 };
+use super::foreign_import::emit_abort;
 use super::instr::type_needs_drop;
 use super::{make_asma_function, ModuleContext};
 use crate::direct::layout::{
@@ -402,7 +403,7 @@ pub(super) fn abi_type_size_align(
 ) -> BackendResult<(u64, u64)> {
     match table.get(id) {
         Some(AbiType::Void) => Ok((0, 1)),
-        Some(AbiType::BorrowedString | AbiType::BorrowedSlice { .. }) => Ok((16, 8)),
+        Some(ty) if is_span(ty) => Ok((16, 8)),
         Some(AbiType::OpaqueHandle { .. }) => Ok((8, 8)),
         Some(AbiType::Entry { .. }) => {
             let info = abi_entry_info(table, id)?;
@@ -415,6 +416,17 @@ pub(super) fn abi_type_size_align(
             "missing ABI type in table",
         )),
     }
+}
+
+/// Whether a type is an address and a length in C.
+fn is_span(ty: &AbiType) -> bool {
+    matches!(
+        ty,
+        AbiType::BorrowedString
+            | AbiType::BorrowedSlice { .. }
+            | AbiType::OwnedString
+            | AbiType::OwnedSlice { .. }
+    )
 }
 
 /// Where the value of an optional starts, behind its flag. An optional handle
@@ -448,7 +460,7 @@ pub(super) fn classify_abi_type_eightbytes(
             classes[idx] = merge_eightbyte(classes[idx], EightbyteClass::Integer);
             Ok(())
         }
-        Some(AbiType::BorrowedString | AbiType::BorrowedSlice { .. }) => {
+        Some(ty) if is_span(ty) => {
             let i0 = (base_off / 8) as usize;
             let i1 = ((base_off + 8) / 8) as usize;
             classes[i0] = merge_eightbyte(classes[i0], EightbyteClass::Integer);
@@ -518,6 +530,8 @@ pub(super) fn c_value(table: &AbiTypeTable, id: AbiTypeId) -> BackendResult<Opti
         Some(AbiType::Scalar(AbiScalar::Float(_))) => CValue::scalar(size, true),
         Some(
             AbiType::BorrowedString
+            | AbiType::OwnedString
+            | AbiType::OwnedSlice { .. }
             | AbiType::BorrowedSlice { .. }
             | AbiType::Record { .. }
             | AbiType::Entry { .. }
@@ -546,7 +560,7 @@ fn collect_c_parts(
         });
     };
     match table.get(id) {
-        Some(AbiType::BorrowedString | AbiType::BorrowedSlice { .. }) => {
+        Some(ty) if is_span(ty) => {
             add(offset, 8, false);
             add(offset + 8, 8, false);
         }
@@ -793,6 +807,16 @@ fn emit_export_wrapper_pair(
     let call_ctx = compute_call_ctx_layout(&fol_abi)?;
 
     let mut alloc = SysVArgAllocator::new();
+    let is_direct = routine.result_place == AbiResultPlace::Returned;
+    let returned = match is_direct {
+        true => c_value(table, routine.result)?,
+        false => None,
+    };
+    // C passes the address for a result that registers cannot hold.
+    let is_in_memory = returned.as_ref().is_some_and(|value| value.size > 16);
+    if is_in_memory {
+        alloc.reserve_result();
+    }
     let mut c_param_locs = Vec::with_capacity(routine.parameters.len());
     for param in &routine.parameters {
         c_param_locs.push(alloc.alloc_type(table, param.type_id)?);
@@ -802,7 +826,7 @@ fn emit_export_wrapper_pair(
     let mut out_locs: Vec<CParamLoc> = Vec::new();
     if fills_buffer {
         out_locs.extend([alloc.alloc_ptr(), alloc.alloc_word(), alloc.alloc_ptr()]);
-    } else if has_result {
+    } else if has_result && !is_direct {
         out_locs.push(alloc.alloc_ptr());
     }
     let has_error = matches!(routine.error, AbiErrorContract::Recoverable { .. });
@@ -811,7 +835,10 @@ fn emit_export_wrapper_pair(
     }
 
     let mut shape = std::mem::take(&mut alloc.shape);
-    shape.result = Some(CValue::scalar(4, false));
+    shape.result = match is_direct {
+        true => returned.clone(),
+        false => Some(CValue::scalar(4, false)),
+    };
     ctx.c_boundary
         .add_entry(routine.symbol.clone(), shape, true);
 
@@ -841,11 +868,19 @@ fn emit_export_wrapper_pair(
             _ => alloc_frame_slot(&mut cursor, 8, 8)?,
         });
     }
+    let returned_buffer = match (&returned, is_in_memory) {
+        (Some(value), false) => Some(alloc_frame_slot(&mut cursor, 16, value.align.max(8))?),
+        _ => None,
+    };
     let out_error_slot = out_slots.last().copied().filter(|_| has_error);
-    let out_result_slot = out_slots
-        .first()
-        .copied()
-        .filter(|_| has_result && !fills_buffer);
+    // The slot holds the address where the C result goes.
+    let out_result_slot = match &returned {
+        Some(_) => Some(alloc_frame_slot(&mut cursor, 8, 8)?),
+        None => out_slots
+            .first()
+            .copied()
+            .filter(|_| has_result && !fills_buffer),
+    };
     let caller_buffer = fills_buffer.then(|| CallerBuffer {
         address: out_slots[0],
         capacity: out_slots[1],
@@ -1003,6 +1038,13 @@ fn emit_export_wrapper_pair(
             }
         }
     }
+    if let (Some(_), Some(slot)) = (&returned, out_result_slot) {
+        if let Some(buffer) = returned_buffer {
+            b.lea_rbp(RDI, buffer);
+            b.emit_zero_bytes(RDI, 16);
+        }
+        b.store_gpr_to_mem(RBP, slot, RDI, 8);
+    }
 
     // 2. Validate required out pointers upfront (non-null and properly aligned).
     if let Some(buffer) = &caller_buffer {
@@ -1012,7 +1054,7 @@ fn emit_export_wrapper_pair(
         };
         buffer.emit_validate(&mut b, align, &invalid_lbl);
     }
-    if let Some(slot_off) = out_result_slot {
+    if let Some(slot_off) = out_result_slot.filter(|_| !is_direct) {
         let (_, align) = abi_type_size_align(table, routine.result)?;
         emit_validate_out_ptr(&mut b, slot_off, align, &invalid_lbl);
     }
@@ -1372,6 +1414,9 @@ fn emit_export_wrapper_pair(
     // 4. Execute the FOL routine (and lazy global init) under panic containment.
     let attempt_sym = if ctx.abi_trap_containment {
         ABI_ATTEMPT_SYM
+    } else if is_direct {
+        // Nothing else would tell why the process ends.
+        "__fol_rt_attempt_loud"
     } else {
         "fol_rt_logic_attempt"
     };
@@ -1432,7 +1477,12 @@ fn emit_export_wrapper_pair(
                     &internal_lbl,
                 )?;
             }
-            b.mov_ri(RAX, STATUS_OK);
+            match (&returned, out_result_slot) {
+                (Some(value), Some(slot)) => {
+                    emit_return_value(&mut b, table, routine.result, value, slot)?;
+                }
+                _ => b.mov_ri(RAX, STATUS_OK),
+            }
             b.jmp_label(b.epilogue_label.clone());
         }
         AbiErrorContract::Recoverable { error_type } => {
@@ -1519,24 +1569,88 @@ fn emit_export_wrapper_pair(
         }
     }
 
-    b.label(invalid_lbl);
-    b.mov_ri(RAX, STATUS_INVALID_ARGUMENT);
-    b.jmp_label(b.epilogue_label.clone());
-
-    b.label(too_small_lbl);
-    b.mov_ri(RAX, STATUS_BUFFER_TOO_SMALL);
-    b.jmp_label(b.epilogue_label.clone());
-
-    b.label(internal_lbl);
-    b.mov_ri(RAX, STATUS_INTERNAL);
-    b.jmp_label(b.epilogue_label.clone());
-
-    b.label(panic_lbl);
-    b.mov_ri(RAX, STATUS_PANIC);
+    let endings = [
+        (
+            invalid_lbl,
+            STATUS_INVALID_ARGUMENT,
+            "got an argument that it cannot take",
+        ),
+        (
+            too_small_lbl,
+            STATUS_BUFFER_TOO_SMALL,
+            "got a buffer that is too small",
+        ),
+        (
+            internal_lbl,
+            STATUS_INTERNAL,
+            "could not hand over its result",
+        ),
+        (
+            panic_lbl,
+            STATUS_PANIC,
+            "panicked, and its C signature cannot say so",
+        ),
+    ];
+    for (label, status, what) in endings {
+        b.label(label);
+        if is_direct {
+            let text = format!("fol runtime fault: '{}' {what}", routine.symbol);
+            emit_abort(ctx, &mut b, &text);
+        } else {
+            b.mov_ri(RAX, status);
+            b.jmp_label(b.epilogue_label.clone());
+        }
+    }
 
     b.emit_epilogue(frame_size);
     let wrapper_fn = make_asma_function(routine.symbol.clone(), true, b.items);
     Ok((wrapper_fn, thunk_fn, cb_thunks))
+}
+
+/// Puts the C value whose address is in the frame at `slot` where a C function
+/// returns it. One in memory stays there, and its address is the answer.
+fn emit_return_value(
+    b: &mut FnBuilder,
+    table: &AbiTypeTable,
+    id: AbiTypeId,
+    value: &CValue,
+    slot: i64,
+) -> BackendResult<()> {
+    let address = if value.size > 16 { RAX } else { R11 };
+    let place = Operand::Mem(mem_rbp(slot, Some(64)));
+    b.emit2("mov", Operand::Reg(reg64(address)), place);
+    if value.size > 16 {
+        return Ok(());
+    }
+    // C reads a small number as one that fills its register.
+    let signed = match table.get(id) {
+        Some(AbiType::Scalar(AbiScalar::Int(width))) if width.is_signed() => width.bits(),
+        _ => None,
+    };
+    if let Some(bits @ (8 | 16)) = signed {
+        let from = Operand::Mem(mem_base(R11, 0, Some(bits)));
+        b.emit2("movsx", Operand::Reg(reg64(RAX)), from);
+        return Ok(());
+    }
+    let mut classes = [EightbyteClass::NoClass; 2];
+    classify_abi_type_eightbytes(table, id, 0, &mut classes)?;
+    let (mut general, mut vector) = ([RAX, RDX].into_iter(), 0..2u8);
+    for (index, class) in classes.into_iter().enumerate() {
+        let at = index as i64 * 8;
+        match class {
+            EightbyteClass::Sse => {
+                let register = vector.next().unwrap_or_default();
+                b.load_xmm_from_mem(register, R11, at, 64);
+            }
+            EightbyteClass::Integer | EightbyteClass::Memory => {
+                let register = general.next().unwrap_or(RAX);
+                let from = Operand::Mem(mem_base(R11, at, Some(64)));
+                b.emit2("mov", Operand::Reg(reg64(register)), from);
+            }
+            EightbyteClass::NoClass => {}
+        }
+    }
+    Ok(())
 }
 
 fn emit_export_callback_thunk(

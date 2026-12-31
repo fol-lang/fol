@@ -74,6 +74,8 @@ pub enum AbiResultPlace {
     /// Into memory of the caller, whose size it states: a pointer, a capacity
     /// and a pointer to the length. The call returns a status.
     CallerBuffer,
+    /// As what the function returns. There is no status.
+    Returned,
 }
 
 impl AbiResultPlace {
@@ -81,6 +83,7 @@ impl AbiResultPlace {
         match self {
             Self::OutPointer => "out-pointer",
             Self::CallerBuffer => "caller-buffer",
+            Self::Returned => "returned",
         }
     }
 
@@ -88,6 +91,7 @@ impl AbiResultPlace {
         match text {
             "out-pointer" => Some(Self::OutPointer),
             "caller-buffer" => Some(Self::CallerBuffer),
+            "returned" => Some(Self::Returned),
             _ => None,
         }
     }

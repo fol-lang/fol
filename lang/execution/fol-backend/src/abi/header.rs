@@ -599,6 +599,13 @@ pub fn render_header(surface: &ResolvedAbiSurface) -> String {
                 ));
             }
         }
+        let is_direct = routine.result_place == AbiResultPlace::Returned;
+        if is_direct {
+            out.push_str(
+                "/* Has no status: a panic, and an argument that the routine cannot take, end\n \
+                 * the process with a message. */\n",
+            );
+        }
         let mut params: Vec<String> = routine
             .parameters
             .iter()
@@ -646,7 +653,7 @@ pub fn render_header(surface: &ResolvedAbiSurface) -> String {
             {
                 params.push(spaced(&c_type(table, routine.result), "*out_result"));
             }
-            AbiResultPlace::OutPointer => {}
+            AbiResultPlace::OutPointer | AbiResultPlace::Returned => {}
         }
         if let AbiErrorContract::Recoverable { error_type } = &routine.error {
             params.push(spaced(&c_type(table, *error_type), "*out_error"));
@@ -654,10 +661,14 @@ pub fn render_header(surface: &ResolvedAbiSurface) -> String {
         if params.is_empty() {
             params.push("void".to_string());
         }
+        let result = match is_direct {
+            true => c_type(table, routine.result),
+            false => "fol_status_t".to_string(),
+        };
         out.push_str(&format!(
-            "/* {} */\nfol_status_t {}({});\n\n",
+            "/* {} */\n{}({});\n\n",
             routine.fol_path,
-            routine.symbol,
+            spaced(&result, &routine.symbol),
             params.join(", ")
         ));
     }

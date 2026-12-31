@@ -31,7 +31,7 @@ pub use compat::{
     AbiClassification, AbiRejection,
 };
 pub use declare::{
-    BufferMode, ConstantDeclaration, ExportHandle, ExportRequest, HandleDeclaration,
+    BufferMode, ConstantDeclaration, ExportHandle, ExportRequest, ExportStyle, HandleDeclaration,
     ModuleDeclaration, SurfaceDeclaration,
 };
 pub use import::{

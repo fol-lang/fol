@@ -42,6 +42,7 @@ pub struct ExportRequest {
     pub symbol: String,
     /// The handle domain this routine makes, borrows or releases.
     pub handle: Option<ExportHandle>,
+    pub style: ExportStyle,
     pub buffer: BufferMode,
     /// The text parameters that are a `const char *` in C.
     pub c_strings: Vec<String>,
@@ -62,6 +63,26 @@ impl BufferMode {
         match word {
             "library" => Some(Self::Library),
             "caller" => Some(Self::Caller),
+            _ => None,
+        }
+    }
+}
+
+/// What a C function of the library looks like.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ExportStyle {
+    /// It returns a status, and its result goes through a pointer.
+    #[default]
+    Status,
+    /// It returns the result itself. What a status would say ends the process.
+    Direct,
+}
+
+impl ExportStyle {
+    pub fn from_keyword(word: &str) -> Option<Self> {
+        match word {
+            "status" => Some(Self::Status),
+            "direct" => Some(Self::Direct),
             _ => None,
         }
     }
@@ -95,6 +116,7 @@ pub struct ModuleDeclaration {
     /// A folder below the artifact's root module, or the root module itself.
     pub module: Option<String>,
     pub exclude: Vec<String>,
+    pub style: ExportStyle,
 }
 
 /// A constant that the header defines for C.
