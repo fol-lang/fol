@@ -362,22 +362,28 @@ fol_json::json_struct! {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspDocumentDiagnosticParams {
     pub text_document: LspTextDocumentIdentifier,
+    pub previous_result_id: Option<String>,
 }
 fol_json::json_struct! {
     LspDocumentDiagnosticParams {
         text_document: "textDocument",
+        previous_result_id: "previousResultId" [default, skip_if = Option::is_none],
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspDocumentDiagnosticReport {
     pub kind: String,
+    pub result_id: Option<String>,
     pub items: Vec<LspDiagnostic>,
+    pub related_documents: std::collections::BTreeMap<String, LspDocumentDiagnosticReport>,
 }
 fol_json::json_struct! {
     LspDocumentDiagnosticReport {
         kind: "kind",
-        items: "items",
+        result_id: "resultId" [default, skip_if = Option::is_none],
+        items: "items" [default, skip_if = Vec::is_empty],
+        related_documents: "relatedDocuments" [default, skip_if = std::collections::BTreeMap::is_empty],
     }
 }
 
@@ -397,13 +403,13 @@ fol_json::json_struct! {
 pub struct LspInitializeParams {
     pub root_uri: Option<String>,
     pub root_path: Option<String>,
-    pub workspace_folders: Vec<LspWorkspaceFolder>,
+    pub workspace_folders: Option<Vec<LspWorkspaceFolder>>,
 }
 fol_json::json_struct! {
     LspInitializeParams {
         root_uri: "rootUri" [default, skip_if = Option::is_none],
         root_path: "rootPath" [default, skip_if = Option::is_none],
-        workspace_folders: "workspaceFolders" [default, skip_if = Vec::is_empty],
+        workspace_folders: "workspaceFolders" [default, skip_if = Option::is_none],
     }
 }
 
@@ -656,10 +662,36 @@ pub struct LspCodeActionContext {
     pub diagnostics: Vec<LspDiagnostic>,
     pub only: Vec<String>,
 }
+
+#[derive(Debug, Clone, Default)]
+struct LspCodeActionContextWire {
+    diagnostics: Option<Vec<LspDiagnostic>>,
+    only: Option<Vec<String>>,
+}
 fol_json::json_struct! {
-    LspCodeActionContext {
-        diagnostics: "diagnostics" [default, skip_if = Vec::is_empty],
-        only: "only" [default, skip_if = Vec::is_empty],
+    LspCodeActionContextWire {
+        diagnostics: "diagnostics" [default, skip_if = Option::is_none],
+        only: "only" [default, skip_if = Option::is_none],
+    }
+}
+
+impl fol_json::ToJson for LspCodeActionContext {
+    fn to_json(&self, out: &mut fol_json::Writer) {
+        let wire = LspCodeActionContextWire {
+            diagnostics: (!self.diagnostics.is_empty()).then(|| self.diagnostics.clone()),
+            only: (!self.only.is_empty()).then(|| self.only.clone()),
+        };
+        wire.to_json(out);
+    }
+}
+
+impl fol_json::FromJson for LspCodeActionContext {
+    fn from_json(input: &mut fol_json::Reader<'_>) -> fol_json::Result<Self> {
+        let wire = LspCodeActionContextWire::from_json(input)?;
+        Ok(Self {
+            diagnostics: wire.diagnostics.unwrap_or_default(),
+            only: wire.only.unwrap_or_default(),
+        })
     }
 }
 
@@ -727,8 +759,21 @@ pub struct LspCompletionItem {
     pub insert_text_format: Option<u8>,
     pub additional_text_edits: Vec<LspTextEdit>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LspCompletionItemWire {
+    label: String,
+    kind: u8,
+    detail: Option<String>,
+    documentation: Option<LspMarkupContent>,
+    sort_text: Option<String>,
+    filter_text: Option<String>,
+    insert_text: Option<String>,
+    insert_text_format: Option<u8>,
+    additional_text_edits: Vec<LspTextEdit>,
+}
 fol_json::json_struct! {
-    LspCompletionItem {
+    LspCompletionItemWire {
         label: "label",
         kind: "kind",
         detail: "detail" [default, skip_if = Option::is_none],
@@ -738,6 +783,86 @@ fol_json::json_struct! {
         insert_text: "insertText" [default, skip_if = Option::is_none],
         insert_text_format: "insertTextFormat" [default, skip_if = Option::is_none],
         additional_text_edits: "additionalTextEdits" [default, skip_if = Vec::is_empty],
+    }
+}
+
+impl fol_json::ToJson for LspCompletionItem {
+    fn to_json(&self, out: &mut fol_json::Writer) {
+        let wire = LspCompletionItemWire {
+            label: self.label.clone(),
+            kind: self.kind,
+            detail: self.detail.clone(),
+            documentation: self.documentation.as_ref().map(|value| LspMarkupContent {
+                kind: "markdown".to_string(),
+                value: value.clone(),
+            }),
+            sort_text: self.sort_text.clone(),
+            filter_text: self.filter_text.clone(),
+            insert_text: self.insert_text.clone(),
+            insert_text_format: self.insert_text_format,
+            additional_text_edits: self.additional_text_edits.clone(),
+        };
+        wire.to_json(out);
+    }
+}
+
+impl fol_json::FromJson for LspCompletionItem {
+    fn from_json(input: &mut fol_json::Reader<'_>) -> fol_json::Result<Self> {
+        let value = fol_json::Value::from_json(input)?;
+        let Some(map) = value.as_object() else {
+            return Err(fol_json::Error::custom("expected completion item object"));
+        };
+        let label = map
+            .get("label")
+            .and_then(fol_json::Value::as_str)
+            .ok_or_else(|| fol_json::Error::missing_field("label"))?
+            .to_string();
+        let kind = map
+            .get("kind")
+            .and_then(|v| fol_json::from_value::<u8>(v.clone()).ok())
+            .unwrap_or(1);
+        let detail = map
+            .get("detail")
+            .and_then(fol_json::Value::as_str)
+            .map(str::to_string);
+        let documentation = match map.get("documentation") {
+            Some(fol_json::Value::String(text)) => Some(text.clone()),
+            Some(fol_json::Value::Object(markup)) => markup
+                .get("value")
+                .and_then(fol_json::Value::as_str)
+                .map(str::to_string),
+            _ => None,
+        };
+        let sort_text = map
+            .get("sortText")
+            .and_then(fol_json::Value::as_str)
+            .map(str::to_string);
+        let filter_text = map
+            .get("filterText")
+            .and_then(fol_json::Value::as_str)
+            .map(str::to_string);
+        let insert_text = map
+            .get("insertText")
+            .and_then(fol_json::Value::as_str)
+            .map(str::to_string);
+        let insert_text_format = map
+            .get("insertTextFormat")
+            .and_then(|v| fol_json::from_value::<u8>(v.clone()).ok());
+        let additional_text_edits = map
+            .get("additionalTextEdits")
+            .and_then(|v| fol_json::from_value::<Vec<LspTextEdit>>(v.clone()).ok())
+            .unwrap_or_default();
+        Ok(Self {
+            label,
+            kind,
+            detail,
+            documentation,
+            sort_text,
+            filter_text,
+            insert_text,
+            insert_text_format,
+            additional_text_edits,
+        })
     }
 }
 
@@ -1241,10 +1366,40 @@ pub struct LspFormattingOptions {
     pub tab_size: u32,
     pub insert_spaces: bool,
 }
+
+#[derive(Debug, Clone, Default)]
+struct LspFormattingOptionsWire {
+    tab_size: Option<u32>,
+    insert_spaces: Option<bool>,
+}
 fol_json::json_struct! {
-    LspFormattingOptions {
-        tab_size: "tabSize" [default],
-        insert_spaces: "insertSpaces" [default],
+    LspFormattingOptionsWire {
+        tab_size: "tabSize" [default, skip_if = Option::is_none],
+        insert_spaces: "insertSpaces" [default, skip_if = Option::is_none],
+    }
+}
+
+impl fol_json::ToJson for LspFormattingOptions {
+    fn to_json(&self, out: &mut fol_json::Writer) {
+        let wire = LspFormattingOptionsWire {
+            tab_size: Some(self.tab_size),
+            insert_spaces: Some(self.insert_spaces),
+        };
+        wire.to_json(out);
+    }
+}
+
+impl fol_json::FromJson for LspFormattingOptions {
+    fn from_json(input: &mut fol_json::Reader<'_>) -> fol_json::Result<Self> {
+        let wire = LspFormattingOptionsWire::from_json(input)?;
+        let tab_size = match wire.tab_size {
+            Some(0) | None => 4,
+            Some(n) => n,
+        };
+        Ok(Self {
+            tab_size,
+            insert_spaces: wire.insert_spaces.unwrap_or(true),
+        })
     }
 }
 

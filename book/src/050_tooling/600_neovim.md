@@ -29,17 +29,28 @@ The language server command is:
 vim.lsp.config("fol", {
   cmd = { "fol", "tool", "lsp" },
   filetypes = { "fol", "asm" },
-  root_markers = { "fol.work.yaml", "build.fol", ".git" },
+  root_dir = function(bufnr, on_dir)
+    local name = vim.api.nvim_buf_get_name(bufnr)
+    local fol_root = vim.fs.root(bufnr, { "fol.work.yaml", "build.fol" })
+    if fol_root then
+      on_dir(fol_root)
+      return
+    end
+    if name:match("%.asm$") then
+      return
+    end
+    on_dir(vim.fs.root(bufnr, { ".git" }) or vim.fs.dirname(name))
+  end,
 })
 
 vim.lsp.enable("fol")
 ```
 
-Also ensure Neovim recognizes `.fol` and `.asm` files:
+Also ensure Neovim recognizes `.fol` files:
 
 ```lua
 vim.filetype.add({
-  extension = { fol = "fol", asm = "asm" },
+  extension = { fol = "fol" },
 })
 ```
 
@@ -66,11 +77,16 @@ parser_config.fol = {
 }
 ```
 
-The query files are expected at:
+The query files are expected under `/tmp/fol/queries/fol/`:
 
-- `/tmp/fol/queries/fol/highlights.scm`
-- `/tmp/fol/queries/fol/locals.scm`
-- `/tmp/fol/queries/fol/symbols.scm`
+- `highlights.scm`
+- `locals.scm`
+- `symbols.scm`
+- `folds.scm`
+- `indents.scm`
+- `textobjects.scm`
+- `injections.scm`
+- `tags.scm`
 
 Neovim also needs that bundle on `runtimepath` so it can find the queries.
 
@@ -111,6 +127,7 @@ the cursor, the same goals `fol tool proof goals` prints:
 ```text
 {
   "theorem": "sample::half_sum_le",
+  "status": "open",
   "goals": [
     {
       "hypotheses": [
@@ -120,6 +137,16 @@ the cursor, the same goals `fol tool proof goals` prints:
       "target": "out::holds(sample::half_sum(a, b), fun(r0: int) => r0 <= b)"
     }
   ],
+  "goalsBefore": [
+    {
+      "hypotheses": [
+        { "names": "a, b", "type": "int" },
+        { "names": "h", "type": "(0 <= a and a <= b) and b <= 1000000" }
+      ],
+      "target": "out::holds(sample::half_sum(a, b), fun(r0: int) => r0 <= b)"
+    }
+  ],
+  "goalsAfter": [],
   "rendered": "a, b: int\nh: (0 <= a and a <= b) and b <= 1000000\n|- out::holds(sample::half_sum(a, b), fun(r0: int) => r0 <= b)"
 }
 ```

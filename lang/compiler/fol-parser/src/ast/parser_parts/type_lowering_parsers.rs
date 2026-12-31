@@ -232,6 +232,7 @@ impl AstParser {
                 Self::expect_named_label(&segment, "Expected type segment after '::'")?;
 
             path.segments.push(segment_name);
+            path.final_syntax_id = self.record_syntax_origin(&segment);
             name = path.joined();
             let _ = tokens.bump();
         }

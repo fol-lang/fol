@@ -55,12 +55,21 @@ fn editor_completion_to_lsp(item: EditorCompletionItem) -> LspCompletionItem {
             .unwrap_or(&item.label)
             .to_string()
     });
+    let bucket = match item.kind {
+        6 => "0",
+        5 | 2 | 20 => "1",
+        3 | 12 | 22 | 8 | 21 => "2",
+        9 => "3",
+        14 | 15 => "4",
+        _ => "3",
+    };
+    let sort_text = Some(format!("{bucket}_{}", item.label));
     LspCompletionItem {
         label: item.label,
         kind: item.kind,
         detail: item.detail,
         documentation: None,
-        sort_text: None,
+        sort_text,
         filter_text,
         insert_text: item.insert_text,
         insert_text_format,
@@ -370,10 +379,15 @@ pub(crate) fn semantic_token_type_names() -> &'static [&'static str] {
     semantic::semantic_token_types()
 }
 
+pub(crate) fn semantic_token_modifier_names() -> &'static [&'static str] {
+    semantic::semantic_token_modifiers()
+}
+
 type DiagnosticGroups = std::collections::BTreeMap<String, Vec<crate::LspDiagnostic>>;
 
 pub(in crate::lsp) struct BackgroundProofJob {
     pub(in crate::lsp) uri: String,
+    pub(in crate::lsp) document_version: i32,
     pub(in crate::lsp) document_text: String,
     pub(in crate::lsp) proof_input: fol_proof::front::ProofInput,
     pub(in crate::lsp) proof_outcome: Arc<proofs::ProofOutcomeCache>,
@@ -393,6 +407,7 @@ pub struct EditorLspServer {
     published_diagnostics_by_document: std::collections::BTreeMap<String, DiagnosticGroups>,
     workspace_roots: Vec<PathBuf>,
     cancelled_requests: std::collections::BTreeSet<String>,
+    completed_requests: std::collections::BTreeSet<String>,
 }
 
 impl EditorLspServer {
@@ -402,7 +417,39 @@ impl EditorLspServer {
             published_diagnostics_by_document: std::collections::BTreeMap::new(),
             workspace_roots: Vec::new(),
             cancelled_requests: std::collections::BTreeSet::new(),
+            completed_requests: std::collections::BTreeSet::new(),
         }
+    }
+
+    pub(in crate::lsp) fn apply_async_proof_diagnostics(
+        &mut self,
+        uri: &str,
+        version: i32,
+        diagnostics: Vec<crate::LspDiagnostic>,
+    ) {
+        let Ok(parsed_uri) = EditorDocumentUri::parse(uri) else {
+            return;
+        };
+        let is_current = self
+            .session
+            .documents
+            .get(&parsed_uri)
+            .is_some_and(|doc| doc.version == version);
+        if !is_current {
+            return;
+        }
+        let deduped = dedup_lsp_diagnostics(diagnostics);
+        self.session.diagnostic_snapshots.insert(
+            uri.to_string(),
+            analysis::CachedDiagnosticSnapshot {
+                document_version: version,
+                diagnostics: deduped.clone(),
+            },
+        );
+        self.published_diagnostics_by_document
+            .entry(uri.to_string())
+            .or_default()
+            .insert(uri.to_string(), deduped);
     }
 
     pub(in crate::lsp) fn pending_proof_job(&self, uri: &str) -> Option<BackgroundProofJob> {
@@ -430,6 +477,7 @@ impl EditorLspServer {
             .unwrap_or_default();
         Some(BackgroundProofJob {
             uri: uri.to_string(),
+            document_version: document.version,
             document_text: document.text.clone(),
             proof_input,
             proof_outcome: Arc::clone(&snapshot.proof_outcome),
@@ -468,6 +516,10 @@ impl EditorLspServer {
                 }),
             }));
         }
+        if self.completed_requests.len() > 512 {
+            self.completed_requests.clear();
+        }
+        self.completed_requests.insert(req_key);
         match request.method.as_str() {
             "initialize" => {
                 if let Some(params) = request
@@ -475,7 +527,7 @@ impl EditorLspServer {
                     .and_then(|v| fol_json::from_value::<LspInitializeParams>(v).ok())
                 {
                     self.workspace_roots.clear();
-                    for folder in params.workspace_folders {
+                    for folder in params.workspace_folders.unwrap_or_default() {
                         if let Ok(uri) = EditorDocumentUri::parse(&folder.uri) {
                             if let Ok(path) = uri.to_file_path() {
                                 if !self.workspace_roots.contains(&path) {
@@ -583,7 +635,6 @@ impl EditorLspServer {
                                     commands: vec![
                                         "fol.proof.goals".to_string(),
                                         "fol.contract.info".to_string(),
-                                        "fol.code.run".to_string(),
                                         "fol.std.implementations".to_string(),
                                         "fol.asm.inspect".to_string(),
                                     ],
@@ -818,8 +869,10 @@ impl EditorLspServer {
             }
             "textDocument/diagnostic" => {
                 let params: LspDocumentDiagnosticParams = from_params(request.params)?;
-                let result = self
-                    .document_diagnostic(&EditorDocumentUri::parse(&params.text_document.uri)?)?;
+                let result = self.document_diagnostic_with_previous(
+                    &EditorDocumentUri::parse(&params.text_document.uri)?,
+                    params.previous_result_id.as_deref(),
+                )?;
                 Ok(Some(JsonRpcResponse {
                     jsonrpc: "2.0".to_string(),
                     id: request.id,
@@ -1088,6 +1141,9 @@ impl EditorLspServer {
         &mut self,
         notification: JsonRpcNotification,
     ) -> EditorResult<Vec<LspPublishDiagnosticsParams>> {
+        if self.session.shutdown_requested && notification.method != "exit" {
+            return Ok(Vec::new());
+        }
         match notification.method.as_str() {
             "initialized" => Ok(Vec::new()),
             "exit" => {
@@ -1199,10 +1255,13 @@ impl EditorLspServer {
             "$/cancelRequest" => {
                 if let Some(id_val) = notification.params.as_ref().and_then(|p| p.get("id")) {
                     if let Ok(id) = fol_json::from_value::<JsonRpcId>(id_val.clone()) {
-                        if self.cancelled_requests.len() > 256 {
-                            self.cancelled_requests.clear();
+                        let key = request_id_key(&id);
+                        if !self.completed_requests.contains(&key) {
+                            if self.cancelled_requests.len() > 256 {
+                                self.cancelled_requests.clear();
+                            }
+                            self.cancelled_requests.insert(key);
                         }
-                        self.cancelled_requests.insert(request_id_key(&id));
                     }
                 }
                 Ok(Vec::new())
@@ -1385,15 +1444,42 @@ impl EditorLspServer {
             return Ok(hit);
         }
         let snapshot = self.semantic_snapshot(uri, &document)?;
-        let mut hit = snapshot
+        let active_snapshot = if snapshot.resolved_workspace.is_some() {
+            Arc::clone(&snapshot)
+        } else if let Some(last_good) = self.session.last_good_snapshots.get(uri.as_str()) {
+            Arc::clone(last_good)
+        } else {
+            Arc::clone(&snapshot)
+        };
+        let mut hit = active_snapshot
             .reference_at(position)
             .as_ref()
-            .and_then(|reference| snapshot.hover_for_reference(reference, position))
+            .and_then(|reference| active_snapshot.hover_for_reference(reference, position))
             .or_else(|| {
-                snapshot
-                    .method_target_symbol_at(position)
-                    .and_then(|symbol_id| snapshot.hover_for_symbol(symbol_id, position, None))
-            });
+                let symbol_id = active_snapshot.method_target_symbol_at(position)?;
+                let mut h = active_snapshot.hover_for_symbol(symbol_id, position, None)?;
+                let line = document
+                    .text
+                    .split('\n')
+                    .nth(position.line as usize)
+                    .map(|l| l.strip_suffix('\r').unwrap_or(l));
+                if let Some((start, end, _)) =
+                    line.and_then(|l| word_span_at_position(l, position.character))
+                {
+                    h.range = Some(LspRange {
+                        start: LspPosition {
+                            line: position.line,
+                            character: start as u32,
+                        },
+                        end: LspPosition {
+                            line: position.line,
+                            character: end as u32,
+                        },
+                    });
+                }
+                Some(h)
+            })
+            .or_else(|| active_snapshot.hover_member_or_intrinsic_at(&document, position));
         let current_line = document
             .text
             .split('\n')
@@ -1611,7 +1697,13 @@ impl EditorLspServer {
         let document = self.open_document(uri)?.clone();
         let position = scalar_position_for_document(&document, position)?;
         let snapshot = self.semantic_snapshot(uri, &document)?;
-        Ok(snapshot.proof_goals_at(position))
+        let goals = snapshot.proof_goals_at(position).or_else(|| {
+            self.session
+                .last_good_snapshots
+                .get(uri.as_str())
+                .and_then(|last| last.proof_goals_at(position))
+        });
+        Ok(goals)
     }
 
     pub fn signature_help(
@@ -1633,7 +1725,13 @@ impl EditorLspServer {
                 &document, cached, position,
             ));
         }
-        Ok(snapshot.signature_help(&document, position))
+        let sig = snapshot.signature_help(&document, position).or_else(|| {
+            self.session
+                .last_good_snapshots
+                .get(uri.as_str())
+                .and_then(|last_good| last_good.signature_help(&document, position))
+        });
+        Ok(sig)
     }
 
     pub fn code_actions(
@@ -1720,6 +1818,11 @@ impl EditorLspServer {
         }
         let snapshot = self.semantic_snapshot(uri, &document)?;
         let mut symbols = snapshot.document_symbols_for_current_path();
+        if symbols.is_empty() && snapshot.resolved_workspace.is_none() {
+            if let Some(last_good) = self.session.last_good_snapshots.get(uri.as_str()) {
+                symbols = last_good.document_symbols_for_current_path();
+            }
+        }
         for symbol in &mut symbols {
             document_symbol_to_utf16(&document.text, symbol);
         }
@@ -1793,16 +1896,42 @@ impl EditorLspServer {
             workspace_edit_to_utf16(&self.session, &mut edit);
             return Ok(edit);
         }
-        let reference = snapshot.reference_at(position).ok_or_else(|| {
-            EditorError::new(
+        if fol_typecheck::editor_builtin_type_names().contains(&new_name)
+            || matches!(
+                new_name,
+                "non"
+                    | "arr"
+                    | "vec"
+                    | "seq"
+                    | "set"
+                    | "map"
+                    | "rel"
+                    | "opt"
+                    | "err"
+                    | "ptr"
+                    | "chn"
+                    | "evt"
+                    | "mux"
+            )
+        {
+            return Err(EditorError::new(
+                EditorErrorKind::InvalidInput,
+                format!("cannot rename symbol to builtin type name '{new_name}'"),
+            ));
+        }
+        let (mut edit, old_key) = if let Some(reference) = snapshot.reference_at(position) {
+            snapshot.rename_for_reference(&reference, new_name)?
+        } else if let Some(symbol_id) = snapshot.method_target_symbol_at(position) {
+            snapshot.rename_for_symbol_id(symbol_id, new_name)?
+        } else {
+            return Err(EditorError::new(
                 EditorErrorKind::InvalidInput,
                 format!(
                     "no rename target at {}:{}",
                     position.line, position.character
                 ),
-            )
-        })?;
-        let (mut edit, old_key) = snapshot.rename_for_reference(&reference, new_name)?;
+            ));
+        };
         rename::validate(self, &document, &snapshot, &edit, &old_key)?;
         workspace_edit_to_utf16(&self.session, &mut edit);
         Ok(edit)
@@ -1855,10 +1984,15 @@ impl EditorLspServer {
         let mut seen = BTreeSet::new();
 
         for (uri, document) in representatives {
-            let mut snapshot = self.semantic_snapshot(&uri, &document)?;
+            let Ok(mut snapshot) = self.semantic_snapshot(&uri, &document) else {
+                continue;
+            };
             if snapshot_misses_workspace_files(&snapshot, &discovered_files) {
                 self.session.semantic_snapshots.remove(uri.as_str());
-                snapshot = self.semantic_snapshot(&uri, &document)?;
+                let Ok(refreshed) = self.semantic_snapshot(&uri, &document) else {
+                    continue;
+                };
+                snapshot = refreshed;
             }
             for mut symbol in snapshot.workspace_symbols(query) {
                 location_to_utf16(&self.session, &mut symbol.location);
@@ -2019,16 +2153,13 @@ impl EditorLspServer {
             });
         }
         let raw_items = if snapshot.resolved_workspace.is_none() {
+            let last_good = self.session.last_good_snapshots.get(uri.as_str()).cloned();
             match completion_context {
                 completion_helpers::CompletionContext::DotTrigger {
                     receiver: Some(ref receiver),
-                } => self
-                    .session
-                    .last_good_snapshots
-                    .get(uri.as_str())
-                    .and_then(|last_good| {
-                        last_good.dot_member_completion_items(&document, receiver, position)
-                    })
+                } => last_good
+                    .as_deref()
+                    .and_then(|lg| lg.dot_member_completion_items(&document, receiver, position))
                     .unwrap_or_else(|| {
                         snapshot.completion_items(
                             &document,
@@ -2038,11 +2169,9 @@ impl EditorLspServer {
                         )
                     }),
                 completion_helpers::CompletionContext::QualifiedPath { ref qualifier } => {
-                    let cached_items = self
-                        .session
-                        .last_good_snapshots
-                        .get(uri.as_str())
-                        .map(|last_good| last_good.qualified_completion_items(qualifier))
+                    let cached_items = last_good
+                        .as_deref()
+                        .map(|lg| lg.qualified_completion_items(qualifier))
                         .filter(|items| !items.is_empty());
                     cached_items.unwrap_or_else(|| {
                         snapshot.completion_items(
@@ -2052,6 +2181,29 @@ impl EditorLspServer {
                             Some(&self.session.documents),
                         )
                     })
+                }
+                completion_helpers::CompletionContext::Plain
+                | completion_helpers::CompletionContext::PipeStage
+                | completion_helpers::CompletionContext::TypePosition
+                | completion_helpers::CompletionContext::NestedTypePosition { .. }
+                | completion_helpers::CompletionContext::PointerTypePosition { .. }
+                | completion_helpers::CompletionContext::OwnedTypePosition { .. }
+                | completion_helpers::CompletionContext::ChannelElementTypePosition => {
+                    if let Some(lg) = last_good.as_deref() {
+                        lg.completion_items(
+                            &document,
+                            position,
+                            completion_context,
+                            Some(&self.session.documents),
+                        )
+                    } else {
+                        snapshot.completion_items(
+                            &document,
+                            position,
+                            completion_context,
+                            Some(&self.session.documents),
+                        )
+                    }
                 }
                 _ => snapshot.completion_items(
                     &document,
@@ -2078,7 +2230,7 @@ impl EditorLspServer {
     }
 
     pub fn resolve_completion_item(&mut self, item: LspCompletionItem) -> LspCompletionItem {
-        semantic::resolve_completion_item(item)
+        semantic::resolve_completion_item_with_session(&self.session, item)
     }
 
     pub fn type_definition(
@@ -2193,15 +2345,25 @@ impl EditorLspServer {
         positions: &[LspPosition],
     ) -> EditorResult<Vec<LspSelectionRange>> {
         let document = self.open_document(uri)?.clone();
-        let positions = positions
-            .iter()
-            .copied()
-            .map(|position| scalar_position_for_document(&document, position))
-            .collect::<EditorResult<Vec<_>>>()?;
         let snapshot = self.semantic_snapshot(uri, &document)?;
-        let mut selections = snapshot.selection_ranges(&document, &positions);
-        for selection in &mut selections {
-            selection_range_to_utf16(&document.text, selection);
+        let mut selections = Vec::with_capacity(positions.len());
+        for &position in positions {
+            let Ok(scalar_pos) = scalar_position_for_document(&document, position) else {
+                let clamped = LspRange {
+                    start: position,
+                    end: position,
+                };
+                selections.push(LspSelectionRange {
+                    range: clamped,
+                    parent: None,
+                });
+                continue;
+            };
+            let mut single = snapshot.selection_ranges(&document, &[scalar_pos]);
+            if let Some(mut selection) = single.pop() {
+                selection_range_to_utf16(&document.text, &mut selection);
+                selections.push(selection);
+            }
         }
         Ok(selections)
     }
@@ -2224,6 +2386,10 @@ impl EditorLspServer {
                 .inlay_hints(&document, range)
                 .into_iter()
                 .filter(|h| h.position.line <= max_line)
+                .map(|mut h| {
+                    h.text_edits.clear();
+                    h
+                })
                 .collect()
         } else {
             Vec::new()
@@ -2304,9 +2470,16 @@ impl EditorLspServer {
                 let Some((_, program)) = snapshot.current_resolved_package() else {
                     return Ok(fol_json::Value::Null);
                 };
+                let target_file = snapshot
+                    .analyzed_path
+                    .as_deref()
+                    .map(|p| p.to_string_lossy().to_string());
                 let target_sym = program.all_symbols().find(|s| {
                     s.kind == fol_resolver::SymbolKind::Theorem
                         && name_arg.is_none_or(|n| s.name == n)
+                        && target_file.as_deref().is_none_or(|f| {
+                            s.origin.as_ref().and_then(|o| o.file.as_deref()) == Some(f)
+                        })
                 });
                 let Some(origin) = target_sym.and_then(|s| s.origin.as_ref()) else {
                     return Ok(fol_json::Value::Null);
@@ -2326,9 +2499,16 @@ impl EditorLspServer {
                 let Some((_, program)) = snapshot.current_resolved_package() else {
                     return Ok(fol_json::json!([]));
                 };
+                let target_file = snapshot
+                    .analyzed_path
+                    .as_deref()
+                    .map(|p| p.to_string_lossy().to_string());
                 let target_sym = program.all_symbols().find(|s| {
                     s.kind == fol_resolver::SymbolKind::Standard
                         && name_arg.is_none_or(|n| s.name == n)
+                        && target_file.as_deref().is_none_or(|f| {
+                            s.origin.as_ref().and_then(|o| o.file.as_deref()) == Some(f)
+                        })
                 });
                 let Some(origin) = target_sym.and_then(|s| s.origin.as_ref()) else {
                     return Ok(fol_json::json!([]));
@@ -2349,16 +2529,45 @@ impl EditorLspServer {
                 };
                 let uri = EditorDocumentUri::parse(uri_str)?;
                 let snapshot = self.snapshot_for_uri(&uri)?;
-                let Some((_, program)) = snapshot.current_resolved_package() else {
+                let Some((package, program)) = snapshot.current_resolved_package() else {
                     return Ok(fol_json::Value::Null);
                 };
-                let status = program
-                    .all_symbols()
-                    .find(|s| {
-                        s.kind == fol_resolver::SymbolKind::Routine
-                            && name_arg.is_none_or(|n| s.name == n)
-                    })
-                    .and_then(|s| snapshot.routine_contract_code_lens_title(s));
+                let target_sym = program.all_symbols().find(|s| {
+                    s.kind == fol_resolver::SymbolKind::Routine
+                        && name_arg.is_none_or(|n| s.name == n)
+                });
+                let status = target_sym
+                    .and_then(|s| snapshot.routine_contract_code_lens_title(s))
+                    .or_else(|| {
+                        let sym = target_sym?;
+                        let typed_pkg = snapshot
+                            .typed_workspace
+                            .as_ref()?
+                            .package(&package.identity)?;
+                        let log_sig = typed_pkg.program.log_signature(sym.id)?;
+                        let (stratum, rec_label) = typed_pkg
+                            .program
+                            .logic()
+                            .and_then(|logic| {
+                                let rel = logic.relation_of(sym.id)?;
+                                let checked = logic.checked();
+                                let stratum = checked.stratum(rel);
+                                let recursive = checked.component(rel).is_some_and(|c| c.recursive);
+                                Some((
+                                    stratum,
+                                    if recursive {
+                                        "recursive"
+                                    } else {
+                                        "non-recursive"
+                                    },
+                                ))
+                            })
+                            .unwrap_or((0, "non-recursive"));
+                        Some(format!(
+                            "⊢ log (stratum {stratum} · {rec_label} · arity {})",
+                            log_sig.arity()
+                        ))
+                    });
                 Ok(fol_json::json!({
                     "routine": name_arg.unwrap_or_default(),
                     "status": status.unwrap_or_default(),
@@ -2394,24 +2603,20 @@ impl EditorLspServer {
                 let summaries: Vec<String> = lenses
                     .into_iter()
                     .filter_map(|l| l.command)
-                    .filter(|c| c.command == "fol.asm.inspect")
+                    .filter(|c| {
+                        c.command == "fol.asm.inspect"
+                            && name_arg.is_none_or(|n| {
+                                n.is_empty()
+                                    || c.arguments
+                                        .get(1)
+                                        .and_then(|v| v.as_str())
+                                        .is_some_and(|a| a == n)
+                                    || c.title.contains(n)
+                            })
+                    })
                     .map(|c| c.title)
                     .collect();
                 Ok(fol_json::json!({ "summaries": summaries }))
-            }
-            "fol.code.run" => {
-                let target_uri = uri_arg.unwrap_or_default();
-                let package_root = uri_arg
-                    .and_then(|u| EditorDocumentUri::parse(u).ok())
-                    .and_then(|uri| uri.to_file_path().ok())
-                    .and_then(|p| self.cached_document_mapping(&p).ok())
-                    .and_then(|m| m.package_root)
-                    .map(|p| p.display().to_string());
-                Ok(fol_json::json!({
-                    "command": "fol code run",
-                    "uri": target_uri,
-                    "packageRoot": package_root,
-                }))
             }
             other => Err(EditorError::new(
                 EditorErrorKind::InvalidInput,
@@ -2563,7 +2768,16 @@ impl EditorLspServer {
             });
             asm::semantic_tokens_asm_document(&document, cached)
         } else {
-            snapshot.semantic_tokens_for_current_path()
+            let tokens = snapshot.semantic_tokens_for_current_path();
+            if tokens.is_empty() && snapshot.resolved_workspace.is_none() {
+                self.session
+                    .last_good_snapshots
+                    .get(uri.as_str())
+                    .map(|last| last.semantic_tokens_for_current_path())
+                    .unwrap_or_default()
+            } else {
+                tokens
+            }
         };
         Ok(LspSemanticTokens {
             data: crate::positions::scalar_semantic_tokens_to_utf16(&document.text, &data)
@@ -2588,7 +2802,16 @@ impl EditorLspServer {
             });
             asm::semantic_tokens_asm_document(&document, cached)
         } else {
-            snapshot.semantic_tokens_for_current_path()
+            let tokens = snapshot.semantic_tokens_for_current_path();
+            if tokens.is_empty() && snapshot.resolved_workspace.is_none() {
+                self.session
+                    .last_good_snapshots
+                    .get(uri.as_str())
+                    .map(|last| last.semantic_tokens_for_current_path())
+                    .unwrap_or_default()
+            } else {
+                tokens
+            }
         };
         let mut filtered = Vec::new();
         let mut line = 0u32;
@@ -2636,13 +2859,41 @@ impl EditorLspServer {
             return Ok(Vec::new());
         }
         let position = scalar_position_for_document(&document, position)?;
+        if ch == "\n" {
+            return Ok(crate::format::on_type_newline_edits(
+                &document.text,
+                position.line,
+                options,
+            ));
+        }
         let start_line = if ch == "}" {
-            let lines: Vec<&str> = document.text.split('\n').collect();
+            let normalized = document.text.replace("\r\n", "\n").replace('\r', "\n");
+            let scan = crate::source_scan::scan_source(&normalized);
+            let masked_lines: Vec<&str> = scan.masked_code.split('\n').collect();
+            let cursor_line = masked_lines
+                .get(position.line as usize)
+                .copied()
+                .unwrap_or("");
+            let line_chars: Vec<char> = cursor_line.chars().collect();
+            let col = (position.character as usize).min(line_chars.len());
+            let close_col = if col > 0 && line_chars[col - 1] == '}' {
+                col - 1
+            } else if col < line_chars.len() && line_chars[col] == '}' {
+                col
+            } else {
+                return Ok(Vec::new());
+            };
             let mut depth = 0i32;
             let mut open_line = position.line;
             for l in (0..=position.line as usize).rev() {
-                if let Some(raw) = lines.get(l) {
-                    for c in raw.chars().rev() {
+                if let Some(masked) = masked_lines.get(l) {
+                    let chars: Vec<char> = masked.chars().collect();
+                    let limit = if l == position.line as usize {
+                        (close_col + 1).min(chars.len())
+                    } else {
+                        chars.len()
+                    };
+                    for &c in chars[..limit].iter().rev() {
                         if c == '}' {
                             depth += 1;
                         } else if c == '{' {
@@ -2721,6 +2972,9 @@ impl EditorLspServer {
         let Some(symbol) = program.symbol(symbol_id) else {
             return Ok(None);
         };
+        if symbol.name == "self" || symbol.origin.is_none() {
+            return Ok(None);
+        }
         if !matches!(
             symbol.kind,
             fol_resolver::SymbolKind::ValueBinding
@@ -2733,17 +2987,38 @@ impl EditorLspServer {
         ) {
             return Ok(None);
         }
+        if matches!(
+            symbol.visibility,
+            Some(fol_parser::ast::ParsedDeclVisibility::Exported)
+        ) {
+            return Ok(None);
+        }
         let target_uri = uri.as_str();
-        let ranges: Vec<LspRange> = snapshot
-            .references_for_reference(&reference, true)
+        let all_locs = snapshot.references_for_reference(&reference, true);
+        if all_locs.iter().any(|loc| loc.uri != target_uri) {
+            return Ok(None);
+        }
+        let ranges: Vec<LspRange> = all_locs
             .into_iter()
-            .filter(|loc| loc.uri == target_uri)
             .map(|loc| {
                 crate::positions::scalar_range_to_utf16(&document.text, loc.range)
                     .unwrap_or(loc.range)
             })
             .collect();
         if ranges.len() < 2 {
+            return Ok(None);
+        }
+        if ranges.iter().any(|r| r.start.line != r.end.line) {
+            return Ok(None);
+        }
+        let first_len = ranges[0]
+            .end
+            .character
+            .saturating_sub(ranges[0].start.character);
+        if ranges
+            .iter()
+            .any(|r| r.end.character.saturating_sub(r.start.character) != first_len)
+        {
             return Ok(None);
         }
         Ok(Some(LspLinkedEditingRanges {
@@ -2756,14 +3031,47 @@ impl EditorLspServer {
         &mut self,
         uri: &EditorDocumentUri,
     ) -> EditorResult<LspDocumentDiagnosticReport> {
+        self.document_diagnostic_with_previous(uri, None)
+    }
+
+    pub fn document_diagnostic_with_previous(
+        &mut self,
+        uri: &EditorDocumentUri,
+        previous_result_id: Option<&str>,
+    ) -> EditorResult<LspDocumentDiagnosticReport> {
         let document = self.open_document(uri)?.clone();
-        let mut items = self.diagnostic_snapshot(uri, &document)?;
-        for diagnostic in &mut items {
-            diagnostic_to_utf16(&self.session, &document, diagnostic);
+        let items = dedup_lsp_diagnostics(self.diagnostic_snapshot(uri, &document)?);
+        let mut related_documents = std::collections::BTreeMap::new();
+        if let Some(groups) = self.published_diagnostics_by_document.get(uri.as_str()) {
+            for (other_uri, other_diags) in groups {
+                if other_uri != uri.as_str() {
+                    let deduped = dedup_lsp_diagnostics(other_diags.clone());
+                    related_documents.insert(
+                        other_uri.clone(),
+                        LspDocumentDiagnosticReport {
+                            kind: "full".to_string(),
+                            result_id: None,
+                            items: deduped,
+                            related_documents: std::collections::BTreeMap::new(),
+                        },
+                    );
+                }
+            }
+        }
+        let result_id = compute_diagnostic_result_id(uri.as_str(), document.version, &items);
+        if previous_result_id == Some(result_id.as_str()) && related_documents.is_empty() {
+            return Ok(LspDocumentDiagnosticReport {
+                kind: "unchanged".to_string(),
+                result_id: Some(result_id),
+                items: Vec::new(),
+                related_documents: std::collections::BTreeMap::new(),
+            });
         }
         Ok(LspDocumentDiagnosticReport {
             kind: "full".to_string(),
+            result_id: Some(result_id),
             items,
+            related_documents,
         })
     }
 
@@ -2894,8 +3202,12 @@ impl EditorLspServer {
         let snapshot = self.semantic_snapshot(uri, document)?;
         let mut diagnostics = snapshot.diagnostics.clone();
         for diagnostic in &mut diagnostics {
+            for related in &mut diagnostic.related_information {
+                related.location.uri = snapshot.map_analyzed_uri_to_source(&related.location.uri);
+            }
             diagnostic_to_utf16(&self.session, document, diagnostic);
         }
+        diagnostics = dedup_lsp_diagnostics(diagnostics);
         self.session.diagnostic_snapshots.insert(
             uri.as_str().to_string(),
             analysis::CachedDiagnosticSnapshot {
@@ -2905,6 +3217,27 @@ impl EditorLspServer {
         );
         Ok(diagnostics)
     }
+}
+
+fn compute_diagnostic_result_id(uri: &str, version: i32, items: &[crate::LspDiagnostic]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let mut mix = |bytes: &[u8]| {
+        for &b in bytes {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    };
+    mix(uri.as_bytes());
+    mix(&version.to_le_bytes());
+    for item in items {
+        mix(item.code.as_bytes());
+        mix(item.message.as_bytes());
+        mix(&item.range.start.line.to_le_bytes());
+        mix(&item.range.start.character.to_le_bytes());
+        mix(&item.range.end.line.to_le_bytes());
+        mix(&item.range.end.character.to_le_bytes());
+    }
+    format!("v{version}-{hash:016x}")
 }
 
 fn snapshot_misses_workspace_files(
@@ -3000,10 +3333,8 @@ fn collect_fol_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
             };
             if file_type.is_dir() {
                 if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                    if matches!(
-                        name,
-                        ".fol" | ".git" | ".direnv" | "target" | "result" | "node_modules" | ".tmp"
-                    ) {
+                    if name.starts_with('.') || matches!(name, "target" | "result" | "node_modules")
+                    {
                         continue;
                     }
                 }

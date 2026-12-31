@@ -14,16 +14,18 @@ That crate owns two related subsystems:
 The public entrypoints are exposed through `fol tool`:
 
 - `fol tool lsp`
-- `fol tool format <PATH>`
+- `fol tool format [--check] [--diff] [--stdin] <PATH>`
+- `fol tool editor-setup <nvim|helix|zed|vscode> [--out <DIR>] [--force]`
 - `fol tool parse <PATH>`
 - `fol tool highlight <PATH>`
 - `fol tool symbols <PATH>`
 - `fol tool references <PATH> --line <LINE> --character <CHARACTER>`
-- `fol tool rename <PATH> --line <LINE> --character <CHARACTER> <NEW_NAME>`
+- `fol tool rename <PATH> --line <LINE> --character <CHARACTER> <NEW_NAME> [--apply]`
+- `fol tool complete <PATH> --line <LINE> --character <CHARACTER>`
 - `fol tool semantic-tokens <PATH>`
 - `fol tool tree generate <PATH>`
 - `fol tool clean`
-- `fol tool completion [bash|zsh|fish]`
+- `fol tool completion <bash|zsh|fish>`
 
 This keeps editor workflows under the same `fol` binary rather than introducing
 a second public tool.
@@ -49,22 +51,21 @@ It is responsible for:
 - hover
 - go-to-definition, go-to-type-definition, and go-to-implementation
 - current-document symbol highlights
-- whole-document formatting
-- code actions for exact compiler suggestions and proof failures
-  The current shipped inventory is intentionally narrow: unresolved-name
-  replacements where the compiler attached an exact replacement, and proof
-  quick-fix skeletons (`admit;`, `fix h;`, `cas`/`ind`) on
-  `V1002`/`V1004`/`V1005` diagnostics.
-- signature help for plain and qualified routine calls
+- whole-document, range, and on-type formatting
+- code actions for exact compiler suggestions, missing standard stubs, `when`
+  arms, mutability toggles, auto-imports, and proof failures
+- signature help for plain, qualified, and method routine calls
 - references
 - prepare-rename and rename for same-file local bindings, routine parameters,
   and current-package top-level symbols
-- semantic tokens
-- inferred-type inlay hints
-- brace-block folding ranges and word/block/file selection ranges
+- semantic tokens (full and range)
+- inferred-type, parameter-name, proof-goal, and assembly inlay hints
+- code lenses, document links, call and type hierarchy, and linked editing ranges
+- folding ranges and strict-containment selection ranges
 - document symbols
 - workspace symbols across discovered `.fol` files under the mapped workspace root
 - completion and completion-item resolve
+- pull diagnostics (`textDocument/diagnostic`) and live proof goals (`fol/goals`)
 
 These general editor services cover the implemented V1 contract and the
 checked-in shipped V2 and V3 example matrices. The exact capability list and
@@ -73,9 +74,9 @@ version-bounded semantic expectations live in
 
 The server keeps diagnostics and semantic snapshots separately.
 
-Formatting is intentionally whole-document only right now.
-`textDocument/rangeFormatting` stays unsupported until there is a safe
-structure-preserving boundary instead of a partial line-rewriter.
+Formatting supports whole-document (`textDocument/formatting`), range
+(`textDocument/rangeFormatting`), and newline on-type formatting
+(`textDocument/onTypeFormatting`).
 
 The current formatter contract is intentionally narrow but explicit:
 

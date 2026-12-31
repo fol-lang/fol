@@ -1422,18 +1422,40 @@ pub(super) fn semantic_tokens_asm_document(
             continue;
         }
 
-        let is_label_decl = trimmed.ends_with(':');
+        let first_end = tokens_on_line.first().map(|(_, end, _)| *end).unwrap_or(0);
+        let has_leading_label =
+            trimmed.ends_with(':') || chars.get(first_end).copied() == Some(':');
         let fn_idx = tokens_on_line.iter().position(|(_, _, w)| w == "fn");
         let is_directive = fn_idx.is_none()
             && tokens_on_line.first().is_some_and(|(_, _, w)| {
                 matches!(
                     w.as_str(),
-                    ".arch" | ".abi" | ".export" | ".section" | ".data" | ".rodata"
+                    ".arch"
+                        | ".abi"
+                        | ".export"
+                        | ".section"
+                        | ".data"
+                        | ".rodata"
+                        | ".u8"
+                        | ".u16"
+                        | ".u32"
+                        | ".u64"
+                        | ".byte"
+                        | ".ascii"
+                        | ".asciz"
+                        | ".zero"
+                        | ".align"
                 )
             });
 
         for (idx, (start, end, word)) in tokens_on_line.iter().enumerate() {
             let len = (*end - *start) as u32;
+            let in_bracket_meta = fn_idx.is_some()
+                && chars[..*start]
+                    .iter()
+                    .rev()
+                    .find(|c| matches!(c, '[' | ']'))
+                    == Some(&'[');
             let token_type = if is_directive && idx == 0 {
                 Some(TOK_MACRO)
             } else if let Some(fidx) = fn_idx {
@@ -1441,28 +1463,30 @@ pub(super) fn semantic_tokens_asm_document(
                     Some(TOK_MACRO)
                 } else if idx == fidx + 1 {
                     Some(TOK_FUNCTION)
-                } else if matches!(
-                    word.as_str(),
-                    "i8" | "u8"
-                        | "i16"
-                        | "u16"
-                        | "i32"
-                        | "u32"
-                        | "i64"
-                        | "u64"
-                        | "f32"
-                        | "f64"
-                        | "bool"
-                        | "ptr"
-                        | "void"
-                ) {
+                } else if in_bracket_meta
+                    || matches!(
+                        word.as_str(),
+                        "i8" | "u8"
+                            | "i16"
+                            | "u16"
+                            | "i32"
+                            | "u32"
+                            | "i64"
+                            | "u64"
+                            | "f32"
+                            | "f64"
+                            | "bool"
+                            | "ptr"
+                            | "void"
+                    )
+                {
                     Some(TOK_TYPE)
                 } else {
                     Some(TOK_PARAMETER)
                 }
-            } else if is_label_decl && idx == 0 {
+            } else if has_leading_label && idx == 0 {
                 Some(TOK_LABEL)
-            } else if idx == 0 {
+            } else if idx == 0 || (has_leading_label && idx == 1) {
                 Some(TOK_METHOD)
             } else if word.starts_with('$') {
                 Some(TOK_PARAMETER)
@@ -1820,7 +1844,10 @@ pub(super) fn signature_help_asm_document(
         .or_else(|| trimmed.strip_prefix("bl "))
         .or_else(|| trimmed.strip_prefix("jal "))
         .map(|rest| {
-            rest.trim()
+            let trimmed_rest = rest.trim();
+            trimmed_rest
+                .strip_prefix('@')
+                .unwrap_or(trimmed_rest)
                 .chars()
                 .take_while(|c| is_asm_token_char(*c))
                 .collect::<String>()
@@ -1883,7 +1910,7 @@ pub(super) fn code_actions_asm_document(
             continue;
         }
         let (start_line, end_line) = function_line_bounds(&document.text, module, func);
-        if range.end.line < start_line || range.start.line > end_line {
+        if range.end.line < start_line || (end_line > start_line && range.start.line >= end_line) {
             continue;
         }
         let entry_line = start_line + 1;
@@ -1894,6 +1921,9 @@ pub(super) fn code_actions_asm_document(
                     .unwrap_or(false)
             })
             .collect();
+        if ret_lines.is_empty() {
+            continue;
+        }
         for reg in &analysis.callee_saved_clobbered {
             let (save_inst, restore_inst) = match func.arch {
                 Arch::X86_64 => (format!("    push {reg}\n"), format!("    pop {reg}\n")),
@@ -1998,14 +2028,32 @@ fn asm_line(text: &str, line: u32) -> Option<&str> {
 }
 
 fn strip_asm_comment(line: &str) -> &str {
-    let semi = line.find(';');
-    let slash = line.find("//");
-    match (semi, slash) {
-        (Some(a), Some(b)) => &line[..a.min(b)],
-        (Some(a), None) => &line[..a],
-        (None, Some(b)) => &line[..b],
-        (None, None) => line,
+    let bytes = line.as_bytes();
+    let mut in_quote = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if in_quote {
+            if bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                in_quote = false;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            in_quote = true;
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b';' || (bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/')) {
+            return &line[..i];
+        }
+        i += 1;
     }
+    line
 }
 
 fn is_mnemonic_column(code_line: &str, tok_start_char: usize) -> bool {

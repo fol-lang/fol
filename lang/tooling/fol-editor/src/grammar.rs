@@ -889,7 +889,7 @@ fn add_declaration_rules(g: &mut GrammarSpec) {
                 seq([
                     field("base", choice([sym("qualified_path"), sym("identifier")])),
                     s("["),
-                    sym("_generic_type_args"),
+                    opt(sym("_generic_type_args")),
                     s("]"),
                     field("modifiers", sym("decl_modifiers")),
                 ]),
@@ -1013,8 +1013,7 @@ fn add_declaration_rules(g: &mut GrammarSpec) {
             field("name", sym("identifier")),
             sym("params"),
             opt(sym("_return_and_error_type")),
-            opt(seq([s("="), sym("block")])),
-            s(";"),
+            choice([seq([s("="), sym("block")]), s(";")]),
         ]),
     );
     g.rule(
@@ -1337,7 +1336,7 @@ fn add_type_rules(g: &mut GrammarSpec) {
             seq([
                 field("base", choice([sym("qualified_path"), sym("identifier")])),
                 s("["),
-                sym("_generic_type_args"),
+                opt(sym("_generic_type_args")),
                 s("]"),
                 opt(sym("_type_refinements")),
             ]),
@@ -1419,7 +1418,12 @@ fn add_type_rules(g: &mut GrammarSpec) {
     g.rule(
         "shell_type",
         choice([
-            seq([choice(shell_names), s("["), sym("_shell_type_args"), s("]")]),
+            seq([
+                choice(shell_names),
+                s("["),
+                opt(sym("_shell_type_args")),
+                s("]"),
+            ]),
             seq([s("opt"), sym("owned_type")]),
             seq([s("opt"), sym("pointer_type")]),
         ]),
@@ -1763,7 +1767,7 @@ fn add_statement_rules(g: &mut GrammarSpec) {
         "_loop_clause",
         seq([
             s("("),
-            choice([sym("iteration_header"), sym("expr")]),
+            opt(choice([sym("iteration_header"), sym("expr")])),
             s(")"),
         ]),
     );
@@ -2425,7 +2429,7 @@ fn add_expression_rules(g: &mut GrammarSpec) {
         "_pipe_lambda_tail",
         seq([
             opt(sym("routine_capture_list")),
-            opt(sym("return_type")),
+            opt(sym("_return_and_error_type")),
             choice([sym("flow_body"), sym("expr")]),
         ]),
     );

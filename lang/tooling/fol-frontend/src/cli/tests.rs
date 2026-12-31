@@ -203,6 +203,7 @@ fn editor_subcommands_parse_through_derive_tree() {
                 line: 5,
                 character: 11,
                 new_name: "count".to_string(),
+                apply: false,
             }),
         }))
     );
@@ -282,6 +283,7 @@ fn editor_subcommands_parse_edge_flags_and_output_modes() {
                 line: 5,
                 character: 11,
                 new_name: "count".to_string(),
+                apply: false,
             }),
         }))
     );

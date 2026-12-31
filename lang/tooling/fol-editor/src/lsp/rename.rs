@@ -174,7 +174,7 @@ enum Declaration {
 }
 
 type Use = (Option<Site>, u8, Option<Declaration>);
-type DiagnosticSite = (u8, String, Option<Site>, String);
+type DiagnosticSite = (u8, String, Option<Site>);
 
 impl View<'_> {
     fn site(&self, file: Option<&str>, line: usize, column: usize) -> EditorResult<Site> {
@@ -268,22 +268,11 @@ impl View<'_> {
                 .primary_location()
                 .map(|loc| self.site(loc.file.as_deref(), loc.line, loc.column))
                 .transpose()?;
-            let message = diagnostic.message.replace(
-                self.snapshot
-                    .analyzed_analysis_root
-                    .to_string_lossy()
-                    .as_ref(),
-                self.snapshot
-                    .source_analysis_root
-                    .to_string_lossy()
-                    .as_ref(),
-            );
             *keys
                 .entry((
                     diagnostic.severity.clone() as u8,
                     diagnostic.code.to_string(),
                     site,
-                    message,
                 ))
                 .or_insert(0) += 1;
         }
@@ -339,7 +328,10 @@ pub(super) fn validate(
     let existing = before.diagnostics()?;
     for (diagnostic, count) in after.diagnostics()? {
         if existing.get(&diagnostic).copied().unwrap_or(0) < count {
-            return Err(refused(format_args!("{}: {}", diagnostic.1, diagnostic.3)));
+            return Err(refused(format_args!(
+                "{} at {:?}",
+                diagnostic.1, diagnostic.2
+            )));
         }
     }
 

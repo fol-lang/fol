@@ -18,6 +18,11 @@ Canonical query assets live as real files, not just embedded Rust strings:
 - `queries/fol/highlights.scm`
 - `queries/fol/locals.scm`
 - `queries/fol/symbols.scm`
+- `queries/fol/folds.scm`
+- `queries/fol/indents.scm`
+- `queries/fol/textobjects.scm`
+- `queries/fol/injections.scm`
+- `queries/fol/tags.scm`
 
 This is intentional because editors such as Neovim expect query files on disk in
 the standard Tree-sitter layout.
@@ -188,11 +193,14 @@ Corpus fixtures live in `tree-sitter/test/corpus/` and cover syntax families:
 | `v3_channels_select_mutex.txt` | spawn, channel endpoints, multi-arm `select`, and `mux[T]` parameters |
 | `v3_eventuals.txt` | spawn plus `\| async` and `\| await` stages |
 | `v3_lexical_boundaries.txt` | multiline backtick/slash-block comments, exact `[doc]`, and raw single-quoted character/string boundaries |
+| `v3_when_arms.txt` | `when` match arms, `is`/`in`/`has`/`of`/`on` clauses, and defaults |
+| `v3_closures.txt` | anonymous routines, capture lists, and pipe lambdas |
 | `v4_linear.txt` | linear capability types and release obligations |
 | `v4_c_import.txt` | C-import handles, records, buffers, and failure routes |
 | `v4_c_build.txt` | C-import and C-export `build.fol` declarations |
 | `v5_logic_proof.txt` | relations, queries, logical clauses, ghost decls, theorems, tactics, `clc`, mutual `ind`, and loop measures |
 | `v5_lawful.txt` | lawful standards, default bodies, receiver theorems, qualified law proofs, and bounded law theorems |
+| `v6_asm.txt` | inline `asm[]` target dispatch blocks, arch/feature arms, and raw assembly blocks |
 
 Every file in this directory is a real Tree-sitter corpus case: the FOL source
 appears before `---`, and the exact expected node tree appears after it. A raw

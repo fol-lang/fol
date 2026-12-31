@@ -98,6 +98,7 @@ pub struct FrontendCommandResult {
     /// Human and plain rendering print it raw with no status envelope so it can
     /// be piped or `eval`'d; JSON carries it in a `payload` field.
     pub payload: Option<String>,
+    pub json_payload: Option<String>,
     pub timing: Option<ProgressSummary>,
     pub diagnostics: Vec<fol_diagnostics::Diagnostic>,
 }
@@ -109,6 +110,7 @@ impl FrontendCommandResult {
             summary: summary.into(),
             artifacts: Vec::new(),
             payload: None,
+            json_payload: None,
             timing: None,
             diagnostics: Vec::new(),
         }
@@ -121,6 +123,11 @@ impl FrontendCommandResult {
 
     pub fn with_payload(mut self, payload: impl Into<String>) -> Self {
         self.payload = Some(payload.into());
+        self
+    }
+
+    pub fn with_json_payload(mut self, payload: impl Into<String>) -> Self {
+        self.json_payload = Some(payload.into());
         self
     }
 

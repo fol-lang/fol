@@ -163,13 +163,13 @@ static COMMAND_TREE: &[CmdEntry] = &[
                 subcommands: &[
                     CmdEntry {
                         name: "nvim",
-                        aliases: &[],
+                        aliases: &["neovim"],
                         hidden: false,
                         subcommands: &[],
                     },
                     CmdEntry {
                         name: "helix",
-                        aliases: &[],
+                        aliases: &["hx"],
                         hidden: false,
                         subcommands: &[],
                     },
@@ -181,7 +181,7 @@ static COMMAND_TREE: &[CmdEntry] = &[
                     },
                     CmdEntry {
                         name: "vscode",
-                        aliases: &[],
+                        aliases: &["code"],
                         hidden: false,
                         subcommands: &[],
                     },
@@ -360,6 +360,80 @@ static COMMAND_TREE: &[CmdEntry] = &[
                 name: "completion",
                 aliases: &["completions", "comp"],
                 hidden: false,
+                subcommands: &[
+                    CmdEntry {
+                        name: "bash",
+                        aliases: &[],
+                        hidden: false,
+                        subcommands: &[],
+                    },
+                    CmdEntry {
+                        name: "zsh",
+                        aliases: &[],
+                        hidden: false,
+                        subcommands: &[],
+                    },
+                    CmdEntry {
+                        name: "fish",
+                        aliases: &[],
+                        hidden: false,
+                        subcommands: &[],
+                    },
+                ],
+            },
+        ],
+    },
+    CmdEntry {
+        name: "self",
+        aliases: &["s"],
+        hidden: false,
+        subcommands: &[
+            CmdEntry {
+                name: "install",
+                aliases: &[],
+                hidden: false,
+                subcommands: &[],
+            },
+            CmdEntry {
+                name: "link",
+                aliases: &[],
+                hidden: false,
+                subcommands: &[],
+            },
+            CmdEntry {
+                name: "default",
+                aliases: &[],
+                hidden: false,
+                subcommands: &[],
+            },
+            CmdEntry {
+                name: "list",
+                aliases: &[],
+                hidden: false,
+                subcommands: &[],
+            },
+            CmdEntry {
+                name: "remove",
+                aliases: &[],
+                hidden: false,
+                subcommands: &[],
+            },
+            CmdEntry {
+                name: "which",
+                aliases: &[],
+                hidden: false,
+                subcommands: &[],
+            },
+            CmdEntry {
+                name: "update",
+                aliases: &[],
+                hidden: false,
+                subcommands: &[],
+            },
+            CmdEntry {
+                name: "version",
+                aliases: &[],
+                hidden: false,
                 subcommands: &[],
             },
         ],
@@ -415,9 +489,13 @@ fn group_description(name: &str) -> &'static str {
         "pack" => "Package management",
         "code" => "Build, run, test, check",
         "tool" => "Editor tools, LSP, completion",
+        "self" => "Toolchain management",
         _ => "",
     }
 }
+
+const COMMON_FLAGS: &str =
+    "--help --output --json --debug --release --locked --check --diff --stdin --force --apply";
 
 /// Binaries that share this CLI surface: the toolchain manager and the compiler.
 const COMPLETED_BINARIES: &[&str] = &["fol", "folc"];
@@ -433,20 +511,44 @@ fn generate_bash_script() -> String {
     out.push_str("        cword=${COMP_CWORD}\n");
     out.push_str("    fi\n\n");
     out.push_str(&format!(
-        "    local toplevel=\"{}\"\n\n",
+        "    local toplevel=\"{}\"\n",
         word_list(COMMAND_TREE)
     ));
-    out.push_str("    if [ \"${cword}\" -le 1 ]; then\n");
+    out.push_str(&format!("    local common_flags=\"{COMMON_FLAGS}\"\n\n"));
+    out.push_str("    # Strip leading +<toolchain> overrides and global --output/--json flags.\n");
+    out.push_str("    local -a pos=()\n");
+    out.push_str("    local i=1\n");
+    out.push_str("    while [ \"$i\" -lt \"${cword}\" ]; do\n");
+    out.push_str("        case \"${words[$i]}\" in\n");
+    out.push_str("            +*|--json|--debug|--release)\n");
+    out.push_str("                i=$((i + 1)) ;;\n");
+    out.push_str("            --output|--profile|--std-root|--package-store-root)\n");
+    out.push_str("                i=$((i + 2)) ;;\n");
+    out.push_str("            --output=*|--profile=*|--std-root=*|--package-store-root=*)\n");
+    out.push_str("                i=$((i + 1)) ;;\n");
+    out.push_str("            -*)\n");
+    out.push_str("                i=$((i + 1)) ;;\n");
+    out.push_str("            *)\n");
+    out.push_str("                pos+=(\"${words[$i]}\")\n");
+    out.push_str("                i=$((i + 1)) ;;\n");
+    out.push_str("        esac\n");
+    out.push_str("    done\n\n");
+    out.push_str("    if [[ \"${cur}\" == -* ]]; then\n");
+    out.push_str("        COMPREPLY=($(compgen -W \"${common_flags}\" -- \"${cur}\"))\n");
+    out.push_str("        return\n");
+    out.push_str("    fi\n\n");
+    out.push_str("    local depth=${#pos[@]}\n");
+    out.push_str("    if [ \"${depth}\" -eq 0 ]; then\n");
     out.push_str("        COMPREPLY=($(compgen -W \"${toplevel}\" -- \"${cur}\"))\n");
     out.push_str("        return\n");
     out.push_str("    fi\n\n");
-    out.push_str("    case \"${words[1]}\" in\n");
+    out.push_str("    case \"${pos[0]}\" in\n");
     for group in nested_groups(COMMAND_TREE) {
         out.push_str(&format!("        {})\n", case_pattern(group)));
         let nested = nested_groups(group.subcommands);
         if !nested.is_empty() {
-            out.push_str("            if [ \"${cword}\" -ge 3 ]; then\n");
-            out.push_str("                case \"${words[2]}\" in\n");
+            out.push_str("            if [ \"${depth}\" -eq 2 ]; then\n");
+            out.push_str("                case \"${pos[1]}\" in\n");
             for child in nested {
                 out.push_str(&format!("                    {})\n", case_pattern(child)));
                 out.push_str(&format!(
@@ -458,7 +560,7 @@ fn generate_bash_script() -> String {
             out.push_str("                esac\n");
             out.push_str("            fi\n");
         }
-        out.push_str("            if [ \"${cword}\" -eq 2 ]; then\n");
+        out.push_str("            if [ \"${depth}\" -eq 1 ]; then\n");
         out.push_str(&format!(
             "                COMPREPLY=($(compgen -W \"{}\" -- \"${{cur}}\"))\n",
             word_list(group.subcommands)
@@ -466,8 +568,7 @@ fn generate_bash_script() -> String {
         out.push_str("            fi\n");
         out.push_str("            return ;;\n");
     }
-    out.push_str("    esac\n\n");
-    out.push_str("    COMPREPLY=($(compgen -W \"${toplevel}\" -- \"${cur}\"))\n");
+    out.push_str("    esac\n");
     out.push_str("}\n\n");
     for binary in COMPLETED_BINARIES {
         out.push_str(&format!("complete -F _fol -o default {binary}\n"));
@@ -509,6 +610,8 @@ fn generate_zsh_script() -> String {
     out.push_str("    _arguments -C \\\n");
     out.push_str("        '(-h --help)'{-h,--help}'[Print help]' \\\n");
     out.push_str("        '(-V --version)'{-V,--version}'[Print version]' \\\n");
+    out.push_str("        '--output[Output mode]:mode:(human plain json)' \\\n");
+    out.push_str("        '--json[JSON output]' \\\n");
     out.push_str("        '1:command:->cmd' \\\n");
     out.push_str("        '*::arg:->args'\n\n");
     out.push_str("    case $state in\n");
@@ -520,7 +623,7 @@ fn generate_zsh_script() -> String {
         out.push_str(&format!("                {})\n", case_pattern(group)));
         let nested = nested_groups(group.subcommands);
         if !nested.is_empty() {
-            out.push_str("                    if (( CURRENT > 2 )); then\n");
+            out.push_str("                    if (( CURRENT == 3 )); then\n");
             out.push_str("                        case ${words[2]} in\n");
             for child in nested {
                 out.push_str(&format!(
@@ -546,22 +649,50 @@ fn generate_zsh_script() -> String {
 fn generate_fish_script() -> String {
     let mut lines = vec![
         "# Fish completions for the FOL toolchain".to_string(),
-        "function __fish_fol_no_subcommand".to_string(),
+        "function __fish_fol_pos_args".to_string(),
         "    set -l cmd (commandline -opc)".to_string(),
-        "    test (count $cmd) -eq 1".to_string(),
+        "    set -l skip 0".to_string(),
+        "    for tok in $cmd[2..-1]".to_string(),
+        "        if test $skip -eq 1".to_string(),
+        "            set skip 0".to_string(),
+        "            continue".to_string(),
+        "        end".to_string(),
+        "        if string match -qr '^\\+' -- $tok".to_string(),
+        "            continue".to_string(),
+        "        end".to_string(),
+        "        if contains -- $tok --output --profile --std-root --package-store-root"
+            .to_string(),
+        "            set skip 1".to_string(),
+        "            continue".to_string(),
+        "        end".to_string(),
+        "        if string match -qr '^-' -- $tok".to_string(),
+        "            continue".to_string(),
+        "        end".to_string(),
+        "        echo $tok".to_string(),
+        "    end".to_string(),
+        "end".to_string(),
+        "function __fish_fol_no_subcommand".to_string(),
+        "    set -l pos (__fish_fol_pos_args)".to_string(),
+        "    test (count $pos) -eq 0".to_string(),
         "end".to_string(),
         "function __fish_fol_using_subcommand".to_string(),
-        "    set -l cmd (commandline -opc)".to_string(),
-        "    test (count $cmd) -ge 2; and contains -- $cmd[2] $argv".to_string(),
+        "    set -l pos (__fish_fol_pos_args)".to_string(),
+        "    test (count $pos) -ge 1; and contains -- $pos[1] $argv".to_string(),
         "end".to_string(),
         "function __fish_fol_at_depth".to_string(),
-        "    set -l cmd (commandline -opc)".to_string(),
-        "    test (count $cmd) -eq $argv[1]".to_string(),
+        "    set -l pos (__fish_fol_pos_args)".to_string(),
+        "    test (count $pos) -eq (math $argv[1] - 1)".to_string(),
         "end".to_string(),
         String::new(),
     ];
 
     for binary in COMPLETED_BINARIES {
+        lines.push(format!(
+            "complete -c {binary} -l output -xa 'human plain json' -d 'Select output mode'"
+        ));
+        lines.push(format!(
+            "complete -c {binary} -l json -d 'Shorthand for --output json'"
+        ));
         for group in visible(COMMAND_TREE) {
             let description = group_description(group.name);
             lines.push(format!(
@@ -633,12 +764,34 @@ pub fn internal_complete_command_with_tokens(
 }
 
 pub fn internal_complete_matches(tokens: &[String]) -> Vec<String> {
-    let (path, prefix) = match tokens.split_last() {
+    let (raw_path, prefix) = match tokens.split_last() {
         Some((last, rest)) => (rest, last.as_str()),
         None => (&[][..], ""),
     };
+    let mut path = Vec::new();
+    let mut idx = 0usize;
+    while idx < raw_path.len() {
+        let tok = raw_path[idx].as_str();
+        if tok.starts_with('+') || matches!(tok, "--json" | "--debug" | "--release") {
+            idx += 1;
+            continue;
+        }
+        if matches!(
+            tok,
+            "--output" | "--profile" | "--std-root" | "--package-store-root"
+        ) {
+            idx += 2;
+            continue;
+        }
+        if tok.starts_with('-') {
+            idx += 1;
+            continue;
+        }
+        path.push(raw_path[idx].clone());
+        idx += 1;
+    }
     let mut matches = Vec::new();
-    collect_matches(COMMAND_TREE, path, prefix, &mut matches);
+    collect_matches(COMMAND_TREE, &path, prefix, &mut matches);
 
     matches.sort();
     matches.dedup();

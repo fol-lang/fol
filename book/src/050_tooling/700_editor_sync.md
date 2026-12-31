@@ -14,10 +14,6 @@ Current editor non-goals:
 - no language/editor claims beyond the checked-in V2 and V3 example matrices
 - no editor-owned semantic divergence from compiler results
 - no broad rename outside the currently documented safe classes
-- no `textDocument/rangeFormatting` until structure-safe partial formatting
-  exists
-- no claims that code actions cover more than the currently shipped exact
-  replacement and proof-skeleton (`V1002`/`V1004`/`V1005`) inventory
 
 The intended split is:
 

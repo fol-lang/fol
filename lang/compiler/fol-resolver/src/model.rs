@@ -553,6 +553,10 @@ impl ResolvedProgram {
         }
     }
 
+    pub fn body_scopes(&self) -> &BTreeMap<SyntaxNodeId, Vec<ScopeId>> {
+        &self.body_scopes
+    }
+
     /// The block scope below `parent` that belongs to `body`. A body in which
     /// nothing has a syntax id has none.
     pub fn body_scope(&self, parent: ScopeId, body: &[AstNode]) -> Option<ScopeId> {

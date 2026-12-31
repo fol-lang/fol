@@ -155,7 +155,7 @@ fn test_parse_package_retains_nested_use_decl_origins() {
     let use_origin = ast_node_origin(&parsed, &outer_body[0]);
     assert_eq!(use_origin.file.as_deref(), Some(expected_path.as_str()));
     assert_eq!(use_origin.line, 2);
-    assert_eq!(use_origin.column, 5);
+    assert_eq!(use_origin.column, 9);
 }
 
 #[test]

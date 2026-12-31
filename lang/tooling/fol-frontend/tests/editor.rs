@@ -646,8 +646,8 @@ fn editor_rename_command_edits_every_file_of_the_package() {
     )
     .expect("a namespaced symbol of the same package should rename");
     for part in [
-        "src/api/lib.fol:1:10->assist",
-        "src/main.fol:2:17->assist",
+        "src/api/lib.fol:1:10-1:16->assist",
+        "src/main.fol:2:17-2:23->assist",
         "touched_files=2",
     ] {
         assert!(renamed.summary.contains(part), "{}", renamed.summary);
@@ -945,6 +945,101 @@ fn tree_generate_command_writes_bundle_layout() {
     assert!(output.join("queries/fol/locals.scm").is_file());
     assert!(output.join("queries/fol/symbols.scm").is_file());
     assert!(output.join("test/corpus/declarations.txt").is_file());
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn phase7_cli_help_json_payloads_and_rename_apply() {
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let bind_code = fol_frontend::run_from_args_with_io(
+        ["fol", "tool", "bind", "--help"],
+        &mut stdout,
+        &mut stderr,
+    );
+    assert_eq!(bind_code, 0, "stderr={}", String::from_utf8_lossy(&stderr));
+    assert!(String::from_utf8_lossy(&stdout).contains("fol tool bind c"));
+
+    stdout.clear();
+    stderr.clear();
+    let abi_code = fol_frontend::run_from_args_with_io(
+        ["fol", "tool", "abi", "--help"],
+        &mut stdout,
+        &mut stderr,
+    );
+    assert_eq!(abi_code, 0, "stderr={}", String::from_utf8_lossy(&stderr));
+    assert!(String::from_utf8_lossy(&stdout).contains("fol tool abi inspect"));
+
+    let root = temp_root("phase7_cli");
+    write_rename_fixture_package(&root);
+    let main_path = root.join("src/main.fol");
+    let main_str = main_path.to_string_lossy().to_string();
+
+    for args in [
+        vec!["fol", "tool", "parse", &main_str, "--json"],
+        vec!["fol", "tool", "highlight", &main_str, "--output", "json"],
+        vec!["fol", "tool", "symbols", &main_str, "--json"],
+        vec!["fol", "tool", "semantic-tokens", &main_str, "--json"],
+        vec![
+            "fol",
+            "tool",
+            "references",
+            &main_str,
+            "--line",
+            "0",
+            "--character",
+            "6",
+            "--json",
+        ],
+        vec![
+            "fol",
+            "tool",
+            "complete",
+            &main_str,
+            "--line",
+            "5",
+            "--character",
+            "15",
+            "--json",
+        ],
+    ] {
+        let (output, result) =
+            run_command_from_args_in_dir(args.clone(), &root).expect("tool subcommand should work");
+        let rendered = output
+            .render_command_summary(&result)
+            .expect("json render should succeed");
+        let parsed: fol_json::Value =
+            fol_json::from_str(&rendered).expect("output should be valid json");
+        assert!(
+            parsed["payload"].is_object(),
+            "expected structured object payload for {args:?}: {rendered}"
+        );
+    }
+
+    let (output, rename_res) = run_command_from_args_in_dir(
+        [
+            "fol",
+            "tool",
+            "rename",
+            &main_str,
+            "--line",
+            "0",
+            "--character",
+            "6",
+            "compute",
+            "--apply",
+            "--json",
+        ],
+        &root,
+    )
+    .expect("rename --apply should succeed");
+    let rendered = output.render_command_summary(&rename_res).unwrap();
+    let parsed: fol_json::Value = fol_json::from_str(&rendered).unwrap();
+    assert_eq!(parsed["payload"]["applied"], true);
+    let updated = fs::read_to_string(&main_path).unwrap();
+    assert!(updated.contains("fun[] compute(): int"), "{updated}");
+    assert!(updated.contains("return compute();"), "{updated}");
 
     fs::remove_dir_all(root).ok();
 }

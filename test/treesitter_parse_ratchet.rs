@@ -102,11 +102,15 @@ fn treesitter_parse_ratchet() {
             newly_broken.push(relative);
             continue;
         };
-        // `editor_parse_file` reports `error_count=N` for the tree-sitter parse.
+        // `editor_parse_file` reports `error_count=N` and `missing_count=N` for the tree-sitter parse.
         let has_error = !summary
             .details
             .iter()
-            .any(|detail| detail == "error_count=0");
+            .any(|detail| detail == "error_count=0")
+            || !summary
+                .details
+                .iter()
+                .any(|detail| detail == "missing_count=0");
         match (has_error, listed.contains(&relative)) {
             (true, false) => newly_broken.push(relative),
             (false, true) => newly_fixed.push(relative),

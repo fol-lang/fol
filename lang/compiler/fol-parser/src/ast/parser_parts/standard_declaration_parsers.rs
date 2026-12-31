@@ -691,7 +691,7 @@ impl AstParser {
         let options = self.parse_routine_options(tokens)?;
         self.skip_ignorable(tokens)?;
 
-        let (receiver_type, name, _name_token) = self.parse_routine_name_with_optional_receiver(
+        let (receiver_type, name, name_token) = self.parse_routine_name_with_optional_receiver(
             tokens,
             "Expected routine name in standard signature",
         )?;
@@ -742,9 +742,12 @@ impl AstParser {
             }
         }
 
+        let anchor_syntax_id = self
+            .record_syntax_origin(&name_token)
+            .or_else(|| self.record_syntax_origin(&routine_token));
         Ok(match routine_kind {
             KEYWORD::Keyword(BUILDIN::Pro) => AstNode::ProDecl {
-                syntax_id: self.record_syntax_origin(&routine_token),
+                syntax_id: anchor_syntax_id,
                 options,
                 generics,
                 name,
@@ -757,7 +760,7 @@ impl AstParser {
                 inquiries,
             },
             _ => AstNode::FunDecl {
-                syntax_id: self.record_syntax_origin(&routine_token),
+                syntax_id: anchor_syntax_id,
                 options,
                 generics,
                 name,

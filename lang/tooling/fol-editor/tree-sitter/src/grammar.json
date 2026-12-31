@@ -2305,8 +2305,16 @@
                   "value": "["
                 },
                 {
-                  "type": "SYMBOL",
-                  "name": "_generic_type_args"
+                  "type": "CHOICE",
+                  "members": [
+                    {
+                      "type": "SYMBOL",
+                      "name": "_generic_type_args"
+                    },
+                    {
+                      "type": "BLANK"
+                    }
+                  ]
                 },
                 {
                   "type": "STRING",
@@ -3041,13 +3049,10 @@
               ]
             },
             {
-              "type": "BLANK"
+              "type": "STRING",
+              "value": ";"
             }
           ]
-        },
-        {
-          "type": "STRING",
-          "value": ";"
         }
       ]
     },
@@ -4549,8 +4554,16 @@
             "value": "["
           },
           {
-            "type": "SYMBOL",
-            "name": "_generic_type_args"
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "_generic_type_args"
+              },
+              {
+                "type": "BLANK"
+              }
+            ]
           },
           {
             "type": "STRING",
@@ -5021,8 +5034,16 @@
               "value": "["
             },
             {
-              "type": "SYMBOL",
-              "name": "_shell_type_args"
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "SYMBOL",
+                  "name": "_shell_type_args"
+                },
+                {
+                  "type": "BLANK"
+                }
+              ]
             },
             {
               "type": "STRING",
@@ -6407,12 +6428,20 @@
           "type": "CHOICE",
           "members": [
             {
-              "type": "SYMBOL",
-              "name": "iteration_header"
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "SYMBOL",
+                  "name": "iteration_header"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "expr"
+                }
+              ]
             },
             {
-              "type": "SYMBOL",
-              "name": "expr"
+              "type": "BLANK"
             }
           ]
         },
@@ -9260,7 +9289,7 @@
           "members": [
             {
               "type": "SYMBOL",
-              "name": "return_type"
+              "name": "_return_and_error_type"
             },
             {
               "type": "BLANK"

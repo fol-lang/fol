@@ -8,6 +8,12 @@ pub struct EditorIntrinsicInfo {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditorBuiltinMethodSpec {
+    pub name: &'static str,
+    pub signature: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditorTypeFamily {
     Scalar,
     Array,
@@ -22,6 +28,7 @@ pub enum EditorTypeFamily {
     Sequence,
     Set,
     Map,
+    Relation,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,8 +156,123 @@ pub fn editor_type_family_available_in_model(
         | EditorTypeFamily::Vector
         | EditorTypeFamily::Sequence
         | EditorTypeFamily::Set
-        | EditorTypeFamily::Map => editor_model_capability(model).heap,
+        | EditorTypeFamily::Map
+        | EditorTypeFamily::Relation => editor_model_capability(model).heap,
     }
+}
+
+pub fn editor_container_builtin_methods(
+    family: EditorTypeFamily,
+) -> &'static [EditorBuiltinMethodSpec] {
+    const VEC_METHODS: &[EditorBuiltinMethodSpec] = &[
+        EditorBuiltinMethodSpec {
+            name: "push",
+            signature: "(T): non",
+        },
+        EditorBuiltinMethodSpec {
+            name: "pop",
+            signature: "(): opt[T]",
+        },
+        EditorBuiltinMethodSpec {
+            name: "insert_at",
+            signature: "(int, T): non",
+        },
+        EditorBuiltinMethodSpec {
+            name: "remove_at",
+            signature: "(int): opt[T]",
+        },
+        EditorBuiltinMethodSpec {
+            name: "clear",
+            signature: "(): non",
+        },
+        EditorBuiltinMethodSpec {
+            name: "truncate",
+            signature: "(int): non",
+        },
+        EditorBuiltinMethodSpec {
+            name: "sort",
+            signature: "(): non",
+        },
+        EditorBuiltinMethodSpec {
+            name: "swap",
+            signature: "(int, int): non",
+        },
+        EditorBuiltinMethodSpec {
+            name: "reserve",
+            signature: "(int): non",
+        },
+    ];
+    const MAP_METHODS: &[EditorBuiltinMethodSpec] = &[
+        EditorBuiltinMethodSpec {
+            name: "insert",
+            signature: "(K, V): opt[V]",
+        },
+        EditorBuiltinMethodSpec {
+            name: "get",
+            signature: "(K): opt[V]",
+        },
+        EditorBuiltinMethodSpec {
+            name: "remove",
+            signature: "(K): opt[V]",
+        },
+        EditorBuiltinMethodSpec {
+            name: "contains",
+            signature: "(K): bol",
+        },
+        EditorBuiltinMethodSpec {
+            name: "clear",
+            signature: "(): non",
+        },
+        EditorBuiltinMethodSpec {
+            name: "keys",
+            signature: "(): vec[K]",
+        },
+        EditorBuiltinMethodSpec {
+            name: "values",
+            signature: "(): vec[V]",
+        },
+    ];
+    const REL_METHODS: &[EditorBuiltinMethodSpec] = &[
+        EditorBuiltinMethodSpec {
+            name: "add",
+            signature: "(...): non",
+        },
+        EditorBuiltinMethodSpec {
+            name: "remove",
+            signature: "(...): non",
+        },
+        EditorBuiltinMethodSpec {
+            name: "has",
+            signature: "(...): bol",
+        },
+        EditorBuiltinMethodSpec {
+            name: "len",
+            signature: "(): int",
+        },
+    ];
+    match family {
+        EditorTypeFamily::Vector => VEC_METHODS,
+        EditorTypeFamily::Map => MAP_METHODS,
+        EditorTypeFamily::Relation => REL_METHODS,
+        _ => &[],
+    }
+}
+
+pub fn editor_intrinsic_available_for_board(
+    model: TypecheckCapabilityModel,
+    board: Option<fol_types::TargetBoard>,
+    intrinsic: EditorIntrinsicInfo,
+) -> bool {
+    if !editor_intrinsic_available_in_model(model, intrinsic) {
+        return false;
+    }
+    let Ok(entry) = fol_intrinsics::select_intrinsic(intrinsic.surface, intrinsic.name) else {
+        return false;
+    };
+    if entry.category == fol_intrinsics::IntrinsicCategory::Device {
+        return board.is_some() && entry.name.starts_with("board_");
+    }
+    true
 }
 
 pub fn editor_processor_keyword_available_in_model(

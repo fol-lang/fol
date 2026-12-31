@@ -30,7 +30,7 @@ impl FormatOptions {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum IndentDelim {
-    Brace,
+    Brace { indented: bool },
     Paren { indented: bool },
     Bracket { indented: bool },
 }
@@ -52,9 +52,119 @@ fn is_asm_arm_open(masked_line: &str) -> bool {
         || lhs.starts_with("riscv64+")
 }
 
-fn is_asm_arm_close(raw_line: &str) -> bool {
-    let code = raw_line.split(';').next().unwrap_or(raw_line).trim();
-    code == "};" || code == "}"
+fn is_asm_decl_open(masked_line: &str) -> bool {
+    let trimmed = masked_line.trim_start();
+    (trimmed.starts_with("asm[") || trimmed.starts_with("asm "))
+        && trimmed.trim_end().ends_with('{')
+}
+
+fn is_asm_arm_close(masked_line: &str) -> bool {
+    let trimmed = masked_line.trim();
+    trimmed == "};" || trimmed == "}"
+}
+
+fn line_starts_with_continuation_op(masked_line: &str) -> bool {
+    let trimmed = masked_line.trim_start();
+    if trimmed.starts_with("+ ")
+        || trimmed.starts_with("&& ")
+        || trimmed.starts_with("|| ")
+        || trimmed.starts_with("-> ")
+        || trimmed.starts_with("<-> ")
+    {
+        return true;
+    }
+    let first_word = trimmed
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .next()
+        .unwrap_or("");
+    matches!(first_word, "and" | "or")
+        && trimmed
+            .as_bytes()
+            .get(first_word.len())
+            .is_some_and(|b| b.is_ascii_whitespace())
+}
+
+fn line_is_quantifier_header(masked_line: &str) -> bool {
+    let trimmed = masked_line.trim();
+    (trimmed.starts_with("all ") || trimmed.starts_with("exi ")) && trimmed.ends_with(',')
+}
+
+fn line_ends_with_comparison_op(masked_line: &str) -> bool {
+    let trimmed = masked_line.trim_end();
+    trimmed.ends_with("==")
+        || trimmed.ends_with("!=")
+        || trimmed.ends_with("<=")
+        || trimmed.ends_with(">=")
+}
+
+fn line_ends_with_continuation(masked_line: &str) -> bool {
+    let trimmed = masked_line.trim_end();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.ends_with('{')
+        || trimmed.ends_with('}')
+        || trimmed.ends_with(';')
+        || trimmed.ends_with(')')
+        || trimmed.ends_with(']')
+    {
+        return false;
+    }
+    if trimmed.ends_with("<->")
+        || trimmed.ends_with("->")
+        || trimmed.ends_with("==")
+        || trimmed.ends_with("!=")
+        || trimmed.ends_with("<=")
+        || trimmed.ends_with(">=")
+        || trimmed.ends_with("&&")
+        || trimmed.ends_with("||")
+        || trimmed.ends_with(':')
+        || trimmed.ends_with('=')
+        || trimmed.ends_with('+')
+        || trimmed.ends_with('-')
+        || trimmed.ends_with('*')
+        || trimmed.ends_with('/')
+        || trimmed.ends_with('|')
+    {
+        return true;
+    }
+    let last_word = trimmed
+        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .next()
+        .unwrap_or("");
+    matches!(last_word, "and" | "or")
+}
+
+fn line_ends_statement_or_block(masked_line: &str) -> bool {
+    let trimmed = masked_line.trim_end();
+    trimmed.ends_with(';') || trimmed.ends_with('{') || trimmed.ends_with('}')
+}
+
+fn update_continuation_state(masked_line: &str, cont_depth: &mut usize, rhs_cont: &mut bool) {
+    let trimmed = masked_line.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    *rhs_cont = false;
+    if line_ends_statement_or_block(trimmed) {
+        *cont_depth = 0;
+        return;
+    }
+    if line_is_quantifier_header(trimmed) {
+        *cont_depth = (*cont_depth).max(1) + 1;
+        return;
+    }
+    if *cont_depth > 0 && line_ends_with_comparison_op(trimmed) {
+        *rhs_cont = true;
+        return;
+    }
+    if line_ends_with_continuation(trimmed) {
+        *cont_depth = (*cont_depth).max(1);
+    }
+}
+
+fn line_starts_with_closing_brace(masked_line: &str) -> bool {
+    masked_line.trim_start().starts_with('}')
 }
 
 pub fn format_document(text: &str) -> String {
@@ -75,23 +185,31 @@ pub fn format_document_with_options(text: &str, options: FormatOptions) -> Strin
         .collect::<Vec<_>>();
     let mut stack: Vec<(IndentDelim, usize)> = Vec::new();
     let mut lines: Vec<String> = Vec::new();
+    let mut asm_block_depth: Option<usize> = None;
     let mut in_asm_arm = false;
+    let mut cont_depth = 0usize;
+    let mut rhs_cont = false;
 
     for (line_index, raw_line) in normalized.split('\n').enumerate() {
         let protection = source_scan.lines[line_index];
         let trimmed = raw_line.trim();
+        let masked_line = masked_lines
+            .get(line_index)
+            .map(String::as_str)
+            .unwrap_or("");
 
         if in_asm_arm {
-            if is_asm_arm_close(raw_line) {
+            if is_asm_arm_close(masked_line) {
                 in_asm_arm = false;
-                let masked_line = masked_lines
-                    .get(line_index)
-                    .map(String::as_str)
-                    .unwrap_or("");
                 let indent_depth = indent_depth_for_line(&stack, masked_line);
                 let indent = options.indent_unit(indent_depth);
                 lines.push(format!("{indent}{trimmed}"));
                 update_delim_stack(&mut stack, masked_line, line_index);
+                if asm_block_depth.is_some_and(|d| stack.len() < d) {
+                    asm_block_depth = None;
+                }
+                cont_depth = 0;
+                rhs_cont = false;
             } else {
                 lines.push(raw_line.trim_end().to_string());
             }
@@ -106,14 +224,20 @@ pub fn format_document_with_options(text: &str, options: FormatOptions) -> Strin
             if matches!(lines.last(), Some(previous) if !previous.is_empty()) {
                 lines.push(String::new());
             }
+            cont_depth = 0;
+            rhs_cont = false;
             continue;
         }
 
-        let masked_line = masked_lines
-            .get(line_index)
-            .map(String::as_str)
-            .unwrap_or("");
-        let indent_depth = indent_depth_for_line(&stack, masked_line);
+        let base_depth = indent_depth_for_line(&stack, masked_line);
+        let extra_cont = if line_starts_with_closing_brace(masked_line) {
+            0
+        } else if cont_depth == 0 && line_starts_with_continuation_op(masked_line) {
+            1
+        } else {
+            cont_depth + usize::from(rhs_cont)
+        };
+        let indent_depth = base_depth + extra_cont;
         if protection.starts_protected {
             lines.push(raw_line.to_string());
         } else {
@@ -125,9 +249,19 @@ pub fn format_document_with_options(text: &str, options: FormatOptions) -> Strin
             };
             lines.push(format!("{indent}{content}"));
         }
+        let opens_asm = is_asm_decl_open(masked_line);
         update_delim_stack(&mut stack, masked_line, line_index);
-        if is_asm_arm_open(masked_line) {
+        if opens_asm && asm_block_depth.is_none() {
+            asm_block_depth = Some(stack.len());
+        } else if asm_block_depth.is_some_and(|d| stack.len() < d) {
+            asm_block_depth = None;
+        }
+        if asm_block_depth.is_some() && is_asm_arm_open(masked_line) {
             in_asm_arm = true;
+            cont_depth = 0;
+            rhs_cont = false;
+        } else {
+            update_continuation_state(masked_line, &mut cont_depth, &mut rhs_cont);
         }
     }
 
@@ -142,8 +276,6 @@ pub fn format_document_with_options(text: &str, options: FormatOptions) -> Strin
     if lines.is_empty() {
         String::new()
     } else if has_unclosed || ends_in_protected_content {
-        // The document is structurally incomplete (for example mid-edit);
-        // keep the truncated tail instead of appending a terminator inside it.
         let joined = lines.join("\n");
         if joined.ends_with('\n') {
             joined
@@ -158,7 +290,25 @@ pub fn format_document_with_options(text: &str, options: FormatOptions) -> Strin
             .rev()
             .find(|(_, ch)| !ch.is_whitespace())
         {
-            if last_code != ';' {
+            let incomplete_tail = matches!(
+                last_code,
+                ';' | '='
+                    | ':'
+                    | ','
+                    | '('
+                    | '['
+                    | '{'
+                    | '+'
+                    | '-'
+                    | '*'
+                    | '/'
+                    | '.'
+                    | '>'
+                    | '<'
+                    | '|'
+                    | '&'
+            );
+            if !incomplete_tail {
                 joined.insert(index + last_code.len_utf8(), ';');
             }
         }
@@ -203,17 +353,25 @@ pub fn range_formatting_edits(
     let masked_lines: Vec<&str> = source_scan.masked_code.split('\n').collect();
     let mut stack: Vec<(IndentDelim, usize)> = Vec::new();
     let mut edits = Vec::new();
+    let effective_end_line = if range.end.character == 0 && range.end.line > range.start.line {
+        range.end.line - 1
+    } else {
+        range.end.line
+    };
 
+    let mut asm_block_depth: Option<usize> = None;
     let mut in_asm_arm = false;
+    let mut cont_depth = 0usize;
+    let mut rhs_cont = false;
     for (line_index, raw_line) in raw_lines.iter().enumerate() {
         let protection = source_scan.lines[line_index];
         let masked_line = masked_lines.get(line_index).copied().unwrap_or("");
         let line_num = line_index as u32;
 
         if in_asm_arm {
-            if is_asm_arm_close(raw_line) {
+            if is_asm_arm_close(masked_line) {
                 in_asm_arm = false;
-                if line_num >= range.start.line && line_num <= range.end.line {
+                if line_num >= range.start.line && line_num <= effective_end_line {
                     let indent_depth = indent_depth_for_line(&stack, masked_line);
                     let formatted_line =
                         format!("{}{}", options.indent_unit(indent_depth), raw_line.trim());
@@ -235,19 +393,32 @@ pub fn range_formatting_edits(
                     }
                 }
                 update_delim_stack(&mut stack, masked_line, line_index);
+                if asm_block_depth.is_some_and(|d| stack.len() < d) {
+                    asm_block_depth = None;
+                }
+                cont_depth = 0;
+                rhs_cont = false;
             }
             continue;
         }
 
         if line_num >= range.start.line
-            && line_num <= range.end.line
+            && line_num <= effective_end_line
             && !protection.starts_protected
         {
             let trimmed = raw_line.trim();
             let formatted_line = if trimmed.is_empty() {
                 String::new()
             } else {
-                let indent_depth = indent_depth_for_line(&stack, masked_line);
+                let base_depth = indent_depth_for_line(&stack, masked_line);
+                let extra_cont = if line_starts_with_closing_brace(masked_line) {
+                    0
+                } else if cont_depth == 0 && line_starts_with_continuation_op(masked_line) {
+                    1
+                } else {
+                    cont_depth + usize::from(rhs_cont)
+                };
+                let indent_depth = base_depth + extra_cont;
                 let indent = options.indent_unit(indent_depth);
                 let content = if protection.ends_protected {
                     raw_line.trim_start()
@@ -273,12 +444,105 @@ pub fn range_formatting_edits(
                 });
             }
         }
+        let opens_asm = is_asm_decl_open(masked_line);
         update_delim_stack(&mut stack, masked_line, line_index);
-        if is_asm_arm_open(masked_line) {
+        if opens_asm && asm_block_depth.is_none() {
+            asm_block_depth = Some(stack.len());
+        } else if asm_block_depth.is_some_and(|d| stack.len() < d) {
+            asm_block_depth = None;
+        }
+        if asm_block_depth.is_some() && is_asm_arm_open(masked_line) {
             in_asm_arm = true;
+            cont_depth = 0;
+            rhs_cont = false;
+        } else if raw_line.trim().is_empty() {
+            cont_depth = 0;
+            rhs_cont = false;
+        } else {
+            update_continuation_state(masked_line, &mut cont_depth, &mut rhs_cont);
         }
     }
     edits
+}
+
+pub fn on_type_newline_edits(
+    text: &str,
+    target_line: u32,
+    options: FormatOptions,
+) -> Vec<crate::LspTextEdit> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let source_scan = scan_source(&normalized);
+    let raw_lines: Vec<&str> = normalized.split('\n').collect();
+    let masked_lines: Vec<&str> = source_scan.masked_code.split('\n').collect();
+    let target_idx = target_line as usize;
+    if target_idx >= raw_lines.len() {
+        return Vec::new();
+    }
+    let mut stack: Vec<(IndentDelim, usize)> = Vec::new();
+    let mut asm_block_depth: Option<usize> = None;
+    let mut in_asm_arm = false;
+    for (line_index, raw_line) in raw_lines.iter().enumerate() {
+        let protection = source_scan.lines[line_index];
+        let masked_line = masked_lines.get(line_index).copied().unwrap_or("");
+        if line_index == target_idx {
+            if in_asm_arm || protection.starts_protected {
+                return Vec::new();
+            }
+            let trimmed = raw_line.trim();
+            let desired = if trimmed.is_empty() {
+                options.indent_unit(indent_depth_for_line(&stack, ""))
+            } else {
+                let indent = options.indent_unit(indent_depth_for_line(&stack, masked_line));
+                let content = if protection.ends_protected {
+                    raw_line.trim_start()
+                } else {
+                    trimmed
+                };
+                format!("{indent}{content}")
+            };
+            if desired == *raw_line {
+                return Vec::new();
+            }
+            let line_utf16_len = raw_line.encode_utf16().count() as u32;
+            return vec![crate::LspTextEdit {
+                range: LspRange {
+                    start: LspPosition {
+                        line: target_line,
+                        character: 0,
+                    },
+                    end: LspPosition {
+                        line: target_line,
+                        character: line_utf16_len,
+                    },
+                },
+                new_text: desired,
+            }];
+        }
+        if in_asm_arm {
+            if is_asm_arm_close(masked_line) {
+                in_asm_arm = false;
+                update_delim_stack(&mut stack, masked_line, line_index);
+                if asm_block_depth.is_some_and(|d| stack.len() < d) {
+                    asm_block_depth = None;
+                }
+            }
+            continue;
+        }
+        let opens_asm = is_asm_decl_open(masked_line);
+        update_delim_stack(&mut stack, masked_line, line_index);
+        if opens_asm && asm_block_depth.is_none() {
+            asm_block_depth = Some(stack.len());
+        } else if asm_block_depth.is_some_and(|d| stack.len() < d) {
+            asm_block_depth = None;
+        }
+        if asm_block_depth.is_some() && is_asm_arm_open(masked_line) {
+            in_asm_arm = true;
+        }
+    }
+    Vec::new()
 }
 
 pub fn format_document_check(path: &std::path::Path) -> EditorResult<FormatResult> {
@@ -393,7 +657,20 @@ pub fn format_unified_diff(path: &std::path::Path, original: &str, formatted: &s
         .filter_map(|(idx, (tag, _))| (*tag != ' ').then_some(idx))
         .collect();
     if changed_indices.is_empty() {
-        return String::new();
+        // Line text matches under `.lines()`, so only line endings (`\r\n`) or trailing newline differ.
+        let mut out = format!("--- a/{}\n+++ b/{}\n", path.display(), path.display());
+        if let Some(last) = a.last() {
+            let line_no = a.len();
+            out.push_str(&format!("@@ -{line_no},1 +{line_no},1 @@\n"));
+            out.push_str(&format!("-{last}\n"));
+            if !original.ends_with('\n') {
+                out.push_str("\\ No newline at end of file\n");
+            } else if original.contains("\r\n") {
+                out.push_str("\\ CRLF line endings normalized to LF\n");
+            }
+            out.push_str(&format!("+{last}\n"));
+        }
+        return out;
     }
 
     let mut out = format!("--- a/{}\n+++ b/{}\n", path.display(), path.display());
@@ -463,8 +740,11 @@ impl FormatResult {
     }
 
     pub fn changed_line_count(&self) -> usize {
-        let original = self.original.lines().collect::<Vec<_>>();
-        let formatted = self.formatted.lines().collect::<Vec<_>>();
+        if self.original == self.formatted {
+            return 0;
+        }
+        let original = self.original.split('\n').collect::<Vec<_>>();
+        let formatted = self.formatted.split('\n').collect::<Vec<_>>();
         let shared = original.len().min(formatted.len());
         let mut changed = 0usize;
         for index in 0..shared {
@@ -472,7 +752,7 @@ impl FormatResult {
                 changed += 1;
             }
         }
-        changed + original.len().abs_diff(formatted.len())
+        (changed + original.len().abs_diff(formatted.len())).max(1)
     }
 }
 
@@ -482,7 +762,7 @@ fn indent_depth_for_line(stack: &[(IndentDelim, usize)], masked_line: &str) -> u
         .filter(|(delim, _)| {
             matches!(
                 delim,
-                IndentDelim::Brace
+                IndentDelim::Brace { indented: true }
                     | IndentDelim::Paren { indented: true }
                     | IndentDelim::Bracket { indented: true }
             )
@@ -494,10 +774,11 @@ fn indent_depth_for_line(stack: &[(IndentDelim, usize)], masked_line: &str) -> u
             '}' => {
                 if let Some(pos) = preview
                     .iter()
-                    .rposition(|d| matches!(d, IndentDelim::Brace))
+                    .rposition(|d| matches!(d, IndentDelim::Brace { .. }))
                 {
-                    preview.remove(pos);
-                    depth = depth.saturating_sub(1);
+                    if matches!(preview.remove(pos), IndentDelim::Brace { indented: true }) {
+                        depth = depth.saturating_sub(1);
+                    }
                 }
             }
             ')' => {
@@ -529,13 +810,13 @@ fn indent_depth_for_line(stack: &[(IndentDelim, usize)], masked_line: &str) -> u
 fn update_delim_stack(stack: &mut Vec<(IndentDelim, usize)>, masked_line: &str, line_index: usize) {
     for ch in masked_line.chars() {
         match ch {
-            '{' => stack.push((IndentDelim::Brace, line_index)),
+            '{' => stack.push((IndentDelim::Brace { indented: true }, line_index)),
             '(' => stack.push((IndentDelim::Paren { indented: true }, line_index)),
             '[' => stack.push((IndentDelim::Bracket { indented: true }, line_index)),
             '}' => {
                 if let Some(pos) = stack
                     .iter()
-                    .rposition(|(d, _)| matches!(d, IndentDelim::Brace))
+                    .rposition(|(d, _)| matches!(d, IndentDelim::Brace { .. }))
                 {
                     stack.remove(pos);
                 }
@@ -559,17 +840,18 @@ fn update_delim_stack(stack: &mut Vec<(IndentDelim, usize)>, masked_line: &str, 
             _ => {}
         }
     }
-    if let Some(last_brace) = stack
-        .iter()
-        .rposition(|(d, l)| matches!(d, IndentDelim::Brace) && *l == line_index)
-    {
-        for (delim, opened_line) in &mut stack[..last_brace] {
-            if *opened_line == line_index {
-                match delim {
-                    IndentDelim::Paren { indented } | IndentDelim::Bracket { indented } => {
+    let mut saw_indent_on_line = false;
+    for (delim, opened_line) in stack.iter_mut().rev() {
+        if *opened_line == line_index {
+            match delim {
+                IndentDelim::Brace { indented }
+                | IndentDelim::Paren { indented }
+                | IndentDelim::Bracket { indented } => {
+                    if saw_indent_on_line {
                         *indented = false;
+                    } else {
+                        saw_indent_on_line = true;
                     }
-                    IndentDelim::Brace => {}
                 }
             }
         }
@@ -983,6 +1265,95 @@ fun[] main(): int = {\n    return helper();\n};\n"
         assert!(
             diff.contains("--- a/main.fol") && diff.contains("@@ -1,3 +1,3 @@"),
             "{diff}"
+        );
+    }
+
+    #[test]
+    fn formatter_preserves_std_library_and_fixes_phase6_edge_cases() {
+        let thm = concat!(
+            "thm[exp] clamp_int_in_range(v, lo, hi: int):\n",
+            "    lo <= hi -> lo <= clamp_int(v, lo, hi) and clamp_int(v, lo, hi) <= hi = prf {\n",
+            "    fix h;\n",
+            "    lia;\n",
+            "};\n",
+        );
+        assert_eq!(format_document(thm), thm);
+
+        assert_eq!(
+            format_document("fun[] main(): int = {\n    var x: int = \n"),
+            "fun[] main(): int = {\n    var x: int =\n"
+        );
+        assert_eq!(format_document("var x: int = "), "var x: int =\n");
+
+        let crlf_diff = super::format_unified_diff(
+            std::path::Path::new("demo.fol"),
+            "fun[] main(): int = { return 0; };\r\n",
+            "fun[] main(): int = { return 0; };\n",
+        );
+        assert!(!crlf_diff.is_empty(), "CRLF diff must not be empty");
+        let no_nl = super::FormatResult {
+            canonical_path: std::path::PathBuf::from("demo.fol"),
+            original: "fun[] main(): int = { return 0; };".to_string(),
+            formatted: "fun[] main(): int = { return 0; };\n".to_string(),
+            changed: true,
+        };
+        assert_eq!(no_nl.changed_line_count(), 1);
+
+        let range_src = "fun[] main(): int = {\nreturn 1;\nreturn 2;\n};\n";
+        let edits = super::range_formatting_edits(
+            range_src,
+            crate::LspRange {
+                start: crate::LspPosition {
+                    line: 1,
+                    character: 0,
+                },
+                end: crate::LspPosition {
+                    line: 2,
+                    character: 0,
+                },
+            },
+            super::FormatOptions::default(),
+        );
+        assert_eq!(edits.len(), 1, "line 2 must be excluded: {edits:?}");
+        assert_eq!(edits[0].range.start.line, 1);
+
+        let scan =
+            crate::source_scan::scan_source("/*/ still comment { */ fun[] main(): int = {};\n");
+        assert_eq!(
+            scan.braces.len(),
+            2,
+            "brace inside /*/ comment must be ignored"
+        );
+
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .unwrap();
+        let std_root = repo_root.join("lang/library/std");
+        fn check_dir(dir: &std::path::Path, diffs: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    check_dir(&path, diffs);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("fol") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    let once = format_document(&text);
+                    let twice = format_document(&once);
+                    assert_eq!(once, twice, "not idempotent: {}", path.display());
+                    if once != text {
+                        diffs.push(path.display().to_string());
+                    }
+                }
+            }
+        }
+        let mut diffs = Vec::new();
+        check_dir(&std_root, &mut diffs);
+        assert!(
+            diffs.is_empty(),
+            "std/ files had formatter diffs ({}):\n{}",
+            diffs.len(),
+            diffs.join("\n")
         );
     }
 }

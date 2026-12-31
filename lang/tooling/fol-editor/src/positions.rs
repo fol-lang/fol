@@ -6,7 +6,6 @@
 
 use crate::{LspPosition, LspRange};
 
-#[cfg(test)]
 pub(crate) fn utf16_position_to_scalar(text: &str, position: LspPosition) -> Option<LspPosition> {
     let line = source_line(text, position.line)?;
     let character = utf16_character_to_scalar(line, position.character)?;
@@ -59,7 +58,7 @@ pub(crate) fn scalar_range_to_utf16(text: &str, range: LspRange) -> Option<LspRa
     })
 }
 
-pub(crate) fn utf16_character_to_byte(line: &str, character: u32) -> Option<usize> {
+pub(crate) fn utf16_character_to_byte_clamped(line: &str, character: u32) -> Option<usize> {
     let mut utf16_col = 0u32;
     for (byte_idx, ch) in line.char_indices() {
         if utf16_col == character {
@@ -71,7 +70,7 @@ pub(crate) fn utf16_character_to_byte(line: &str, character: u32) -> Option<usiz
         }
         utf16_col += width;
     }
-    (utf16_col == character).then_some(line.len())
+    Some(line.len())
 }
 
 pub(crate) fn scalar_position_to_offset(text: &str, position: LspPosition) -> Option<usize> {
@@ -81,7 +80,6 @@ pub(crate) fn scalar_position_to_offset(text: &str, position: LspPosition) -> Op
     Some(line_start + byte_in_line)
 }
 
-#[cfg(test)]
 pub(crate) fn utf16_position_to_offset(text: &str, position: LspPosition) -> Option<usize> {
     scalar_position_to_offset(text, utf16_position_to_scalar(text, position)?)
 }
@@ -184,22 +182,35 @@ pub(crate) fn scalar_semantic_tokens_to_utf16(text: &str, data: &[u32]) -> Optio
     let mut start = 0_u32;
     for chunk in data.chunks_exact(5) {
         if chunk[0] == 0 {
-            start = start.checked_add(chunk[1])?;
+            start = start.saturating_add(chunk[1]);
         } else {
-            line = line.checked_add(chunk[0])?;
+            line = line.saturating_add(chunk[0]);
             start = chunk[1];
         }
-        let line_text = index.line(text, line)?;
-        let utf16_start = scalar_character_to_utf16(line_text, start)?;
-        let scalar_end = start.checked_add(chunk[2])?;
-        let utf16_end = scalar_character_to_utf16(line_text, scalar_end)?;
-        absolute.push((
-            line,
-            utf16_start,
-            utf16_end.checked_sub(utf16_start)?,
-            chunk[3],
-            chunk[4],
-        ));
+        let Some(line_text) = index.line(text, line) else {
+            continue;
+        };
+        let line_chars = line_text.chars().count() as u32;
+        if start >= line_chars {
+            continue;
+        }
+        let scalar_end = start.saturating_add(chunk[2]).min(line_chars);
+        let Some(utf16_start) = scalar_character_to_utf16(line_text, start) else {
+            continue;
+        };
+        let Some(utf16_end) = scalar_character_to_utf16(line_text, scalar_end) else {
+            continue;
+        };
+        let utf16_len = utf16_end.saturating_sub(utf16_start);
+        if utf16_len == 0 {
+            continue;
+        }
+        if let Some(&(prev_line, prev_start, prev_len, _, _)) = absolute.last() {
+            if prev_line == line && utf16_start < prev_start + prev_len {
+                continue;
+            }
+        }
+        absolute.push((line, utf16_start, utf16_len, chunk[3], chunk[4]));
     }
 
     let mut converted = Vec::with_capacity(data.len());

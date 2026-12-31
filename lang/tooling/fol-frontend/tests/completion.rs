@@ -75,3 +75,34 @@ fn tool_completion_json_envelope_carries_the_script() {
     assert!(rendered.contains("\"payload\""), "rendered: {rendered}");
     assert!(rendered.contains("#compdef fol"), "rendered: {rendered}");
 }
+
+#[test]
+fn phase7_completions_include_self_aliases_and_strip_leading_overrides() {
+    let top = internal_complete_matches(&["s".to_string()]);
+    assert!(top.contains(&"self".to_string()));
+    let self_subs = internal_complete_matches(&["self".to_string(), "".to_string()]);
+    for sub in [
+        "install", "link", "default", "list", "remove", "which", "update",
+    ] {
+        assert!(
+            self_subs.contains(&sub.to_string()),
+            "missing self sub {sub}"
+        );
+    }
+    let editors = internal_complete_matches(&[
+        "+dev".to_string(),
+        "--output".to_string(),
+        "json".to_string(),
+        "tool".to_string(),
+        "editor-setup".to_string(),
+        "".to_string(),
+    ]);
+    for name in ["nvim", "neovim", "helix", "hx", "zed", "vscode", "code"] {
+        assert!(editors.contains(&name.to_string()), "missing {name}");
+    }
+    let shells =
+        internal_complete_matches(&["tool".to_string(), "completion".to_string(), "".to_string()]);
+    for sh in ["bash", "zsh", "fish"] {
+        assert!(shells.contains(&sh.to_string()), "missing shell {sh}");
+    }
+}

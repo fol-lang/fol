@@ -244,6 +244,7 @@ pub struct EditorFormatCommand {
 pub struct EditorSetupCommand {
     pub editor: String,
     pub out_dir: Option<String>,
+    pub force: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -267,6 +268,7 @@ pub struct EditorRenameCommand {
     pub line: u32,
     pub character: u32,
     pub new_name: String,
+    pub apply: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

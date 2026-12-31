@@ -30,6 +30,9 @@ pub struct ProofOptions {
     pub deny_admit: bool,
     /// Record per-tactic goal views for interactive `goals_at` queries.
     pub record_trace: bool,
+    /// When set, bypass the verdict cache only for this theorem path and stop
+    /// once it has been traced, replaying earlier theorems from cache.
+    pub trace_target: Option<String>,
 }
 
 /// A V-family error with the file position it points at.
@@ -368,7 +371,11 @@ pub fn check(
     flush(&mut session, reflector.as_mut(), &mut out, false);
     let mut axiom_memo = fol_kernel::hash::FxMap::default();
     let jobs = proof_jobs();
+    let mut target_done = false;
     for wave in partition_decl_waves(&input.decls, &input.conformances) {
+        if target_done {
+            break;
+        }
         if wave.len() <= 1 || jobs <= 1 {
             for idx in wave {
                 let d = &input.decls[idx];
@@ -396,7 +403,12 @@ pub fn check(
                     out.verdicts.push(verdict);
                     continue;
                 }
-                let report = session.check_module_cached(&d.module, Some(&mut cache));
+                let is_trace_target = opts.trace_target.as_deref() == Some(d.path.as_str());
+                let report = if is_trace_target {
+                    session.check_module_cached(&d.module, None)
+                } else {
+                    session.check_module_cached(&d.module, Some(&mut cache))
+                };
                 finish_decl_report(
                     &mut session,
                     reflector.as_mut(),
@@ -408,6 +420,10 @@ pub fn check(
                     &mut axiom_memo,
                     &mut out,
                 );
+                if is_trace_target {
+                    target_done = true;
+                    break;
+                }
             }
         } else {
             enum WaveSlot {
@@ -429,12 +445,15 @@ pub fn check(
                     slots.push(WaveSlot::PreflightErr(err));
                     continue;
                 }
-                if let Some(report) = session.try_replay_module_cached(&d.module, &cache) {
-                    slots.push(WaveSlot::Cached(report));
-                } else {
-                    slots.push(WaveSlot::Pending);
-                    pending_slots.push((slot_idx, decl_idx));
+                let is_trace_target = opts.trace_target.as_deref() == Some(d.path.as_str());
+                if !is_trace_target {
+                    if let Some(report) = session.try_replay_module_cached(&d.module, &cache) {
+                        slots.push(WaveSlot::Cached(report));
+                        continue;
+                    }
                 }
+                slots.push(WaveSlot::Pending);
+                pending_slots.push((slot_idx, decl_idx));
             }
 
             let mut parallel_results: Vec<Option<crate::session::ParallelThmResult>> =
@@ -508,17 +527,19 @@ pub fn check(
                         );
                     }
                     WaveSlot::Pending => {
+                        let is_trace_target = opts.trace_target.as_deref() == Some(d.path.as_str());
+                        let cache_opt = (!is_trace_target).then_some(&mut cache);
                         let report = match parallel_results[slot_idx].take() {
                             Some(res) => {
-                                match session.commit_parallel_thm(&d.module, res, Some(&mut cache))
-                                {
+                                match session.commit_parallel_thm(&d.module, res, cache_opt) {
                                     Ok(report) => report,
-                                    Err(()) => {
-                                        session.check_module_cached(&d.module, Some(&mut cache))
-                                    }
+                                    Err(()) => session.check_module_cached(
+                                        &d.module,
+                                        (!is_trace_target).then_some(&mut cache),
+                                    ),
                                 }
                             }
-                            None => session.check_module_cached(&d.module, Some(&mut cache)),
+                            None => session.check_module_cached(&d.module, cache_opt),
                         };
                         finish_decl_report(
                             &mut session,
@@ -531,6 +552,9 @@ pub fn check(
                             &mut axiom_memo,
                             &mut out,
                         );
+                        if is_trace_target {
+                            target_done = true;
+                        }
                     }
                 }
             }
@@ -608,6 +632,10 @@ pub fn check(
                 ));
             }
         }
+    }
+    if opts.trace_target.is_some() {
+        out.session = Some(session);
+        return out;
     }
     if let Some(p) = &opts.cache_path {
         write_cache(p, &cache);

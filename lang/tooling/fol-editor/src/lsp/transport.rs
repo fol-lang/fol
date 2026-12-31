@@ -77,8 +77,13 @@ pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write + Send>(
     let shared_writer = Mutex::new(writer);
     let uri_gens: Mutex<std::collections::BTreeMap<String, u64>> =
         Mutex::new(std::collections::BTreeMap::new());
+    let completed_proof_diags: Mutex<
+        std::collections::BTreeMap<String, (i32, Vec<crate::LspDiagnostic>)>,
+    > = Mutex::new(std::collections::BTreeMap::new());
     let next_token_id = AtomicU64::new(0);
-    let mut client_supports_progress = true;
+    let next_server_req_id = AtomicU64::new(1);
+    let mut client_supports_progress = false;
+    let mut server_initialized = false;
 
     let bump_uri_gen = |gens: &Mutex<std::collections::BTreeMap<String, u64>>, uri: &str| -> u64 {
         let mut map = gens.lock().expect("uri gen lock");
@@ -105,6 +110,7 @@ pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write + Send>(
             let (tx, rx) = mpsc::channel::<(u64, Option<String>, BackgroundProofJob)>();
             let writer_ref = &shared_writer;
             let gens_ref = &uri_gens;
+            let completed_ref = &completed_proof_diags;
             let handle = scope.spawn(move || {
                 while let Ok((gen, progress_token, job)) = rx.recv() {
                     if !is_current_gen(gens_ref, &job.uri, gen) {
@@ -163,9 +169,13 @@ pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write + Send>(
                             }
                             merged.push(warn);
                         }
+                        let deduped = dedup_lsp_diagnostics(merged);
+                        if let Ok(mut slot) = completed_ref.lock() {
+                            slot.insert(job.uri.clone(), (job.document_version, deduped.clone()));
+                        }
                         let params = LspPublishDiagnosticsParams {
                             uri: job.uri,
-                            diagnostics: dedup_lsp_diagnostics(merged),
+                            diagnostics: deduped,
                         };
                         if let Ok(val) = fol_json::to_value(params) {
                             let _ = write_locked_message(
@@ -197,6 +207,12 @@ pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write + Send>(
 
         let loop_result = (|| -> EditorResult<()> {
             while let Some(payload) = read_jsonrpc_payload(&mut reader)? {
+                if let Ok(mut pending) = completed_proof_diags.lock() {
+                    for (uri, (version, diags)) in std::mem::take(&mut *pending) {
+                        server.apply_async_proof_diagnostics(&uri, version, diags);
+                    }
+                }
+
                 let value: fol_json::Value = match fol_json::from_slice(&payload) {
                     Ok(value) => value,
                     Err(error) => {
@@ -221,6 +237,23 @@ pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write + Send>(
                 }
 
                 let raw_id = value.get("id").cloned();
+                let has_method = value.get("method").is_some();
+                let is_response = value.get("result").is_some() || value.get("error").is_some();
+
+                if raw_id.is_some() && !has_method && is_response {
+                    continue;
+                }
+
+                if matches!(raw_id.as_ref(), Some(fol_json::Value::Null)) {
+                    write_locked_error(
+                        &shared_writer,
+                        fol_json::Value::Null,
+                        -32600,
+                        "invalid JSON-RPC request: id must not be null".to_string(),
+                    )?;
+                    continue;
+                }
+
                 let has_request_id = matches!(raw_id.as_ref(), Some(id) if !id.is_null());
 
                 if has_request_id {
@@ -242,17 +275,34 @@ pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write + Send>(
                             continue;
                         }
                     };
+                    if !server_initialized
+                        && request.method != "initialize"
+                        && request.method != "exit"
+                    {
+                        write_locked_message(
+                            &shared_writer,
+                            &JsonRpcResponse {
+                                jsonrpc: "2.0".to_string(),
+                                id: request.id,
+                                result: None,
+                                error: Some(JsonRpcError {
+                                    code: -32002,
+                                    message: "server not initialized".to_string(),
+                                }),
+                            },
+                        )?;
+                        continue;
+                    }
                     if request.method == "initialize" {
-                        if let Some(wdp) = request
+                        server_initialized = true;
+                        client_supports_progress = request
                             .params
                             .as_ref()
                             .and_then(|p| p.get("capabilities"))
                             .and_then(|c| c.get("window"))
                             .and_then(|w| w.get("workDoneProgress"))
                             .and_then(|v| v.as_bool())
-                        {
-                            client_supports_progress = wdp;
-                        }
+                            .unwrap_or(false);
                     }
                     let id = request.id.clone();
                     match server.handle_request(request) {
@@ -297,19 +347,27 @@ pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write + Send>(
                         .and_then(|u| u.as_str())
                         .map(str::to_string);
 
-                    if method == "textDocument/didClose" {
-                        if let Some(uri) = notif_uri.as_deref() {
-                            let _ = bump_uri_gen(&uri_gens, uri);
-                        }
-                    } else if method == "workspace/didChangeWatchedFiles" {
+                    if matches!(
+                        method.as_str(),
+                        "textDocument/didChange"
+                            | "textDocument/didClose"
+                            | "workspace/didChangeWatchedFiles"
+                    ) {
                         bump_all_gens(&uri_gens);
                     }
 
-                    let Ok(diagnostics) = server.handle_notification(notification) else {
-                        if should_exit {
-                            break;
+                    let diagnostics = match server.handle_notification(notification) {
+                        Ok(diagnostics) => diagnostics,
+                        Err(error) => {
+                            eprintln!(
+                                "[fol-lsp] notification '{method}' failed: {}",
+                                error.message
+                            );
+                            if should_exit {
+                                break;
+                            }
+                            continue;
                         }
-                        continue;
                     };
                     for diagnostics in diagnostics {
                         write_locked_message(
@@ -334,6 +392,20 @@ pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write + Send>(
                                 let token = if client_supports_progress {
                                     let tok_id = next_token_id.fetch_add(1, Ordering::Relaxed) + 1;
                                     let tok = format!("fol-proof-{tok_id}");
+                                    let req_id = next_server_req_id.fetch_add(1, Ordering::Relaxed);
+                                    let _ = write_locked_message(
+                                        &shared_writer,
+                                        &JsonRpcRequest {
+                                            jsonrpc: "2.0".to_string(),
+                                            id: super::JsonRpcId::String(format!(
+                                                "fol-progress-create-{req_id}"
+                                            )),
+                                            method: "window/workDoneProgress/create".to_string(),
+                                            params: Some(fol_json::json!({
+                                                "token": tok,
+                                            })),
+                                        },
+                                    );
                                     let _ = emit_progress(
                                         &shared_writer,
                                         &tok,
@@ -547,6 +619,7 @@ mod tests {
 
     #[test]
     fn lsp_stdio_loop_recovers_from_errors_and_waits_for_exit_after_shutdown() {
+        let initialize = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}";
         let bad_json = "{not valid json";
         let bad_request = "{\"jsonrpc\":\"2.0\",\"id\":10}";
         let null_id_notification = "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"$/unknown\"}";
@@ -559,7 +632,8 @@ mod tests {
         let exit = "{\"jsonrpc\":\"2.0\",\"method\":\"exit\",\"params\":null}";
 
         let input = format!(
-            "{}{}{}{}{}{}{}{}",
+            "{}{}{}{}{}{}{}{}{}",
+            frame(initialize),
             frame(bad_json),
             frame(bad_request),
             frame(null_id_notification),

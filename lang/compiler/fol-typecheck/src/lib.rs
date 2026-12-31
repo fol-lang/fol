@@ -31,13 +31,14 @@ pub mod types;
 pub use builtins::BuiltinTypeIds;
 pub use config::{TypecheckCapabilityModel, TypecheckConfig};
 pub use editor::{
-    editor_builtin_type_names, editor_container_type_names, editor_declaration_keywords,
-    editor_implemented_intrinsics, editor_intrinsic_available_in_model, editor_model_capability,
-    editor_processor_keyword_available_in_model, editor_processor_keyword_infos,
-    editor_shell_type_names, editor_source_kind_names, editor_structured_type_infos,
-    editor_type_family_available_in_model, EditorIntrinsicInfo, EditorModelCapability,
-    EditorProcessorKeywordContext, EditorProcessorKeywordInfo, EditorStructuredTypeInfo,
-    EditorTypeFamily,
+    editor_builtin_type_names, editor_container_builtin_methods, editor_container_type_names,
+    editor_declaration_keywords, editor_implemented_intrinsics,
+    editor_intrinsic_available_for_board, editor_intrinsic_available_in_model,
+    editor_model_capability, editor_processor_keyword_available_in_model,
+    editor_processor_keyword_infos, editor_shell_type_names, editor_source_kind_names,
+    editor_structured_type_infos, editor_type_family_available_in_model, EditorBuiltinMethodSpec,
+    EditorIntrinsicInfo, EditorModelCapability, EditorProcessorKeywordContext,
+    EditorProcessorKeywordInfo, EditorStructuredTypeInfo, EditorTypeFamily,
 };
 pub use errors::{TypecheckError, TypecheckErrorKind};
 pub use exprs::controlflow::bool_arms_cover;

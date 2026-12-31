@@ -22,8 +22,9 @@ mod workspace;
 
 pub use commands::{
     editor_completion_file, editor_format_file, editor_highlight_file, editor_lsp_entrypoint,
-    editor_parse_file, editor_references_file, editor_rename_file, editor_semantic_tokens_file,
-    editor_symbols_file, editor_tree_generate_bundle, EditorCommandSummary,
+    editor_parse_file, editor_references_file, editor_rename_file, editor_rename_file_with_options,
+    editor_semantic_tokens_file, editor_symbols_file, editor_tree_generate_bundle,
+    EditorCommandSummary,
 };
 pub use convert::{
     dedup_lsp_diagnostics, diagnostic_to_lsp, location_to_range, LspDiagnostic,
@@ -63,7 +64,7 @@ pub use lsp::{
 };
 pub use paths::{EditorDocumentPath, EditorDocumentUri};
 pub use session::{EditorConfig, EditorSession};
-pub use setup::{editor_setup_command, editor_setup_files};
+pub use setup::{editor_setup_command, editor_setup_command_with_options, editor_setup_files};
 pub use tree_sitter::{
     fol_tree_sitter_config, fol_tree_sitter_corpus, fol_tree_sitter_folds_query,
     fol_tree_sitter_grammar, fol_tree_sitter_highlights_query, fol_tree_sitter_indents_query,
@@ -311,7 +312,7 @@ mod tests {
         assert!(!rendered.contains("\"method\":\"initialize\""));
         assert!(rendered.contains("\"hoverProvider\":true"));
         assert!(rendered.contains("\"documentFormattingProvider\":true"));
-        assert!(!rendered.contains("\"rangeFormattingProvider\":true"));
+        assert!(rendered.contains("\"documentRangeFormattingProvider\":true"));
         assert!(rendered.contains("\"codeActionProvider\":true"));
         assert!(rendered.contains("\"workspaceSymbolProvider\":true"));
         assert!(rendered.contains("\"signatureHelpProvider\""));
@@ -387,7 +388,7 @@ mod tests {
         .unwrap();
         let rendered = String::from_utf8(output).unwrap();
         assert!(rendered.contains("\"documentFormattingProvider\":true"));
-        assert!(!rendered.contains("\"rangeFormattingProvider\":true"));
+        assert!(rendered.contains("\"documentRangeFormattingProvider\":true"));
         assert!(rendered.contains("\"codeActionProvider\":true"));
         assert!(rendered.contains("\"workspaceSymbolProvider\":true"));
         assert!(rendered.contains("\"signatureHelpProvider\""));

@@ -1204,7 +1204,14 @@ fn dispatch(override_spec: Option<&str>, rest: &[String]) -> i32 {
         Ok(toolchain) => toolchain,
         Err(message) => {
             if help_like && override_spec.is_none() {
-                print_fallback_help();
+                if rest
+                    .first()
+                    .is_some_and(|arg| matches!(arg.as_str(), "-V" | "--version"))
+                {
+                    println!("fol {} (toolchain manager)", env!("CARGO_PKG_VERSION"));
+                } else {
+                    print_fallback_help();
+                }
                 return 0;
             }
             return fail(&message);
@@ -1446,7 +1453,7 @@ fn install_from_source(home: &Path, spec: &Spec, repo: &Path) -> Result<(), Stri
     validate_toolchain_layout(staged_root)?;
     swap_into_place(staged_root, &destination, &root)?;
     progress.finish();
-    println!(
+    eprintln!(
         "{} installed fol {} {} {} {}",
         styled("30;42;1", " OK "),
         styled("1", spec.bare()),
@@ -1529,7 +1536,7 @@ fn install_from_network(home: &Path, spec: &Spec) -> Result<(), String> {
         .map_err(|error| format!("the archive from {archive_url} is incomplete: {error}"))?;
     swap_into_place(&unpacked, &destination, &root)?;
     progress.finish();
-    println!(
+    eprintln!(
         "{} fetched fol {} {} {}",
         styled("30;42;1", " OK "),
         styled("1", version),

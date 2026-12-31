@@ -370,8 +370,8 @@ fn lsp_server_emits_code_lenses_for_theorems_asm_standards_and_main() {
         "expected std implementation count lens, got {titles:?}"
     );
     assert!(
-        titles.contains(&"▶ Run"),
-        "expected Run lens on main, got {titles:?}"
+        !titles.contains(&"▶ Run"),
+        "dead Run stub lens should be removed, got {titles:?}"
     );
     fs::remove_dir_all(root).ok();
 }
@@ -435,12 +435,13 @@ fn lsp_server_ignores_comment_braces_for_folding_and_selection() {
         .result
         .unwrap();
     let folds: Vec<LspFoldingRange> = fol_json::from_value(folding_value).unwrap();
+    let code_folds: Vec<_> = folds.iter().filter(|f| f.kind.is_none()).collect();
     assert_eq!(
-        folds.len(),
+        code_folds.len(),
         1,
-        "only the routine body should fold: {folds:?}"
+        "only the routine body should produce a code fold: {folds:?}"
     );
-    assert_eq!((folds[0].start_line, folds[0].end_line), (1, 6));
+    assert_eq!((code_folds[0].start_line, code_folds[0].end_line), (1, 6));
 
     let selection_value = server
         .handle_request(JsonRpcRequest {
@@ -578,9 +579,9 @@ fn selection_ranges_orders_same_line_nested_blocks_and_preserves_trailing_newlin
     }
     assert_eq!(chain.len(), 4, "word -> inner -> outer -> file: {chain:?}");
     assert_eq!(chain[1].start.character, 22);
-    assert_eq!(chain[1].end.character, 28);
+    assert_eq!(chain[1].end.character, 29);
     assert_eq!(chain[2].start.character, 20);
-    assert_eq!(chain[2].end.character, 30);
+    assert_eq!(chain[2].end.character, 31);
     assert_eq!(chain[3].end.line, 1);
     assert_eq!(chain[3].end.character, 0);
     fs::remove_dir_all(root).ok();
@@ -1174,6 +1175,19 @@ fn lsp_stdio_async_proof_worker_emits_progress_and_deferred_diagnostics_and_hand
         &mut input,
         fol_json::json!({
             "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "capabilities": {
+                    "window": { "workDoneProgress": true }
+                }
+            }
+        }),
+    );
+    push_msg(
+        &mut input,
+        fol_json::json!({
+            "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
             "params": {
                 "textDocument": {
@@ -1437,10 +1451,10 @@ fn lsp_smart_code_actions_auto_import_when_arms_mutability_organize_and_only_fil
         .expect("expected Fill missing when arms action");
     let inserted = &fill.edit.changes[&uri][0].new_text;
     assert!(
-        inserted.contains("is(Green)")
-            && inserted.contains("is(Blue)")
-            && !inserted.contains("is(Red)"),
-        "expected only missing Green/Blue arms, got: {inserted}"
+        inserted.contains("is (Color::Green)")
+            && inserted.contains("is (Color::Blue)")
+            && !inserted.contains("Red"),
+        "expected only missing Color::Green/Color::Blue arms, got: {inserted}"
     );
 
     // 4. Auto-import quickfix for missing `std::` import
@@ -1616,6 +1630,7 @@ fn lsp_3_17_range_tokens_on_type_formatting_linked_editing_and_pull_diagnostics(
             params: Some(
                 fol_json::to_value(crate::LspDocumentDiagnosticParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
+                    previous_result_id: None,
                 })
                 .unwrap(),
             ),
@@ -1628,4 +1643,278 @@ fn lsp_3_17_range_tokens_on_type_formatting_linked_editing_and_pull_diagnostics(
     assert!(report.items.is_empty());
 
     fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn phase1_corruption_stoppers_and_compiler_origins() {
+    let (root, uri) = sample_package_root("phase1_stoppers");
+    let source = "\
+typ Point: rec = {
+    x: int;
+};
+
+fun (Point) get(): int = {
+    fun inner(): int = {
+        return 1;
+    };
+    if (true) {
+        var inside_if: int = 2;
+        return inside_if + self.x + inner();
+    } else {
+        var inside_else: int = 3;
+        return inside_else;
+    }
+};
+
+fun[] main(): int = {
+    var pt: Point = { x = 1 };
+    return pt.get();
+};
+";
+    fs::write(root.join("src/main.fol"), source).unwrap();
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    let pubs = open_document(&mut server, uri.clone(), source);
+    let errors: Vec<_> = pubs
+        .iter()
+        .flat_map(|p| p.diagnostics.iter())
+        .filter(|d| d.severity == crate::LspDiagnosticSeverity::Error)
+        .collect();
+    assert!(errors.is_empty(), "expected clean compile: {errors:?}");
+
+    let pos_of = |haystack: &str, needle: &str| -> LspPosition {
+        let byte_idx = haystack.find(needle).expect("needle should exist");
+        let prefix = &haystack[..byte_idx];
+        let line = prefix.bytes().filter(|&b| b == b'\n').count() as u32;
+        let col = prefix.rsplit('\n').next().unwrap_or("").chars().count() as u32;
+        LspPosition {
+            line,
+            character: col,
+        }
+    };
+    let update_doc = |srv: &mut EditorLspServer, version: i32, text: &str| {
+        srv.handle_notification(crate::JsonRpcNotification {
+            jsonrpc: "2.0".to_string(),
+            method: "textDocument/didChange".to_string(),
+            params: Some(
+                fol_json::to_value(crate::LspDidChangeTextDocumentParams {
+                    text_document: crate::LspVersionedTextDocumentIdentifier {
+                        uri: uri.clone(),
+                        version,
+                    },
+                    content_changes: vec![crate::LspTextDocumentContentChangeEvent {
+                        range: None,
+                        range_length: None,
+                        text: text.to_string(),
+                    }],
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap();
+    };
+
+    // Nested fun must not abort typecheck of enclosing method: hover on self.x after inner() works
+    let parsed_uri = crate::EditorDocumentUri::parse(&uri).unwrap();
+    let sx_pos = pos_of(source, "self.x");
+    let hover = server
+        .hover(&parsed_uri, sx_pos)
+        .unwrap()
+        .expect("hover on self after nested fun should work");
+    assert!(hover.contents.contains("Point"), "hover: {hover:?}");
+
+    // linkedEditingRange must exclude synthetic `self`
+    let self_linked = server.linked_editing_ranges(&parsed_uri, sx_pos).unwrap();
+    assert!(
+        self_linked.is_none(),
+        "synthetic self must not get linkedEditingRange: {self_linked:?}"
+    );
+
+    // Local inside `if` block appears in completion inside that block
+    let if_pos = pos_of(source, "return inside_if");
+    let items = server.completion(&parsed_uri, if_pos, None).unwrap();
+    assert!(
+        items.items.iter().any(|i| i.label == "inside_if"),
+        "expected inside_if in completion: {:?}",
+        items.items.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+
+    // onTypeFormatting on `\n` computes indent without deleting leading whitespace on a blank line
+    let newline_src = "fun[] main(): int = {\n    \n};\n";
+    update_doc(&mut server, 2, newline_src);
+    let edits = server
+        .on_type_formatting(
+            &parsed_uri,
+            LspPosition {
+                line: 1,
+                character: 4,
+            },
+            "\n",
+            crate::FormatOptions {
+                tab_size: 4,
+                insert_spaces: true,
+            },
+        )
+        .unwrap();
+    assert!(
+        edits.is_empty() || edits.iter().all(|e| e.new_text == "    "),
+        "newline onTypeFormatting must not strip indent: {edits:?}"
+    );
+
+    // linkedEditingRange refuses exported symbols
+    let exported_src =
+        "var[exp] shared_val: int = 1;\nfun[] main(): int = { return shared_val; };\n";
+    update_doc(&mut server, 3, exported_src);
+    let shared_pos = pos_of(exported_src, "shared_val");
+    let linked = server
+        .linked_editing_ranges(&parsed_uri, shared_pos)
+        .unwrap();
+    assert!(
+        linked.is_none(),
+        "exported symbols must not get linkedEditingRange: {linked:?}"
+    );
+
+    // Stale inlay hints after syntax error drop text_edits so edits cannot corrupt shifted lines
+    update_doc(&mut server, 4, source);
+    let broken = format!("\n\n{source}fun broken(");
+    update_doc(&mut server, 5, &broken);
+    let hints = server
+        .inlay_hints(
+            &parsed_uri,
+            LspRange {
+                start: LspPosition {
+                    line: 0,
+                    character: 0,
+                },
+                end: LspPosition {
+                    line: 30,
+                    character: 0,
+                },
+            },
+        )
+        .unwrap();
+    assert!(
+        hints.iter().all(|h| h.text_edits.is_empty()),
+        "stale last_good inlay hints must not carry text_edits: {hints:?}"
+    );
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn phase4_hover_nav_rename_symbols_acceptance() {
+    // 1. documentHighlight & linkedEditingRange work in directories containing spaces
+    let base = std::env::temp_dir().join(format!("fol phase4 spaces {}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(base.join("src")).unwrap();
+    fs::write(
+        base.join("build.fol"),
+        "pro[] build(): non = {\n    var b = .build();\n    b.meta({ name = \"demo\", version = \"0.1.0\" });\n    var g = b.graph();\n    g.add_exe({ name = \"demo\", root = \"src/main.fol\" });\n};\n",
+    )
+    .unwrap();
+    let source = concat!(
+        "`[doc] Computes doubled value.`\n",
+        "typ Point: rec = { x: int; };\n",
+        "fun (Point) get(): int = { return self.x; };\n",
+        "fun[] main(): int = {\n",
+        "    var total: int = 1;\n",
+        "    var pt: Point = { x = total };\n",
+        "    return pt.get() + total;\n",
+        "};\n",
+    );
+    let main_path = base.join("src/main.fol");
+    fs::write(&main_path, source).unwrap();
+    let uri = crate::EditorDocumentUri::from_file_path(main_path).unwrap();
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    open_document(&mut server, uri.as_str().to_string(), source);
+
+    // documentHighlight in directory with spaces
+    let highlights = server
+        .document_highlights(
+            &uri,
+            LspPosition {
+                line: 4,
+                character: 8,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        highlights.len(),
+        3,
+        "documentHighlight must work in paths with spaces: {highlights:?}"
+    );
+    assert_eq!(highlights[0].kind, Some(3));
+    assert_eq!(highlights[1].kind, Some(2));
+    assert_eq!(highlights[2].kind, Some(2));
+
+    // linkedEditingRange in directory with spaces
+    let linked = server
+        .linked_editing_ranges(
+            &uri,
+            LspPosition {
+                line: 4,
+                character: 8,
+            },
+        )
+        .unwrap()
+        .expect("linkedEditingRange must work in paths with spaces");
+    assert_eq!(linked.ranges.len(), 3);
+
+    // Method call hover returns call-site range (line 6), NOT declaration range (line 2)
+    let call_hover = server
+        .hover(
+            &uri,
+            LspPosition {
+                line: 6,
+                character: 15,
+            },
+        )
+        .unwrap()
+        .expect("hover on pt.get()");
+    assert_eq!(call_hover.range.unwrap().start.line, 6);
+
+    // documentSymbol has zero leaked `self` entries
+    let doc_syms = server.document_symbols(&uri).unwrap();
+    fn has_self(syms: &[crate::LspDocumentSymbol]) -> bool {
+        syms.iter()
+            .any(|s| s.name == "self" || has_self(&s.children))
+    }
+    assert!(
+        !has_self(&doc_syms),
+        "documentSymbol must not leak self: {doc_syms:?}"
+    );
+
+    // selectionRange strict containment invariant across positions
+    let sels = server
+        .selection_ranges(
+            &uri,
+            &[
+                LspPosition {
+                    line: 2,
+                    character: 35,
+                },
+                LspPosition {
+                    line: 6,
+                    character: 15,
+                },
+            ],
+        )
+        .unwrap();
+    for sel in &sels {
+        let mut cur = sel;
+        while let Some(parent) = cur.parent.as_deref() {
+            let p_start = (parent.range.start.line, parent.range.start.character);
+            let p_end = (parent.range.end.line, parent.range.end.character);
+            let c_start = (cur.range.start.line, cur.range.start.character);
+            let c_end = (cur.range.end.line, cur.range.end.character);
+            assert!(
+                p_start <= c_start && c_end <= p_end,
+                "selectionRange containment violated: child={:?} parent={:?}",
+                cur.range,
+                parent.range
+            );
+            cur = parent;
+        }
+    }
+
+    fs::remove_dir_all(base).ok();
 }

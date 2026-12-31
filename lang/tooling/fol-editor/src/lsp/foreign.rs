@@ -65,8 +65,11 @@ impl SemanticSnapshot {
             if !routine.origin.file.is_empty() {
                 if let Some(canonical) = self.resolve_foreign_header_path(&routine.origin.file) {
                     let file = canonical.to_string_lossy().to_string();
+                    let uri = crate::EditorDocumentUri::from_file_path(canonical)
+                        .map(|u| u.as_str().to_string())
+                        .unwrap_or_else(|_| format!("file://{file}"));
                     return Some(LspLocation {
-                        uri: format!("file://{file}"),
+                        uri,
                         range: location_to_range(&fol_diagnostics::DiagnosticLocation {
                             file: Some(file),
                             line: routine.origin.line.max(1) as usize,
@@ -77,39 +80,59 @@ impl SemanticSnapshot {
                 }
             }
         }
-        let (alias, needle) = if let Some(binding) = program.foreign_record(symbol_id) {
-            (binding.alias.as_str(), binding.name.as_str())
+        let (alias, needle, is_handle) = if let Some(binding) = program.foreign_record(symbol_id) {
+            (binding.alias.as_str(), binding.name.as_str(), false)
         } else if let Some(binding) = program.foreign_handle(symbol_id) {
-            (binding.alias.as_str(), binding.domain.as_str())
+            (binding.alias.as_str(), binding.domain.as_str(), true)
         } else if let Some(binding) = program.foreign_constant(symbol_id) {
-            (binding.alias.as_str(), binding.name.as_str())
+            (binding.alias.as_str(), binding.name.as_str(), false)
         } else {
             return None;
         };
         let interface = self.c_import(alias)?;
+        let mut header_candidates: Vec<String> = Vec::new();
         let mut seen_headers = std::collections::BTreeSet::new();
         for routine in &interface.routines {
-            if routine.origin.file.is_empty() || !seen_headers.insert(routine.origin.file.as_str())
-            {
-                continue;
+            if !routine.origin.file.is_empty() && seen_headers.insert(routine.origin.file.clone()) {
+                header_candidates.push(routine.origin.file.clone());
             }
-            let Some(canonical) = self.resolve_foreign_header_path(&routine.origin.file) else {
+        }
+        if let Some(pkg_root) = self.source_package_root.as_deref() {
+            let manifest_path = fol_abi::import_manifest_path(pkg_root, alias);
+            if let Ok(text) = std::fs::read_to_string(&manifest_path) {
+                if let Ok(manifest) = fol_abi::ImportManifest::parse(&text) {
+                    if !manifest.provenance.header.is_empty()
+                        && seen_headers.insert(manifest.provenance.header.clone())
+                    {
+                        header_candidates.push(manifest.provenance.header);
+                    }
+                }
+            }
+        }
+        for header in header_candidates {
+            let Some(canonical) = self.resolve_foreign_header_path(&header) else {
                 continue;
             };
             let Ok(text) = std::fs::read_to_string(&canonical) else {
                 continue;
             };
-            for (idx, line) in text.lines().enumerate() {
-                if let Some(byte_col) = find_c_ident_in_line(line, needle) {
-                    let col = line[..byte_col].chars().count() + 1;
+            let masked = crate::source_scan::mask_non_code(&text);
+            for (idx, (raw_line, code_line)) in text.lines().zip(masked.lines()).enumerate() {
+                if let Some((byte_col, match_len)) =
+                    find_c_ident_in_line(code_line, needle, is_handle)
+                {
+                    let col = raw_line[..byte_col.min(raw_line.len())].chars().count() + 1;
                     let file = canonical.to_string_lossy().to_string();
+                    let uri = crate::EditorDocumentUri::from_file_path(canonical)
+                        .map(|u| u.as_str().to_string())
+                        .unwrap_or_else(|_| format!("file://{file}"));
                     return Some(LspLocation {
-                        uri: format!("file://{file}"),
+                        uri,
                         range: location_to_range(&fol_diagnostics::DiagnosticLocation {
                             file: Some(file),
                             line: idx + 1,
                             column: col,
-                            length: Some(needle.chars().count().max(1)),
+                            length: Some(match_len.max(1)),
                         }),
                     });
                 }
@@ -119,14 +142,24 @@ impl SemanticSnapshot {
     }
 
     fn resolve_foreign_header_path(&self, raw: &str) -> Option<std::path::PathBuf> {
-        let raw_path = Path::new(raw);
-        let resolved_path = if raw_path.is_absolute() {
-            raw_path.to_path_buf()
-        } else {
-            self.source_package_root.as_ref()?.join(raw_path)
-        };
-        let canonical = resolved_path.canonicalize().unwrap_or(resolved_path);
-        canonical.is_file().then_some(canonical)
+        let stripped = raw.strip_prefix("package/").unwrap_or(raw);
+        let raw_path = Path::new(stripped);
+        let mut candidates = Vec::new();
+        if raw_path.is_absolute() {
+            candidates.push(raw_path.to_path_buf());
+        } else if let Some(root) = self.source_package_root.as_ref() {
+            candidates.push(root.join(raw_path));
+            if stripped != raw {
+                candidates.push(root.join(raw));
+            }
+        }
+        for resolved_path in candidates {
+            let canonical = resolved_path.canonicalize().unwrap_or(resolved_path);
+            if canonical.is_file() {
+                return Some(canonical);
+            }
+        }
+        None
     }
 
     /// What a C import says about `symbol_id`, as a hover suffix.
@@ -422,9 +455,17 @@ fn render_abi_type(table: &fol_abi::AbiTypeTable, id: fol_abi::AbiTypeId) -> Str
     }
 }
 
-fn find_c_ident_in_line(line: &str, needle: &str) -> Option<usize> {
+fn find_c_ident_in_line(
+    line: &str,
+    needle: &str,
+    allow_case_insensitive: bool,
+) -> Option<(usize, usize)> {
     let trimmed = line.trim_start();
-    if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') {
+    if trimmed.is_empty()
+        || trimmed.starts_with("//")
+        || trimmed.starts_with("/*")
+        || trimmed.starts_with('*')
+    {
         return None;
     }
     for (idx, _) in line.match_indices(needle) {
@@ -438,7 +479,25 @@ fn find_c_ident_in_line(line: &str, needle: &str) -> Option<usize> {
             .next()
             .is_some_and(|c| c.is_alphanumeric() || c == '_');
         if before_ok && after_ok {
-            return Some(idx);
+            return Some((idx, needle.chars().count()));
+        }
+    }
+    if allow_case_insensitive {
+        let lower_line = line.to_ascii_lowercase();
+        let lower_needle = needle.to_ascii_lowercase();
+        for (idx, _) in lower_line.match_indices(&lower_needle) {
+            let before_ok = idx == 0
+                || !lower_line[..idx]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_');
+            let after_ok = !lower_line[idx + lower_needle.len()..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+            if before_ok && after_ok {
+                return Some((idx, lower_needle.chars().count()));
+            }
         }
     }
     None

@@ -489,7 +489,7 @@ fn tool_subcommand_usage(sub: &str) -> String {
                 .to_string()
         }
         "rename" => {
-            "Usage: fol tool rename <PATH> --line <N> --character <N> <NEW_NAME>".to_string()
+            "Usage: fol tool rename <PATH> --line <N> --character <N> <NEW_NAME> [--apply] [--output <MODE>|--json]".to_string()
         }
         "complete" => "Usage: fol tool complete <PATH> --line <N> --character <N>".to_string(),
         "tree" => "Usage: fol tool tree <COMMAND>".to_string(),
@@ -1367,6 +1367,7 @@ fn parse_tool_command(cursor: &mut ArgCursor) -> Result<FrontendCommand, ParseEr
                 "--output" => {
                     output.output = Some(parse_output_mode(&cursor.take_value(&token, "output")?)?)
                 }
+                "--json" => output.output = Some(OutputMode::Json),
                 _ => return Err(ParseError::invalid(format!("unknown flag for tool: {key}"))),
             }
             continue;
@@ -1379,26 +1380,40 @@ fn parse_tool_command(cursor: &mut ArgCursor) -> Result<FrontendCommand, ParseEr
         .ok_or_else(|| ParseError::help(tool_help()))?
         .to_string();
     let subcommand = match sub.as_str() {
-        "lsp" => ToolSubcommand::Lsp(UnitCommand),
-        "format" => ToolSubcommand::Format(parse_editor_format_command(cursor)?),
-        "editor-setup" => ToolSubcommand::EditorSetup(parse_editor_setup_command(cursor)?),
-        "parse" => ToolSubcommand::Parse(parse_editor_path_command(cursor, &sub)?),
-        "highlight" => ToolSubcommand::Highlight(parse_editor_path_command(cursor, &sub)?),
-        "symbols" => ToolSubcommand::Symbols(parse_editor_path_command(cursor, &sub)?),
-        "references" => ToolSubcommand::References(parse_editor_reference_command(cursor)?),
-        "rename" => ToolSubcommand::Rename(parse_editor_rename_command(cursor)?),
-        "complete" => ToolSubcommand::Complete(parse_editor_completion_command(cursor)?),
-        "semantic-tokens" => {
-            ToolSubcommand::SemanticTokens(parse_editor_path_command(cursor, &sub)?)
+        "lsp" => {
+            consume_tool_output_flags(cursor, &mut output, "lsp")?;
+            ToolSubcommand::Lsp(UnitCommand)
         }
-        "tree" => ToolSubcommand::Tree(parse_tree_command(cursor)?),
-        "bind" => ToolSubcommand::Bind(Box::new(parse_bind_command(cursor, output.clone())?)),
-        "abi" => ToolSubcommand::Abi(parse_abi_command(cursor, output.clone())?),
+        "format" => ToolSubcommand::Format(parse_editor_format_command(cursor, &mut output)?),
+        "editor-setup" => {
+            ToolSubcommand::EditorSetup(parse_editor_setup_command(cursor, &mut output)?)
+        }
+        "parse" => ToolSubcommand::Parse(parse_editor_path_command(cursor, &sub, &mut output)?),
+        "highlight" => {
+            ToolSubcommand::Highlight(parse_editor_path_command(cursor, &sub, &mut output)?)
+        }
+        "symbols" => ToolSubcommand::Symbols(parse_editor_path_command(cursor, &sub, &mut output)?),
+        "references" => {
+            ToolSubcommand::References(parse_editor_reference_command(cursor, &mut output)?)
+        }
+        "rename" => ToolSubcommand::Rename(parse_editor_rename_command(cursor, &mut output)?),
+        "complete" => {
+            ToolSubcommand::Complete(parse_editor_completion_command(cursor, &mut output)?)
+        }
+        "semantic-tokens" => {
+            ToolSubcommand::SemanticTokens(parse_editor_path_command(cursor, &sub, &mut output)?)
+        }
+        "tree" => ToolSubcommand::Tree(parse_tree_command(cursor, &mut output)?),
+        "bind" => ToolSubcommand::Bind(Box::new(parse_bind_command(cursor, &mut output)?)),
+        "abi" => ToolSubcommand::Abi(parse_abi_command(cursor, &mut output)?),
         "proof" => ToolSubcommand::Proof(parse_proof_command(cursor, output.clone())?),
         "asm" => ToolSubcommand::Asm(parse_asm_tool_command(cursor, output.clone())?),
-        "clean" | "cl" | "purge" => ToolSubcommand::Clean(UnitCommand),
+        "clean" | "cl" | "purge" => {
+            consume_tool_output_flags(cursor, &mut output, "clean")?;
+            ToolSubcommand::Clean(UnitCommand)
+        }
         "completion" | "completions" | "comp" => {
-            ToolSubcommand::Completion(parse_completion_command(cursor)?)
+            ToolSubcommand::Completion(parse_completion_command(cursor, &mut output)?)
         }
         _ => {
             return Err(ParseError::invalid_subcommand(format!(
@@ -1414,14 +1429,46 @@ fn parse_tool_command(cursor: &mut ArgCursor) -> Result<FrontendCommand, ParseEr
     }))
 }
 
+fn consume_tool_output_flags(
+    cursor: &mut ArgCursor,
+    output: &mut FrontendOutputArgs,
+    sub: &str,
+) -> Result<(), ParseError> {
+    while let Some(token) = cursor.peek() {
+        if token == "-h" || token == "--help" {
+            return Err(ParseError::help(tool_subcommand_usage(sub)));
+        }
+        if !is_flag(token) {
+            break;
+        }
+        let token = cursor.advance().unwrap().to_string();
+        let (key, _) = split_eq(&token);
+        match key {
+            "--output" => {
+                output.output = Some(parse_output_mode(&cursor.take_value(&token, "output")?)?)
+            }
+            "--json" => output.output = Some(OutputMode::Json),
+            _ => {
+                return Err(ParseError::invalid(format!(
+                    "unknown flag for tool {sub}: {key}"
+                )))
+            }
+        }
+    }
+    Ok(())
+}
+
 fn parse_bind_command(
     cursor: &mut ArgCursor,
-    output: FrontendOutputArgs,
+    output: &mut FrontendOutputArgs,
 ) -> Result<BindCommand, ParseError> {
     let language = cursor
         .advance()
         .ok_or_else(|| ParseError::help(bind_usage()))?
         .to_string();
+    if matches!(language.as_str(), "-h" | "--help") {
+        return Err(ParseError::help(bind_usage()));
+    }
     if language != "c" {
         return Err(ParseError::invalid_subcommand(format!(
             "unknown bind language: {language}; V4 exposes exactly one foreign contract, C"
@@ -1438,10 +1485,13 @@ fn parse_bind_command(
         }
         let token = cursor.advance().unwrap().to_string();
         let (key, _) = split_eq(&token);
-        let value = cursor.take_value(&token, key.trim_start_matches("--"))?;
         match key {
-            "--alias" => command.alias = Some(value),
-            "--target" => command.target = Some(value),
+            "--json" => output.output = Some(OutputMode::Json),
+            "--output" => {
+                output.output = Some(parse_output_mode(&cursor.take_value(&token, "output")?)?)
+            }
+            "--alias" => command.alias = Some(cursor.take_value(&token, "alias")?),
+            "--target" => command.target = Some(cursor.take_value(&token, "target")?),
             _ => {
                 return Err(ParseError::invalid(format!(
                     "unknown flag for tool bind c: {key}"
@@ -1451,23 +1501,27 @@ fn parse_bind_command(
     }
 
     Ok(BindCommand {
-        output,
+        output: output.clone(),
         command: BindSubcommand::C(command),
     })
 }
 
 fn bind_usage() -> String {
-    "Usage: fol tool bind c [--alias <NAME>] [--target <TRIPLE>]".to_string()
+    "Usage: fol tool bind c [--alias <NAME>] [--target <TRIPLE>] [--output <MODE>|--json]"
+        .to_string()
 }
 
 fn parse_abi_command(
     cursor: &mut ArgCursor,
-    output: FrontendOutputArgs,
+    output: &mut FrontendOutputArgs,
 ) -> Result<AbiCommand, ParseError> {
     let sub = cursor
         .advance()
         .ok_or_else(|| ParseError::help(abi_usage()))?
         .to_string();
+    if matches!(sub.as_str(), "-h" | "--help") {
+        return Err(ParseError::help(abi_usage()));
+    }
 
     let mut positional = Vec::new();
     let mut baseline = String::new();
@@ -1488,6 +1542,14 @@ fn parse_abi_command(
         let (key, _) = split_eq(&token);
         if key == "--allow-breaking" {
             allow_breaking = true;
+            continue;
+        }
+        if key == "--json" {
+            output.output = Some(OutputMode::Json);
+            continue;
+        }
+        if key == "--output" {
+            output.output = Some(parse_output_mode(&cursor.take_value(&token, "output")?)?);
             continue;
         }
         let value = cursor.take_value(&token, key.trim_start_matches("--"))?;
@@ -1565,7 +1627,10 @@ fn parse_abi_command(
             )))
         }
     };
-    Ok(AbiCommand { output, command })
+    Ok(AbiCommand {
+        output: output.clone(),
+        command,
+    })
 }
 
 fn parse_proof_command(
@@ -1792,58 +1857,73 @@ fn abi_usage() -> String {
         .to_string()
 }
 
-fn parse_editor_setup_command(cursor: &mut ArgCursor) -> Result<EditorSetupCommand, ParseError> {
+fn parse_editor_setup_command(
+    cursor: &mut ArgCursor,
+    output: &mut FrontendOutputArgs,
+) -> Result<EditorSetupCommand, ParseError> {
     if matches!(cursor.peek(), Some("-h" | "--help")) {
         return Err(ParseError::help(
-            "Usage: fol tool editor-setup <nvim|helix|zed|vscode> [--out DIR]".to_string(),
+            "Usage: fol tool editor-setup <nvim|helix|zed|vscode> [--out DIR] [--force] [--output <MODE>|--json]"
+                .to_string(),
         ));
     }
     let mut editor = None;
     let mut out_dir = None;
-    while let Some(arg) = cursor.advance() {
-        match arg {
+    let mut force = false;
+    while let Some(arg) = cursor.advance().map(str::to_string) {
+        let (key, _) = split_eq(&arg);
+        match key {
             "-h" | "--help" => {
                 return Err(ParseError::help(
-                    "Usage: fol tool editor-setup <nvim|helix|zed|vscode> [--out DIR]".to_string(),
+                    "Usage: fol tool editor-setup <nvim|helix|zed|vscode> [--out DIR] [--force] [--output <MODE>|--json]"
+                        .to_string(),
                 ));
             }
-            "--out" => {
-                let dir = cursor
-                    .advance()
-                    .ok_or_else(|| ParseError::missing("expected directory path after --out"))?;
-                out_dir = Some(dir.to_string());
+            "--force" | "-f" => {
+                force = true;
             }
-            arg if arg.starts_with("--out=") => {
-                let dir = arg.strip_prefix("--out=").unwrap_or_default();
+            "--json" => output.output = Some(OutputMode::Json),
+            "--output" => {
+                output.output = Some(parse_output_mode(&cursor.take_value(&arg, "output")?)?);
+            }
+            "--out" => {
+                let dir = cursor.take_value(&arg, "out")?;
                 if dir.is_empty() {
-                    return Err(ParseError::missing("expected directory path after --out="));
+                    return Err(ParseError::missing("expected directory path after --out"));
                 }
-                out_dir = Some(dir.to_string());
+                out_dir = Some(dir);
             }
             flag if flag.starts_with('-') => {
                 return Err(ParseError::invalid(format!(
                     "unexpected flag '{flag}' for `fol tool editor-setup`"
                 )));
             }
-            value => {
+            _ => {
                 if editor.is_some() {
                     return Err(ParseError::invalid(format!(
-                        "unexpected extra argument '{value}' for `fol tool editor-setup`"
+                        "unexpected extra argument '{arg}' for `fol tool editor-setup`"
                     )));
                 }
-                editor = Some(value.to_string());
+                editor = Some(arg);
             }
         }
     }
     let editor = editor
         .ok_or_else(|| ParseError::missing("expected an editor name (nvim, helix, zed, vscode)"))?;
-    Ok(EditorSetupCommand { editor, out_dir })
+    Ok(EditorSetupCommand {
+        editor,
+        out_dir,
+        force,
+    })
 }
 
-fn parse_editor_format_command(cursor: &mut ArgCursor) -> Result<EditorFormatCommand, ParseError> {
+fn parse_editor_format_command(
+    cursor: &mut ArgCursor,
+    output: &mut FrontendOutputArgs,
+) -> Result<EditorFormatCommand, ParseError> {
     if matches!(cursor.peek(), Some("-h" | "--help")) {
         return Err(ParseError::help(
-            "Usage: fol tool format [--check] [--diff] [--stdin] [PATH]\n\nOptions:\n  --check  Exit non-zero if any file would change without writing\n  --diff   Print unified diff for files that would change without writing\n  --stdin  Read source from stdin and print formatted source to stdout"
+            "Usage: fol tool format [--check] [--diff] [--stdin] [--output <MODE>|--json] [PATH]\n\nOptions:\n  --check  Exit non-zero if any file would change without writing\n  --diff   Print unified diff for files that would change without writing\n  --stdin  Read source from stdin and print formatted source to stdout"
                 .to_string(),
         ));
     }
@@ -1851,28 +1931,33 @@ fn parse_editor_format_command(cursor: &mut ArgCursor) -> Result<EditorFormatCom
     let mut check = false;
     let mut diff = false;
     let mut stdin = false;
-    while let Some(arg) = cursor.advance() {
-        match arg {
+    while let Some(arg) = cursor.advance().map(str::to_string) {
+        let (key, _) = split_eq(&arg);
+        match key {
             "-h" | "--help" => {
                 return Err(ParseError::help(
-                    "Usage: fol tool format [--check] [--diff] [--stdin] [PATH]".to_string(),
+                    "Usage: fol tool format [--check] [--diff] [--stdin] [--output <MODE>|--json] [PATH]".to_string(),
                 ));
             }
             "--check" => check = true,
             "--diff" => diff = true,
             "--stdin" => stdin = true,
+            "--json" => output.output = Some(OutputMode::Json),
+            "--output" => {
+                output.output = Some(parse_output_mode(&cursor.take_value(&arg, "output")?)?);
+            }
             flag if flag.starts_with('-') => {
                 return Err(ParseError::invalid(format!(
                     "unexpected flag '{flag}' for `fol tool format`"
                 )));
             }
-            value => {
+            _ => {
                 if path.is_some() {
                     return Err(ParseError::invalid(format!(
-                        "unexpected extra path '{value}' for `fol tool format`"
+                        "unexpected extra path '{arg}' for `fol tool format`"
                     )));
                 }
-                path = Some(value.to_string());
+                path = Some(arg);
             }
         }
     }
@@ -1890,19 +1975,40 @@ fn parse_editor_format_command(cursor: &mut ArgCursor) -> Result<EditorFormatCom
 fn parse_editor_path_command(
     cursor: &mut ArgCursor,
     sub: &str,
+    output: &mut FrontendOutputArgs,
 ) -> Result<EditorPathCommand, ParseError> {
-    if matches!(cursor.peek(), Some("-h" | "--help")) {
-        return Err(ParseError::help(tool_subcommand_usage(sub)));
+    let mut path: Option<String> = None;
+    while let Some(token) = cursor.peek() {
+        if token == "-h" || token == "--help" {
+            return Err(ParseError::help(tool_subcommand_usage(sub)));
+        }
+        if is_flag(token) {
+            let token = cursor.advance().unwrap().to_string();
+            let (key, _) = split_eq(&token);
+            match key {
+                "--output" => {
+                    output.output = Some(parse_output_mode(&cursor.take_value(&token, "output")?)?)
+                }
+                "--json" => output.output = Some(OutputMode::Json),
+                _ => {
+                    return Err(ParseError::invalid(format!(
+                        "unknown flag for {sub}: {key}"
+                    )))
+                }
+            }
+        } else if path.is_none() {
+            path = Some(cursor.advance().unwrap().to_string());
+        } else {
+            break;
+        }
     }
-    let path = cursor
-        .advance()
-        .ok_or_else(|| ParseError::missing("expected a file path"))?
-        .to_string();
+    let path = path.ok_or_else(|| ParseError::missing("expected a file path"))?;
     Ok(EditorPathCommand { path })
 }
 
 fn parse_editor_reference_command(
     cursor: &mut ArgCursor,
+    output: &mut FrontendOutputArgs,
 ) -> Result<EditorReferenceCommand, ParseError> {
     let mut path: Option<String> = None;
     let mut line: Option<u32> = None;
@@ -1922,6 +2028,10 @@ fn parse_editor_reference_command(
                     )?)
                 }
                 "--exclude-declaration" => exclude_declaration = true,
+                "--output" => {
+                    output.output = Some(parse_output_mode(&cursor.take_value(&token, "output")?)?)
+                }
+                "--json" => output.output = Some(OutputMode::Json),
                 "-h" | "--help" => {
                     return Err(ParseError::help(tool_subcommand_usage("references")))
                 }
@@ -1949,6 +2059,7 @@ fn parse_editor_reference_command(
 
 fn parse_editor_completion_command(
     cursor: &mut ArgCursor,
+    output: &mut FrontendOutputArgs,
 ) -> Result<EditorCompletionCommand, ParseError> {
     let mut path: Option<String> = None;
     let mut line: Option<u32> = None;
@@ -1966,6 +2077,10 @@ fn parse_editor_completion_command(
                         "character",
                     )?)
                 }
+                "--output" => {
+                    output.output = Some(parse_output_mode(&cursor.take_value(&token, "output")?)?)
+                }
+                "--json" => output.output = Some(OutputMode::Json),
                 "-h" | "--help" => return Err(ParseError::help(tool_subcommand_usage("complete"))),
                 _ => {
                     return Err(ParseError::invalid(format!(
@@ -1987,11 +2102,15 @@ fn parse_editor_completion_command(
     })
 }
 
-fn parse_editor_rename_command(cursor: &mut ArgCursor) -> Result<EditorRenameCommand, ParseError> {
+fn parse_editor_rename_command(
+    cursor: &mut ArgCursor,
+    output: &mut FrontendOutputArgs,
+) -> Result<EditorRenameCommand, ParseError> {
     let mut path: Option<String> = None;
     let mut line: Option<u32> = None;
     let mut character: Option<u32> = None;
     let mut new_name: Option<String> = None;
+    let mut apply = false;
 
     while let Some(token) = cursor.peek() {
         if is_flag(token) {
@@ -2005,6 +2124,11 @@ fn parse_editor_rename_command(cursor: &mut ArgCursor) -> Result<EditorRenameCom
                         "character",
                     )?)
                 }
+                "--apply" => apply = true,
+                "--output" => {
+                    output.output = Some(parse_output_mode(&cursor.take_value(&token, "output")?)?)
+                }
+                "--json" => output.output = Some(OutputMode::Json),
                 "-h" | "--help" => return Err(ParseError::help(tool_subcommand_usage("rename"))),
                 _ => {
                     return Err(ParseError::invalid(format!(
@@ -2026,10 +2150,14 @@ fn parse_editor_rename_command(cursor: &mut ArgCursor) -> Result<EditorRenameCom
         line: line.ok_or_else(|| ParseError::missing("rename requires --line"))?,
         character: character.ok_or_else(|| ParseError::missing("rename requires --character"))?,
         new_name: new_name.ok_or_else(|| ParseError::missing("rename requires a new name"))?,
+        apply,
     })
 }
 
-fn parse_tree_command(cursor: &mut ArgCursor) -> Result<TreeCommand, ParseError> {
+fn parse_tree_command(
+    cursor: &mut ArgCursor,
+    output: &mut FrontendOutputArgs,
+) -> Result<TreeCommand, ParseError> {
     if matches!(cursor.peek(), Some("--help" | "-h")) {
         return Err(ParseError::help(tree_help()));
     }
@@ -2038,15 +2166,35 @@ fn parse_tree_command(cursor: &mut ArgCursor) -> Result<TreeCommand, ParseError>
         .ok_or_else(|| ParseError::help(tree_help()))?;
     match sub {
         "generate" => {
-            if matches!(cursor.peek(), Some("-h" | "--help")) {
-                return Err(ParseError::help(
-                    "Usage: fol tool tree generate <PATH>".to_string(),
-                ));
+            let mut path: Option<String> = None;
+            while let Some(token) = cursor.peek() {
+                if token == "-h" || token == "--help" {
+                    return Err(ParseError::help(
+                        "Usage: fol tool tree generate <PATH> [--output <MODE>|--json]".to_string(),
+                    ));
+                }
+                if is_flag(token) {
+                    let token = cursor.advance().unwrap().to_string();
+                    let (key, _) = split_eq(&token);
+                    match key {
+                        "--output" => {
+                            output.output =
+                                Some(parse_output_mode(&cursor.take_value(&token, "output")?)?)
+                        }
+                        "--json" => output.output = Some(OutputMode::Json),
+                        _ => {
+                            return Err(ParseError::invalid(format!(
+                                "unknown flag for tree generate: {key}"
+                            )))
+                        }
+                    }
+                } else if path.is_none() {
+                    path = Some(cursor.advance().unwrap().to_string());
+                } else {
+                    break;
+                }
             }
-            let path = cursor
-                .advance()
-                .ok_or_else(|| ParseError::missing("tree generate requires a path"))?
-                .to_string();
+            let path = path.ok_or_else(|| ParseError::missing("tree generate requires a path"))?;
             Ok(TreeCommand {
                 command: TreeSubcommand::Generate(TreeGenerateCommand { path }),
             })
@@ -2092,23 +2240,47 @@ fn parse_explain_command(cursor: &mut ArgCursor) -> Result<ExplainCommand, Parse
     Ok(ExplainCommand { code, output })
 }
 
-fn parse_completion_command(cursor: &mut ArgCursor) -> Result<CompletionCommand, ParseError> {
-    if matches!(cursor.peek(), Some("-h" | "--help")) {
-        return Err(ParseError::help(tool_subcommand_usage("completion")));
-    }
-    let shell = cursor
-        .advance()
-        .ok_or_else(|| ParseError::missing("completion requires a shell (bash, zsh, fish)"))?;
-    let shell = match shell {
-        "bash" => CompletionShellArg::Bash,
-        "zsh" => CompletionShellArg::Zsh,
-        "fish" => CompletionShellArg::Fish,
-        _ => {
-            return Err(ParseError::invalid(format!(
-                "unknown shell: {shell} (expected bash, zsh, fish)"
-            )))
+fn parse_completion_command(
+    cursor: &mut ArgCursor,
+    output: &mut FrontendOutputArgs,
+) -> Result<CompletionCommand, ParseError> {
+    let mut shell: Option<CompletionShellArg> = None;
+    while let Some(token) = cursor.peek() {
+        if token == "-h" || token == "--help" {
+            return Err(ParseError::help(tool_subcommand_usage("completion")));
         }
-    };
+        if is_flag(token) {
+            let token = cursor.advance().unwrap().to_string();
+            let (key, _) = split_eq(&token);
+            match key {
+                "--output" => {
+                    output.output = Some(parse_output_mode(&cursor.take_value(&token, "output")?)?)
+                }
+                "--json" => output.output = Some(OutputMode::Json),
+                _ => {
+                    return Err(ParseError::invalid(format!(
+                        "unknown flag for completion: {key}"
+                    )))
+                }
+            }
+        } else if shell.is_none() {
+            let raw = cursor.advance().unwrap();
+            shell = Some(match raw {
+                "bash" => CompletionShellArg::Bash,
+                "zsh" => CompletionShellArg::Zsh,
+                "fish" => CompletionShellArg::Fish,
+                _ => {
+                    return Err(ParseError::invalid(format!(
+                        "unknown shell: {raw} (expected bash, zsh, fish)"
+                    )))
+                }
+            });
+        } else {
+            break;
+        }
+    }
+    let shell = shell
+        .ok_or_else(|| ParseError::missing("completion requires a shell (bash, zsh, fish)"))?;
     Ok(CompletionCommand { shell })
 }
 

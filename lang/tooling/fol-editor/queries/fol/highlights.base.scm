@@ -4,6 +4,7 @@
 (var_decl ["+var" "-var" "~var" "!var" "?var"] @keyword)
 (con_decl "con" @keyword)
 (con_decl "-con" @keyword)
+(con_decl ["+" "-" "~" "!" "?" "@"] @keyword)
 (lab_decl "lab" @keyword)
 (fun_decl "fun" @keyword.function)
 (fun_decl ["+fun" "-fun" "~fun" "!fun" "?fun" "@fun"] @keyword.function)
@@ -40,22 +41,19 @@
 (binder_group ":" @punctuation.delimiter)
 (binder_group name: (identifier) @variable.parameter)
 (implication_expr operator: "->" @operator)
-(binary_expr operator: "<->" @operator)
 (wildcard) @variable.builtin
 ((quantified_expr "all" @conceal) (#set! conceal "∀"))
 ((quantified_expr "exi" @conceal) (#set! conceal "∃"))
 ((implication_expr operator: "->" @conceal) (#set! conceal "→"))
 ((binary_expr operator: "<->" @conceal) (#set! conceal "↔"))
-((unary_expr operator: "not" @conceal) (#set! conceal "¬"))
-((binary_expr operator: "and" @conceal) (#set! conceal "∧"))
-((binary_expr operator: "or" @conceal) (#set! conceal "∨"))
-((type_expr (identifier) @conceal) (#eq? @conceal "nat") (#set! conceal "ℕ"))
-((type_expr (identifier) @conceal) (#eq? @conceal "big") (#set! conceal "ℤ"))
+((binder_group (type_expr (identifier) @conceal)) (#eq? @conceal "nat") (#set! conceal "ℕ"))
+((binder_group (type_expr (identifier) @conceal)) (#eq? @conceal "big") (#set! conceal "ℤ"))
 (typ_decl "typ" @keyword.type)
 (ali_decl "ali" @keyword.type)
 (def_decl "def" @keyword.type)
 (seg_decl "seg" @keyword.type)
 (std_decl "std" @keyword.type)
+(std_decl kind: ["pro" "blu" "ext"] @keyword.type)
 (std_decl name: [(identifier) (string_literal) (raw_string_literal) (char_literal)] @type.definition)
 (std_decl generics: (generic_params "(" @punctuation.bracket ")" @punctuation.bracket))
 (standard_requirement ["fun" "pro"] @keyword.function)
@@ -66,7 +64,6 @@
 (if_stmt "if" @keyword.conditional)
 (if_expr "if" @keyword.conditional)
 (else_clause "else" @keyword.conditional)
-"else" @keyword.conditional
 (select_stmt "select" @keyword.conditional)
 (select_arm "when" @keyword.conditional)
 (select_arm "as" @keyword)
@@ -104,6 +101,9 @@
 (spawn_expr "spn" @keyword)
 (spawn_expr "det" @keyword)
 __FOL_SOURCE_KIND_LINES__
+(use_decl
+  source_kind: (source_kind
+    "mod" @keyword.import))
 (use_decl ":" @punctuation.delimiter)
 (use_decl "=" @operator)
 (use_decl "{" @punctuation.bracket "}" @punctuation.bracket)
@@ -133,6 +133,22 @@ __FOL_SOURCE_KIND_LINES__
 (thm_decl generics: (generic_params "(" @punctuation.bracket ")" @punctuation.bracket))
 (anonymous_fun_expr "fun" @keyword.function)
 (anonymous_pro_expr "pro" @keyword.function)
+(pipe_lambda_expr "|" @punctuation.delimiter)
+(pipe_lambda_param name: (identifier) @variable.parameter)
+(pipe_lambda_param ":" @punctuation.delimiter)
+(pipe_lambda_param "=" @operator)
+(flow_body "=>" @operator)
+(decl_flow_body "=>" @operator)
+(inquiry_body "=>" @operator)
+(loop_expr "=>" @operator)
+(routine_body_expr "=>" @operator)
+(case_clause "=>" @punctuation.delimiter)
+(is_clause "=>" @punctuation.delimiter)
+(in_clause "=>" @punctuation.delimiter)
+(has_clause "=>" @punctuation.delimiter)
+(of_clause "=>" @punctuation.delimiter)
+(on_clause "=>" @punctuation.delimiter)
+(default_clause "=>" @punctuation.delimiter)
 (function_type kind: _ @keyword.function)
 (typed_binding ":" @punctuation.delimiter)
 (param ":" @punctuation.delimiter)
@@ -154,6 +170,8 @@ __FOL_SOURCE_KIND_LINES__
 (shell_type "[" @punctuation.bracket "]" @punctuation.bracket)
 (generic_type_expr "[" @punctuation.bracket "]" @punctuation.bracket)
 __FOL_CONTAINER_TYPE_LINES__
+(container_type
+  "mat" @type.builtin)
 (channel_type "chn" @type.builtin)
 (channel_type endpoint: ["tx" "rx"] @attribute)
 (eventual_type "evt" @type.builtin)
@@ -178,6 +196,8 @@ __FOL_SHELL_TYPE_LINES__
   (#match? @type.builtin "__FOL_BUILTIN_TYPE_REGEX__"))
 (generic_type_expr base: (identifier) @type
   (#not-match? @type "__FOL_BUILTIN_TYPE_REGEX__"))
+((generic_type_expr base: (identifier) @type.builtin)
+  (#any-of? @type.builtin "prp" "nat" "big" "non"))
 (generic_type_expr base: (qualified_path) @type)
 (type_expr (identifier) @type.builtin
   (#match? @type.builtin "__FOL_BUILTIN_TYPE_REGEX__"))
@@ -196,6 +216,8 @@ __FOL_SHELL_TYPE_LINES__
 (var_decl (typed_binding name: [(string_literal) (raw_string_literal) (keyword_name) (char_literal)] @variable))
 (con_decl (typed_binding name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @constant))
 (lab_decl (typed_binding name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @variable))
+(qualified_path root: (identifier) @namespace)
+(qualified_path segment: (identifier) @namespace)
 (field_init name: (identifier) @property)
 (field_init "=" @operator)
 (field_access receiver: (identifier) @variable)
@@ -203,12 +225,12 @@ __FOL_SHELL_TYPE_LINES__
 (field_access field: (identifier) @property)
 (call_expr callee: (identifier) @function.call)
 (call_expr callee: (field_access field: (identifier) @function.method.call))
-(call_expr callee: (qualified_path segment: (identifier) @function.call))
+(call_expr callee: (qualified_path segment: (identifier) @function.call .))
 (dot_intrinsic "." @operator)
 (dot_intrinsic name: (identifier) @function.builtin
   (#match? @function.builtin "__FOL_DOT_INTRINSIC_REGEX__"))
 ((dot_intrinsic name: (identifier) @function.builtin)
-  (#any-of? @function.builtin "ret" "brk" "rpt"))
+  (#any-of? @function.builtin "ret" "brk" "rpt" "build"))
 (binary_expr operator: "^" @operator)
 (range_expr ".." @operator)
 (range_expr "..." @operator)
@@ -223,7 +245,7 @@ __FOL_SHELL_TYPE_LINES__
 (binary_expr operator: "on" @operator)
 (binary_expr operator: "of" @operator)
 (binary_expr operator: "at" @operator)
-(binary_expr operator: _ @operator)
+(binary_expr operator: ["==" "!=" "<=" ">=" "<" ">" "&&" "+" "-" "*" "/" "%" "<->"] @operator)
 (unary_expr operator: "not" @operator)
 (unary_expr operator: ["-" "+"] @operator)
 (pipe_or_expr "||" @operator)
@@ -240,8 +262,6 @@ __FOL_SHELL_TYPE_LINES__
 (where_expr) @keyword
 (async_expr) @keyword
 (await_expr) @keyword
-(qualified_path root: (identifier) @namespace)
-(qualified_path segment: (identifier) @namespace)
 (nil_literal) @constant.builtin
 (boolean_literal) @boolean
 (string_literal) @string

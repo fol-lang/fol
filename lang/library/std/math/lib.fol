@@ -209,14 +209,14 @@ typ[exp] Overflowed: rec = {
 fun[exp] overflowing_add(left: int, right: int): Overflowed = {
     var low: int = 0 - INT_MAX - 1;
     var over: bol = (right > 0 and left > INT_MAX - right)
-    or (right < 0 and left < low - right);
+        or (right < 0 and left < low - right);
     return { value = .wrapping_add(left, right), overflowed = over };
 };
 
 fun[exp] overflowing_sub(left: int, right: int): Overflowed = {
     var low: int = 0 - INT_MAX - 1;
     var over: bol = (right < 0 and left > INT_MAX + right)
-    or (right > 0 and left < low + right);
+        or (right > 0 and left < low + right);
     return { value = .wrapping_sub(left, right), overflowed = over };
 };
 

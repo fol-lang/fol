@@ -1170,7 +1170,7 @@ fn lsp_borrow_hover_tracks_source_position_and_lexical_release() {
         )
         .expect("owner borrow site should have compiler-backed hover");
         assert!(
-            hover.contents.contains("inaccessible while borrow"),
+            hover.contents.contains("read-only while shared borrow"),
             "owner occurrence {ordinal} should be inside an active borrow: {hover:?}"
         );
     }
@@ -1183,7 +1183,7 @@ fn lsp_borrow_hover_tracks_source_position_and_lexical_release() {
         )
         .expect("owner use should have compiler-backed hover");
         assert!(
-            !hover.contents.contains("inaccessible while borrow"),
+            !hover.contents.contains("read-only while shared borrow"),
             "owner occurrence {ordinal} is before creation or after release: {hover:?}"
         );
     }
@@ -1784,7 +1784,7 @@ fn lsp_server_respects_model_completion_when_opened_at_real_example_roots() {
             "use std: pkg = {\"std\"};\nfun[] main(): int = {\n    return std::io::;\n};\n",
             LspPosition {
                 line: 2,
-                character: 16,
+                character: 20,
             },
             Some(LspCompletionContext {
                 trigger_kind: Some(2),
@@ -2248,9 +2248,12 @@ fn lsp_server_returns_hover_and_definition_for_v2_standards_examples() {
             .unwrap();
         let requirement_hover: Option<LspHover> =
             fol_json::from_value(requirement_hover.result.unwrap()).unwrap();
+        let requirement_hover = requirement_hover.unwrap_or_else(|| {
+            panic!("expected hover on standard requirement '{requirement_name}' in '{example}'")
+        });
         assert!(
-            requirement_hover.is_none(),
-            "required standard routine hover should stay absent until dedicated V2 declaration navigation exists, got: {requirement_hover:?} for '{example}' on '{requirement_name}'"
+            requirement_hover.contents.contains(requirement_name),
+            "expected hover for '{requirement_name}', got: {requirement_hover:?}"
         );
 
         fs::remove_dir_all(root).ok();

@@ -37,6 +37,9 @@ pub mod metadata;
 pub mod model;
 pub mod paths;
 pub mod session;
+pub mod std_prune;
+
+pub use std_prune::compute_needed_std_submodules;
 
 pub use build::{
     classify_semantic_build_mode, parse_package_build, parse_package_build_mode,

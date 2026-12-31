@@ -138,6 +138,18 @@ impl Element {
             return Ok(());
         }
         if ch == '*' {
+            let first = code.peek_char(0)?;
+            if is_eof(&first) {
+                return Err(LexerError::new(
+                    "unterminated block comment: '/*' has no matching '*/'",
+                    Some(self.loc.clone()),
+                ));
+            }
+            if first == stage0::SOURCE_BOUNDARY_CHAR {
+                self.set_key(Illegal);
+                return Ok(());
+            }
+            self.bump(code)?;
             while !(code.curr_char()? == '*' && code.peek_char(0)? == '/') {
                 let next = code.peek_char(0)?;
                 if is_eof(&next) {
