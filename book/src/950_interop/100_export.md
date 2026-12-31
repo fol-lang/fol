@@ -80,6 +80,9 @@ releases nothing.
 | `name: str` | `fol_str_view_t`: an address and a length |
 | `data[bor]: vec[T]` | `fol_slice_T_t`: a borrowed list, read in C's own memory |
 | `data[mut, bor]: vec[T]` | `fol_slice_mut_T_t`: the same, changed when the call succeeds |
+| `value[bor]: T` | `const T *`: a borrowed value, by address |
+| `value[mut, bor]: T` | `T *`: the same, and C sees what the routine changed |
+| `opt[T]` | `fol_opt_T_t`: a flag `has_value` and a `value` |
 | returns `str` or `vec[T]` | `fol_owned_str_t` or `fol_owned_T_t`, which the caller gives back |
 
 The elements of a list are numbers, flags, characters, or records of those.
@@ -88,6 +91,32 @@ Addresses that are null or not aligned, lengths that cannot be, flags other than
 `FOL_STATUS_INVALID_ARGUMENT` before the routine runs. A routine must leave a
 list that it borrows with `[mut, bor]` as long as it was; one that does not ends
 with `FOL_STATUS_PANIC`, and C's elements stay as they were.
+
+### Values by address
+
+A record, an `ent` or a number that a routine borrows is an address in C. One that
+the routine may change holds only numbers, flags, characters, or records of those:
+
+<!-- fol: fragment -->
+```fol
+fun[exp] distance(from[bor]: Body, to[bor]: Body): f64 = { ... };
+pro[exp] advance(body[mut, bor]: Body, time: f64): non = { ... };
+```
+
+```c
+fol_status_t foo_distance(const fol_body_t *from, const fol_body_t *to, double *out_result);
+fol_status_t foo_advance(fol_body_t *body, double time);
+```
+
+The routine works on a copy. C's own value changes when the call ends with
+`FOL_STATUS_OK` or `FOL_STATUS_REPORT`, and stays as it was after a panic.
+
+### Values that may be missing
+
+`opt[T]` is a `struct` with the flag `has_value` and the `value`, which counts
+only when the flag is 1. It crosses both ways, and a returned `opt[str]` or
+`opt[vec[T]]` gives its `value` back like any other. A routine that returns an
+optional handle, such as `opt[Reader]`, gives C a null address when there is none.
 
 ### What the library allocates
 
