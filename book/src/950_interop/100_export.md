@@ -1,6 +1,6 @@
 # C Libraries from FOL
 
-A FOL package can build a shared or static library that C, C++ or any language
+A FOL package can build a shared or static library that C or any language
 with a C interface uses. The build writes the library, a header, a list of its
 symbols and a manifest of its interface.
 
@@ -116,6 +116,32 @@ fol_status_t foo_to_hex(fol_slice_u8_t data,
 `out_length` always tells how many elements there are. When they do not fit, the
 status is `FOL_STATUS_BUFFER_TOO_SMALL` and nothing is written, so a capacity of 0
 asks for the length. The routine itself still makes its text or list first.
+
+## What is installed
+
+| File | For |
+|---|---|
+| `include/<name>.h` | the C compiler |
+| `lib/lib<name>.a` or `lib/lib<name>.so` | the linker |
+| `lib/pkgconfig/<name>.pc` | `pkg-config`, and every build tool that asks it |
+| `share/fol/abi/<name>.folabi.json` | the tools that compare interfaces |
+| `share/fol/abi/<name>.symbols` | the list of exported symbols |
+
+On Linux a shared library with an ABI version is installed as
+`lib<name>.so.<major>.<minor>`. The names `lib<name>.so.<major>`, which programs
+load, and `lib<name>.so`, which the linker looks for, lead to it. A program that
+was built against version 1.0 so runs with 1.4 and never loads 2.0 by mistake.
+
+The paths in the `.pc` file follow the file, so the directory can move:
+
+```sh
+export PKG_CONFIG_PATH=$PWD/.fol/install/lib/pkgconfig
+cc main.c $(pkg-config --cflags --libs foo) -o main
+```
+
+A FOL program finds the library the same way, with `graph.pkg_config("foo")`.
+One C program can include the headers of several FOL libraries. Their exported
+records need different names, since each becomes a C type `fol_<name>_t`.
 
 ## ABI versioning
 
