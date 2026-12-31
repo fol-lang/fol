@@ -1255,8 +1255,16 @@ fn entry_declaration_accepts_payload_free_and_valued_variants() {
 #[test]
 fn an_empty_fallback_needs_a_type_that_can_be_empty() {
     for (given, value, expected) in [
-        ("int", "1", "right side of '||' must produce a value or early-exit"),
-        ("str", "\"a\"", "right side of '||' must produce a value or early-exit"),
+        (
+            "int",
+            "1",
+            "right side of '||' must produce a value or early-exit",
+        ),
+        (
+            "str",
+            "\"a\"",
+            "right side of '||' must produce a value or early-exit",
+        ),
         (
             "arr[int, 2]",
             "{ 1, 2 }",
