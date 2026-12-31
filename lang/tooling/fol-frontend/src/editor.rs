@@ -124,43 +124,69 @@ pub fn editor_format_command_with_options(
     }
     if check || diff {
         let result = fol_editor::format_document_check(target).map_err(lower_editor_error)?;
-        if diff && result.changed {
-            let rendered = fol_editor::format_unified_diff(
+        let path = result.canonical_path.display();
+        let rendered = if diff {
+            fol_editor::format_unified_diff(
                 &diff_path(&result.canonical_path),
                 &result.original,
                 &result.formatted,
-            );
-            if check {
-                return Err(FrontendError::new(
-                    FrontendErrorKind::CommandFailed,
-                    format!(
-                        "{} is not formatted\n{rendered}",
-                        result.canonical_path.display()
-                    ),
-                ));
-            }
-            return Ok(
-                FrontendCommandResult::new("format", "formatted diff").with_payload(rendered)
-            );
-        }
+            )
+        } else {
+            String::new()
+        };
         if check && result.changed {
+            let mut message = format!("{path} is not formatted");
+            if diff {
+                message.push('\n');
+                message.push_str(&rendered);
+            }
             return Err(FrontendError::new(
                 FrontendErrorKind::CommandFailed,
-                format!("{} is not formatted", result.canonical_path.display()),
+                message,
             ));
         }
-        if diff {
-            return Ok(FrontendCommandResult::new("format", "already formatted")
-                .with_payload(String::new()));
-        }
-        return Ok(FrontendCommandResult::new(
-            "format",
-            format!("already formatted {}", result.canonical_path.display()),
-        ));
+        let changed: Vec<String> = result
+            .changed
+            .then(|| path.to_string())
+            .into_iter()
+            .collect();
+        let payload = format_payload(1, &changed, &rendered);
+        let summary = if result.changed {
+            "formatted diff".to_string()
+        } else {
+            format!("already formatted {path}")
+        };
+        let command = FrontendCommandResult::new("format", summary).with_json_payload(payload);
+        return Ok(if diff {
+            command.with_payload(rendered)
+        } else {
+            command
+        });
     }
-    fol_editor::editor_format_file(target)
-        .map(editor_summary_to_result)
-        .map_err(lower_editor_error)
+    let summary = fol_editor::editor_format_file(target).map_err(lower_editor_error)?;
+    let changed = summary
+        .details
+        .iter()
+        .any(|detail| detail == "changed=true");
+    let path = target
+        .canonicalize()
+        .unwrap_or_else(|_| target.to_path_buf());
+    let changed: Vec<String> = changed
+        .then(|| path.display().to_string())
+        .into_iter()
+        .collect();
+    let payload = format_payload(1, &changed, "");
+    Ok(editor_summary_to_result(summary).with_json_payload(payload))
+}
+
+/// The JSON payload of a format run: how many files it looked at, which of
+/// them it changed or would change, and the diff when one was asked for.
+fn format_payload(files: usize, changed: &[String], diff: &str) -> String {
+    let mut payload = fol_json::json!({ "files": files, "changed": changed });
+    if !diff.is_empty() {
+        payload["diff"] = fol_json::json!(diff);
+    }
+    payload.to_string()
 }
 
 /// Format every `.fol` file under a directory, skipping build/VCS artifacts.
@@ -170,74 +196,69 @@ fn editor_format_directory_with_options(
     diff: bool,
 ) -> FrontendResult<FrontendCommandResult> {
     let mut sources = Vec::new();
-    collect_fol_sources(root, &mut sources)?;
+    let canonical_root = std::fs::canonicalize(root).map_err(|error| {
+        FrontendError::new(
+            FrontendErrorKind::InvalidInput,
+            format!("failed to resolve '{}': {error}", root.display()),
+        )
+    })?;
+    collect_fol_sources(&canonical_root, &mut sources)?;
     sources.sort();
-    let mut changed = 0usize;
-    let mut unformatted_paths = Vec::new();
-    let mut combined_diff = String::new();
+    let mut changed = Vec::new();
+    let mut rendered = String::new();
     for source in &sources {
-        if check || diff {
-            let result = fol_editor::format_document_check(source).map_err(lower_editor_error)?;
-            if result.changed {
-                changed += 1;
-                unformatted_paths.push(result.canonical_path.display().to_string());
-                if diff {
-                    combined_diff.push_str(&fol_editor::format_unified_diff(
-                        &diff_path(&result.canonical_path),
-                        &result.original,
-                        &result.formatted,
-                    ));
-                }
-            }
+        let result = if check || diff {
+            fol_editor::format_document_check(source)
         } else {
-            let summary = fol_editor::editor_format_file(source).map_err(lower_editor_error)?;
-            if summary
-                .details
-                .iter()
-                .any(|detail| detail == "changed=true")
-            {
-                changed += 1;
+            fol_editor::format_document_in_place(source)
+        }
+        .map_err(lower_editor_error)?;
+        if result.changed {
+            changed.push(result.canonical_path.display().to_string());
+            if diff {
+                rendered.push_str(&fol_editor::format_unified_diff(
+                    &diff_path(&result.canonical_path),
+                    &result.original,
+                    &result.formatted,
+                ));
             }
         }
     }
-    if check && changed > 0 {
-        let mut msg = format!(
-            "{changed} of {} file(s) under {} are not formatted:\n{}",
-            sources.len(),
-            root.display(),
-            unformatted_paths.join("\n")
+    let (files, under) = (sources.len(), root.display());
+    if check && !changed.is_empty() {
+        let mut message = format!(
+            "{} of {files} file(s) under {under} are not formatted:\n{}",
+            changed.len(),
+            changed.join("\n")
         );
-        if !combined_diff.is_empty() {
-            msg.push('\n');
-            msg.push_str(&combined_diff);
+        if diff {
+            message.push('\n');
+            message.push_str(&rendered);
         }
-        return Err(FrontendError::new(FrontendErrorKind::CommandFailed, msg));
+        return Err(FrontendError::new(
+            FrontendErrorKind::CommandFailed,
+            message,
+        ));
     }
+    let payload = format_payload(files, &changed, &rendered);
     if diff {
-        return Ok(if combined_diff.is_empty() {
-            FrontendCommandResult::new(
-                "format",
-                format!(
-                    "all {} file(s) under {} are formatted",
-                    sources.len(),
-                    root.display()
-                ),
-            )
-            .with_payload(String::new())
+        let summary = if changed.is_empty() {
+            format!("all {files} file(s) under {under} are formatted")
         } else {
-            FrontendCommandResult::new("format", "formatted directory diff")
-                .with_payload(combined_diff)
-        });
+            "formatted directory diff".to_string()
+        };
+        return Ok(FrontendCommandResult::new("format", summary)
+            .with_payload(rendered)
+            .with_json_payload(payload));
     }
     Ok(FrontendCommandResult::new(
         "tool format",
         format!(
-            "formatted {} file(s) under {} ({} changed)",
-            sources.len(),
-            root.display(),
-            changed
+            "formatted {files} file(s) under {under} ({} changed)",
+            changed.len()
         ),
-    ))
+    )
+    .with_json_payload(payload))
 }
 
 /// Collect the `.fol` files below a directory. Symlinks are never followed: a
