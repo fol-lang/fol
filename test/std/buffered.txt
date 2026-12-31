@@ -1,0 +1,55 @@
+half error=11
+whole=[hello]
+empty=[]
+half error=11
+whole=[next line]
+four bytes=11
+four bytes=[ABCD]
+no bytes=0
+all=11
+whole=[rest of it]
+last=[last]
+then at the end
+bytes at the end=0
+closed at the end
+first=[one]
+all=[two]
+all=0
+taken=300000
+would block=11
+no more=11
+arrived=300000
+as sent=true
+then=4
+flush=0
+arrived=[more]
+small=18
+not yet=0
+arrived=[kept until the end]
+nobody reads=4
+flush=10
+lines=0
+line=[one]
+line=[]
+line=[]
+line=[last]
+end
+lines=0
+end
+lines=0
+line=[]
+end
+rest=0
+line=[first]
+rest=[second
+third
+]
+then=0
+arrived=250000
+as sent=true
+flood=7
+sent=5
+malformed=14
+next=[ok]
+malformed=0
+0.5
