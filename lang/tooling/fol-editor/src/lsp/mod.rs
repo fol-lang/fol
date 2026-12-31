@@ -3399,6 +3399,7 @@ fn same_diagnostic_context(a: &EditorWorkspaceMapping, b: &EditorWorkspaceMappin
         && a.active_fol_model == b.active_fol_model
         && a.active_internal_standard_aliases == b.active_internal_standard_aliases
         && a.c_import_aliases == b.c_import_aliases
+        && a.c_surface == b.c_surface
         && !a.fol_model_scope_unresolved
         && !b.fol_model_scope_unresolved
         && !is_workspace_configuration(&a.document_path)

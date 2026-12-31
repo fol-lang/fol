@@ -42,6 +42,8 @@ pub struct EditorWorkspaceMapping {
     /// annotation overlay, sorted and deduplicated. These are the imports
     /// that mount a namespace.
     pub c_import_aliases: Vec<String>,
+    /// What the artifact of this document offers to C.
+    pub c_surface: fol_abi::SurfaceDeclaration,
     /// The build graph declares artifacts, but this document cannot be assigned
     /// one honest capability model (for example because mixed-model scopes
     /// overlap, an artifact escapes the package, or the document is outside all
@@ -143,6 +145,7 @@ pub(crate) fn map_document_workspace_with_build_source(
         active_fol_model: inference.active_fol_model,
         active_internal_standard_aliases: inference.active_internal_standard_aliases,
         c_import_aliases: inference.c_import_aliases,
+        c_surface: inference.c_surface,
         fol_model_scope_unresolved: inference.unresolved,
         target_board: inference.target_board,
         pointer_width: inference.pointer_width,
@@ -549,6 +552,7 @@ struct ActiveFolModelInference {
     artifact_source_scope: Option<PathBuf>,
     active_internal_standard_aliases: Vec<String>,
     c_import_aliases: Vec<String>,
+    c_surface: fol_abi::SurfaceDeclaration,
     unresolved: bool,
     target_board: Option<fol_types::TargetBoard>,
     pointer_width: u16,
@@ -561,6 +565,7 @@ impl Default for ActiveFolModelInference {
             artifact_source_scope: None,
             active_internal_standard_aliases: Vec::new(),
             c_import_aliases: Vec::new(),
+            c_surface: Default::default(),
             unresolved: false,
             target_board: None,
             pointer_width: fol_types::IntWidth::DEFAULT_POINTER_WIDTH,
@@ -666,6 +671,16 @@ fn recover_active_fol_model(
     );
     inference.active_internal_standard_aliases = active_internal_standard_aliases;
     inference.c_import_aliases = c_import_aliases;
+    let scope_of = |artifact: &&fol_package::BuildArtifact| {
+        let root = package_root.join(&artifact.root_module);
+        root.parent().and_then(|scope| scope.canonicalize().ok())
+    };
+    let exporter = evaluated.result.graph.artifacts().iter().find(|artifact| {
+        !artifact.c_surface.is_empty() && scope_of(artifact) == inference.artifact_source_scope
+    });
+    inference.c_surface = exporter
+        .map(|artifact| artifact.c_surface.clone())
+        .unwrap_or_default();
     inference
 }
 
