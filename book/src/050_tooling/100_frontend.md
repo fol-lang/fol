@@ -49,6 +49,7 @@ The root command groups are:
 - `fol pack`
 - `fol code`
 - `fol tool`
+- `fol self`, which the `fol` manager answers itself
 
 Root aliases are single-letter only:
 
@@ -56,6 +57,7 @@ Root aliases are single-letter only:
 - `fol p`
 - `fol c`
 - `fol t`
+- `fol s`
 
 Run:
 
@@ -104,6 +106,9 @@ Frontend summaries support:
 - `human`
 - `plain`
 - `json`
+
+Select one with `--output <MODE>`; `--json` is short for `--output json`. Usage
+errors follow the same choice.
 
 The frontend also owns workflow-level errors such as:
 

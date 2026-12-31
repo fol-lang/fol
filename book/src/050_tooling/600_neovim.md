@@ -16,8 +16,9 @@ $ fol tool editor-setup zed --out ./fol-zed-extension
 $ fol tool editor-setup vscode --out .
 ```
 
-The Neovim config automatically registers `.fol` and `.asm` filetypes, enables
-`fol tool lsp`, activates inlay hints and code lenses on attach, and defines
+The Neovim config registers the `.fol` filetype, enables
+`fol tool lsp` for `.fol` files and for the `.asm` files of FOL packages,
+activates inlay hints and code lenses on attach, and defines
 `:FolGoals` — a live right-hand split that updates proof goals (`fol/goals`)
 as you move through `prf { ... }` blocks.
 
@@ -56,28 +57,36 @@ vim.filetype.add({
 
 ## Tree-sitter Setup
 
-First generate a bundle:
+Generate the bundle into the folder where the generated `fol.lua` looks for it,
+and compile the parser there. This needs the `tree-sitter` CLI and a C compiler:
 
 ```text
-fol tool tree generate /tmp/fol
+fol tool tree generate ~/.local/share/nvim/fol/tree-sitter
+cd ~/.local/share/nvim/fol/tree-sitter
+mkdir -p parser
+cc -shared -fPIC -O2 -Isrc src/parser.c -o parser/fol.so
 ```
 
-Then point Neovim’s Tree-sitter parser config at that bundle:
+`fol.lua` adds that folder to `runtimepath`. Neovim then finds
+`parser/fol.so` and the queries in `queries/fol/` and highlights `.fol` files
+without a plugin. In your own configuration this is enough:
 
 ```lua
-local parser_config = require("nvim-treesitter.parsers").get_parser_configs()
+vim.opt.runtimepath:append(vim.fn.stdpath("data") .. "/fol/tree-sitter")
 
-parser_config.fol = {
-  install_info = {
-    url = "/tmp/fol",
-    files = { "src/parser.c" },
-    requires_generate_from_grammar = false,
-  },
-  filetype = "fol",
-}
+vim.api.nvim_create_autocmd("FileType", {
+  pattern = "fol",
+  callback = function(ev)
+    vim.treesitter.start(ev.buf, "fol")
+  end,
+})
 ```
 
-The query files are expected under `/tmp/fol/queries/fol/`:
+`fol.lua` also registers the folder with `nvim-treesitter` when that plugin is
+installed, on its `main` and on its `master` branch, so `:TSInstall fol` can
+compile the parser in place of the `cc` line.
+
+The bundle holds these queries:
 
 - `highlights.scm`
 - `locals.scm`
@@ -87,8 +96,6 @@ The query files are expected under `/tmp/fol/queries/fol/`:
 - `textobjects.scm`
 - `injections.scm`
 - `tags.scm`
-
-Neovim also needs that bundle on `runtimepath` so it can find the queries.
 
 ## Practical Model
 
@@ -165,8 +172,8 @@ thm half_sum_le(a, b: int): 0 <= a and a <= b and b <= 1000000 -> half_sum(a, b)
 };
 ```
 
-Outside every theorem the result is `null`. The request runs the proof pass
-of the package each time, so it belongs on an idle event rather than on every
+Outside every theorem the result is `null`. The first request after an edit runs
+the proof pass of the package, so it belongs on an idle event rather than on every
 cursor move. This keeps the goals of the theorem under the cursor in a
 scratch window to the right, refreshed on `CursorHold`:
 
@@ -213,7 +220,7 @@ Useful checks:
 And from the shell:
 
 ```text
-fol tool tree generate /tmp/fol
+fol tool parse src/main.fol
 fol tool lsp
 ```
 
@@ -221,5 +228,5 @@ If `fol tool lsp` prints nothing and waits, that is correct.
 
 It is a stdio server, not an interactive shell command.
 
-If the server refuses to start, check that Neovim opened the file inside a
+If names from other files or packages do not resolve, check that the file is inside a
 directory tree that contains `build.fol` or `fol.work.yaml`.
