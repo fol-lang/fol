@@ -175,7 +175,7 @@ impl Site {
                 let found = error
                     .diagnostics()
                     .iter()
-                    .map(|found| found.message.clone());
+                    .flat_map(|found| std::iter::once(&found.message).chain(&found.notes).cloned());
                 let notes = error.notes().iter().cloned();
                 [error.message().to_string()]
                     .into_iter()
