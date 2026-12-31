@@ -852,6 +852,7 @@ impl AstParser {
                     "Expected iteration binder before 'in'",
                 )?
             };
+            let syntax_id = self.record_syntax_origin(&current_var_token);
             let _ = tokens.bump();
             self.skip_ignorable(tokens)?;
 
@@ -882,6 +883,7 @@ impl AstParser {
 
             return Ok(LoopCondition::Iteration {
                 var,
+                syntax_id,
                 type_hint,
                 iterable: Box::new(iterable),
                 condition,
