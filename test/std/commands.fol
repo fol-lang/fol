@@ -1,0 +1,240 @@
+use std: pkg = {"std"};
+
+fun[] no_u8(): vec[u8] = { return {}; };
+fun[] no_int(): vec[int] = { return {}; };
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] show(name: str, got[bor]: std::os::Output): non = {
+    std::io::write(name + ": " + .int_to_str(got.status) + " [" + got.stdout + "] [" + got.stderr + "]\n");
+    return;
+};
+
+pro[] nothing(err: std::os::Error): std::os::Output = {
+    return { status = err.kind * 1000, stdout = "", stderr = err.message };
+};
+
+fun[] shell(script: str): std::os::Command = {
+    return std::os::cmd_arg(std::os::cmd_arg(std::os::command("/bin/sh"), "-c"), script);
+};
+
+pro[] captured(name: str, cmd[bor]: std::os::Command): non = {
+    var got: std::os::Output = std::os::cmd_capture(cmd) || on (err) {
+        nothing_shown(name, err);
+        return;
+    };
+    show(name, [bor]got);
+    return;
+};
+
+pro[] nothing_shown(name: str, err: std::os::Error): non = {
+    var got: std::os::Output = nothing(err);
+    show(name, [bor]got);
+    return;
+};
+
+// Every way to run a program tells the end by a signal, and a program that does
+// not exist, in the same words.
+pro[] endings(): non = {
+    var dying: str = "echo out; echo err >&2; kill -9 $$";
+    captured("plain", [bor]shell(dying));
+    captured("in a folder", [bor]std::os::cmd_cwd(shell(dying), "/"));
+    captured("with a variable", [bor]std::os::cmd_env(shell(dying), "A=1"));
+    var words: vec[str] = { "-c", dying };
+    var failed: std::os::Output = { status = 0 - 7, stdout = "", stderr = "" };
+    var got: std::os::Output = std::os::run_capture("/bin/sh", [bor]words) || failed;
+    show("run_capture", [bor]got);
+    got = std::os::run_input("/bin/sh", [bor]words, "x") || failed;
+    show("run_input", [bor]got);
+    got = std::os::cmd_input([bor]shell(dying), "x") || failed;
+    show("cmd_input", [bor]got);
+    got = std::os::cmd_input([bor]std::os::cmd_cwd(shell(dying), "/"), "x") || failed;
+    show("cmd_input", [bor]got);
+    var quiet: vec[str] = { "-c", "kill -9 $$" };
+    n("run_status", std::os::run_status("/bin/sh", [bor]quiet) || 0 - 7);
+    n("cmd_status", std::os::cmd_status([bor]shell("kill -9 $$")) || 0 - 7);
+    n("cmd_status", std::os::cmd_status([bor]std::os::cmd_cwd(shell("kill -9 $$"), "/")) || 0 - 7);
+    var none: vec[str] = {};
+    captured("absent", [bor]std::os::command("/no/such"));
+    captured("absent", [bor]std::os::cmd_cwd(std::os::command("/no/such"), "/"));
+    b("absent", check(std::os::run_capture("/no/such", [bor]none)));
+    b("absent", check(std::os::run_input("/no/such", [bor]none, "x")));
+    b("absent", check(std::os::run_status("/no/such", [bor]none)));
+    n("kind", std::os::error_kind());
+    b("absent", check(std::os::cmd_status([bor]std::os::command("/no/such"))));
+    captured("after an error", [bor]shell("exit 3"));
+    return;
+};
+
+// Streams of the command's own are used, and only the others are captured.
+pro[] streams(): non = {
+    var out: std::fs::File = std::fs::open_write("out.txt") || std::fs::file_from_handle(0 - 1);
+    captured("own output", [bor]std::os::cmd_stdio(shell("echo to the file; echo shown >&2"), 0, std::fs::file_handle([bor]out), 0));
+    s("file", std::fs::read_file("out.txt") || "?");
+    captured("own errors", [bor]std::os::cmd_stdio(shell("echo shown; echo lost >&2"), 0, 0, 0 - 1));
+    std::fs::write_file("in.txt", "from the file") || {};
+    var into: std::fs::File = std::fs::open_read("in.txt") || std::fs::file_from_handle(0 - 1);
+    var reading: std::os::Command = std::os::cmd_stdio(shell("cat"), std::fs::file_handle([bor]into), 0, 0);
+    captured("own input", [bor]reading);
+    b("two inputs", check(std::os::cmd_input([bor]reading, "x")));
+    captured("no input", [bor]shell("cat"));
+    captured("no input", [bor]std::os::cmd_cwd(shell("cat"), "/"));
+    var more: vec[str] = { "a b", "", "c" };
+    captured("words", [bor]std::os::cmd_args(shell("echo \"$# $0,$1,$2\""), [bor]more));
+    captured("empty environment", [bor]std::os::cmd_clear_env(shell("echo \"[$HOME]\"")));
+    var led: vec[str] = { "led" };
+    captured("own session", [bor]std::os::cmd_flags(std::os::cmd_args(std::os::command(std::os::program()), [bor]led), std::os::SPAWN_NEW_SESSION));
+    // More than a pipe holds goes both ways.
+    var big: str = std::strn::repeat("0123456789", 40000);
+    var failed: std::os::Output = { status = 0 - 7, stdout = "", stderr = "" };
+    var got: std::os::Output = std::os::cmd_input([bor]std::os::cmd_env(shell("tee /dev/stderr"), "A=1"), big) || failed;
+    n("status", got.status);
+    b("output", got.stdout == big);
+    b("errors", got.stderr == big);
+    got = std::os::cmd_input([bor]std::os::cmd_env(shell("exec true"), "A=1"), big) || failed;
+    n("input not read", got.status);
+    return;
+};
+
+// Dropping a child neither waits for it nor stops it, and leaves no zombie.
+pro[] drops(): non = {
+    var start: int = std::time::mono_ns();
+    var forever: vec[int] = std::fs::pipe() || no_int();
+    {
+        var held: vec[int] = { forever[0], 0 - 1, 0 - 1 };
+        var none: vec[str] = {};
+        var cat: std::os::Child = std::os::spawn_io("cat", [bor]none, [bor]held) || std::os::child_from_handle(0 - 1);
+        b("runs", std::os::child_running([bor]cat));
+        n("status", std::os::child_status([bor]cat) - std::os::still_running());
+    };
+    b("no wait", std::time::mono_ns() - start < 2000000000);
+    {
+        var words: vec[str] = { "-c", "sleep 0.1; echo done > late.txt" };
+        var _late: std::os::Child = std::os::spawn("/bin/sh", [bor]words) || std::os::child_from_handle(0 - 1);
+    };
+    var[mut] tries: int = 0;
+    loop (tries < 500 and (std::fs::read_file("late.txt") || "") != "done\n") {
+        std::time::sleep_ms(10);
+        tries = tries + 1;
+    };
+    s("late", std::fs::read_file("late.txt") || "?");
+    var[mut] numbers: vec[int] = {};
+    var none: vec[str] = {};
+    loop (.len(numbers) < 10) {
+        var brief: std::os::Child = std::os::spawn("true", [bor]none) || std::os::child_from_handle(0 - 1);
+        numbers.push(std::os::child_id([bor]brief));
+    };
+    // Each start of a child reaps those that were dropped and have ended.
+    var[mut] left: int = 10;
+    tries = 0;
+    loop (left > 0 and tries < 500) {
+        std::time::sleep_ms(10);
+        var _reaped: int = std::os::run_status("true", [bor]none) || 0 - 7;
+        left = 0;
+        each (number in numbers) {
+            if (std::fs::exists("/proc/" + .int_to_str(number))) { left = left + 1; };
+        };
+        tries = tries + 1;
+    };
+    n("zombies", left);
+    n("still there", .len(std::fs::poll_read([bor]forever, 0) || no_int()));
+    return;
+};
+
+// Parts of this program that run as programs of their own.
+pro[] part(name: str): int = {
+    var own: str = std::os::program();
+    var none: vec[str] = {};
+    if (name == "exec-empty") {
+        var words: vec[str] = { "variables" };
+        std::os::execve(own, [bor]words, [bor]none) || {};
+    };
+    if (name == "exec-two") {
+        var words: vec[str] = { "variables", "last" };
+        var set: vec[str] = { "A=1", "B=x y" };
+        std::os::execve(own, [bor]words, [bor]set) || {};
+    };
+    if (name == "exec-all") {
+        std::os::set_env("SECRET", "passed on") || {};
+        var words: vec[str] = { "variables" };
+        var same: vec[str] = std::os::env_vars();
+        std::os::execve(own, [bor]words, [bor]same) || {};
+    };
+    if (name == "exec-absent") {
+        var bad: vec[str] = { "A=1" };
+        std::os::execve("/no/such", [bor]none, [bor]bad) || on (err) { return err.kind; };
+    };
+    if (name == "variables") {
+        n("words", std::os::arg_count());
+        s("secret", std::os::env("SECRET"));
+        s("path", when (.len(std::os::env("PATH")) > 0) { is true -> "set"; * -> ""; });
+        var set: vec[str] = std::os::env_vars();
+        if (.len(set) <= 2) {
+            each (one in set) { s("variable", one); };
+        };
+        return 4;
+    };
+    if (name == "led") {
+        n("leader", (std::os::getpgid(0) || 0) - std::os::process_id());
+        return 0;
+    };
+    if (name == "session") {
+        b("group", check(std::os::setpgid(0, 0)));
+        n("leader", (std::os::getpgid(0) || 0) - std::os::process_id());
+        b("a leader starts no session", check(std::os::setsid()));
+        return 0;
+    };
+    if (name == "trace") {
+        b("trace", .len(std::os::backtrace()) > 0);
+        std::os::exit_process(9);
+    };
+    return 77;
+};
+
+pro[] parts(name: str, clear: bol): non = {
+    var words: vec[str] = { name };
+    var[mut] cmd: std::os::Command = std::os::cmd_args(std::os::command(std::os::program()), [bor]words);
+    if (clear) { cmd = std::os::cmd_clear_env(cmd); };
+    captured(name, [bor]cmd);
+    return;
+};
+
+pro[] main(): int = {
+    if (std::os::arg_count() > 0) {
+        return part(std::os::arg(0));
+    };
+    std::os::set_env("SECRET", "leaks") || {};
+    endings();
+    streams();
+    drops();
+    parts("exec-empty", false);
+    parts("exec-two", false);
+    parts("exec-all", false);
+    parts("exec-absent", false);
+    parts("session", false);
+    parts("trace", false);
+    var made: std::os::Error = std::os::make_error(std::os::ERR_PARSE, "made up");
+    n("kind", made.kind);
+    b("failed", check(std::fs::read_file("absent")));
+    b("failed", std::os::failed());
+    var last: std::os::Error = std::os::last_error();
+    s("last", last.message);
+    n("last", last.kind);
+    b("failed", check(std::fs::read_file("out.txt")));
+    b("failed", std::os::failed());
+    n("last", std::os::last_error().kind);
+    return 0;
+};

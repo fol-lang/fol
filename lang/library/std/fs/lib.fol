@@ -160,24 +160,37 @@ pro[exp] dir_entries(target: str): vec[str] / Error = {
     return entries;
 };
 
-pro walk_into(dir: str, out[mut, bor]: vec[str]): non / Error = {
-    var entries: vec[str] = dir_entries(dir) || report;
+// The entries of a folder that is one of the entries found before. One that may
+// not be read, or is gone by now, has none.
+pro entries_below(dir: str): vec[str] / Error = {
+    return dir_entries(dir) || on (err) {
+        if (err.kind != os::ERR_DENIED and err.kind != os::ERR_NOT_FOUND) {
+            report err;
+        };
+        var none: vec[str] = {};
+        return none;
+    };
+};
+
+pro walk_into(dir: str, entries[bor]: vec[str], out[mut, bor]: vec[str]): non / Error = {
     var[mut] i: int = 0;
     loop (i < .len(entries)) {
         var child: str = path::join(dir, entries[i]);
         out.push(child);
         if (.file_is_link(child) == false and .is_dir(child)) {
-            walk_into(child, out) || report;
-        } else {
+            var below: vec[str] = entries_below(child) || report;
+            walk_into(child, [bor]below, out) || report;
         };
         i = i + 1;
     };
     return;
 };
 
+// Every path below a folder, which has to be readable itself.
 pro[exp] walk(root: str): vec[str] / Error = {
+    var entries: vec[str] = dir_entries(root) || report;
     var[mut] out: vec[str] = {};
-    walk_into(root, [mut, bor]out) || report;
+    walk_into(root, [bor]entries, [mut, bor]out) || report;
     return out;
 };
 

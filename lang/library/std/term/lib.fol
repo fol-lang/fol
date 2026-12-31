@@ -12,21 +12,21 @@ con[exp] TCSANOW: int = 0;
 con[exp] TCSADRAIN: int = 1;
 con[exp] TCSAFLUSH: int = 2;
 
-// RAII guard restoring terminal mode when dropped.
+// Guard that holds raw mode. The terminal is restored when the last guard ends.
 typ[exp] RawMode()(fin): rec = {
     active: bol,
 };
 
 pro[exp] (RawMode)finalize(): non = {
     if (self.active) {
-        .raw_mode(false);
+        .raw_mode_hold(false);
     } else {
     };
     return;
 };
 
 pro[exp] enter_raw_mode(): RawMode / Error = {
-    if (.raw_mode(true) == false) {
+    if (.raw_mode_hold(true) == false) {
         report os::last_error();
     } else {
     };
@@ -36,12 +36,13 @@ pro[exp] enter_raw_mode(): RawMode / Error = {
 pro[exp] leave_raw_mode(guard[mut, bor]: RawMode): non = {
     if (guard.active) {
         guard.active = false;
-        .raw_mode(false);
+        .raw_mode_hold(false);
     } else {
     };
     return;
 };
 
+// Switches raw mode on or off, also while guards hold it.
 pro[exp] raw_mode(enable: bol): bol = {
     return .raw_mode(enable);
 };
