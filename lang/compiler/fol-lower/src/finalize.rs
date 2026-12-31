@@ -335,6 +335,15 @@ enum Replaced {
     Pointee(LoweredLocalId),
 }
 
+/// A container that an instruction is about to empty, whole or from an index on.
+#[derive(Debug, Clone)]
+struct Emptied {
+    base: LoweredLocalId,
+    path: Vec<LoweredPlaceProj>,
+    type_id: LoweredTypeId,
+    start: Option<LoweredLocalId>,
+}
+
 #[derive(Debug, Clone)]
 enum Step {
     Release(usize),
@@ -342,6 +351,11 @@ enum Step {
     Replace {
         old: Replaced,
         type_id: LoweredTypeId,
+        guard: Option<usize>,
+    },
+    /// Release what a container loses, when the guarding place is live.
+    Empty {
+        emptied: Emptied,
         guard: Option<usize>,
     },
     Make(usize),
@@ -387,7 +401,7 @@ impl State {
             Step::Copy { from, to } => {
                 (self.live[to], self.dead[to]) = (self.live[from], self.dead[from]);
             }
-            Step::Release(_) | Step::Replace { .. } => {}
+            Step::Release(_) | Step::Replace { .. } | Step::Empty { .. } => {}
         }
     }
 }
@@ -479,6 +493,47 @@ impl<'a> Owners<'a> {
                 _ => return None,
             }
         }
+    }
+
+    /// The type behind `id` without borrows and boxes.
+    fn unwrapped(&self, mut id: LoweredTypeId) -> LoweredTypeId {
+        loop {
+            id = self.resolve(id);
+            match self.table.get(id) {
+                Some(LoweredType::Owned { inner } | LoweredType::Borrowed { inner, .. }) => {
+                    id = *inner;
+                }
+                _ => return id,
+            }
+        }
+    }
+
+    /// The type of what lies at `path` in a value of the type `id`.
+    fn at_path(&self, id: LoweredTypeId, path: &[LoweredPlaceProj]) -> Option<LoweredTypeId> {
+        let mut id = self.unwrapped(id);
+        for step in path {
+            let part = match (step, self.table.get(id)?) {
+                (LoweredPlaceProj::Field(name), LoweredType::Record { fields, .. }) => {
+                    *fields.get(name)?
+                }
+                (
+                    LoweredPlaceProj::Index(_),
+                    LoweredType::Array { element_type, .. }
+                    | LoweredType::Vector { element_type }
+                    | LoweredType::Sequence { element_type },
+                ) => *element_type,
+                (LoweredPlaceProj::Key(_), LoweredType::Map { value_type, .. }) => *value_type,
+                (
+                    LoweredPlaceProj::Payload,
+                    LoweredType::Pointer { target: inner, .. }
+                    | LoweredType::Optional { inner }
+                    | LoweredType::Error { inner: Some(inner) },
+                ) => *inner,
+                _ => return None,
+            };
+            id = self.unwrapped(part);
+        }
+        Some(id)
     }
 
     /// The variants with a tracked payload of the entry behind `id`.
@@ -592,7 +647,7 @@ impl Inserter<'_> {
             .instructions
             .iter()
             .any(|instr| matches!(instr.kind, LoweredInstrKind::DropLocal { .. }));
-        if flow.places.is_empty() && !marked {
+        if flow.places.is_empty() && flow.emptied.is_empty() && !marked {
             return Ok(None);
         }
         let states = flow.solve(&source);
@@ -721,6 +776,8 @@ pub(crate) enum LossKind {
     /// Its lifetime ends on some of the ways to this point.
     MayEnd,
     Replaced,
+    /// The container that holds it is emptied.
+    Emptied,
     Captured,
 }
 
@@ -738,7 +795,7 @@ pub(crate) fn linear_losses(
 ) -> Result<Vec<Loss>, LoweringError> {
     let flow = Flow::build(owners, routine)?;
     let mut losses = Vec::new();
-    if flow.places.is_empty() {
+    if flow.places.is_empty() && flow.emptied.is_empty() {
         return Ok(losses);
     }
     let states = flow.solve(routine);
@@ -819,6 +876,8 @@ struct Flow {
     kept: BTreeSet<LoweredLocalId>,
     /// An owned linear receiver, whose own finalizer runs only when asked for.
     linear: Option<LoweredLocalId>,
+    /// The types of the containers that instructions empty and that own values.
+    emptied: BTreeMap<LoweredInstrId, LoweredTypeId>,
     /// The places of the shells and entries that branches look into.
     tested: BTreeMap<LoweredLocalId, Origin>,
     /// The variants with a tracked payload of each entry that a switch reads.
@@ -840,6 +899,7 @@ impl Flow {
             origins: payload_origins(owners.table, routine),
             kept: BTreeSet::new(),
             linear: None,
+            emptied: BTreeMap::new(),
             tested: match tracked {
                 Tracked::Finalized => BTreeMap::new(),
                 Tracked::Linear => tested_origins(owners.table, routine),
@@ -853,6 +913,27 @@ impl Flow {
                 .and_then(|local| owners.owning_variants(local.type_id?));
             flow.payloads
                 .extend(owning.map(|owning| (*scrutinee, owning)));
+        }
+        for instr in routine.instructions.iter() {
+            let LoweredInstrKind::ContainerMutate {
+                base,
+                path,
+                op:
+                    ContainerMutateOp::VecClear
+                    | ContainerMutateOp::VecTruncate
+                    | ContainerMutateOp::MapClear,
+                ..
+            } = &instr.kind
+            else {
+                continue;
+            };
+            let container = routine
+                .locals
+                .get(*base)
+                .and_then(|local| owners.at_path(local.type_id?, path))
+                .filter(|container| owners.owns(*container));
+            flow.emptied
+                .extend(container.map(|container| (instr.id, container)));
         }
         let mut own_receiver = finalizer_receiver(owners.table, routine);
         let given_up = routine
@@ -1157,9 +1238,25 @@ impl Flow {
                 op,
                 args,
             } => {
-                if self.tracked == Tracked::Linear
-                    && args.iter().any(|arg| self.owners.contains_key(arg))
-                {
+                if let Some(type_id) = self.emptied.get(&instr.id) {
+                    let fields = leading_fields(path);
+                    let start = match op {
+                        ContainerMutateOp::VecTruncate => args.first().copied(),
+                        _ => None,
+                    };
+                    steps.before.push(Step::Empty {
+                        guard: self
+                            .all(*base)
+                            .find(|place| fields.starts_with(&self.places[*place].path)),
+                        emptied: Emptied {
+                            base: *base,
+                            path: path.clone(),
+                            type_id: *type_id,
+                            start,
+                        },
+                    });
+                }
+                if args.iter().any(|arg| self.owners.contains_key(arg)) {
                     let holder = self.under(*base, &leading_fields(path));
                     after.extend(holder.into_iter().map(Step::Make));
                 }
@@ -1271,6 +1368,13 @@ impl Flow {
                         path,
                         kind: LossKind::Replaced,
                     })
+            }
+            Step::Empty { emptied, guard } if guard.is_none_or(|place| state.live[place]) => {
+                Some(Loss {
+                    local: emptied.base,
+                    path: leading_fields(&emptied.path),
+                    kind: LossKind::Emptied,
+                })
             }
             _ => None,
         })
@@ -1502,6 +1606,9 @@ impl Flow {
                         Step::Release(place)
                         | Step::Replace {
                             guard: Some(place), ..
+                        }
+                        | Step::Empty {
+                            guard: Some(place), ..
                         } if state.unsure(*place) => {
                             flagged.insert(*place);
                         }
@@ -1653,10 +1760,13 @@ impl Writer<'_, '_> {
     fn step(&mut self, flow: &Flow, state: &mut State, step: &Step) -> Result<(), LoweringError> {
         let guard = match step {
             Step::Release(place) => Some(*place),
-            Step::Replace { guard, .. } => *guard,
+            Step::Replace { guard, .. } | Step::Empty { guard, .. } => *guard,
             _ => None,
         };
-        if matches!(step, Step::Release(_) | Step::Replace { .. }) {
+        if matches!(
+            step,
+            Step::Release(_) | Step::Replace { .. } | Step::Empty { .. }
+        ) {
             if guard.is_some_and(|place| !state.live[place]) {
                 return Ok(());
             }
@@ -1673,6 +1783,7 @@ impl Writer<'_, '_> {
             match step {
                 Step::Release(place) => self.release_place(flow, &flow.places[*place])?,
                 Step::Replace { old, type_id, .. } => self.release_replaced(old, *type_id)?,
+                Step::Empty { emptied, .. } => self.release_emptied(emptied)?,
                 _ => {}
             }
             if let Some(after) = after {
@@ -1706,7 +1817,7 @@ impl Writer<'_, '_> {
                     }
                 }
             }
-            Step::Release(_) | Step::Replace { .. } => {}
+            Step::Release(_) | Step::Replace { .. } | Step::Empty { .. } => {}
         }
         state.apply(step);
         Ok(())
@@ -1732,6 +1843,36 @@ impl Writer<'_, '_> {
             },
         );
         self.release_value(value, type_id)
+    }
+
+    /// Releases what a container is about to lose, looking at it in place.
+    fn release_emptied(&mut self, emptied: &Emptied) -> Result<(), LoweringError> {
+        let mut container = emptied.base;
+        if !emptied.path.is_empty() {
+            let view = self.inserter.table.intern(LoweredType::Borrowed {
+                inner: emptied.type_id,
+                mutable: false,
+            });
+            container = self.value(
+                view,
+                LoweredInstrKind::ConstructBorrow {
+                    type_id: view,
+                    owner: emptied.base,
+                    path: emptied.path.clone(),
+                    mutable: false,
+                },
+            );
+        }
+        let mut held = Vec::new();
+        self.inserter
+            .owners()
+            .places_of(emptied.type_id, &mut Vec::new(), &mut held)?;
+        for (_, release) in held {
+            if let Release::Each(form) = release {
+                self.release_each(container, emptied.type_id, form, emptied.start)?;
+            }
+        }
+        Ok(())
     }
 
     fn release_place(&mut self, flow: &Flow, place: &Place) -> Result<(), LoweringError> {
@@ -1812,7 +1953,7 @@ impl Writer<'_, '_> {
                     },
                 );
             }
-            Release::Each(form) => self.release_each(value, resolved, form)?,
+            Release::Each(form) => self.release_each(value, resolved, form, None)?,
             Release::Pointer => {
                 if let Some(LoweredType::Pointer { target, .. }) = self.inserter.table.get(resolved)
                 {
@@ -1936,6 +2077,7 @@ impl Writer<'_, '_> {
         container: LoweredLocalId,
         type_id: LoweredTypeId,
         form: FinalizeEachForm,
+        start: Option<LoweredLocalId>,
     ) -> Result<(), LoweringError> {
         let (element, second) = match self.inserter.table.get(type_id) {
             Some(
@@ -1968,6 +2110,7 @@ impl Writer<'_, '_> {
             None,
             LoweredInstrKind::FinalizeEach {
                 container,
+                start,
                 callee,
                 secondary_callee,
                 form,

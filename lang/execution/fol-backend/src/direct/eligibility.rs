@@ -5292,6 +5292,7 @@ mod tests {
                 result: None,
                 kind: LoweredInstrKind::FinalizeEach {
                     container: LoweredLocalId(0),
+                    start: None,
                     callee: LoweredRoutineId(0),
                     secondary_callee: None,
                     form: FinalizeEachForm::Set,

@@ -136,6 +136,9 @@ fn lost(with: &str, routine: &LoweredRoutine, loss: &Loss) -> LoweringError {
                 LossKind::MayEnd => format!(
                     "{with}the scope may end while still holding the linear resource '{place}'; every path must release it or pass it on"
                 ),
+                LossKind::Emptied => format!(
+                    "{with}emptying '{place}' would drop a linear resource without releasing it"
+                ),
                 LossKind::Replaced => format!(
                     "{with}assigning over '{place}' would drop a linear resource without releasing it"
                 ),

@@ -1729,8 +1729,8 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|e| e.message().contains("container of 'fin' elements")),
-            "expected fin-container error for map[FinKey, int].clear(), got: {errors:?}"
+                .any(|e| e.message().contains("map with 'fin' keys")),
+            "expected fin-key error for map[FinKey, int].clear(), got: {errors:?}"
         );
     }
 

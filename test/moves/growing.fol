@@ -1,0 +1,231 @@
+use std: pkg = {"std"};
+
+typ File()(fin): rec = { id: int, tag: ptr[int], name: str };
+pro (File)finalize(): non = { .echo(200000 + self.id); return; };
+pro (File[bor])look(): int = { return self.id; };
+
+typ Pool: rec = { conns: vec[File], named: map[str, File], n: int };
+typ Guard()(fin): rec = { held: vec[File], id: int };
+pro (Guard)finalize(): non = { .echo(200000 + self.id); return; };
+
+pro[] mk(id: int): File = {
+    .echo(100000 + id);
+    return { id = id, tag = [ref]id, name = "file " + .int_to_str(id) };
+};
+pro[] mke(id: int, bad: bol): File / int = {
+    if (bad) { report id; } else {};
+    return mk(id);
+};
+pro[] eat(f: File): non = { .echo(f.id); return; };
+pro[] some(f: opt[File]): non = {
+    when(f) { on(held) { .echo(held.id); } * { .echo("none"); } };
+    return;
+};
+
+pro[] vectors(): non = {
+    var[mut] v: vec[File] = {};
+    v.push(mk(1));
+    var bound: File = mk(2);
+    v.push([mov]bound);
+    v.insert_at(0, mk(3));
+    v.insert_at(1, mk(4));
+    v.insert_at(4, mk(5));
+    .echo(.len(v));
+    v.pop();
+    var last: opt[File] = v.pop();
+    some([mov]last);
+    v.remove_at(1);
+    v.swap(0, 1);
+    v.reserve(100);
+    v[0] = mk(6);
+    var[bor] view: File = v[1];
+    .echo(view.look());
+    [end]view;
+    v.push(mk(7));
+    v.push(mk(8));
+    v.push(mk(9));
+    v.truncate(3);
+    v.truncate(10);
+    v.clear();
+    .echo("cleared");
+    v.clear();
+    v.pop();
+    v.push(mk(10));
+    var moved: vec[File] = [mov]v;
+    .echo(.len(moved));
+    return;
+};
+
+pro[] maps(): non = {
+    var[mut] m: map[int, File] = {};
+    m.insert(1, mk(20));
+    m.insert(2, mk(21));
+    m.insert(1, mk(22));
+    var old: opt[File] = m.insert(2, mk(23));
+    some([mov]old);
+    .echo(m.contains(2));
+    m.remove(1);
+    m.remove(7);
+    var out: opt[File] = m.remove(2);
+    some([mov]out);
+    m.insert(3, mk(24));
+    m.insert(4, mk(25));
+    .echo(.len(m.keys()));
+    m.clear();
+    .echo("cleared");
+    m.insert(5, mk(26));
+    m.clear();
+    m.insert(6, mk(27));
+    return;
+};
+
+pro[] lent(v[mut, bor]: vec[File], base: int): non = {
+    v.push(mk(base));
+    v.push(mk(base + 1));
+    v.push(mk(base + 2));
+    v[0] = mk(base + 3);
+    v.truncate(2);
+    v.pop();
+    return;
+};
+pro[] emptied(v[mut, bor]: vec[File]): non = { v.clear(); return; };
+
+pro[] fields(): non = {
+    var[mut] pool: Pool = { conns = {}, named = {}, n = 0 };
+    pool.conns.push(mk(40));
+    pool.conns.push(mk(41));
+    pool.conns.push(mk(42));
+    pool.conns.truncate(1);
+    pool.conns[0] = mk(43);
+    pool.named.insert("a", mk(44));
+    pool.named.insert("a", mk(45));
+    pool.named.insert("b", mk(46));
+    pool.named.clear();
+    pool.named.insert("c", mk(47));
+    lent([mut, bor]pool.conns, 50);
+    pool.conns.clear();
+    pool.conns.push(mk(48));
+    var[mut] own: vec[File] = {};
+    lent([mut, bor]own, 60);
+    emptied([mut, bor]own);
+    .echo(.len(own));
+    var[mut] guard: Guard = { held = {}, id = 70 };
+    .echo(100070);
+    guard.held.push(mk(71));
+    guard.held.push(mk(72));
+    guard.held.pop();
+    return;
+};
+
+pro[] paths(way: int, base: int): int / int = {
+    var[mut] v: vec[File] = {};
+    v.push(mk(base));
+    if (way == 1) { return 1; } else {};
+    v.push(mk(base + 1));
+    if (way == 2) { var gone: vec[File] = [mov]v; report .len(gone); } else {};
+    v.push(mke(base + 2, way == 3) || report 3);
+    var spare: File = mk(base + 3);
+    if (way == 4) { v.push([mov]spare); } else {};
+    loop (.len(v) > 1) {
+        var next: opt[File] = v.pop();
+        if (way == 5 and .len(v) == 1) { break; } else {};
+        some([mov]next);
+    };
+    return .len(v);
+};
+
+pro[] refilled(): non = {
+    var[mut] v: vec[File] = {};
+    for (round in {0, 1, 2}) {
+        v.push(mk(110 + round));
+        if (round == 1) { v = {}; v.push(mk(120)); } else {};
+    };
+    var[mut] i: int = 0;
+    loop (i < 2) {
+        eat(v.pop()[]);
+        v.push(mk(121 + i));
+        i = i + 1;
+    };
+    return;
+};
+
+fun[] kept(T)(values: vec[T], count: int): vec[T] = {
+    var[mut] out: vec[T] = [mov]values;
+    out.truncate(count);
+    return out;
+};
+fun[] added(T)(values: vec[T], value: T): vec[T] = {
+    var[mut] out: vec[T] = [mov]values;
+    out.clear();
+    out.push([mov]value);
+    return out;
+};
+
+pro[] generics(): non = {
+    var[mut] v: vec[File] = {};
+    v.push(mk(130));
+    v.push(mk(131));
+    var short: vec[File] = kept([mov]v, 1);
+    .echo(.len(short));
+    var fresh: vec[File] = added([mov]short, mk(132));
+    .echo(.len(fresh));
+    return;
+};
+
+pro[] boxed(id: int): ptr[File] = { var made: File = mk(id); return [ref][mov]made; };
+pro[] pointers(): non = {
+    var[mut] v: vec[ptr[File]] = {};
+    v.push(boxed(140));
+    v.push(boxed(141));
+    v.push(boxed(142));
+    v.truncate(2);
+    v.pop();
+    v.clear();
+    .echo("cleared");
+    v.push(boxed(143));
+    var[mut] m: map[str, ptr[File]] = {};
+    m.insert("a", boxed(144));
+    m.insert("a", boxed(145));
+    m.insert("b", boxed(146));
+    m.remove("a");
+    m.clear();
+    m.insert("c", boxed(147));
+    return;
+};
+
+// A finalizer that empties what its value holds.
+typ Desk()(fin): rec = { files: vec[File], id: int };
+pro (Desk)finalize(): non = { .echo(200000 + self.id); return; };
+pro (Desk[mut, bor])tidy(): non = { self.files.clear(); self.files.push(mk(151)); return; };
+pro[] desks(): non = {
+    .echo(100149);
+    var[mut] desk: Desk = { files = {}, id = 149 };
+    desk.files.push(mk(150));
+    [mut, bor]desk.tidy();
+    .echo(100152);
+    var[mut] room: vec[Desk] = {};
+    room.push([mov]desk);
+    room.push({ files = {}, id = 152 });
+    room[1].files.push(mk(153));
+    room[1].files.push(mk(154));
+    room[1].files.truncate(1);
+    room[0].files[0] = mk(155);
+    return;
+};
+
+pro[] main(): int = {
+    vectors();
+    maps();
+    fields();
+    .echo(paths(1, 80) || 9);
+    .echo(paths(2, 84) || 9);
+    .echo(paths(3, 88) || 9);
+    .echo(paths(4, 92) || 9);
+    .echo(paths(5, 96) || 9);
+    .echo(paths(6, 100) || 9);
+    refilled();
+    generics();
+    pointers();
+    desks();
+    return 0;
+};

@@ -89,6 +89,25 @@ var pool: vec[File] = { { descriptor = 1 }, { descriptor = 2 } };
 That covers `vec`/`arr`/`seq` elements, `set` members, `map` keys and values,
 and `opt`/`err` payloads — including a container reached through a record field.
 
+A `vec` and the values of a `map` may grow and shrink, so a server can keep a list of
+its open connections. What the container gives up is finalized at once, and what it
+hands out belongs to the one who takes it:
+
+```fol
+var[mut] pool: vec[File] = {};
+pool.push({ descriptor = 1 });          // the pool owns it now
+pool.push({ descriptor = 2 });
+pool.push({ descriptor = 3 });
+pool[0] = { descriptor = 4 };           // finalizes 1
+var last: opt[File] = pool.pop();       // 3 belongs to `last`
+pool.truncate(1);                       // finalizes 2
+pool.clear();                           // finalizes 4
+```
+
+`insert` into a `map` hands the displaced value back, and it is finalized when nobody
+takes it. `get` and `values` would copy, so they are refused: lend a value with
+`[bor]`, or take it out with `remove`. A map with `fin` keys cannot change.
+
 What is still refused is a `fin` value buried *below* one of those positions:
 inside a container's element, an entry variant, or a generic argument. Reaching
 those would need a field walk per element at scope exit, which the compiler

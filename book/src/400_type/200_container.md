@@ -18,8 +18,8 @@ Current boundary:
   `[mut, bor]` receiver. It replaces an element; it never makes one appear.
   `map` (a write would have to add a key), `set[...]` (each position has its own
   type) and `seq[...]` (a persistent linked list) each reject it with their own
-  message, as do `fin` and move-only element types, whose displaced value could
-  not be accounted for
+  message, as do move-only element types, whose displaced value could not be
+  accounted for. A `fin` element is the exception: the displaced value is finalized
 - `vec[...]` and `map[...]` DO grow, through the methods in
   [Container methods](#container-methods) below. `arr[...]` carries its length in
   its type and `seq[...]`/`set[...]` have no method surface

@@ -680,6 +680,7 @@ fn monomorphize_all_generics_binds_return_only_error_only_and_routine_ref() {
         result: None,
         kind: LoweredInstrKind::FinalizeEach {
             container: m_vec,
+            start: None,
             callee: LoweredRoutineId(3),
             secondary_callee: None,
             form: FinalizeEachForm::Linear,

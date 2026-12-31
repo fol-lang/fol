@@ -4517,7 +4517,10 @@ pub(super) fn rewrite_instr_reads(
         | LoweredInstrKind::MutexUnlock { .. }
         | LoweredInstrKind::ConsumeOwned { .. }
         | LoweredInstrKind::GiveBackBorrow { .. }
-        | LoweredInstrKind::FinalizeEach { .. } => {}
+        | LoweredInstrKind::FinalizeEach { start: None, .. } => {}
+        LoweredInstrKind::FinalizeEach {
+            start: Some(start), ..
+        } => changed |= rewrite_local(start, alias),
         LoweredInstrKind::StoreLocal { value, .. } => changed |= rewrite_local(value, alias),
         LoweredInstrKind::StoreField { path, value, .. } => {
             changed |= rewrite_place(path, alias);
@@ -4694,12 +4697,15 @@ pub(crate) fn collect_instr_reads(kind: &LoweredInstrKind, out: &mut Vec<Lowered
         | LoweredInstrKind::DerefPointer { pointer: local, .. }
         | LoweredInstrKind::GiveBackBorrow { borrow: local }
         | LoweredInstrKind::FieldAccess { base: local, .. }
-        | LoweredInstrKind::FinalizeEach {
-            container: local, ..
-        }
         | LoweredInstrKind::Cast { operand: local, .. }
         | LoweredInstrKind::UnwrapShell { operand: local }
         | LoweredInstrKind::UnaryOp { operand: local, .. } => out.push(*local),
+        LoweredInstrKind::FinalizeEach {
+            container, start, ..
+        } => {
+            out.push(*container);
+            out.extend(*start);
+        }
         LoweredInstrKind::StoreLocal { value, .. } => out.push(*value),
         LoweredInstrKind::StoreField {
             base, path, value, ..

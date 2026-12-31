@@ -1109,14 +1109,35 @@ fn indexed_element_assignment_rejects_the_shapes_it_cannot_honour() {
              };\n",
         ),
         (
-            "a fin element would skip its finalizer",
-            "finalized by a scope-exit walk",
-            "typ Handle()(fin): rec = { id: int };\n\
+            "a linear element would be lost",
+            "move-only element",
+            "typ Handle()(lin, fin): rec = { id: int };\n\
              pro (Handle)finalize(): non = { return; };\n\
              fun[] main(): int = {\n\
                  var[mut] slots: arr[Handle, 2] = { { id = 1 }, { id = 2 } };\n\
                  slots[0] = { id = 3 };\n\
                  return 0;\n\
+             };\n",
+        ),
+        (
+            "a map lookup would copy a fin value",
+            "with 'fin' values, which would hand out copies",
+            "typ Handle()(fin): rec = { id: int };\n\
+             pro (Handle)finalize(): non = { return; };\n\
+             fun[] main(): int = {\n\
+                 var[mut] slots: map[int, Handle] = {};\n\
+                 var found: opt[Handle] = slots.get(1);\n\
+                 return 0;\n\
+             };\n",
+        ),
+        (
+            "all values of a map would be copies",
+            "with 'fin' values, which would hand out copies",
+            "typ Handle()(fin): rec = { id: int };\n\
+             pro (Handle)finalize(): non = { return; };\n\
+             fun[] main(): int = {\n\
+                 var[mut] slots: map[int, Handle] = {};\n\
+                 return .len(slots.values());\n\
              };\n",
         ),
         (

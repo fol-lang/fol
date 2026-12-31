@@ -2557,6 +2557,12 @@ fn type_assignment_place(
     {
         typed.take_moved_field(symbol, field);
     } else if !through_pointer {
+        // An element is stored into, never read, so a move-only one is fine.
+        let writes_element = matches!(helpers::strip_comments(target), AstNode::IndexAccess { .. });
+        let context = TypeContext {
+            lends_place: context.lends_place || writes_element,
+            ..context
+        };
         return type_node(typed, resolved, context, target)?
             .required_value("assignment target does not have a type");
     }

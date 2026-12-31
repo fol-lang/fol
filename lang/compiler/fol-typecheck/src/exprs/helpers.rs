@@ -2290,18 +2290,10 @@ pub(crate) fn ensure_assignable_target(
                     ))
                 }
             };
-            // A container's `fin` elements are finalized by a scope-exit walk,
-            // so an element replaced in place would never have its finalizer
-            // run -- the source would read as if the resource was released.
-            if typed.type_resolves_to_fin(element_type) {
-                return Err(TypecheckError::new(
-                    TypecheckErrorKind::Unsupported,
-                    "cannot replace a 'fin' element in place; a container's 'fin' elements are \
-                     finalized by a scope-exit walk, and an overwritten element's finalizer would \
-                     never run — move the value out and rebuild the container",
-                ));
-            }
-            if super::bindings::ownership_moves_on_transfer(typed, element_type) {
+            // Replacing a `fin` element finalizes the displaced one.
+            let finalizes = typed.type_resolves_to_fin(element_type)
+                && !typed.type_resolves_to_lin(element_type);
+            if !finalizes && super::bindings::ownership_moves_on_transfer(typed, element_type) {
                 return Err(TypecheckError::new(
                     TypecheckErrorKind::Ownership,
                     "cannot replace a move-only element in place; the displaced value would be \
@@ -2631,24 +2623,25 @@ pub(crate) fn resolve_container_method_receiver(
             ))
         }
     };
-    // A container's `fin` elements are finalized by a scope-exit walk, which does
-    // not model a set that changes size. Keeping the gate aligned with the
-    // indexed path means one rule to reason about for `fin` containers.
-    let finalized = match &family {
-        ContainerFamily::Vector { element } => typed.type_resolves_to_fin(*element),
-        ContainerFamily::Map { key, value } => {
-            typed.type_resolves_to_fin(*key) || typed.type_resolves_to_fin(*value)
+    if let ContainerFamily::Map { key, value } = &family {
+        if typed.type_resolves_to_fin(*key) {
+            return Err(TypecheckError::new(
+                TypecheckErrorKind::Unsupported,
+                format!(
+                    "cannot '.{method}' on a map with 'fin' keys; a key that is looked up, \
+                     replaced or removed has no owner that would finalize it"
+                ),
+            ));
         }
-        ContainerFamily::Relation { .. } => false,
-    };
-    if finalized {
-        return Err(TypecheckError::new(
-            TypecheckErrorKind::Unsupported,
-            format!(
-                "cannot '.{method}' on a container of 'fin' elements; its elements are finalized \
-                 by a scope-exit walk, which does not model resizing"
-            ),
-        ));
+        if matches!(method, "get" | "values") && typed.type_resolves_to_fin(*value) {
+            return Err(TypecheckError::new(
+                TypecheckErrorKind::Unsupported,
+                format!(
+                    "cannot '.{method}' on a map with 'fin' values, which would hand out copies; \
+                     lend a value with '[bor]' or take it out with '.remove'"
+                ),
+            ));
+        }
     }
     Ok(ContainerMethodReceiver {
         binding_name,

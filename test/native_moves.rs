@@ -117,6 +117,11 @@ fn every_value_is_finalized_exactly_once() {
 }
 
 #[test]
+fn growing_containers_finalize_what_they_lose() {
+    assert_dropped_once(&run_every_way("growing.fol"), 79);
+}
+
+#[test]
 fn loops_move_and_fill_outer_bindings() {
     let lines = run_every_way("loops.fol");
     assert_dropped_once(&lines, 30);
@@ -269,6 +274,9 @@ fn an_instance_cannot_lose_a_linear_value() {
     let replaced = |place: &str| {
         format!("assigning over '{place}' would drop a linear resource without releasing it")
     };
+    let emptied = |place: &str| {
+        format!("emptying '{place}' would drop a linear resource without releasing it")
+    };
     let shell = "var o: opt[T] = [mov]x;";
     let entry = "var o: Slot[T] = Slot::FULL([mov]x);";
     let hold = "var h: Hold[T] = { item = [mov]x };";
@@ -289,6 +297,9 @@ fn an_instance_cannot_lose_a_linear_value() {
         (format!("{hold} return;"), ends("h.item")),
         (format!("{hold} if (k == 1) {{ eat([mov]h.item); }} else {{}}; return;"), may_end("h.item")),
         ("var v: vec[T] = {[mov]x}; return;".to_string(), ends("v")),
+        ("var[mut] v: vec[T] = {[mov]x}; v.clear(); return;".to_string(), emptied("v")),
+        ("var[mut] v: vec[T] = {[mov]x}; v.truncate(k); return;".to_string(), emptied("v")),
+        ("var v: vec[T] = {[mov]x}; empty([mov]v); return;\n};\npro empty(T)(xs: vec[T]): non = { var[mut] v: vec[T] = [mov]xs; v.clear(); return;".to_string(), emptied("v")),
         ("var p: ptr[T] = [ref]x; return;".to_string(), ends("p")),
         ("dfr [x[mov]] { .echo(1); }; return;".to_string(), ends("x")),
         (format!("{hold} h.drop(); return;\n}};\npro (Hold[T])drop(T)(): non = {{ return;"), ends("self.item")),

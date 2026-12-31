@@ -3638,10 +3638,19 @@ fn emit_instruction(
         }
         LoweredInstrKind::FinalizeEach {
             container,
+            start,
             callee,
             secondary_callee,
             form,
-        } => emit_finalize_each(ctx, em, *container, *callee, *secondary_callee, *form),
+        } => emit_finalize_each(
+            ctx,
+            em,
+            *container,
+            *start,
+            *callee,
+            *secondary_callee,
+            *form,
+        ),
         LoweredInstrKind::TypeNameOf { operand } => {
             let Some(res_id) = instr.result else {
                 return Ok(());
@@ -8400,6 +8409,7 @@ fn emit_finalize_each(
     ctx: &mut ModuleContext<'_>,
     em: &mut RoutineEmitter<'_>,
     container: LoweredLocalId,
+    start: Option<LoweredLocalId>,
     callee_id: LoweredRoutineId,
     secondary_callee: Option<LoweredRoutineId>,
     form: FinalizeEachForm,
@@ -8441,7 +8451,11 @@ fn emit_finalize_each(
             let elem_layout = ctx.layout.layout_of(elem_ty)?;
             let stride = elem_layout.stride();
             em.b.emit_sub_rsp(32);
-            em.b.mov_ri(RAX, 0);
+            if let Some(start) = start {
+                emit_load_scalar_peeled(ctx, em, start, RAX)?;
+            } else {
+                em.b.mov_ri(RAX, 0);
+            }
             em.b.emit2(
                 "mov",
                 Operand::Mem(mem_rsp(0, Some(64))),
@@ -11340,7 +11354,12 @@ fn collect_sender_reads(instr: &LoweredInstr, out: &mut Vec<LoweredLocalId>) {
             out.push(*pointer);
             out.push(*value);
         }
-        LoweredInstrKind::FinalizeEach { container, .. } => out.push(*container),
+        LoweredInstrKind::FinalizeEach {
+            container, start, ..
+        } => {
+            out.push(*container);
+            out.extend(*start);
+        }
         LoweredInstrKind::ClosureRef { env, .. } => out.extend_from_slice(env),
         LoweredInstrKind::BinaryOp { left, right, .. } => {
             out.push(*left);
