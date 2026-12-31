@@ -199,6 +199,31 @@ mod tests {
     }
 
     #[test]
+    fn a_partial_check_keeps_the_types_beside_the_errors() {
+        let path = write_typecheck_fixture(
+            "fun[] fine(a: int): int = { return a; };\n\
+             fun[] main(): int = {\n\
+                 var bad: int = \"text\";\n\
+                 return fine(1);\n\
+             };\n",
+        );
+        let mut stream = FileStream::from_file(path.to_str().unwrap()).unwrap();
+        let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+        let syntax = AstParser::new().parse_package(&mut lexer).unwrap();
+        let resolved = fol_resolver::resolve_package_workspace(syntax).unwrap();
+        let strict = Typechecker::new()
+            .check_resolved_workspace(resolved.clone())
+            .unwrap_err();
+        let (typed, errors) = Typechecker::new().check_resolved_workspace_partially(resolved);
+        assert_eq!(errors, strict);
+        let program = typed.entry_program();
+        let fine = program.resolved().all_symbols().find(|s| s.name == "fine");
+        let known = program.typed_symbol(fine.unwrap().id).unwrap();
+        let ty = program.type_table().render_type(known.declared_type.unwrap());
+        assert_eq!(ty, "fun(int): int");
+    }
+
+    #[test]
     fn shell_choice_when_on_binds_the_optional_payload() {
         // A `when` over an `opt[T]` scrutinee binds the present payload in the
         // `on(value)` branch and takes `*` on nil (V3_MEM §3.3 safe inner access).

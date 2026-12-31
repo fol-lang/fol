@@ -1398,6 +1398,12 @@ impl EditorLspServer {
                 analyzed.push(mapping);
             }
         }
+        if !self.session.config.async_proofs {
+            // The verdicts came with the analysis, for every file they are on.
+            for state in &self.proof_states {
+                affected.extend(state.diagnostics.keys().cloned());
+            }
+        }
         Ok(self.aggregate_diagnostic_publications(primary_key, affected))
     }
 
