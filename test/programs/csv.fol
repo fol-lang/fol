@@ -35,7 +35,7 @@ fun[] number(text: str, what: str): int / str = {
 };
 
 fun[] parse_sale(line: str): Sale / str = {
-    var fields: vec[str] = std::csv::parse_row(line);
+    var fields: vec[str] = std::csv::parse_row(line) || panic "malformed";
     if (.len(fields) != 5) {
         report "expected 5 fields, got " + std::fmt::int_to_str(.len(fields));
     };
@@ -129,7 +129,7 @@ pro[] main(): int = {
         };
     };
     std::io::echo_str(std::strn::join([bor]out, "\n"));
-    var again: vec[str] = std::csv::parse_row(out[0]);
+    var again: vec[str] = std::csv::parse_row(out[0]) || panic "malformed";
     std::io::echo_str(again[1]);
     return .len(loaded.sales) * 10 + .len(loaded.problems);
 };

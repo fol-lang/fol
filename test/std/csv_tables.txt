@@ -1,0 +1,54 @@
+"unterminated=1:1 unterminated quoted field
+a,b
+"x
+y=2:1 unterminated quoted field
+"a"x=1:4 text after the closing quote of a field
+"a" ,b=1:4 text after the closing quote of a field
+a"b=1:2 unexpected quote inside a field
+éé,"a"é=1:7 text after the closing quote of a field
+1
+23
+4,"5"6=4:6 text after the closing quote of a field
+"a""=1:1 unterminated quoted field
+"a"""={<a">}
+""""={<">}
+""={<>}
+"a"
+"b"={<a>}{<b>}
+
+
+={<>}{<>}
+a,
+,b={<a><>}{<><b>}
+row ={<>}
+row "=1:1 unterminated quoted field
+row a
+b={<a
+b>}
+row "a
+b",c=2:3 text after the closing quote of a field
+row x"=1:2 unexpected quote inside a field
+row ;;={<><><>}
+quote=1:1 a quote or a line break cannot separate fields
+break=1:1 a quote or a line break cannot separate fields
+one empty=""
+last empty=a
+""
+first empty=""
+a
+two empty=,
+,
+quotes="""","""""","a""b"
+"a
+b","","
+"
+spaces= a ,	, 
+bar="a|b"|c,d
+"|"|
+section="a§b"§¦§é
+"§"
+wide=日本😀x
+"😀"
+row="aéb"écé
+row back={<aéb><c><>}
+same=686

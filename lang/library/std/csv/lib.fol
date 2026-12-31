@@ -1,12 +1,40 @@
-// RFC 4180 CSV parser and encoder returning rows of fields with custom delimiter support.
+// RFC 4180 quoted CSV rows and 2D table parsing/formatting.
 
 use strn: loc = {"../strn"};
 
 con QUOTE: str = "\"";
+con EMPTY_ROW: str = "\"\"";
+
+typ[exp] Error: rec = {
+    message: str,
+    line: int,
+    column: int,
+};
+
+// The error `message` with the line and the character that the byte `pos` is in.
+fun error_at(bytes[bor]: vec[u8], pos: int, message: str): Error = {
+    var[mut] line: int = 1;
+    var[mut] column: int = 1;
+    var[mut] i: int = 0;
+    loop (i < pos) {
+        var b: u8 = bytes[i];
+        if (b == 10 or (b == 13 and bytes[i + 1] != 10)) {
+            line = line + 1;
+            column = 1;
+        } else {
+            if (b < 128 or b >= 192) {
+                column = column + 1;
+            } else {
+            };
+        };
+        i = i + 1;
+    };
+    return { message = message, line = line, column = column };
+};
 
 fun match_sep_at(bytes[bor]: vec[u8], pos: int, sep_bytes[bor]: vec[u8]): bol = {
     var slen: int = .len(sep_bytes);
-    if (slen == 0 or pos + slen > .len(bytes)) {
+    if (pos + slen > .len(bytes)) {
         return false;
     } else {
     };
@@ -21,54 +49,107 @@ fun match_sep_at(bytes[bor]: vec[u8], pos: int, sep_bytes[bor]: vec[u8]): bol = 
     return true;
 };
 
-fun[exp] parse_row_sep(line: str, sep: chr): vec[str] = {
+// Reads all rows. In a `single` row a line break outside quotes is data.
+fun scan(text: str, sep: chr, single: bol): vec[vec[str]] / Error = {
+    var bytes: vec[u8] = .str_bytes(text);
+    var total: int = .len(bytes);
+    var code: int = .chr_to_int(sep);
+    if (code == 34 or code == 10 or code == 13) {
+        report { message = "a quote or a line break cannot separate fields", line = 1, column = 1 };
+    } else {
+    };
     var sep_bytes: vec[u8] = .str_bytes(.chr_to_str(sep));
     var sep_len: int = .len(sep_bytes);
-    var[mut] fields: vec[str] = {};
+    var[mut] out: vec[vec[str]] = {};
+    var[mut] row: vec[str] = {};
     var[mut] current: vec[u8] = {};
-    var bytes: vec[u8] = .str_bytes(line);
+    var[mut] opened: int = 0;
     var[mut] quoted: bol = false;
+    var[mut] closed: bol = false;
     var[mut] in_field: bol = false;
     var[mut] i: int = 0;
-    var total: int = .len(bytes);
     loop (i < total) {
         var byte: u8 = bytes[i];
-        var b: int = .widen(byte);
         if (quoted) {
-            if (b == 34) {
+            if (byte == 34) {
                 if (i + 1 < total and bytes[i + 1] == 34) {
                     current.push(34);
                     i = i + 1;
                 } else {
                     quoted = false;
+                    closed = true;
                 };
             } else {
                 current.push(byte);
             };
         } else {
-            if (b == 34 and in_field == false) {
+            if (byte == 34) {
+                if (in_field) {
+                    report error_at([bor]bytes, i, "unexpected quote inside a field");
+                } else {
+                };
                 quoted = true;
                 in_field = true;
+                opened = i;
             } else {
                 if (match_sep_at([bor]bytes, i, [bor]sep_bytes)) {
-                    fields.push(.str_from_bytes(current));
+                    row.push(.str_from_bytes(current));
                     current = {};
                     in_field = false;
+                    closed = false;
                     i = i + sep_len - 1;
                 } else {
-                    current.push(byte);
-                    in_field = true;
+                    if (single == false and (byte == 13 or byte == 10)) {
+                        if (byte == 13 and i + 1 < total and bytes[i + 1] == 10) {
+                            i = i + 1;
+                        } else {
+                        };
+                        row.push(.str_from_bytes(current));
+                        out.push([mov]row);
+                        row = {};
+                        current = {};
+                        in_field = false;
+                        closed = false;
+                    } else {
+                        if (closed) {
+                            report error_at([bor]bytes, i, "text after the closing quote of a field");
+                        } else {
+                        };
+                        current.push(byte);
+                        in_field = true;
+                    };
                 };
             };
         };
         i = i + 1;
     };
-    fields.push(.str_from_bytes(current));
-    return fields;
+    if (quoted) {
+        report error_at([bor]bytes, opened, "unterminated quoted field");
+    } else {
+    };
+    if (single or in_field or .len(row) > 0) {
+        row.push(.str_from_bytes(current));
+        out.push([mov]row);
+    } else {
+    };
+    return out;
 };
 
-fun[exp] parse_row(line: str): vec[str] = {
-    return parse_row_sep(line, ',');
+fun[exp] parse_row_sep(line: str, sep: chr): vec[str] / Error = {
+    var[mut] rows: vec[vec[str]] = scan(line, sep, true) || report;
+    return rows.pop()[];
+};
+
+fun[exp] parse_row(line: str): vec[str] / Error = {
+    return parse_row_sep(line, ',') || report;
+};
+
+fun[exp] parse_sep(text: str, sep: chr): vec[vec[str]] / Error = {
+    return scan(text, sep, false) || report;
+};
+
+fun[exp] parse(text: str): vec[vec[str]] / Error = {
+    return scan(text, ',', false) || report;
 };
 
 fun encode_field_sep(value: str, sep: chr): str = {
@@ -78,7 +159,7 @@ fun encode_field_sep(value: str, sep: chr): str = {
     var[mut] i: int = 0;
     var total: int = .len(bytes);
     loop (i < total and needs_quote == false) {
-        var b: int = .widen(bytes[i]);
+        var b: u8 = bytes[i];
         if (b == 34 or b == 10 or b == 13 or match_sep_at([bor]bytes, i, [bor]sep_bytes)) {
             needs_quote = true;
         } else {
@@ -96,11 +177,17 @@ fun[exp] encode_field(value: str): str = {
     return encode_field_sep(value, ',');
 };
 
+// A row of nothing but an empty field is quoted, since a table that ends with
+// an empty line has no row there.
 fun[exp] encode_row_sep(fields[bor]: vec[str], sep: chr): str = {
+    var total: int = .len(fields);
+    if (total == 0 or (total == 1 and .len(fields[0]) == 0)) {
+        return EMPTY_ROW;
+    } else {
+    };
     var sep_bytes: vec[u8] = .str_bytes(.chr_to_str(sep));
     var[mut] out: vec[u8] = {};
     var[mut] i: int = 0;
-    var total: int = .len(fields);
     loop (i < total) {
         if (i > 0) {
             each (sb in sep_bytes) {
@@ -121,77 +208,6 @@ fun[exp] encode_row(fields[bor]: vec[str]): str = {
     return encode_row_sep(fields, ',');
 };
 
-fun[exp] parse_sep(text: str, sep: chr): vec[vec[str]] = {
-    var sep_bytes: vec[u8] = .str_bytes(.chr_to_str(sep));
-    var sep_len: int = .len(sep_bytes);
-    var bytes: vec[u8] = .str_bytes(text);
-    var total: int = .len(bytes);
-    var[mut] out: vec[vec[str]] = {};
-    if (total == 0) {
-        return out;
-    } else {
-    };
-    var[mut] row: vec[str] = {};
-    var[mut] current: vec[u8] = {};
-    var[mut] quoted: bol = false;
-    var[mut] in_field: bol = false;
-    var[mut] i: int = 0;
-    loop (i < total) {
-        var byte: u8 = bytes[i];
-        var b: int = .widen(byte);
-        if (quoted) {
-            if (b == 34) {
-                if (i + 1 < total and bytes[i + 1] == 34) {
-                    current.push(34);
-                    i = i + 1;
-                } else {
-                    quoted = false;
-                };
-            } else {
-                current.push(byte);
-            };
-        } else {
-            if (b == 34 and in_field == false) {
-                quoted = true;
-                in_field = true;
-            } else {
-                if (match_sep_at([bor]bytes, i, [bor]sep_bytes)) {
-                    row.push(.str_from_bytes(current));
-                    current = {};
-                    in_field = false;
-                    i = i + sep_len - 1;
-                } else {
-                    if (b == 13 or b == 10) {
-                        if (b == 13 and i + 1 < total and bytes[i + 1] == 10) {
-                            i = i + 1;
-                        } else {
-                        };
-                        row.push(.str_from_bytes(current));
-                        out.push([mov]row);
-                        row = {};
-                        current = {};
-                        in_field = false;
-                    } else {
-                        current.push(byte);
-                        in_field = true;
-                    };
-                };
-            };
-        };
-        i = i + 1;
-    };
-    if (in_field or .len(row) > 0) {
-        row.push(.str_from_bytes(current));
-        out.push([mov]row);
-    } else {
-    };
-    return out;
-};
-
-fun[exp] parse(text: str): vec[vec[str]] = {
-    return parse_sep(text, ',');
-};
-
 fun[exp] encode_sep(rows[bor]: vec[vec[str]], sep: chr): str = {
     var[mut] lines: vec[str] = {};
     var[mut] i: int = 0;
@@ -206,8 +222,10 @@ fun[exp] encode(rows[bor]: vec[vec[str]]): str = {
     return encode_sep(rows, ',');
 };
 
+// The field at `index`, or `fallback` when there is none or the row is malformed.
 fun[exp] field_at(line: str, index: int, fallback: str): str = {
-    var fields: vec[str] = parse_row(line);
+    var none: vec[str] = {};
+    var fields: vec[str] = parse_row(line) || none;
     if (index < 0 or index >= .len(fields)) {
         return fallback;
     } else {
@@ -215,6 +233,7 @@ fun[exp] field_at(line: str, index: int, fallback: str): str = {
     return fields[index];
 };
 
-fun[exp] column_count(line: str): int = {
-    return .len(parse_row(line));
+fun[exp] column_count(line: str): int / Error = {
+    var fields: vec[str] = parse_row(line) || report;
+    return .len(fields);
 };

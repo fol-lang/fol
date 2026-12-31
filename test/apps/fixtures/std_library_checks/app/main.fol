@@ -59,21 +59,21 @@ pro[] path_edges(): int = {
 
 pro[] csv_quoting(): int = {
     var[mut] bad: int = 0;
-    var commas: vec[str] = std::csv::parse_row("a,\"b,c\",d");
+    var commas: vec[str] = std::csv::parse_row("a,\"b,c\",d") || panic "malformed";
     bad = bad + want_int("quoted comma count", .len(commas), 3);
     bad = bad + want("quoted comma field", commas[1], "b,c");
 
-    var quoted: vec[str] = std::csv::parse_row("a,\"he said \"\"hi\"\"\",z");
+    var quoted: vec[str] = std::csv::parse_row("a,\"he said \"\"hi\"\"\",z") || panic "malformed";
     bad = bad + want_int("escaped quote count", .len(quoted), 3);
     bad = bad + want("escaped quote field", quoted[1], "he said \"hi\"");
 
     bad = bad + want("encode plain", std::csv::encode_field("plain"), "plain");
     bad = bad + want("encode comma", std::csv::encode_field("a,b"), "\"a,b\"");
     bad = bad + want("encode quote", std::csv::encode_field("a\"b"), "\"a\"\"b\"");
-    bad = bad + want_int("column_count", std::csv::column_count("a,\"b,c\",d"), 3);
+    bad = bad + want_int("column_count", std::csv::column_count("a,\"b,c\",d") || 0, 3);
 
     var fields: vec[str] = { "plain", "a,b", "he said \"hi\"" };
-    var back: vec[str] = std::csv::parse_row(std::csv::encode_row([bor]fields));
+    var back: vec[str] = std::csv::parse_row(std::csv::encode_row([bor]fields)) || panic "malformed";
     bad = bad + want_int("round trip count", .len(back), 3);
     bad = bad + want("round trip 0", back[0], "plain");
     bad = bad + want("round trip 1", back[1], "a,b");
@@ -546,12 +546,13 @@ pro[] decoders_are_robust(): int = {
     bad = bad + want_int("hex rejects non-hex", .len(std::codec::hex_decode("zzzz")), 0);
     bad = bad + want_int("hex of empty is empty", .len(std::codec::hex_decode("")), 0);
 
-    var unterminated: vec[str] = std::csv::parse_row("a,\"b,c");
-    bad = bad + want("an unterminated quote still answers",
-        std::fmt::bol_to_str(.len(unterminated) > 0), "true");
-    var only_commas: vec[str] = std::csv::parse_row(",,,");
+    var refused: vec[str] = {};
+    var unterminated: vec[str] = std::csv::parse_row("a,\"b,c") || refused;
+    bad = bad + want("an unterminated quote is an error",
+        std::fmt::bol_to_str(.len(unterminated) == 0), "true");
+    var only_commas: vec[str] = std::csv::parse_row(",,,") || panic "malformed";
     bad = bad + want_int("empty fields are counted", .len(only_commas), 4);
-    var blank: vec[str] = std::csv::parse_row("");
+    var blank: vec[str] = std::csv::parse_row("") || panic "malformed";
     bad = bad + want_int("an empty line is one empty field", .len(blank), 1);
     bad = bad + want("a trailing backslash survives unescaping",
         std::fmt::bol_to_str(.len(std::json::unescape("abc\\")) > 0), "true");
