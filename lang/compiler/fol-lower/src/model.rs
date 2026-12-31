@@ -514,6 +514,10 @@ impl LoweredWorkspace {
         &self.type_table
     }
 
+    pub fn type_table_mut(&mut self) -> &mut LoweredTypeTable {
+        &mut self.type_table
+    }
+
     pub fn source_map(&self) -> &LoweredSourceMap {
         &self.source_map
     }

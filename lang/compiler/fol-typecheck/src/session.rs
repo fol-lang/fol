@@ -17,6 +17,9 @@ pub struct TypecheckSession {
     c_imports: Vec<fol_abi::ImportedInterface>,
     target_board: Option<fol_types::TargetBoard>,
     pointer_width: u16,
+    /// What was learned of the packages that did not check, for tooling that
+    /// keeps working on code with errors.
+    partial_packages: BTreeMap<PackageIdentity, TypedPackage>,
 }
 
 impl Default for TypecheckSession {
@@ -36,6 +39,7 @@ impl TypecheckSession {
             c_imports: Vec::new(),
             target_board: None,
             pointer_width: fol_types::IntWidth::DEFAULT_POINTER_WIDTH,
+            partial_packages: BTreeMap::new(),
         }
     }
 
@@ -79,9 +83,25 @@ impl TypecheckSession {
         &mut self,
         resolved: fol_resolver::ResolvedWorkspace,
     ) -> TypecheckResult<TypedWorkspace> {
+        let (typed, errors) = self.check_resolved_workspace_partially(resolved);
+        if errors.is_empty() {
+            Ok(typed)
+        } else {
+            Err(errors)
+        }
+    }
+
+    /// Checks `resolved` and returns whatever was typed together with the
+    /// errors. A package with errors is present as far as it could be typed,
+    /// so its program is for reading only, never for lowering.
+    pub fn check_resolved_workspace_partially(
+        &mut self,
+        resolved: fol_resolver::ResolvedWorkspace,
+    ) -> (TypedWorkspace, Vec<TypecheckError>) {
         let (entry_identity, mut packages) = resolved.into_parts();
         let mut typed_packages = BTreeMap::new();
         let mut in_progress = BTreeSet::new();
+        let mut failed = BTreeSet::new();
         let identities = packages.keys().cloned().collect::<Vec<_>>();
         let mut errors = Vec::new();
 
@@ -94,29 +114,35 @@ impl TypecheckSession {
                 &identity,
                 &mut typed_packages,
                 &mut in_progress,
+                &mut failed,
             ) {
                 errors.append(&mut package_errors);
             }
         }
 
-        if errors.is_empty() {
-            Ok(TypedWorkspace::new(
-                self.config.capability_model,
-                self.pointer_width,
-                entry_identity,
-                typed_packages,
-            ))
-        } else {
-            Err(errors)
+        let partial = std::mem::take(&mut self.partial_packages);
+        for (identity, package) in partial {
+            typed_packages.entry(identity).or_insert(package);
         }
+        let typed = TypedWorkspace::new(
+            self.config.capability_model,
+            self.pointer_width,
+            entry_identity,
+            typed_packages,
+        );
+        (typed, errors)
     }
 
+    /// Checks one package after its dependencies. A package behind a failed
+    /// dependency fails too, and its error list then holds only what is not
+    /// reported yet, so it may be empty. `failed` holds both kinds.
     fn check_workspace_package(
         &mut self,
         packages: &mut BTreeMap<fol_resolver::PackageIdentity, fol_resolver::ResolvedPackage>,
         identity: &fol_resolver::PackageIdentity,
         typed_packages: &mut BTreeMap<fol_resolver::PackageIdentity, TypedPackage>,
         in_progress: &mut BTreeSet<fol_resolver::PackageIdentity>,
+        failed: &mut BTreeSet<fol_resolver::PackageIdentity>,
     ) -> TypecheckResult<()> {
         if typed_packages.contains_key(identity) {
             return Ok(());
@@ -153,13 +179,23 @@ impl TypecheckSession {
         };
 
         let mut errors = Vec::new();
+        let mut blocked = false;
         for dependency in dependency_identities {
+            if failed.contains(&dependency) {
+                blocked = true;
+                continue;
+            }
             if !packages.contains_key(&dependency) && !typed_packages.contains_key(&dependency) {
                 continue;
             }
-            if let Err(mut dependency_errors) =
-                self.check_workspace_package(packages, &dependency, typed_packages, in_progress)
-            {
+            if let Err(mut dependency_errors) = self.check_workspace_package(
+                packages,
+                &dependency,
+                typed_packages,
+                in_progress,
+                failed,
+            ) {
+                blocked = true;
                 let undeclared = (self.config.capability_model
                     == crate::TypecheckCapabilityModel::Memo)
                     .then(|| packages.get(identity))
@@ -193,59 +229,59 @@ impl TypecheckSession {
             errors.append(&mut package_errors);
         }
 
-        if errors.is_empty() {
-            let export_mounts = package
-                .prepared
-                .exports
-                .iter()
-                .map(|mount| TypedExportMount {
-                    source_namespace: mount.source_namespace.clone(),
-                    mounted_namespace_suffix: mount.mounted_namespace_suffix.clone(),
-                })
-                .collect();
-            let mut typed = TypedProgram::from_resolved_with_model(
-                package.program,
-                self.config.capability_model,
-            );
-            typed.target_board = self.target_board;
-            typed.pointer_width = self.pointer_width;
-            let t_pkg_0 = std::time::Instant::now();
-            if let Err(mut package_errors) =
-                self.hydrate_mounted_symbol_types(&mut typed, typed_packages)
-            {
+        let export_mounts = package
+            .prepared
+            .exports
+            .iter()
+            .map(|mount| TypedExportMount {
+                source_namespace: mount.source_namespace.clone(),
+                mounted_namespace_suffix: mount.mounted_namespace_suffix.clone(),
+            })
+            .collect();
+        let mut typed =
+            TypedProgram::from_resolved_with_model(package.program, self.config.capability_model);
+        typed.target_board = self.target_board;
+        typed.pointer_width = self.pointer_width;
+        let t_pkg_0 = std::time::Instant::now();
+        if blocked || !errors.is_empty() {
+            let _ = self.hydrate_mounted_symbol_types(&mut typed, typed_packages);
+        } else if let Err(mut package_errors) =
+            self.hydrate_mounted_symbol_types(&mut typed, typed_packages)
+        {
+            errors.append(&mut package_errors);
+        } else if let Err(mut package_errors) =
+            crate::c_import::hydrate_c_import_symbol_types(&mut typed, &self.c_imports)
+        {
+            errors.append(&mut package_errors);
+        } else if let Err(mut package_errors) = decls::lower_declaration_signatures(&mut typed) {
+            errors.append(&mut package_errors);
+        } else {
+            let t_decls = t_pkg_0.elapsed();
+            let t_exprs_0 = std::time::Instant::now();
+            if let Err(mut package_errors) = exprs::type_program(&mut typed) {
                 errors.append(&mut package_errors);
-            } else if let Err(mut package_errors) =
-                crate::c_import::hydrate_c_import_symbol_types(&mut typed, &self.c_imports)
-            {
-                errors.append(&mut package_errors);
-            } else if let Err(mut package_errors) = decls::lower_declaration_signatures(&mut typed)
-            {
-                errors.append(&mut package_errors);
-            } else {
-                let t_decls = t_pkg_0.elapsed();
-                let t_exprs_0 = std::time::Instant::now();
-                if let Err(mut package_errors) = exprs::type_program(&mut typed) {
-                    errors.append(&mut package_errors);
-                } else {
-                    if std::env::var_os("FOL_TIMINGS").is_some() {
-                        eprintln!(
-                            "[fol-timings] typecheck pkg={} decls={:.1}ms bodies={:.1}ms",
-                            identity.display_name,
-                            t_decls.as_secs_f64() * 1000.0,
-                            t_exprs_0.elapsed().as_secs_f64() * 1000.0
-                        );
-                    }
-                    typed_packages.insert(
-                        identity.clone(),
-                        TypedPackage::new(identity.clone(), export_mounts, typed),
-                    );
-                }
+            } else if std::env::var_os("FOL_TIMINGS").is_some() {
+                eprintln!(
+                    "[fol-timings] typecheck pkg={} decls={:.1}ms bodies={:.1}ms",
+                    identity.display_name,
+                    t_decls.as_secs_f64() * 1000.0,
+                    t_exprs_0.elapsed().as_secs_f64() * 1000.0
+                );
             }
+        }
+        let typed = TypedPackage::new(identity.clone(), export_mounts, typed);
+        if errors.is_empty() && !blocked {
+            typed_packages.insert(identity.clone(), typed);
+        } else {
+            self.partial_packages.insert(identity.clone(), typed);
         }
 
         in_progress.remove(identity);
+        if blocked || !errors.is_empty() {
+            failed.insert(identity.clone());
+        }
 
-        if errors.is_empty() {
+        if errors.is_empty() && !blocked {
             Ok(())
         } else {
             Err(errors)
@@ -758,6 +794,34 @@ impl TypecheckSession {
                                 kind,
                                 args: translated_args,
                             });
+                    let template = source_program
+                        .generic_template(symbol)
+                        .filter(|(params, _)| mounted.is_none() && !params.is_empty());
+                    if let Some((params, shape)) = template {
+                        let params = params
+                            .into_iter()
+                            .map(|param| {
+                                translate_symbol_id(
+                                    target_program,
+                                    source_identity,
+                                    source_program,
+                                    param,
+                                    mounted_symbol_map,
+                                )
+                            })
+                            .collect();
+                        if target_program.expect_external_template(local_symbol, params) {
+                            let shape = self.import_type_id(
+                                target_program,
+                                source_identity,
+                                source_program,
+                                shape,
+                                mounted_symbol_map,
+                                imported_cache,
+                            )?;
+                            target_program.record_external_template(local_symbol, shape);
+                        }
+                    }
                     let source_apparent = source_program
                         .apparent_type_override(source_type_id)
                         .or_else(|| {

@@ -557,12 +557,15 @@ pub(crate) fn collect_instr_reads(kind: &LoweredInstrKind, out: &mut Vec<Lowered
         | LoweredInstrKind::DerefPointer { pointer: local, .. }
         | LoweredInstrKind::GiveBackBorrow { borrow: local }
         | LoweredInstrKind::FieldAccess { base: local, .. }
-        | LoweredInstrKind::FinalizeEach {
-            container: local, ..
-        }
         | LoweredInstrKind::Cast { operand: local, .. }
         | LoweredInstrKind::UnwrapShell { operand: local }
         | LoweredInstrKind::UnaryOp { operand: local, .. } => out.push(*local),
+        LoweredInstrKind::FinalizeEach {
+            container, start, ..
+        } => {
+            out.push(*container);
+            out.extend(*start);
+        }
         LoweredInstrKind::StoreLocal { value, .. } => out.push(*value),
         LoweredInstrKind::StoreField {
             base, path, value, ..
@@ -736,12 +739,17 @@ fn mark_instr_reads(kind: &LoweredInstrKind, used: &mut [bool]) {
         | LoweredInstrKind::DerefPointer { pointer: local, .. }
         | LoweredInstrKind::GiveBackBorrow { borrow: local }
         | LoweredInstrKind::FieldAccess { base: local, .. }
-        | LoweredInstrKind::FinalizeEach {
-            container: local, ..
-        }
         | LoweredInstrKind::Cast { operand: local, .. }
         | LoweredInstrKind::UnwrapShell { operand: local }
         | LoweredInstrKind::UnaryOp { operand: local, .. } => mark(*local, used),
+        LoweredInstrKind::FinalizeEach {
+            container, start, ..
+        } => {
+            mark(*container, used);
+            if let Some(start) = start {
+                mark(*start, used);
+            }
+        }
         LoweredInstrKind::StoreLocal { value, .. } => mark(*value, used),
         LoweredInstrKind::StoreField {
             base, path, value, ..

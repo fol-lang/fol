@@ -367,10 +367,10 @@ pub fn traverse_loop_node(
         }
         LoopCondition::Iteration {
             var,
+            syntax_id: binder_syntax_id,
             type_hint,
             iterable,
             condition,
-            ..
         } => {
             if let Some(type_hint) = type_hint {
                 super::types::resolve_type_reference(
@@ -392,13 +392,15 @@ pub fn traverse_loop_node(
             )?;
             let binder_scope = program.add_scope(ScopeKind::LoopBinder, scope_id, source_unit_id);
             program.record_scope_for_syntax(syntax_id, binder_scope);
-            insert_local_symbol(
+            let origin = binder_syntax_id.and_then(|id| program.syntax_index().origin(id).cloned());
+            insert_local_symbol_with_origin(
                 program,
                 source_unit_id,
                 binder_scope,
                 var,
                 SymbolKind::LoopBinder,
                 format!("symbol#{}", fol_types::canonical_identifier_key(var)),
+                origin,
             )?;
             if let Some(condition) = condition {
                 super::traverse_node(

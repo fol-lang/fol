@@ -1,0 +1,82 @@
+// `|| {}` is an empty value after a call that gives one, and an empty block
+// after a call that gives nothing. A borrowed literal is built as what the
+// parameter looks at.
+use std: pkg = {"std"};
+
+typ Point: rec = { x: int = 3, y: int = 4 };
+typ Bag: rec = { items: vec[int], tag: int };
+ali Numbers: vec[int];
+
+fun[] numbers(n: int): vec[int] / str = { if (n < 0) { report "below"; }; return { n, n }; };
+fun[] words(n: int): seq[str] / str = { if (n < 0) { report "below"; }; return { "a", "b" }; };
+fun[] ages(n: int): map[str, int] / str = { if (n < 0) { report "below"; }; return { { "one", n } }; };
+fun[] marks(n: int): set[int] / str = { if (n < 0) { report "below"; }; return { n }; };
+fun[] point(n: int): Point / str = { if (n < 0) { report "below"; }; return { x = n, y = n }; };
+fun[] maybe(n: int): opt[vec[int]] / str = { if (n < 0) { report "below"; }; return { n, n }; };
+fun[] named(n: int): Numbers / str = { if (n < 0) { report "below"; }; return { n, n }; };
+pro[] store(n: int): non / str = { if (n < 0) { report "below"; }; .echo("stored"); return; };
+
+fun[] at_least_none(n: int): vec[int] = { return numbers(n) || {}; };
+
+fun[] total(items[bor]: vec[int]): int = {
+    var[mut] sum: int = 0;
+    for (item in items) { sum = sum + item; };
+    return sum;
+};
+fun[] letters(items[bor]: seq[str]): int = {
+    var[mut] sum: int = 0;
+    for (item in items) { sum = sum + .len(item); };
+    return sum;
+};
+fun[] slope(end[bor]: Point): int = { return end.x * 10 + end.y; };
+fun[] rows(table[bor]: vec[vec[int]]): int = { return .len(table); };
+fun[] small(value[bor]: int[8]): int = { if (value == -5) { return 1; }; return 0; };
+fun[] count(T)(items[bor]: vec[T]): int = { return .len(items); };
+
+pro[] fallbacks(): non = {
+    var none: vec[int] = numbers(-1) || {};
+    var some: vec[int] = numbers(1) || {};
+    .echo(.len(none) * 10 + .len(some));
+    var no_words: seq[str] = words(-1) || {};
+    var no_ages: map[str, int] = ages(-1) || {};
+    var no_marks: set[int] = marks(-1) || {};
+    .echo(.len(no_words) + .len(no_ages) + .len(no_marks));
+    var usual: Point = point(-1) || {};
+    .echo(usual.x * 10 + usual.y);
+    var held: opt[vec[int]] = maybe(-1) || {};
+    when (held) { on (items) { .echo(.len(items)); } * { .echo("nothing held"); } };
+    var alias: Numbers = named(-1) || {};
+    .echo(.len(alias));
+    .echo(.len(at_least_none(-4)) + .len(at_least_none(4)) * 10);
+    .echo(.len(numbers(-1) || numbers(-2) || {}));
+    var bag: Bag = { items = numbers(-1) || { /* no numbers */ }, tag = 2 };
+    .echo(.len(bag.items) + bag.tag);
+    var[mut] grown: vec[int] = numbers(-1) || {};
+    grown = named(6) || {};
+    .echo(.len(grown));
+    numbers(-1) || {};
+    store(-1) || {};
+    store(1) || {};
+    return;
+};
+
+pro[] loans(): non = {
+    var first: int = 4;
+    var second: int = 5;
+    .echo(total([bor]{ first }));
+    .echo(total([bor]{ first, second, 6 }) + total([bor]{}));
+    .echo(letters([bor]{ "a", "bcd" + "e" }));
+    .echo(slope([bor]{ x = 3, y = 4 }) + slope([bor]{}));
+    .echo(rows([bor]{ { 1 }, { 2, 3 } }));
+    .echo(small([bor](-5)));
+    .echo(count::[int]([bor]{ 1, 2, 3 }));
+    var ready: vec[int] = std::unix::poll([bor]{ -1 }, [bor]{ 0 }, 0) || {};
+    .echo(.len(ready));
+    return;
+};
+
+pro[] main(): int = {
+    fallbacks();
+    loans();
+    return 0;
+};

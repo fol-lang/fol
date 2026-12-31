@@ -653,16 +653,9 @@ fn socket_name(handle: i64, kinds: u32, number: u64, out: ptr) -> void {
     test rax, rax
     js .refuse
     mov rbx, rax
-.again:
-    // accept4(fd, null, null, SOCK_CLOEXEC)
     mov edi, [rbx + 8]
-    xor esi, esi
-    xor edx, edx
-    mov r10d, 0x80000
-    mov eax, 288
-    syscall
-    cmp rax, -4
-    je .again
+    mov esi, 0x80000
+    call @__fol_rt_accept_wait
     mov rdi, rax
     mov esi, 3
     call @__fol_rt_fd_add
@@ -872,15 +865,9 @@ fn socket_name(handle: i64, kinds: u32, number: u64, out: ptr) -> void {
     test rax, rax
     js .refuse
     mov rbx, rax
-.again:
     mov edi, [rbx + 8]
-    xor esi, esi
-    xor edx, edx
-    mov r10d, 0x80800
-    mov eax, 288
-    syscall
-    cmp rax, -4
-    je .again
+    mov esi, 0x80800
+    call @__fol_rt_accept_now
     mov rdi, rax
     mov esi, 3
     call @__fol_rt_fd_add

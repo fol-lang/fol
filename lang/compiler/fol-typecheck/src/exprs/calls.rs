@@ -671,6 +671,7 @@ const CONTAINER_TYPED_INTRINSICS: &[&str] = &[
     "udp_try_recv_from",
     "udp_try_send_to",
     "net_interfaces",
+    "next_line",
     "iobuf_read",
     "iobuf_write",
     "uring_wait",
@@ -698,7 +699,7 @@ fn terminal_intrinsic_signature(
         }
         "write" => Some((vec![builtins.str_], builtins.str_)),
         "read_key" => Some((Vec::new(), builtins.int)),
-        "raw_mode" => Some((vec![builtins.bool_], builtins.bool_)),
+        "raw_mode" | "raw_mode_hold" => Some((vec![builtins.bool_], builtins.bool_)),
         "sleep_ms" => Some((vec![builtins.int], builtins.int)),
         "now_ms" => Some((Vec::new(), builtins.int)),
         "term_cols" | "term_rows" => Some((Vec::new(), builtins.int)),
@@ -818,7 +819,9 @@ fn terminal_intrinsic_signature(
         "bytes_equal_ct" => Some((vec![builtins.str_, builtins.str_], builtins.bool_)),
         "backtrace" => Some((Vec::new(), builtins.str_)),
         "atomic_new" | "atomic_load" => Some((vec![builtins.int], builtins.int)),
-        "atomic_store" | "atomic_add" => Some((vec![builtins.int, builtins.int], builtins.int)),
+        "atomic_store" | "atomic_add" | "atomic_wait" | "atomic_wake" => {
+            Some((vec![builtins.int, builtins.int], builtins.int))
+        }
         "atomic_cas" => Some((vec![builtins.int, builtins.int, builtins.int], builtins.int)),
         "str_sub" => Some((
             vec![builtins.str_, builtins.int, builtins.int],
@@ -916,9 +919,11 @@ fn terminal_intrinsic_signature(
         )),
         "sys_hostname" => Some((Vec::new(), builtins.str_)),
         "udp_last_peer" => Some((Vec::new(), builtins.str_)),
-        "atomic_free" | "file_datasync" | "unix_accept_nb" | "netlink_open" | "tcp_accept_nb"
-        | "iobuf_alloc" | "iobuf_free" | "iobuf_len" | "uring_open" | "uring_close"
-        | "uring_submit" => Some((vec![builtins.int], builtins.int)),
+        "atomic_free" | "child_release" | "once_begin" | "once_end" | "file_datasync"
+        | "unix_accept_nb" | "netlink_open" | "tcp_accept_nb" | "iobuf_alloc" | "iobuf_free"
+        | "iobuf_len" | "uring_open" | "uring_close" | "uring_submit" => {
+            Some((vec![builtins.int], builtins.int))
+        }
         "tcp_connect_start" => Some((vec![builtins.str_], builtins.int)),
         "create_dir_exclusive" | "unix_connect_start" => {
             Some((vec![builtins.str_, builtins.int], builtins.int))
@@ -1190,7 +1195,7 @@ fn type_terminal_intrinsic(
             "process_execve" => (vec![str_, strs, strs], int_),
             "udp_try_recv_from" => (vec![int_, int_], bytes),
             "udp_try_send_to" => (vec![int_, str_, bytes], int_),
-            "net_interfaces" => (Vec::new(), strs),
+            "net_interfaces" | "next_line" => (Vec::new(), strs),
             "iobuf_read" => (vec![int_, int_, int_], bytes),
             "iobuf_write" => (vec![int_, int_, bytes], int_),
             "uring_wait" => (vec![int_, int_, int_], ints),
@@ -2536,10 +2541,20 @@ fn generic_symbol(typed: &TypedProgram, type_id: CheckedTypeId) -> Option<Symbol
     }
 }
 
+/// The value that an argument is, or lends to its call.
+fn lent_value(arg: &AstNode) -> &AstNode {
+    match strip_comments(arg) {
+        AstNode::OwnershipOp {
+            options, operand, ..
+        } if options.contains(&fol_parser::ast::OwnershipOption::Borrow) => strip_comments(operand),
+        arg => arg,
+    }
+}
+
 /// How freely the type of an argument follows the others: not at all for
 /// anything but a literal, and most of all for a single letter.
 fn literal_openness(arg: &AstNode) -> u8 {
-    match strip_comments(arg) {
+    match lent_value(arg) {
         AstNode::Literal(fol_parser::ast::Literal::Character(_)) => 3,
         arg if is_shapeless_literal(arg) => 2,
         arg if super::helpers::is_constant_operand(arg) => 1,
@@ -2550,7 +2565,7 @@ fn literal_openness(arg: &AstNode) -> u8 {
 /// Whether a literal has no type before something expects one.
 fn is_shapeless_literal(arg: &AstNode) -> bool {
     matches!(
-        strip_comments(arg),
+        lent_value(arg),
         AstNode::ContainerLiteral { .. }
             | AstNode::RecordInit { .. }
             | AstNode::Literal(fol_parser::ast::Literal::Nil)
@@ -2560,6 +2575,10 @@ fn is_shapeless_literal(arg: &AstNode) -> bool {
 /// Whether a literal takes its type from a parameter that mentions type
 /// parameters. An array literal has a type of its own.
 fn literal_follows_parameter(typed: &TypedProgram, expected: CheckedTypeId, arg: &AstNode) -> bool {
+    let expected = match typed.type_table().get(expected) {
+        Some(CheckedType::Borrowed { inner, .. }) => *inner,
+        _ => expected,
+    };
     literal_openness(arg) > 0 && generic_symbol(typed, expected).is_some()
         || is_shapeless_literal(arg)
             && !matches!(
@@ -2729,7 +2748,7 @@ pub(crate) fn check_call_arguments(
                         format!("call to '{callee}'"),
                         arg_origin.clone(),
                     )
-                    .map_err(|error| match strip_comments(arg) {
+                    .map_err(|error| match lent_value(arg) {
                         AstNode::ContainerLiteral { .. } => {
                             let element = match typed.type_table().get(actual) {
                                 Some(CheckedType::Array { element_type, .. }) => {
@@ -2737,7 +2756,7 @@ pub(crate) fn check_call_arguments(
                                 }
                                 _ => "int".to_string(),
                             };
-                            error.with_note(&format!(
+                            error.with_ending(&format!(
                                 "; name the element type as in '{callee}::[{element}](...)', or bind the literal to a typed name first"
                             ))
                         }
@@ -2755,7 +2774,7 @@ pub(crate) fn check_call_arguments(
                     .map_err(|error| {
                         match signature.param_names.get(param_index) {
                             Some(name) if !name.is_empty() => {
-                                error.with_note(&format!(" (parameter '{name}')"))
+                                error.with_ending(&format!(" (parameter '{name}')"))
                             }
                             _ => error,
                         }
@@ -4199,13 +4218,9 @@ fn substitute_generic_type(
                 .iter()
                 .map(|arg| substitute_generic_type(typed, *arg, bindings, callee, origin.clone()))
                 .collect::<Result<Vec<_>, _>>()?;
-            let template = typed
-                .typed_symbol(symbol)
-                .and_then(|s| s.declared_type);
-            let generic_params = typed
-                .typed_symbol(symbol)
-                .map(|s| s.generic_params.clone())
-                .unwrap_or_default();
+            let (generic_params, template) = typed
+                .generic_template(symbol)
+                .map_or((Vec::new(), None), |(params, shape)| (params, Some(shape)));
             let instance = typed.type_table_mut().intern(CheckedType::Declared {
                 symbol,
                 name,

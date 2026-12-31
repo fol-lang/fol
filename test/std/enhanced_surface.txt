@@ -71,7 +71,7 @@ ok time_instant_diff
 ok time_datetime_add
 ok time_utc_now
 ok sync_atomic_u64
-ok sync_worker_pool
+ok sync_job_counter
 ok vecs_sort_by_key
 ok vecs_sum
 ok vecs_sum_flt

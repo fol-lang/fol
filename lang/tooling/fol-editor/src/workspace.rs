@@ -47,6 +47,9 @@ pub struct EditorWorkspaceMapping {
     /// overlap, an artifact escapes the package, or the document is outside all
     /// scopes in a mixed package).
     pub fol_model_scope_unresolved: bool,
+    /// The board and the pointer width of the artifact that owns the document.
+    pub target_board: Option<fol_types::TargetBoard>,
+    pub pointer_width: u16,
 }
 
 #[derive(Debug)]
@@ -141,6 +144,8 @@ pub(crate) fn map_document_workspace_with_build_source(
         active_internal_standard_aliases: inference.active_internal_standard_aliases,
         c_import_aliases: inference.c_import_aliases,
         fol_model_scope_unresolved: inference.unresolved,
+        target_board: inference.target_board,
+        pointer_width: inference.pointer_width,
         package_root: roots.package_root,
         workspace_root: roots.workspace_root,
         analysis_root: roots.analysis_root,
@@ -538,19 +543,36 @@ fn materialize_active_internal_standard_aliases(
     Ok(())
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct ActiveFolModelInference {
     active_fol_model: Option<TypecheckCapabilityModel>,
     artifact_source_scope: Option<PathBuf>,
     active_internal_standard_aliases: Vec<String>,
     c_import_aliases: Vec<String>,
     unresolved: bool,
+    target_board: Option<fol_types::TargetBoard>,
+    pointer_width: u16,
+}
+
+impl Default for ActiveFolModelInference {
+    fn default() -> Self {
+        Self {
+            active_fol_model: None,
+            artifact_source_scope: None,
+            active_internal_standard_aliases: Vec::new(),
+            c_import_aliases: Vec::new(),
+            unresolved: false,
+            target_board: None,
+            pointer_width: fol_types::IntWidth::DEFAULT_POINTER_WIDTH,
+        }
+    }
 }
 
 #[derive(Debug)]
 struct EvaluatedArtifactSourceScope {
     source_scope: PathBuf,
     active_fol_model: TypecheckCapabilityModel,
+    artifact: usize,
 }
 
 /// Evaluates `text` as the build file of a package, whatever the file holds.
@@ -666,7 +688,7 @@ fn infer_active_fol_model(
     let canonical_document =
         canonicalize_or_parent(document_path).unwrap_or_else(|| document_path.to_path_buf());
     let mut evaluated_scopes = Vec::with_capacity(artifacts.len());
-    for artifact in artifacts {
+    for (index, artifact) in artifacts.iter().enumerate() {
         if artifact.root_module.trim().is_empty() {
             return ActiveFolModelInference {
                 unresolved: true,
@@ -695,6 +717,7 @@ fn infer_active_fol_model(
         evaluated_scopes.push(EvaluatedArtifactSourceScope {
             source_scope,
             active_fol_model: typecheck_model_for_build_model(artifact.fol_model, dependencies),
+            artifact: index,
         });
     }
 
@@ -733,10 +756,19 @@ fn infer_active_fol_model(
             .iter()
             .map(|artifact| artifact.source_scope.clone())
             .min_by_key(|scope| scope.components().count());
+        // Artifacts for several boards may share a scope; code there may use
+        // what the boards offer.
+        let owner = matching_scopes
+            .iter()
+            .map(|scope| &artifacts[scope.artifact])
+            .find(|artifact| artifact.board.is_some())
+            .or_else(|| Some(&artifacts[matching_scopes[0].artifact]));
         return ActiveFolModelInference {
             active_fol_model: Some(active_fol_model),
             artifact_source_scope,
             unresolved: false,
+            target_board: owner.and_then(|artifact| artifact.board),
+            pointer_width: owner.map_or(64, |artifact| artifact.target.pointer_width()),
             ..ActiveFolModelInference::default()
         };
     }

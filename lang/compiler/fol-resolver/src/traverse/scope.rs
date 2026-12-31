@@ -165,7 +165,10 @@ pub fn insert_generic_symbols(
     generics: &[Generic],
 ) -> Result<(), ResolverError> {
     for generic in generics {
-        insert_local_symbol(
+        let origin = generic
+            .syntax_id
+            .and_then(|id| program.syntax_index().origin(id).cloned());
+        insert_local_symbol_with_origin(
             program,
             source_unit_id,
             scope_id,
@@ -175,6 +178,7 @@ pub fn insert_generic_symbols(
                 "symbol#{}",
                 fol_types::canonical_identifier_key(&generic.name)
             ),
+            origin,
         )?;
     }
 

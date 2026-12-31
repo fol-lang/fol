@@ -174,7 +174,7 @@ fn test_type_generic_headers_parse() {
                             && generics.len() == 1
                             && matches!(
                                 generics.first(),
-                                Some(fol_parser::ast::Generic { name, constraints })
+                                Some(fol_parser::ast::Generic { name, constraints, .. })
                                     if name == "T"
                                         && matches!(
                                             constraints.as_slice(),
@@ -232,7 +232,7 @@ fn test_type_generic_headers_accept_unconstrained_names() {
                         if name == "Rect"
                             && matches!(
                                 generics.as_slice(),
-                                [fol_parser::ast::Generic { name, constraints }]
+                                [fol_parser::ast::Generic { name, constraints, .. }]
                                     if name == "geo" && constraints.is_empty()
                             )
                     )
@@ -300,8 +300,8 @@ fn test_type_generic_headers_accept_semicolon_separators() {
                                 && matches!(
                                     generics.as_slice(),
                                     [
-                                        fol_parser::ast::Generic { name: first, constraints: first_constraints },
-                                        fol_parser::ast::Generic { name: second, constraints: second_constraints }
+                                        fol_parser::ast::Generic { name: first, constraints: first_constraints, .. },
+                                        fol_parser::ast::Generic { name: second, constraints: second_constraints, .. }
                                     ]
                                     if first == "T"
                                         && second == "U"

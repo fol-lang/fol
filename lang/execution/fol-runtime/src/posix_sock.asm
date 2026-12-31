@@ -296,7 +296,7 @@ fn unix_open(p: ptr, len: u64, kind: i64, attach: u32, backlog: i64) -> i64 {
 }
 
 // Starts a non-blocking AF_UNIX connect (SOCK_NONBLOCK | SOCK_CLOEXEC);
-// succeeds on 0 or EINPROGRESS (-115).
+// succeeds on 0 or EINPROGRESS (-115). A full backlog is EAGAIN and no start.
 .export fn fol_rt_unix_connect_start(p: ptr, len: u64, kind: i64) -> i64 {
     push rbx; push r12; push r13
     sub rsp, 112
@@ -332,8 +332,6 @@ fn unix_open(p: ptr, len: u64, kind: i64, attach: u32, backlog: i64) -> i64 {
     jns .register
     cmp rax, -115
     je .register
-    cmp rax, -11
-    je .register
     mov r12, rax
     mov edi, ebx
     call @__fol_rt_close
@@ -360,15 +358,9 @@ fn unix_open(p: ptr, len: u64, kind: i64, attach: u32, backlog: i64) -> i64 {
     test rax, rax
     js .refuse
     mov rbx, rax
-.again:
     mov edi, [rbx + 8]
-    xor esi, esi
-    xor edx, edx
-    mov r10d, 0x80800
-    mov eax, 288
-    syscall
-    cmp rax, -4
-    je .again
+    mov esi, 0x80800
+    call @__fol_rt_accept_now
     mov rdi, rax
     mov esi, 6
     call @__fol_rt_fd_add
@@ -412,15 +404,9 @@ fn unix_open(p: ptr, len: u64, kind: i64, attach: u32, backlog: i64) -> i64 {
     test rax, rax
     js .refuse
     mov rbx, rax
-.again:
     mov edi, [rbx + 8]
-    xor esi, esi
-    xor edx, edx
-    mov r10d, 0x80000
-    mov eax, 288
-    syscall
-    cmp rax, -4
-    je .again
+    mov esi, 0x80000
+    call @__fol_rt_accept_wait
     mov rdi, rax
     mov esi, 6
     call @__fol_rt_fd_add
@@ -656,7 +642,20 @@ fn find_option(option: i64, count: u64) -> i64 {
     imul rdx, rdx, 1000
     mov [rsp + 8], rdx
     mov rdx, r9
+    mov [rsp + 16], esi
+    mov [rsp + 20], edx
+    call @__fol_rt_accept_enter
+    mov edi, [rbx + 8]
+    mov esi, [rsp + 16]
+    mov edx, [rsp + 20]
+    mov r10, rsp
     mov r8d, 16
+    mov eax, 54
+    syscall
+    mov r12, rax
+    call @__fol_rt_accept_leave
+    mov rax, r12
+    jmp .finish
 .set:
     mov edi, [rbx + 8]
     mov r10, rsp

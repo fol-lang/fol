@@ -379,3 +379,179 @@ fn lsp_server_keeps_more_specific_semantic_tokens_for_v2_examples() {
         fs::remove_dir_all(root).ok();
     }
 }
+
+/// The type and modifiers of the token that covers exactly the `ordinal`-th
+/// use of a word.
+fn token_of(
+    tokens: &[(u32, u32, u32, u32, u32)],
+    text: &str,
+    word: &str,
+    ordinal: usize,
+) -> Option<(u32, u32)> {
+    let (line, start) = nth_text_position(text, word, ordinal);
+    tokens
+        .iter()
+        .find(|token| token.0 == line && token.1 == start && token.2 == word.len() as u32)
+        .map(|token| (token.3, token.4))
+}
+
+fn tokens_for(label: &str, text: &str) -> Vec<(u32, u32, u32, u32, u32)> {
+    let (root, uri) = sample_package_root(label);
+    fs::write(root.join("src/main.fol"), text).unwrap();
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    open_document(&mut server, uri.clone(), text);
+    let tokens = request_semantic_tokens(&mut server, uri, 7001);
+    fs::remove_dir_all(root).ok();
+    tokens
+}
+
+#[test]
+fn enum_members_are_tokens_where_they_are_declared_and_used() {
+    const TYPE: u32 = 1;
+    const ENUM_MEMBER: u32 = 10;
+    let text = concat!(
+        "typ Color: ent = {\n",
+        "    con[tag = 1] Red: int = 1;\n",
+        "    con[tag = 4] Green: int = 2; // con Blue\n",
+        "};\n",
+        "\n",
+        "fun[] main(): int = {\n",
+        "    var c: Color = Color::Red;\n",
+        "    when(c) {\n",
+        "        is (Color::Green(v)) { return v; }\n",
+        "        * { return 0; }\n",
+        "    }\n",
+        "};\n",
+    );
+    let tokens = tokens_for("tokens_enum_members", text);
+    for (word, ordinal, expected) in [
+        ("Color", 1, Some((TYPE, 0))),
+        ("Red", 1, Some((ENUM_MEMBER, 0))),
+        ("Green", 1, Some((ENUM_MEMBER, 0))),
+        ("Blue", 1, None),
+        ("Color", 3, Some((TYPE, 0))),
+        ("Red", 2, Some((ENUM_MEMBER, 0))),
+        ("Green", 2, Some((ENUM_MEMBER, 0))),
+    ] {
+        assert_eq!(
+            token_of(&tokens, text, word, ordinal),
+            expected,
+            "{word} {ordinal}: {tokens:?}"
+        );
+    }
+}
+
+#[test]
+fn every_ghost_declaration_carries_the_erased_modifier() {
+    const ERASED: u32 = 1 << 5;
+    let text = concat!(
+        "typ[gho] Mark: ent = {\n",
+        "    con one;\n",
+        "};\n",
+        "\n",
+        "fun[gho] twice(n: nat): nat = n + n;\n",
+        "\n",
+        "log[gho] even(n: nat) = {\n",
+        "    zero => n == 0;\n",
+        "};\n",
+        "\n",
+        "thm twice_zero: twice(0) == 0 = prf { rfl; };\n",
+        "\n",
+        "fun[] main(): int = {\n",
+        "    return 0;\n",
+        "};\n",
+    );
+    for text in [text.to_string(), text.replace("return 0", "return \"x\"")] {
+        let tokens = tokens_for("tokens_erased", &text);
+        for (word, ordinal) in [("Mark", 1), ("twice", 1), ("even", 1), ("twice_zero", 1)] {
+            let modifiers = token_of(&tokens, &text, word, ordinal).map(|token| token.1);
+            assert_eq!(modifiers, Some(ERASED), "{word}: {tokens:?}");
+        }
+        assert_eq!(token_of(&tokens, &text, "main", 1), Some((2, 0)));
+    }
+}
+
+#[test]
+fn a_byte_order_mark_shifts_only_the_first_line() {
+    let text =
+        "\u{feff}fun[] one(): int = { return 1; };\nfun[] main(): int = { return one(); };\n";
+    let tokens = tokens_for("tokens_bom", text);
+    assert_eq!(
+        token_of(&tokens, text, "one", 1),
+        Some((2, 0)),
+        "{tokens:?}"
+    );
+    assert_eq!(
+        token_of(&tokens, text, "one", 2),
+        Some((2, 0)),
+        "{tokens:?}"
+    );
+    assert_eq!(token_of(&tokens, text, "main", 1), Some((2, 0)));
+}
+
+#[test]
+fn a_syntax_error_keeps_the_tokens_of_a_file_that_was_never_clean() {
+    let (root, uri) = sample_package_root("tokens_last_good");
+    let broken_type = concat!(
+        "fun[] helper(): int = { return 7; };\n",
+        "fun[] main(): int = { return \"text\"; };\n",
+    );
+    fs::write(root.join("src/main.fol"), broken_type).unwrap();
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    open_document(&mut server, uri.clone(), broken_type);
+    assert!(!request_semantic_tokens(&mut server, uri.clone(), 1).is_empty());
+
+    let broken_syntax = format!("{broken_type}fun[] next(: int = {{\n");
+    super::helpers::change_document(&mut server, &uri, 2, &broken_syntax);
+    let tokens = request_semantic_tokens(&mut server, uri, 2);
+    assert_eq!(
+        token_of(&tokens, &broken_syntax, "helper", 1),
+        Some((2, 0)),
+        "{tokens:?}"
+    );
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn inline_assembly_has_the_tokens_of_an_assembly_file() {
+    let text = concat!(
+        "asm[] pick(x: int[64]): int[64] = {\n",
+        "    x86_64 = {\n",
+        "        mov $ret, $x // ret $x\n",
+        "        test rdi, rdi\n",
+        "        je .done\n",
+        "        xor eax, eax\n",
+        "    .done:\n",
+        "        ret\n",
+        "    };\n",
+        "};\n",
+        "\n",
+        "asm[] short(x: int[64]): int[64] = {\n",
+        "    x86_64 = { mov $ret, $x\n ret };\n",
+        "};\n",
+        "\n",
+        "fun[] main(): int = { return 0; };\n",
+    );
+    let tokens = tokens_for("tokens_inline_asm", text);
+    for (word, ordinal, token_type) in [
+        ("mov", 1, 5),
+        ("$ret", 1, 3),
+        ("$x", 1, 3),
+        ("rdi", 1, 9),
+        (".done", 1, 8),
+        (".done", 2, 8),
+        ("mov", 2, 5),
+        ("$ret", 2, 3),
+    ] {
+        assert_eq!(
+            token_of(&tokens, text, word, ordinal),
+            Some((token_type, 0)),
+            "{word} {ordinal}: {tokens:?}"
+        );
+    }
+    assert_eq!(
+        token_of(&tokens, text, "$x", 2),
+        None,
+        "a comment has no tokens"
+    );
+}

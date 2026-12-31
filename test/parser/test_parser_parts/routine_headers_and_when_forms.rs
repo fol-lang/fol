@@ -22,7 +22,7 @@ fn test_routine_generic_headers_accept_unconstrained_names() {
                         if name == "identity"
                             && matches!(
                                 generics.as_slice(),
-                                [fol_parser::ast::Generic { name, constraints }]
+                                [fol_parser::ast::Generic { name, constraints, .. }]
                                     if name == "T" && constraints.is_empty()
                             )
                             && params.len() == 1

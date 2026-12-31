@@ -131,7 +131,7 @@ impl TypedExpr {
     ) -> Result<CheckedTypeId, TypecheckError> {
         self.value_type.ok_or_else(|| {
             TypecheckError::new(TypecheckErrorKind::InvalidInput, message)
-                .with_note("; it gives no value, as a call of a routine without a result")
+                .with_ending("; it gives no value, as a call of a routine without a result")
         })
     }
 }
@@ -831,10 +831,13 @@ fn type_node_with_expectation_inner(
             literals::expected_shell_payload(typed, expected_type),
         ),
         AstNode::RecordInit {
-            syntax_id: _,
+            syntax_id,
             fields,
         } => {
             let expected_type = literals::expected_shell_payload(typed, expected_type);
+            if let (Some(syntax_id), Some(expected_type)) = (*syntax_id, expected_type) {
+                typed.record_node_type(syntax_id, context.source_unit_id, expected_type)?;
+            }
             bindings::type_record_init(typed, resolved, context, fields, expected_type)
         }
         AstNode::Identifier { name, syntax_id } => {
@@ -2557,6 +2560,12 @@ fn type_assignment_place(
     {
         typed.take_moved_field(symbol, field);
     } else if !through_pointer {
+        // An element is stored into, never read, so a move-only one is fine.
+        let writes_element = matches!(helpers::strip_comments(target), AstNode::IndexAccess { .. });
+        let context = TypeContext {
+            lends_place: context.lends_place || writes_element,
+            ..context
+        };
         return type_node(typed, resolved, context, target)?
             .required_value("assignment target does not have a type");
     }

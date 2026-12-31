@@ -590,6 +590,8 @@ pub enum LoweredInstrKind {
     /// rest of the instruction set does not express.
     FinalizeEach {
         container: LoweredLocalId,
+        /// The index of the first element to finalize, for `vec` alone.
+        start: Option<LoweredLocalId>,
         callee: LoweredRoutineId,
         secondary_callee: Option<LoweredRoutineId>,
         form: FinalizeEachForm,

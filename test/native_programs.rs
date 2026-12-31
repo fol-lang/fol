@@ -319,3 +319,35 @@ fn mistakes_get_one_message_that_helps() {
         (!good).then(|| format!("{source}printed\n{printed}instead of\n{message}"))
     });
 }
+
+/// A program that only prints has none of the code for files, lists and sockets.
+#[test]
+fn a_small_program_holds_only_what_it_uses() {
+    let fixture = TempFixture::new("small_program");
+    let package = fixture.path().join("program");
+    let source =
+        format!("{USE_STD}pro[] main(): int = {{ std::io::echo_str(\"hello\"); return 0; }};\n");
+    write_package(&package, &[("src/main.fol".to_string(), source)]);
+    let build = folc(&package, &fixture.path().join("cache"), &["--release"]);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let program = package.join(".fol/install/bin/program");
+    let bytes = std::fs::read(program).expect("read the program");
+    let has = |name: &str| {
+        bytes
+            .windows(name.len())
+            .any(|part| part == name.as_bytes())
+    };
+    assert!(has("fol_rt_echo_str"), "the program names its routines");
+    for unused in [
+        "__fol_rt_fd_insert",
+        "__fol_rt_list_push",
+        "fol_rt_udp_last_peer",
+        "fol_rt_bytes_zero",
+    ] {
+        assert!(!has(unused), "{unused}");
+    }
+}

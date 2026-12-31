@@ -909,6 +909,7 @@ fn collect_template_call_sites(
                 callee,
                 secondary_callee,
                 form,
+                ..
             } if templates.contains_key(callee)
                 || secondary_callee.is_some_and(|sec| templates.contains_key(&sec)) =>
             {

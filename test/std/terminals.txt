@@ -1,0 +1,19 @@
+no terminal=[Inappropriate ioctl for device (os error 25)]
+nested=5
+start: lines
+outer: raw
+inner: raw
+after the inner one: raw
+the second one alone: raw
+none: lines
+switched on: raw
+inner: raw
+still on: raw
+switched off: lines
+inner: raw
+none: lines
+line by line afterwards=2
+panicking=101
+start: lines
+held: raw
+line by line afterwards=2

@@ -75,6 +75,11 @@ fun[exp] wrapping_sub(a: int, b: int): int
 fun[exp] wrapping_mul(a: int, b: int): int
 ```
 
+`round_to` gives the float nearest to the value rounded to so many decimals; a tie
+goes away from zero, and fewer than 0 decimals count as 0. What counts is the value
+as it is stored: `1.005` is held as a little less than its text, so two decimals give
+`1.0`.
+
 ### Clamping, divisibility, overflow-reporting sums, and statistics
 
 <!-- fol: fragment -->
@@ -96,6 +101,8 @@ fun[exp] median(values[bor]: vec[flt]): flt
 fun[exp] variance(values[bor]: vec[flt]): flt
 fun[exp] stddev(values[bor]: vec[flt]): flt
 ```
+
+The statistics of an empty vector are NaN.
 
 Both clamps swap bounds given in reverse order so `clamp_int(5, 10, 2)` is `5`.
 `gcd` takes absolute values and ships kernel-checked theorems (`clamp_int_in_range`,

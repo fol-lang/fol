@@ -7,8 +7,13 @@ System modules wrap OS primitives with three consistent guarantees:
 2. **RAII finalizers (`fin`)** — `fs::File`, `os::Child`, `net::TcpListener`,
    `net::TcpStream`, `net::UdpSocket`, `term::RawMode`, `unix::Mmap`,
    `unix::IoBuf`, and `unix::IoUring` release their OS handles automatically at
-   scope exit, while still allowing explicit close when you want to observe
-   close errors.
+   scope exit (a `Child` is only let go), while still allowing explicit close
+   when you want to observe
+   close errors. Each of them that holds a handle can be made from one with
+   `..._from_handle`, lend it with `..._handle`, and give it up with
+   `..._into_handle`: that takes the value and closes nothing, so the caller owns the
+   handle from then on. A value that was closed before gives -1 (0 for those of
+   `std::unix`).
 3. **Borrowed reads (`[bor]`)** — buffers and handle wrappers are passed by
    borrow so ownership stays with the caller.
 
@@ -24,7 +29,7 @@ pro[exp] write_bytes(bytes[bor]: vec[u8]): int / Error
 pro[exp] flush(): non
 pro[exp] read_key(): int
 pro[exp] read_key_ms(timeout: int): int
-pro[exp] read_line(): str / Error
+pro[exp] read_line(): opt[str] / Error
 pro[exp] read_all(): str / Error
 pro[exp] poll_read(handles[bor]: vec[int], timeout_ms: int): vec[int] / Error
 pro[exp] echo_int(value: int): int
@@ -39,12 +44,29 @@ pro[exp] buf_read_line(reader[mut, bor]: BufReader): opt[str] / Error
 pro[exp] buf_read_bytes(reader[mut, bor]: BufReader, count: int): vec[u8] / Error
 pro[exp] buf_read_all(reader[mut, bor]: BufReader): vec[u8] / Error
 
-typ[exp] BufWriter: rec = { handle: int, buf: vec[u8], capacity: int };
+typ[exp] BufWriter()(fin): rec = { handle: int, buf: vec[u8], capacity: int };
 fun[exp] buf_writer(handle: int, capacity: int): BufWriter
 pro[exp] buf_flush(writer[mut, bor]: BufWriter): non / Error
 pro[exp] buf_write(writer[mut, bor]: BufWriter, bytes[bor]: vec[u8]): int / Error
 pro[exp] buf_write_str(writer[mut, bor]: BufWriter, text: str): int / Error
 ```
+
+`read_line` gives `nil` at the end of input, and an empty text for an empty line.
+On an input that would block, `read_line` and `read_all` fail with `ERR_WOULD_BLOCK`,
+keep what they read, and can be repeated once there is more; it goes to whatever
+reads the input next, also to `read_key`.
+`write_bytes` writes every byte and waits when standard output has no room.
+`poll_read` looks at sockets of `std::net`.
+
+A `BufReader` keeps the bytes that it has read until a call gives them out. A call
+that fails on a handle that would block (`ERR_WOULD_BLOCK`) loses nothing and can
+be repeated once there is more.
+
+A `BufWriter` keeps what a failed `buf_flush` could not write, and only that, so
+the next flush goes on where it stopped. An error of `buf_write` means that none
+of its bytes were taken; an error of writing bytes that were taken is reported by
+the next call. A writer that is dropped offers what it still holds once more, but
+has nobody to tell about an error: call `buf_flush` when that matters.
 
 ## `std::fs` — files, metadata, directory walking, and inotify
 
@@ -56,6 +78,7 @@ pro[exp] buf_write_str(writer[mut, bor]: BufWriter, text: str): int / Error
 typ[exp] File()(fin): rec = { handle: int };
 fun[exp] file_from_handle(handle: int): File
 fun[exp] file_handle(file[bor]: File): int
+fun[exp] file_into_handle(file: File): int
 
 pro[exp] exists(target: str): bol
 pro[exp] is_file(target: str): bol
@@ -152,6 +175,10 @@ pro[exp] inotify_unwatch(handle: int, wd: int): non / Error
 pro[exp] inotify_read(handle: int): vec[InotifyEvent] / Error
 ```
 
+`walk` gives every path below a folder. A folder inside that may not be read, or
+that disappears meanwhile, is listed without what is in it. The folder that the
+walk starts from has to be readable, and every other error ends the walk.
+
 ## `std::net` — TCP, UDP, multicast, DNS, and network interfaces
 
 `TcpListener`, `TcpStream`, and `UdpSocket` carry `fin` finalizers so sockets
@@ -167,10 +194,13 @@ typ[exp] UdpTextPacket: rec = { text: str, peer: str };
 
 fun[exp] tcp_listener_from_handle(handle: int): TcpListener
 fun[exp] tcp_listener_handle(listener[bor]: TcpListener): int
+fun[exp] tcp_listener_into_handle(listener: TcpListener): int
 fun[exp] tcp_stream_from_handle(handle: int): TcpStream
 fun[exp] tcp_stream_handle(stream[bor]: TcpStream): int
+fun[exp] tcp_stream_into_handle(stream: TcpStream): int
 fun[exp] udp_socket_from_handle(handle: int): UdpSocket
 fun[exp] udp_socket_handle(sock[bor]: UdpSocket): int
+fun[exp] udp_socket_into_handle(sock: UdpSocket): int
 
 pro[exp] sock_open(family: int, kind: int, nonblock: bol): int / Error
 pro[exp] sock_bind(handle: int, addr: str): non / Error
@@ -214,6 +244,10 @@ pro[exp] udp_leave_multicast(sock[bor]: UdpSocket, group: str, iface: str): non 
 pro[exp] dns_resolve(host: str): vec[str] / Error
 pro[exp] interfaces(): vec[str] / Error
 ```
+
+`tcp_accept_nb` never waits: it gives `nil` when nobody has connected, also on a
+listener of `tcp_listen`, and other threads may wait in `tcp_accept` on the same
+listener meanwhile. The stream that it gives does not block.
 
 `std::net` exports `AF_INET`, `AF_INET6`, `SOCK_STREAM`, `SOCK_DGRAM`,
 `SHUT_RD`, `SHUT_WR`, `SHUT_RDWR`, and `OPT_*` socket option constants
@@ -260,6 +294,7 @@ typ[exp] Command: rec = { program: str, args: vec[str], cwd: str, env: vec[str],
 
 fun[exp] child_from_handle(handle: int): Child
 fun[exp] child_handle(child[bor]: Child): int
+fun[exp] child_into_handle(child: Child): int
 fun[exp] still_running(): int
 pro[exp] run_capture(program: str, args[bor]: vec[str]): Output / Error
 pro[exp] run_input(program: str, args[bor]: vec[str], stdin_text: str): Output / Error
@@ -305,6 +340,23 @@ pro[exp] getrusage(children: bol): vec[int] / Error
 pro[exp] sysconf(name: int): int / Error
 ```
 
+A program that a signal ended has the status `-1`, with whatever it printed before.
+`Error` means that it could not be run at all. This holds for `run_*` and `cmd_*`
+alike.
+
+`cmd_stdio` gives the command streams of its own: a handle, `-1` for the null
+device, or `0` for the usual one. `cmd_capture` and `cmd_input` capture the outputs
+that are `0`, and the text of any other is empty. `cmd_input` refuses a command
+that has a standard input of its own.
+
+`execve` gives the program exactly the environment `env`, so an empty vector is an
+empty environment. Pass `env_vars()` to keep the present one.
+
+A `Child` that is dropped is neither waited for nor stopped. It runs on, and is
+reaped after its end when another child is started or dropped, so it leaves no
+lasting zombie. Use `await_child` to wait for the end, and `signal_child` to ask
+for it.
+
 ## `std::path` — path surgery
 
 Pure string manipulation that never touches the filesystem.
@@ -322,7 +374,7 @@ fun[exp] file_stem(value: str): str
 fun[exp] with_extension(value: str, ext: str): str
 fun[exp] components(value: str): vec[str]
 fun[exp] normalize(value: str): str
-fun[exp] relative_to(target: str, base: str): str
+fun[exp] relative_to(target: str, base: str): str / Error
 ```
 
 ## `std::term` — terminal RAII raw mode and PTYs
@@ -350,6 +402,9 @@ pro[exp] setattr(handle: int, action: int, attrs[bor]: vec[int]): non / Error
 pro[exp] getpgrp(handle: int): int / Error
 pro[exp] setpgrp(handle: int, pgid: int): non / Error
 ```
+
+Guards may overlap: raw mode ends with the last of them, and the terminal then is
+as it was before the first. `raw_mode(false)` switches it off at once.
 
 ## `std::unix` — descriptors, epoll, AF_UNIX, mmap, IoBuf, and io_uring
 
@@ -403,6 +458,7 @@ pro[exp] shm_unlink(name: str): non / Error
 typ[exp] Mmap()(fin): rec = { handle: int };
 fun[exp] mmap_from_handle(handle: int): Mmap
 fun[exp] mmap_handle(mapping[bor]: Mmap): int
+fun[exp] mmap_into_handle(mapping: Mmap): int
 pro[exp] mmap_open(fd: int, offset: int, length: int, prot: int, shared: bol): Mmap / Error
 pro[exp] mmap_close(mapping[mut, bor]: Mmap): non / Error
 pro[exp] mmap_len(mapping[bor]: Mmap): int / Error
@@ -418,6 +474,7 @@ pro[exp] mmap_blit_alpha(mapping[bor]: Mmap, stride_px: int, x: int, y: int, w: 
 typ[exp] IoBuf()(fin): rec = { handle: int };
 fun[exp] iobuf_from_handle(handle: int): IoBuf
 fun[exp] iobuf_handle(buf[bor]: IoBuf): int
+fun[exp] iobuf_into_handle(buf: IoBuf): int
 pro[exp] iobuf_alloc(length: int): IoBuf / Error
 pro[exp] iobuf_free(buf[mut, bor]: IoBuf): non / Error
 pro[exp] iobuf_len(buf[bor]: IoBuf): int / Error
@@ -430,6 +487,7 @@ typ[exp] IoUring()(fin): rec = { handle: int };
 typ[exp] UringCqe: rec = { user_data: int, res: int, flags: int };
 fun[exp] uring_from_handle(handle: int): IoUring
 fun[exp] uring_handle(ring[bor]: IoUring): int
+fun[exp] uring_into_handle(ring: IoUring): int
 pro[exp] uring_open(entries: int): IoUring / Error
 pro[exp] uring_close(ring[mut, bor]: IoUring): non / Error
 pro[exp] uring_prep_nop(ring[bor]: IoUring, user_data: int): non / Error
@@ -446,6 +504,22 @@ pro[exp] uring_submit(ring[bor]: IoUring): int / Error
 pro[exp] uring_wait(ring[bor]: IoUring, min_complete: int, max_events: int): vec[UringCqe] / Error
 ```
 
+`connect_start` starts a connect without waiting for its end. When the listener
+has no room for another peer it reports `ERR_WOULD_BLOCK` and nothing has started.
+`accept_nb` gives `nil` when nobody waits, whether the listener blocks or not.
+
+A ring borrows the descriptors and buffers of its requests until their completion
+is taken, so both can be closed and freed as soon as a request is prepared. All
+threads may use a ring while one of them waits in `uring_wait`. A `min_complete` of
+zero gives what is there. A request that still waits when the thread that submitted it
+has ended gives `-125` (cancelled) and does not run.
+
+Closing a ring drops what was not submitted, cancels what is still running, and
+takes the memory back only when the kernel has let go of it. Threads that wait on
+the ring return. Peers that were accepted but not yet taken are closed, and so are
+descriptors given to `uring_prep_close`. A request that cannot be cancelled holds
+the close back for about a second at most; its ring is then freed by a later call.
+
 ## `std::time` — Duration, Instant, DateTime, and RFC 3339
 
 <!-- fol: fragment -->
@@ -459,7 +533,7 @@ typ[exp] DateTime: rec = {
     hour: int,
     minute: int,
     second: int,
-    millisecond: int,
+    nanosecond: int,
     offset_secs: int,
 };
 
@@ -498,10 +572,10 @@ fun[exp] format_rfc3339(dt: DateTime): str
 fun[exp] parse_rfc3339(text: str): DateTime / Error
 ```
 
-## `std::sync` — atomics, Once, WaitGroup, Semaphore, and WorkerPool
+## `std::sync` — atomics, Once, WaitGroup, Semaphore, and JobCounter
 
 All atomic cells support explicit `*_free(...)` recycling via the runtime
-freelist so short-lived synchronization primitives do not exhaust atomic slots.
+freelist so short-lived synchronization primitives do not use up memory.
 
 <!-- fol: fragment -->
 ```fol
@@ -563,15 +637,41 @@ pro[exp] sem_release(sem: Semaphore): int
 pro[exp] sem_available(sem: Semaphore): int
 pro[exp] sem_free(sem: Semaphore): int
 
-typ[exp] WorkerPool: rec = { cursor: Counter, total: int, wg: WaitGroup, closed: AtomicBool };
-pro[exp] worker_pool(total_jobs: int, workers: int): WorkerPool
-pro[exp] pool_claim(pool: WorkerPool): int
-pro[exp] pool_worker_done(pool: WorkerPool): non
-pro[exp] pool_cancel(pool: WorkerPool): non
-pro[exp] pool_wait(pool: WorkerPool): non
-pro[exp] pool_free(pool: WorkerPool): non
+typ[exp] JobCounter: rec = { cursor: Counter, total: int, wg: WaitGroup, closed: AtomicBool };
+pro[exp] job_counter(total_jobs: int, tasks: int): JobCounter
+pro[exp] job_claim(jobs: JobCounter): int
+pro[exp] job_task_done(jobs: JobCounter): non
+pro[exp] job_cancel(jobs: JobCounter): non
+pro[exp] job_wait(jobs: JobCounter): non
+pro[exp] job_free(jobs: JobCounter): non
 
 pro[exp] cores(): int
 pro[exp] this_thread(): int
 pro[exp] relax(): int
+```
+
+A handle is good for one cell. After `*_free` it reaches nothing, also when the
+cell's memory serves another one: a load gives `0`, and a store or a second free
+gives `-1`.
+
+`once_call`, `wg_wait`, `sem_acquire` and `job_wait` sleep until they are woken.
+`sem_acquire` and `once_call` on a freed handle are faults, and `wg_wait` returns.
+When `init` faults inside a library that C calls, the next `once_call` runs it
+again. On WebAssembly tasks run one after another, so a wait that only another task
+could end is a fault there.
+
+A `JobCounter` hands out the numbers of jobs and runs nothing itself, because a
+routine value cannot cross to another thread. Start the tasks and let each claim
+jobs until it gets `-1`:
+
+```fol
+pro[] worker(jobs: std::sync::JobCounter): non = {
+    var[mut] job: int = std::sync::job_claim(jobs);
+    loop (job >= 0) {
+        work_on(job);
+        job = std::sync::job_claim(jobs);
+    };
+    std::sync::job_task_done(jobs);
+    return;
+};
 ```

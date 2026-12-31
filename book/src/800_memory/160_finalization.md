@@ -89,6 +89,25 @@ var pool: vec[File] = { { descriptor = 1 }, { descriptor = 2 } };
 That covers `vec`/`arr`/`seq` elements, `set` members, `map` keys and values,
 and `opt`/`err` payloads — including a container reached through a record field.
 
+A `vec` and the values of a `map` may grow and shrink, so a server can keep a list of
+its open connections. What the container gives up is finalized at once, and what it
+hands out belongs to the one who takes it:
+
+```fol
+var[mut] pool: vec[File] = {};
+pool.push({ descriptor = 1 });          // the pool owns it now
+pool.push({ descriptor = 2 });
+pool.push({ descriptor = 3 });
+pool[0] = { descriptor = 4 };           // finalizes 1
+var last: opt[File] = pool.pop();       // 3 belongs to `last`
+pool.truncate(1);                       // finalizes 2
+pool.clear();                           // finalizes 4
+```
+
+`insert` into a `map` hands the displaced value back, and it is finalized when nobody
+takes it. `get` and `values` would copy, so they are refused: lend a value with
+`[bor]`, or take it out with `remove`. A map with `fin` keys cannot change.
+
 What is still refused is a `fin` value buried *below* one of those positions:
 inside a container's element, an entry variant, or a generic argument. Reaching
 those would need a field walk per element at scope exit, which the compiler
@@ -133,3 +152,19 @@ observe(handle.descriptor);
 [fin]handle;
 // handle is now consumed; no second finalize at scope exit
 ```
+
+## Panics and faults
+
+A `panic` leaves the routine that it stands in: the `dfr` blocks and the finalizers
+of that routine run first. It does not go back through the routines that called this
+one, so what they own is not finalized and their `dfr` blocks do not run. A failed
+`assert` and a fault that the runtime raises, such as an index out of bounds, run no
+finalizer at all, not even in their own routine.
+
+In a program this ends the process, and the operating system takes back its files
+and sockets. In a library it does not: a fault inside a routine exported to C comes
+back as `FOL_STATUS_PANIC`, and the process goes on. The memory, the channel ends and
+the locks of the routines that were left are released then, but their finalizers do
+not run, so a `std::fs::File` or a socket that one of them held stays open. An
+exported routine that holds such a value while something may fail should `report` the
+failure, which runs every finalizer on its way.

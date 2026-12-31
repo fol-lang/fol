@@ -121,11 +121,13 @@ pub fn work_status(
             lockfile.entries.len()
         ));
         for entry in &lockfile.entries {
+            let revision = shorten_revision(&entry.selected_revision);
+            let tag = entry.selected_tag.iter().map(|tag| format!("{tag} "));
             summary.push(format!(
-                "  {} [{}] @ {}",
-                entry.alias,
-                entry.locator,
-                shorten_revision(&entry.selected_revision)
+                "  {} [{}] @ {}{revision}",
+                entry.package,
+                entry.repository,
+                tag.collect::<String>()
             ));
         }
     }
@@ -362,7 +364,7 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         fs::write(
             root.join("fol.lock"),
-            "version: 1\n- alias: logtiny\n  source: git\n  locator: git+https://github.com/bresilla/logtiny\n  revision: abcdef1234567890\n  root: /tmp/demo/.fol/pkg/git/logtiny/rev-abcdef1234567890\n",
+            "version: 2\n- package: logtiny\n  repository: git+https://github.com/bresilla/logtiny\n  revision: abcdef1234567890abcdef1234567890abcdef12\n  tag: v0.1.0\n  wants: ^0.1.0\n",
         )
         .unwrap();
         let workspace = FrontendWorkspace {
@@ -384,7 +386,7 @@ mod tests {
         assert!(result.summary.contains("std-root=bundled:"));
         assert!(result
             .summary
-            .contains("logtiny [git+https://github.com/bresilla/logtiny] @ abcdef123456"));
+            .contains("logtiny [git+https://github.com/bresilla/logtiny] @ v0.1.0 abcdef123456"));
 
         fs::remove_dir_all(root).ok();
     }

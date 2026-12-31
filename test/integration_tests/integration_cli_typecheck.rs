@@ -1233,8 +1233,8 @@ fn test_frontend_fetch_materializes_git_dependencies_and_writes_lockfile() {
     let lockfile = app_root.join("fol.lock");
     assert!(lockfile.is_file(), "fetch should write a fol.lock file");
     let lock_text = fs::read_to_string(&lockfile).expect("Should read generated lockfile");
-    assert!(lock_text.contains("alias: logtiny"));
-    assert!(lock_text.contains("source: git"));
+    assert!(lock_text.contains("package: logtiny"));
+    assert!(lock_text.contains("repository: git+file:"));
     assert!(lock_text.contains("revision: "));
     assert!(
         String::from_utf8_lossy(&output.stdout).contains("prepared 1 workspace package"),
@@ -1276,7 +1276,7 @@ fn test_frontend_fetch_supports_workspace_members_with_shared_git_dependencies()
         lockfile.is_file(),
         "workspace fetch should write a workspace fol.lock file"
     );
-    assert!(lock_text.contains("alias: logtiny"));
+    assert!(lock_text.contains("package: logtiny"));
     assert!(
         String::from_utf8_lossy(&output.stdout).contains("prepared 2 workspace package"),
         "workspace fetch output should report both members"

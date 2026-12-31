@@ -124,43 +124,69 @@ pub fn editor_format_command_with_options(
     }
     if check || diff {
         let result = fol_editor::format_document_check(target).map_err(lower_editor_error)?;
-        if diff && result.changed {
-            let rendered = fol_editor::format_unified_diff(
-                &result.canonical_path,
+        let path = result.canonical_path.display();
+        let rendered = if diff {
+            fol_editor::format_unified_diff(
+                &diff_path(&result.canonical_path),
                 &result.original,
                 &result.formatted,
-            );
-            if check {
-                return Err(FrontendError::new(
-                    FrontendErrorKind::CommandFailed,
-                    format!(
-                        "{} is not formatted\n{rendered}",
-                        result.canonical_path.display()
-                    ),
-                ));
-            }
-            return Ok(
-                FrontendCommandResult::new("format", "formatted diff").with_payload(rendered)
-            );
-        }
+            )
+        } else {
+            String::new()
+        };
         if check && result.changed {
+            let mut message = format!("{path} is not formatted");
+            if diff {
+                message.push('\n');
+                message.push_str(&rendered);
+            }
             return Err(FrontendError::new(
                 FrontendErrorKind::CommandFailed,
-                format!("{} is not formatted", result.canonical_path.display()),
+                message,
             ));
         }
-        if diff {
-            return Ok(FrontendCommandResult::new("format", "already formatted")
-                .with_payload(String::new()));
-        }
-        return Ok(FrontendCommandResult::new(
-            "format",
-            format!("already formatted {}", result.canonical_path.display()),
-        ));
+        let changed: Vec<String> = result
+            .changed
+            .then(|| path.to_string())
+            .into_iter()
+            .collect();
+        let payload = format_payload(1, &changed, &rendered);
+        let summary = if result.changed {
+            "formatted diff".to_string()
+        } else {
+            format!("already formatted {path}")
+        };
+        let command = FrontendCommandResult::new("format", summary).with_json_payload(payload);
+        return Ok(if diff {
+            command.with_payload(rendered)
+        } else {
+            command
+        });
     }
-    fol_editor::editor_format_file(target)
-        .map(editor_summary_to_result)
-        .map_err(lower_editor_error)
+    let summary = fol_editor::editor_format_file(target).map_err(lower_editor_error)?;
+    let changed = summary
+        .details
+        .iter()
+        .any(|detail| detail == "changed=true");
+    let path = target
+        .canonicalize()
+        .unwrap_or_else(|_| target.to_path_buf());
+    let changed: Vec<String> = changed
+        .then(|| path.display().to_string())
+        .into_iter()
+        .collect();
+    let payload = format_payload(1, &changed, "");
+    Ok(editor_summary_to_result(summary).with_json_payload(payload))
+}
+
+/// The JSON payload of a format run: how many files it looked at, which of
+/// them it changed or would change, and the diff when one was asked for.
+fn format_payload(files: usize, changed: &[String], diff: &str) -> String {
+    let mut payload = fol_json::json!({ "files": files, "changed": changed });
+    if !diff.is_empty() {
+        payload["diff"] = fol_json::json!(diff);
+    }
+    payload.to_string()
 }
 
 /// Format every `.fol` file under a directory, skipping build/VCS artifacts.
@@ -170,174 +196,90 @@ fn editor_format_directory_with_options(
     diff: bool,
 ) -> FrontendResult<FrontendCommandResult> {
     let mut sources = Vec::new();
-    collect_fol_sources(root, &mut sources)?;
-    sources.sort();
-    let mut changed = 0usize;
-    let mut unformatted_paths = Vec::new();
-    let mut combined_diff = String::new();
-    for source in &sources {
-        if check || diff {
-            let result = fol_editor::format_document_check(source).map_err(lower_editor_error)?;
-            if result.changed {
-                changed += 1;
-                unformatted_paths.push(result.canonical_path.display().to_string());
-                if diff {
-                    combined_diff.push_str(&fol_editor::format_unified_diff(
-                        &result.canonical_path,
-                        &result.original,
-                        &result.formatted,
-                    ));
-                }
-            }
-        } else {
-            let summary = fol_editor::editor_format_file(source).map_err(lower_editor_error)?;
-            if summary
-                .details
-                .iter()
-                .any(|detail| detail == "changed=true")
-            {
-                changed += 1;
-            }
-        }
-    }
-    if check && changed > 0 {
-        let mut msg = format!(
-            "{changed} of {} file(s) under {} are not formatted:\n{}",
-            sources.len(),
-            root.display(),
-            unformatted_paths.join("\n")
-        );
-        if !combined_diff.is_empty() {
-            msg.push('\n');
-            msg.push_str(&combined_diff);
-        }
-        return Err(FrontendError::new(FrontendErrorKind::CommandFailed, msg));
-    }
-    if diff {
-        return Ok(if combined_diff.is_empty() {
-            FrontendCommandResult::new(
-                "format",
-                format!(
-                    "all {} file(s) under {} are formatted",
-                    sources.len(),
-                    root.display()
-                ),
-            )
-            .with_payload(String::new())
-        } else {
-            FrontendCommandResult::new("format", "formatted directory diff")
-                .with_payload(combined_diff)
-        });
-    }
-    Ok(FrontendCommandResult::new(
-        "tool format",
-        format!(
-            "formatted {} file(s) under {} ({} changed)",
-            sources.len(),
-            root.display(),
-            changed
-        ),
-    ))
-}
-
-#[cfg(unix)]
-type DirVisitKey = (u64, u64);
-#[cfg(not(unix))]
-type DirVisitKey = std::path::PathBuf;
-
-fn dir_visit_key(path: &Path) -> FrontendResult<DirVisitKey> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::metadata(path).map_err(|error| {
-            FrontendError::new(
-                FrontendErrorKind::InvalidInput,
-                format!("failed to inspect '{}': {error}", path.display()),
-            )
-        })?;
-        Ok((meta.dev(), meta.ino()))
-    }
-    #[cfg(not(unix))]
-    {
-        std::fs::canonicalize(path).map_err(|error| {
-            FrontendError::new(
-                FrontendErrorKind::InvalidInput,
-                format!("failed to canonicalize '{}': {error}", path.display()),
-            )
-        })
-    }
-}
-
-fn collect_fol_sources(root: &Path, out: &mut Vec<std::path::PathBuf>) -> FrontendResult<()> {
     let canonical_root = std::fs::canonicalize(root).map_err(|error| {
         FrontendError::new(
             FrontendErrorKind::InvalidInput,
             format!("failed to resolve '{}': {error}", root.display()),
         )
     })?;
-    let mut visited = std::collections::BTreeSet::new();
-    collect_fol_sources_inner(&canonical_root, &canonical_root, out, &mut visited)
-}
-
-fn collect_fol_sources_inner(
-    source_root: &Path,
-    dir: &Path,
-    out: &mut Vec<std::path::PathBuf>,
-    visited: &mut std::collections::BTreeSet<DirVisitKey>,
-) -> FrontendResult<()> {
-    let visit_key = dir_visit_key(dir)?;
-    if !visited.insert(visit_key) {
+    collect_fol_sources(&canonical_root, &mut sources)?;
+    sources.sort();
+    let mut changed = Vec::new();
+    let mut rendered = String::new();
+    for source in &sources {
+        let result = if check || diff {
+            fol_editor::format_document_check(source)
+        } else {
+            fol_editor::format_document_in_place(source)
+        }
+        .map_err(lower_editor_error)?;
+        if result.changed {
+            changed.push(result.canonical_path.display().to_string());
+            if diff {
+                rendered.push_str(&fol_editor::format_unified_diff(
+                    &diff_path(&result.canonical_path),
+                    &result.original,
+                    &result.formatted,
+                ));
+            }
+        }
+    }
+    let (files, under) = (sources.len(), root.display());
+    if check && !changed.is_empty() {
+        let mut message = format!(
+            "{} of {files} file(s) under {under} are not formatted:\n{}",
+            changed.len(),
+            changed.join("\n")
+        );
+        if diff {
+            message.push('\n');
+            message.push_str(&rendered);
+        }
         return Err(FrontendError::new(
-            FrontendErrorKind::InvalidInput,
-            format!(
-                "refusing to traverse '{}': directory cycle detected at '{}'",
-                source_root.display(),
-                dir.display()
-            ),
+            FrontendErrorKind::CommandFailed,
+            message,
         ));
     }
-    let entries = std::fs::read_dir(dir).map_err(|error| {
+    let payload = format_payload(files, &changed, &rendered);
+    if diff {
+        let summary = if changed.is_empty() {
+            format!("all {files} file(s) under {under} are formatted")
+        } else {
+            "formatted directory diff".to_string()
+        };
+        return Ok(FrontendCommandResult::new("format", summary)
+            .with_payload(rendered)
+            .with_json_payload(payload));
+    }
+    Ok(FrontendCommandResult::new(
+        "tool format",
+        format!(
+            "formatted {files} file(s) under {under} ({} changed)",
+            changed.len()
+        ),
+    )
+    .with_json_payload(payload))
+}
+
+/// Collect the `.fol` files below a directory. Symlinks are never followed: a
+/// link either names a file this walk already visits or one outside the tree.
+fn collect_fol_sources(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> FrontendResult<()> {
+    let unreadable = |error: std::io::Error| {
         FrontendError::new(
             FrontendErrorKind::InvalidInput,
             format!("failed to read '{}': {error}", dir.display()),
         )
-    })?;
-    for entry in entries.flatten() {
+    };
+    for entry in std::fs::read_dir(dir).map_err(unreadable)? {
+        let entry = entry.map_err(unreadable)?;
         let path = entry.path();
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if file_type.is_symlink() {
-            let Ok(resolved) = std::fs::canonicalize(&path) else {
-                continue;
-            };
-            if !resolved.starts_with(source_root) {
-                return Err(FrontendError::new(
-                    FrontendErrorKind::InvalidInput,
-                    format!(
-                        "symlink '{}' escapes source root '{}'",
-                        path.display(),
-                        source_root.display()
-                    ),
-                ));
+        let file_type = entry.file_type().map_err(unreadable)?;
+        if file_type.is_dir() {
+            let name = entry.file_name();
+            let skipped = [".fol", ".git", ".direnv", "target", "node_modules", ".tmp"];
+            if !skipped.iter().any(|skip| name == *skip) {
+                collect_fol_sources(&path, out)?;
             }
-            if resolved.is_dir() {
-                collect_fol_sources_inner(source_root, &resolved, out, visited)?;
-            } else if resolved.is_file()
-                && path.extension().is_some_and(|extension| extension == "fol")
-            {
-                out.push(path);
-            }
-        } else if file_type.is_dir() {
-            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                if matches!(
-                    name,
-                    ".fol" | ".git" | ".direnv" | "target" | "result" | "node_modules" | ".tmp"
-                ) {
-                    continue;
-                }
-            }
-            collect_fol_sources_inner(source_root, &path, out, visited)?;
         } else if file_type.is_file()
             && path.extension().is_some_and(|extension| extension == "fol")
         {
@@ -345,6 +287,20 @@ fn collect_fol_sources_inner(
         }
     }
     Ok(())
+}
+
+/// A path for diff headers: relative to the working directory where possible,
+/// so that `patch -p1` and `git apply` find the file.
+fn diff_path(path: &Path) -> std::path::PathBuf {
+    let relative = std::env::current_dir()
+        .and_then(|directory| directory.canonicalize())
+        .ok()
+        .and_then(|directory| path.strip_prefix(directory).ok().map(Path::to_path_buf));
+    relative.unwrap_or_else(|| {
+        path.components()
+            .filter(|part| matches!(part, std::path::Component::Normal(_)))
+            .collect()
+    })
 }
 
 pub fn editor_parse_command(path: &str) -> FrontendResult<FrontendCommandResult> {
@@ -674,31 +630,35 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn collect_fol_sources_rejects_symlink_loops_and_escapes() {
+    fn formatting_a_folder_ignores_every_symlink_in_it() {
         let root = temp_root("symlink_guard");
         let outside = root.join("outside");
         let tree = root.join("tree");
         std::fs::create_dir_all(&outside).unwrap();
-        std::fs::create_dir_all(&tree).unwrap();
-        std::fs::write(
-            outside.join("secret.fol"),
-            "fun[] main(): int = { return 0; };\n",
-        )
-        .unwrap();
-        std::os::unix::fs::symlink(outside.join("secret.fol"), tree.join("escape.fol")).unwrap();
+        std::fs::create_dir_all(tree.join("a/result")).unwrap();
+        let source = "fun[] main(): int = {\nreturn 0;\n};\n";
+        std::fs::write(outside.join("other.fol"), source).unwrap();
+        std::fs::write(tree.join("a/main.fol"), source).unwrap();
+        std::fs::write(tree.join("a/result/lib.fol"), source).unwrap();
+        for (target, link) in [
+            (outside.join("other.fol"), "file.fol"),
+            (outside.clone(), "result"),
+            (tree.join("a"), "sibling"),
+            (tree.clone(), "self_loop"),
+            (tree.join("missing"), "dangling.fol"),
+        ] {
+            std::os::unix::fs::symlink(target, tree.join(link)).unwrap();
+        }
 
-        let mut out = Vec::new();
-        let err = super::collect_fol_sources(&tree, &mut out)
-            .expect_err("escaping symlink must be rejected");
-        assert!(err.message().contains("escapes"));
-
-        let loop_tree = root.join("loop_tree");
-        std::fs::create_dir_all(&loop_tree).unwrap();
-        std::os::unix::fs::symlink(&loop_tree, loop_tree.join("self_loop")).unwrap();
-        let mut out = Vec::new();
-        let err = super::collect_fol_sources(&loop_tree, &mut out)
-            .expect_err("symlink directory loop must be rejected");
-        assert!(err.message().contains("cycle"));
+        let result = editor_format_command(tree.to_str().unwrap()).unwrap();
+        assert!(
+            result.summary.contains("formatted 2 file(s)")
+                && result.summary.contains("(2 changed)"),
+            "{}",
+            result.summary
+        );
+        let untouched = std::fs::read_to_string(outside.join("other.fol")).unwrap();
+        assert_eq!(untouched, source);
 
         std::fs::remove_dir_all(root).ok();
     }

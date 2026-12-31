@@ -1,0 +1,13 @@
+marked=3
+given=3000000
+small=true
+gone=-1
+kept=3
+bytes=abc
+wrong=0
+freed=0
+freed again=-1
+given=200000
+wrong=0
+closed=0
+closed again=-1

@@ -694,6 +694,12 @@ fn publish_decoded(out: ptr, p: ptr, len: u64, ok: u32) -> void {
     xor ecx, ecx
     jmp .publish
 .decoded:
+    // The bits left over in the last digit have to be zero.
+    mov edx, 1
+    shl edx, cl
+    dec edx
+    test eax, edx
+    jnz .malformed
     mov ecx, 1
 .publish:
     mov rdi, r13

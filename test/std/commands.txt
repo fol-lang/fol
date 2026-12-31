@@ -1,0 +1,88 @@
+plain: -1 [out
+] [err
+]
+in a folder: -1 [out
+] [err
+]
+with a variable: -1 [out
+] [err
+]
+run_capture: -1 [out
+] [err
+]
+run_input: -1 [out
+] [err
+]
+cmd_input: -1 [out
+] [err
+]
+cmd_input: -1 [out
+] [err
+]
+run_status=-1
+cmd_status=-1
+cmd_status=-1
+absent: 1000 [] [No such file or directory (os error 2)]
+absent: 1000 [] [No such file or directory (os error 2)]
+absent=true
+absent=true
+absent=true
+kind=1
+absent=true
+after an error: 3 [] []
+own output: 0 [] [shown
+]
+file=[to the file
+]
+own errors: 0 [shown
+] []
+own input: 0 [from the file] []
+two inputs=true
+no input: 0 [] []
+no input: 0 [] []
+words: 0 [2 a b,,c
+] []
+empty environment: 0 [[]
+] []
+own session: 0 [leader=0
+] []
+status=0
+output=true
+errors=true
+input not read=0
+runs=true
+status=0
+no wait=true
+late=[done
+]
+zombies=0
+still there=0
+exec-empty: 4 [words=1
+secret=[]
+path=[]
+] []
+exec-two: 4 [words=2
+secret=[]
+path=[]
+variable=[A=1]
+variable=[B=x y]
+] []
+exec-all: 4 [words=1
+secret=[passed on]
+path=[set]
+] []
+exec-absent: 1 [] []
+session: 0 [group=false
+leader=0
+a leader starts no session=true
+] []
+trace: 9 [trace=true
+] []
+kind=18
+failed=true
+failed=true
+last=[No such file or directory (os error 2)]
+last=1
+failed=false
+failed=false
+last=99

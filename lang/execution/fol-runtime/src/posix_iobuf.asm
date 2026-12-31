@@ -6,7 +6,7 @@
 
 .section .data, align=8
 iobuf_table:
-    .quad 0, 0
+    .quad 0, 0, 0
 iobuf_next:
     .quad 1
 

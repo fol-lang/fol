@@ -188,7 +188,7 @@ fun[exp] fnv1a(text: str): int = {
 };
 
 fun[exp] hash_bytes(data[bor]: vec[u8]): int = {
-    return .hash_bytes([cln]data);
+    return .hash_bytes(data);
 };
 
 fun[exp] equal_ct(left: str, right: str): bol = {

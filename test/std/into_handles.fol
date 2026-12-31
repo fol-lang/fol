@@ -1,0 +1,100 @@
+use std: pkg = {"std"};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+pro[] open_files(): int = {
+    var names: vec[str] = std::fs::dir_entries("/proc/self/fd") || panic "no list";
+    return .len(names);
+};
+
+// The handle of a file whose own value is gone already.
+pro[] taken(): int = {
+    var file: std::fs::File = std::fs::open_write("taken") || panic "open";
+    std::fs::write_text([bor]file, "one ") || panic "write";
+    return std::fs::file_into_handle([mov]file);
+};
+
+pro[] sockets(): non = {
+    var listener: std::net::TcpListener = std::net::tcp_listen("127.0.0.1:0") || panic "listen";
+    var target: str = std::net::tcp_listener_addr([bor]listener) || panic "address";
+    var stream: std::net::TcpStream = std::net::tcp_connect(target) || panic "connect";
+    var server: int = std::net::tcp_listener_into_handle([mov]listener);
+    var peer: int = .tcp_accept(server);
+    var client: int = std::net::tcp_stream_into_handle([mov]stream);
+    n("sent", .tcp_write(client, "hello"));
+    std::io::write("got=" + .tcp_read(peer) + "\n");
+    n("closed", .fd_close(client));
+    n("closed again", .fd_close(client));
+    n("closed", .fd_close(server));
+    n("closed", .fd_close(peer));
+    var sock: std::net::UdpSocket = std::net::udp_bind("127.0.0.1:0") || panic "bind";
+    var udp: int = std::net::udp_socket_into_handle([mov]sock);
+    b("bound", .fd_raw(udp) >= 0);
+    n("closed", .fd_close(udp));
+    n("closed again", .fd_close(udp));
+    return;
+};
+
+pro[] children(): non = {
+    var none: vec[str] = {};
+    var child: std::os::Child = std::os::spawn("true", [bor]none) || panic "spawn";
+    var handle: int = std::os::child_into_handle([mov]child);
+    // Another child reaps those that were let go, which this one was not.
+    var _status: int = std::os::run_status("true", [bor]none) || 0 - 1;
+    n("child", .child_wait(handle));
+    var second: std::os::Child = std::os::spawn("false", [bor]none) || panic "spawn";
+    var[mut] again: std::os::Child = std::os::child_from_handle(std::os::child_into_handle([mov]second));
+    n("child", std::os::await_child([mut, bor]again) || 0 - 5);
+    n("waited", std::os::child_into_handle([mov]again));
+    return;
+};
+
+pro[] memory(): non = {
+    var fd: int = std::unix::memfd_create("taken", 4096) || panic "memory";
+    var mapping: std::unix::Mmap = std::unix::mmap_open(fd, 0, 4096, 3, true) || panic "map";
+    n("unmapped", .fd_close(fd));
+    var map_handle: int = std::unix::mmap_into_handle([mov]mapping);
+    n("stored", .mmap_write_u32(map_handle, 8, 77));
+    n("loaded", .mmap_read_u32(map_handle, 8));
+    n("closed", .mmap_close(map_handle));
+    n("closed again", .mmap_close(map_handle));
+    var buf: std::unix::IoBuf = std::unix::iobuf_alloc(12) || panic "buffer";
+    var buf_handle: int = std::unix::iobuf_into_handle([mov]buf);
+    n("length", .iobuf_len(buf_handle));
+    n("freed", .iobuf_free(buf_handle));
+    n("freed again", .iobuf_free(buf_handle));
+    return;
+};
+
+pro[] main(): int = {
+    var before: int = open_files();
+    var handle: int = taken();
+    n("open", open_files() - before);
+    var bytes: vec[u8] = .str_bytes("two");
+    n("written", std::unix::write(handle, [bor]bytes) || 0 - 1);
+    n("closed", .fd_close(handle));
+    n("closed again", .fd_close(handle));
+    std::io::write("text=" + (std::fs::read_file("taken") || "none") + "\n");
+    var[mut] shut: std::fs::File = std::fs::open_read("taken") || panic "open";
+    std::fs::close([mut, bor]shut) || {};
+    n("shut", std::fs::file_into_handle([mov]shut));
+    n("standard", std::fs::file_into_handle(std::fs::file_from_handle(1)));
+    var[mut] i: int = 0;
+    loop (i < 3000) {
+        var _dropped: std::fs::File = std::fs::file_from_handle(taken());
+        i = i + 1;
+    };
+    sockets();
+    children();
+    memory();
+    n("left open", open_files() - before);
+    return 0;
+};

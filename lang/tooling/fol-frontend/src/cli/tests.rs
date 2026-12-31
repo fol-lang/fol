@@ -1182,7 +1182,6 @@ fn a_stray_positional_is_rejected_by_every_subcommand() {
         (vec!["fol", "work", "status", "stray"], "stray"),
         (vec!["fol", "work", "new", "demo", "extra"], "extra"),
         (vec!["fol", "pack", "fetch", "stray"], "stray"),
-        (vec!["fol", "pack", "update", "stray"], "stray"),
         (vec!["fol", "tool", "clean", "stray"], "stray"),
         (vec!["fol", "tool", "lsp", "stray"], "stray"),
         (vec!["fol", "tool", "format", "good.fol", "stray"], "stray"),
@@ -1493,4 +1492,67 @@ fn cli_supports_test_roots_abi_extra_args_asm_help_and_tool_help() {
         FrontendCli::try_parse_from(["fol", "code", "check", "--keep-build-dir"]).is_err(),
         "code check must reject --keep-build-dir"
     );
+}
+
+#[test]
+fn update_takes_the_names_of_packages() {
+    let update = parse_clean(&["fol", "pack", "update", "leaf", "--output", "plain", "mid"]);
+    let Some(FrontendCommand::Pack(PackCommand {
+        command: PackSubcommand::Update(command),
+        ..
+    })) = update.command
+    else {
+        panic!("not an update");
+    };
+    assert_eq!(command.packages, ["leaf", "mid"]);
+}
+
+#[test]
+fn every_command_accepts_json_behind_its_name() {
+    for line in [
+        "work init --json",
+        "work new demo --json",
+        "work info --json",
+        "work status --path . --json",
+        "pack --json fetch",
+        "pack fetch --json",
+        "pack update --json",
+        "code --json build",
+        "code build --json",
+        "code run --json",
+        "code test --json",
+        "code check --json",
+        "code emit lowered --json",
+        "code explain T1003 --json",
+        "tool format . --json",
+        "tool proof fuzz --json",
+        "tool clean --json",
+    ] {
+        let args = std::iter::once("fol").chain(line.split(' '));
+        let cli = FrontendCli::try_parse_from(args).unwrap_or_else(|error| {
+            panic!("`fol {line}` should parse: {error}");
+        });
+        let config = crate::frontend_config_from_cli(&cli, None);
+        assert_eq!(config.output.mode, crate::OutputMode::Json, "fol {line}");
+    }
+}
+
+#[test]
+fn a_rejected_command_line_is_reported_in_the_mode_it_asks_for() {
+    for line in [
+        "tool format --bogus --json",
+        "--json bogus one two",
+        "code build --nope --output json",
+        "tool complete --output=json x.fol",
+        "work new --json",
+    ] {
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let args = std::iter::once("fol").chain(line.split(' '));
+        let code = crate::run_from_args_with_io(args, &mut stdout, &mut stderr);
+        assert_eq!(code, 1, "fol {line}");
+        let text = String::from_utf8(stderr).unwrap();
+        let error: fol_json::Value = fol_json::from_str(&text)
+            .unwrap_or_else(|_| panic!("`fol {line}` printed no JSON: {text}"));
+        assert_eq!(error["error_count"], fol_json::json!(1), "{text}");
+    }
 }

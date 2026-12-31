@@ -11,6 +11,8 @@
 .section .rodata, align=8
 device_null:
     .ascii "/dev/null\0"
+device_terminal:
+    .ascii "/dev/ptmx\0"
 device_random:
     .ascii "/dev/urandom\0"
 memory_prefix:
@@ -57,6 +59,8 @@ errors:
     je .to_terminal_call
     cmp eax, 21
     je .to_exists
+    cmp eax, 33
+    je .to_replace
     cmp eax, 72
     je .to_control
     cmp eax, 73
@@ -155,6 +159,8 @@ errors:
     jmp @__fol_win_terminal_call
 .to_exists:
     jmp @exists
+.to_replace:
+    jmp @replace
 .to_control:
     jmp @control
 .to_lock_file:
@@ -259,11 +265,13 @@ fn[naked] verdict() -> i64 {
     inc rdx
     jmp .next
 .kept:
+    lea rcx, [rip + @__fol_win_never_blocks]
+    mov byte ptr [rcx + rdx], 0
     mov rax, rdx
     jmp .done
 .full:
     mov rcx, rdi
-    call [rip + @__imp_CloseHandle]
+    call @__fol_win_close
     mov rax, -24
 .done:
     add rsp, 40
@@ -409,6 +417,13 @@ fn open_at(directory: i64, path: ptr, flags: u64) -> i64 {
     call @differs
     test eax, eax
     jz .random
+    mov rdi, r12
+    lea rsi, [rip + @device_terminal]
+    mov edx, 1
+    call @differs
+    test eax, eax
+    mov rax, -38
+    jz .done
     mov rdi, r12
     lea rsi, [rip + @device_null]
     mov edx, 1
@@ -832,11 +847,14 @@ fn exists(path: ptr, mode: u64) -> i64 {
     ret
 }
 
-// fcntl(file, action, value): copies of a file, and nothing for its flags, as
+// fcntl(file, action, value): copies of a file, whether it blocks, and nothing
+// for its other flags, as
 // other programs are given files by name.
 fn control(file: i64, action: u64, value: u64) -> i64 {
     push rbx; push r12
     sub rsp, 72
+    mov ebx, edi
+    mov [rsp + 64], rbx
     mov rbx, rdx
     mov r12, rsi
     call @__fol_win_handle
@@ -848,8 +866,12 @@ fn control(file: i64, action: u64, value: u64) -> i64 {
     je .copy
     cmp r12d, 4
     je .block
+    lea rdx, [rip + @__fol_win_never_blocks]
+    mov rcx, [rsp + 64]
+    movzx ecx, byte ptr [rdx + rcx]
+    shl ecx, 11
+    or ecx, 2
     xor eax, eax
-    mov ecx, 2
     cmp r12d, 3
     cmove eax, ecx
     jmp .done
@@ -859,6 +881,9 @@ fn control(file: i64, action: u64, value: u64) -> i64 {
     and ebx, 1
     test al, 2
     jnz .socket
+    lea rdx, [rip + @__fol_win_never_blocks]
+    mov rcx, [rsp + 64]
+    mov byte ptr [rdx + rcx], bl
     mov [rsp + 56], rbx
     mov rcx, rax
     lea rdx, [rsp + 56]
@@ -875,6 +900,8 @@ fn control(file: i64, action: u64, value: u64) -> i64 {
     mov [rsp + 56], rax
     cmp rax, 1
     je .keep
+    test al, 2
+    jnz .copy_socket
     mov r12, rax
     call [rip + @__imp_GetCurrentProcess]
     mov rcx, rax
@@ -887,10 +914,24 @@ fn control(file: i64, action: u64, value: u64) -> i64 {
     call [rip + @__imp_DuplicateHandle]
     test eax, eax
     jz .failed
+    jmp .keep
+.copy_socket:
+    xor rax, 2
+    mov rdi, rax
+    call @__fol_win_copy_socket
+    mov [rsp + 56], rax
+    cmp rax, -1
+    je .failed
 .keep:
     mov rdi, [rsp + 56]
     mov rsi, rbx
     call @__fol_win_keep
+    test rax, rax
+    js .done
+    lea rdx, [rip + @__fol_win_never_blocks]
+    mov rcx, [rsp + 64]
+    mov cl, byte ptr [rdx + rcx]
+    mov byte ptr [rdx + rax], cl
     jmp .done
 .failed:
     call @__fol_win_last_error
@@ -899,6 +940,48 @@ fn control(file: i64, action: u64, value: u64) -> i64 {
     mov rax, -9
 .done:
     add rsp, 72
+    pop r12; pop rbx
+    ret
+}
+
+// dup2(file, number): the number stands for a copy of the file afterwards.
+fn replace(file: i64, number: u64) -> i64 {
+    push rbx; push r12
+    sub rsp, 8
+    mov ebx, esi
+    mov r12d, edi
+    call @__fol_win_handle
+    mov rcx, rax
+    mov rax, -9
+    test rcx, rcx
+    jz .done
+    cmp ebx, 1023
+    ja .done
+    cmp ebx, r12d
+    je .replaced
+    mov edi, r12d
+    xor esi, esi
+    xor edx, edx
+    call @control
+    test rax, rax
+    js .done
+    // The copy moves from its own number to the wanted one.
+    lea rdx, [rip + @__fol_win_never_blocks]
+    mov cl, byte ptr [rdx + rax]
+    mov byte ptr [rdx + rbx], cl
+    lea rdx, [rip + @__fol_win_files]
+    xor ecx, ecx
+    xchg [rdx + rax*8], rcx
+    xchg [rdx + rbx*8], rcx
+    test rcx, rcx
+    jz .replaced
+    cmp rcx, 1
+    je .replaced
+    call @__fol_win_close
+.replaced:
+    mov eax, ebx
+.done:
+    add rsp, 8
     pop r12; pop rbx
     ret
 }

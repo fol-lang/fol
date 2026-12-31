@@ -1,0 +1,44 @@
+use std: pkg = {"std"};
+
+typ Pair: rec = { left: vec[int], right: int };
+typ Held: ent = {
+    con NONE;
+    con LIST: vec[int];
+    con NAMED: map[int, int];
+    con PAIR: Pair;
+    con NEXT: ptr[int];
+};
+
+fun size(value[bor]: Held): int = {
+    when(value) {
+        is(Held::LIST(items)) { return .len(items); }
+        is(Held::NAMED(names)) { return .len(names.keys()); }
+        is(Held::PAIR(pair)) { return .len(pair.left) + pair.right; }
+        * { return 0; }
+    }
+};
+fun nth(value[bor]: Held, index: int): int = {
+    when(value) {
+        is(Held::LIST(items)) { if (index < .len(items)) { return items[index]; } else {}; return -1; }
+        is(Held::NAMED(names)) { if (names.contains(index)) { return names[index]; } else {}; return -2; }
+        is(Held::PAIR(pair)) { return total([bor]pair.left); }
+        * { return -3; }
+    }
+};
+fun total(items[bor]: vec[int]): int = {
+    var[mut] sum: int = 0;
+    var[mut] i: int = 0;
+    loop (i < .len(items)) { sum = sum + items[i]; i = i + 1; };
+    return sum;
+};
+
+pro[] main(): int = {
+    var list: Held = Held::LIST({4, 5, 6});
+    var named: Held = Held::NAMED({{1, 10}, {2, 20}});
+    var pair: Held = Held::PAIR({ left = {7, 8}, right = 100 });
+    var none: Held = Held::NONE;
+    .echo(size([bor]list)); .echo(size([bor]named)); .echo(size([bor]pair)); .echo(size([bor]none));
+    for (i in {0, 2, 3}) { .echo(nth([bor]list, i)); .echo(nth([bor]named, i)); .echo(nth([bor]pair, i)); };
+    .echo(nth([bor]none, 0));
+    return 0;
+};

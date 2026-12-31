@@ -1,0 +1,232 @@
+use std: pkg = {"std"};
+
+fun[] no_u8(): vec[u8] = { return {}; };
+fun[] no_int(): vec[int] = { return {}; };
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+fun[] alike(left[bor]: vec[u8], right[bor]: vec[u8]): bol = {
+    if (.len(left) != .len(right)) { return false; };
+    var[mut] i: int = 0;
+    loop (i < .len(left)) {
+        if (left[i] != right[i]) { return false; };
+        i = i + 1;
+    };
+    return true;
+};
+
+// The kind of the last error when a call failed, or else 0.
+pro[] failure(failed: bol): int = {
+    if (failed) { return std::os::error_kind(); };
+    return 0;
+};
+
+// Bytes that differ from their neighbours, so that no piece can be lost, moved or
+// repeated unseen.
+fun[] pattern(count: int): vec[u8] = {
+    var[mut] out: vec[u8] = {};
+    var[mut] i: int = 0;
+    loop (i < count) {
+        out.push(.narrow((i * 7 + i / 251) % 256) || 0);
+        i = i + 1;
+    };
+    return out;
+};
+
+pro[] put(handle: int, text: str): non = {
+    var bytes: vec[u8] = .str_bytes(text);
+    var _sent: int = std::unix::write(handle, [bor]bytes) || 0 - 1;
+    return;
+};
+
+pro[] pipe_of(nonblock: int): vec[int] = {
+    var ends: vec[int] = std::fs::pipe() || no_int();
+    std::unix::set_nonblock(ends[nonblock], true) || {};
+    return ends;
+};
+
+pro[] line(name: str, reader[mut, bor]: std::io::BufReader): non = {
+    var got: opt[str] = std::io::buf_read_line(reader) || on (err) {
+        n(name + " error", err.kind);
+        return;
+    };
+    when (got) {
+        on (text) { s(name, text); }
+        * { std::io::write(name + " at the end\n"); }
+    };
+    return;
+};
+
+// A handle that would block for a moment loses nothing.
+pro[] readers(): non = {
+    var ends: vec[int] = pipe_of(0);
+    var[mut] reader: std::io::BufReader = std::io::buf_reader(ends[0], 3);
+    put(ends[1], "hel");
+    line("half", [mut, bor]reader);
+    put(ends[1], "lo\r\n\nnext li");
+    line("whole", [mut, bor]reader);
+    line("empty", [mut, bor]reader);
+    line("half", [mut, bor]reader);
+    put(ends[1], "ne\nAB");
+    line("whole", [mut, bor]reader);
+    n("four bytes", failure(check(std::io::buf_read_bytes([mut, bor]reader, 4))));
+    put(ends[1], "CDrest");
+    s("four bytes", .str_from_bytes(std::io::buf_read_bytes([mut, bor]reader, 4) || no_u8()));
+    n("no bytes", .len(std::io::buf_read_bytes([mut, bor]reader, 0 - 1) || no_u8()));
+    n("all", failure(check(std::io::buf_read_all([mut, bor]reader))));
+    put(ends[1], " of it\nlast");
+    line("whole", [mut, bor]reader);
+    std::unix::close(ends[1]) || {};
+    line("last", [mut, bor]reader);
+    line("then", [mut, bor]reader);
+    n("bytes at the end", .len(std::io::buf_read_bytes([mut, bor]reader, 5) || no_u8()));
+    std::unix::close(ends[0]) || {};
+    line("closed", [mut, bor]reader);
+    var more: vec[int] = pipe_of(0);
+    var[mut] whole: std::io::BufReader = std::io::buf_reader(more[0], 0);
+    put(more[1], "one\ntwo");
+    line("first", [mut, bor]whole);
+    std::unix::close(more[1]) || {};
+    s("all", .str_from_bytes(std::io::buf_read_all([mut, bor]whole) || no_u8()));
+    n("all", .len(std::io::buf_read_all([mut, bor]whole) || no_u8()));
+    std::unix::close(more[0]) || {};
+    return;
+};
+
+// What a pipe has, up to a number of bytes.
+pro[] empty(handle: int, into[mut, bor]: vec[u8]): non = {
+    var got: vec[u8] = std::unix::read(handle, 30000) || no_u8();
+    each (byte in got) { into.push(byte); };
+    return;
+};
+
+pro[] writers(): non = {
+    var ends: vec[int] = pipe_of(1);
+    var sent: vec[u8] = pattern(300000);
+    var[mut] found: vec[u8] = {};
+    var[mut] writer: std::io::BufWriter = std::io::buf_writer(ends[1], 100000);
+    n("taken", std::io::buf_write([mut, bor]writer, [bor]sent) || 0 - 1);
+    n("would block", failure(check(std::io::buf_flush([mut, bor]writer))));
+    n("no more", failure(check(std::io::buf_write_str([mut, bor]writer, "more"))));
+    var[mut] rounds: int = 0;
+    loop (rounds < 100 and check(std::io::buf_flush([mut, bor]writer))) {
+        empty(ends[0], [mut, bor]found);
+        rounds = rounds + 1;
+    };
+    loop (rounds < 100 and .len(found) < 300000) {
+        empty(ends[0], [mut, bor]found);
+        rounds = rounds + 1;
+    };
+    n("arrived", .len(found));
+    b("as sent", alike([bor]found, [bor]sent));
+    n("then", std::io::buf_write_str([mut, bor]writer, "more") || 0 - 1);
+    n("flush", failure(check(std::io::buf_flush([mut, bor]writer))));
+    s("arrived", .str_from_bytes(std::unix::read(ends[0], 100) || no_u8()));
+    {
+        var[mut] brief: std::io::BufWriter = std::io::buf_writer(ends[1], 0);
+        n("small", std::io::buf_write_str([mut, bor]brief, "kept until the end") || 0 - 1);
+        var there: vec[int] = { ends[0] };
+        var for_input: vec[int] = { std::unix::POLL_IN };
+        n("not yet", .len(std::unix::poll([bor]there, [bor]for_input, 0) || no_int()));
+    };
+    s("arrived", .str_from_bytes(std::unix::read(ends[0], 100) || no_u8()));
+    std::unix::close(ends[0]) || {};
+    n("nobody reads", std::io::buf_write_str([mut, bor]writer, "lost") || 0 - 1);
+    n("flush", failure(check(std::io::buf_flush([mut, bor]writer))));
+    std::unix::close(ends[1]) || {};
+    return;
+};
+
+fun[] has_text(value: opt[str]): int = {
+    when (value) {
+        on (_text) { return 1; }
+        * { return 0; }
+    };
+};
+
+// Parts of this program that run as programs of their own.
+pro[] part(name: str): int = {
+    if (name == "lines") {
+        loop (true) {
+            var got: opt[str] = std::io::read_line() || nil;
+            when (got) {
+                on (text) { s("line", text); }
+                * { std::io::write("end\n"); return 0; }
+            };
+        };
+    };
+    if (name == "rest") {
+        s("line", (std::io::read_line() || nil)[]);
+        s("rest", std::io::read_all() || "failed");
+        n("then", has_text(std::io::read_line() || "failed"));
+        return 0;
+    };
+    if (name == "malformed") {
+        n("malformed", failure(check(std::io::read_line())));
+        s("next", (std::io::read_line() || nil)[]);
+        return 0;
+    };
+    std::unix::set_nonblock(1, true) || {};
+    var bytes: vec[u8] = pattern(250000);
+    return .min(1, std::io::write_bytes([bor]bytes) || 0) + 6;
+};
+
+pro[] feed(name: str, input: str): non = {
+    var none: std::os::Output = { status = 0 - 7, stdout = "", stderr = "" };
+    var words: vec[str] = { name };
+    var got: std::os::Output = std::os::run_input(std::os::program(), [bor]words, input) || none;
+    n(name, got.status);
+    std::io::write(got.stdout);
+    return;
+};
+
+pro[] main(): int = {
+    if (std::os::arg_count() > 0) {
+        return part(std::os::arg(0));
+    };
+    readers();
+    writers();
+    feed("lines", "one\r\n\n\nlast");
+    feed("lines", "");
+    feed("lines", "\n");
+    feed("rest", "first\nsecond\nthird\n");
+    // A pipe that is full at times gets every byte of write_bytes.
+    var ends: vec[int] = std::fs::pipe() || no_int();
+    var streams: vec[int] = { 0 - 1, ends[1], 0 };
+    var words: vec[str] = { "flood" };
+    var[mut] child: std::os::Child = std::os::spawn_io(std::os::program(), [bor]words, [bor]streams) || std::os::child_from_handle(0 - 1);
+    std::unix::close(ends[1]) || {};
+    std::time::sleep_ms(50);
+    var[mut] found: vec[u8] = {};
+    var[mut] before: int = 0 - 1;
+    loop (.len(found) != before) {
+        before = .len(found);
+        empty(ends[0], [mut, bor]found);
+    };
+    n("arrived", .len(found));
+    var whole: vec[u8] = pattern(250000);
+    b("as sent", alike([bor]found, [bor]whole));
+    n("flood", std::os::await_child([mut, bor]child) || 0 - 1);
+    var raw: vec[int] = std::fs::pipe() || no_int();
+    var odd: vec[u8] = { 255, 10, 111, 107, 10 };
+    n("sent", std::unix::write(raw[1], [bor]odd) || 0 - 1);
+    var bad: vec[str] = { "malformed" };
+    var input: vec[int] = { raw[0], 0, 0 };
+    var[mut] reader: std::os::Child = std::os::spawn_io(std::os::program(), [bor]bad, [bor]input) || std::os::child_from_handle(0 - 1);
+    n("malformed", std::os::await_child([mut, bor]reader) || 0 - 1);
+    var _half: flt = std::io::echo_flt(0.5);
+    return 0;
+};

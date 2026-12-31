@@ -1,5 +1,100 @@
 # Changelog
 
+## [0.10.0] - 2026-12-31
+
+### <!-- 0 -->⛰️  Features
+
+- Replace a file number on Windows
+- Take the raw handle out of a value
+- Import C into hosted libraries
+- Let || {} be the empty value
+- Let fin containers grow and shrink
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Read signs behind an ownership option
+- Copy and drop values of any depth
+- Reuse freed WebAssembly memory
+- Copy sockets as sockets on Windows
+- Keep input of a read that blocks
+- Keep artifacts that share a name apart
+- Type a borrowed literal as asked
+- Make the version split a note
+- Report a failed package once
+- Give Helix queries it can read
+- Refuse terminals on Windows cleanly
+- Say why a rename is refused
+- Goals after a tactic stay in its arm
+- Check all dependents on rename
+- Correct lsp edits, names and proofs
+- Trace many theorems in one pass
+- Keep the types of code with errors
+- Locate generics and loop binders
+- Settle alignment at tab stops
+- Keep recovery in unclosed lists
+- Report files and diff in json
+- Asm data labels, tokens and cas hints
+- Local grammar bundle, absolute matcher
+- Accept --json everywhere, also in errors
+- Offer the flags of each command
+- Accept seg, def and use as names
+- One layout engine, no double indents
+- Skip symlinks in folder runs
+- Leave a loop from a fallback
+- Give each package one identity
+- Command, child, raw mode and walk
+- Keep bytes when a handle would block
+- Make rings, cells and accepts safe
+- Base64, wrap, relative_to, group_by
+- Exact round_to, NaN for no statistics
+- Nanosecond datetimes, checked range
+- Keep the parts of a set private
+- Report broken CSV quoting
+- Keep JSON integers, borrow on access
+- Import hidden generic types
+- Link wipe and peer code on use
+
+### <!-- 3 -->📚 Documentation
+
+- [**breaking**] List what 0.10 breaks and renames
+- Say what a contained panic finalizes
+- Correct the editor chapters
+- Explain package versions and the lock
+- Describe the system modules
+- Match time and path changes
+- Match the changed routines
+
+### <!-- 4 -->⚡ Performance
+
+- Lend vectors to runtime hooks
+- Read borrowed payloads in place
+
+### <!-- 5 -->🎨 Styling
+
+- Format a test table
+
+### <!-- 6 -->🧪 Testing
+
+- Wait for copies of an open file
+- Read the notes of an error, too
+- Cover unsaved buffers and traces
+- Judge lsp edits with the compiler
+- Match the wider name captures
+- Judge graphs by program output
+- Cover io_uring, sockets and handles
+- Wait for the echo of the terminal
+- Cover the untested routines
+
+### <!-- 7 -->⚙️ Miscellaneous Tasks
+
+- Sync docs and grammar for v0.10.0
+- Merge std and runtime leftovers
+- Merge compiler and build fixes
+- Merge language server fixes
+- Merge formatter and editor tools
+- Merge package fixes
+- Merge runtime fixes
+
 ## [0.9.4] - 2026-12-31
 
 ### <!-- 1 -->🐛 Bug Fixes

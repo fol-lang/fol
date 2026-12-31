@@ -2,9 +2,9 @@
 .abi sysv64
 
 // Native Linux io_uring handles behind handles 1 and up.
-// Ring entry (168 bytes):
+// Ring entry (176 bytes):
 //   +0   users: u64
-//   +8   ring_fd: i32, +12 flags: u32
+//   +8   ring_fd: i32, +12 closing: u32
 //   +16  lock: u64
 //   +24  sq_ring_ptr: ptr,  +32 sq_ring_sz: u64
 //   +40  cq_ring_ptr: ptr,  +48 cq_ring_sz: u64 (0 when single-mmap)
@@ -15,24 +15,35 @@
 //   +104 cq_head: ptr,      +112 cq_tail: ptr
 //   +120 cq_mask: u32,      +124 cq_entries: u32
 //   +128 cqes: ptr
-//   +136 pending_sqes: u32, +140 sq_local_tail: u32
+//   +136 sq_flags: ptr
 //   +144 pins_ptr: ptr
 //   +152 pin_cap: u32,      +156 pin_free_head: i32
-//   +160 pin_in_flight: u32, +164 pad: u32
+//   +160 pins_live: u32,    +164 sq_local_tail: u32
+//   +168 next: ptr of the unfinished rings
 //
 // Pin slot (192 bytes):
 //   +0   state: i32 (-1 live, 0 free), +4 next_free: i32
-//   +8   op_kind: u32 (0 normal, 1 accept-adopt), +12 pad: u32
+//   +8   op_kind: u32 (0 normal, 1 accept, 2 close)
+//   +12  kind of the accepted handle, or the descriptor to close: u32
 //   +16  user_tag: i64
 //   +24  fd_entry: ptr
 //   +32  buf_entry: ptr
-//   +40  aux[152]: inline timespec or sockaddr_storage
+//   +40  aux[144]: inline timespec or sockaddr_storage
+//   +184 use count: u32
+//
+// The kernel knows a request by its pin number from 1 with the use count in the
+// high half, and the requests of the runtime itself by zero.
 
 .section .data, align=8
 uring_table:
-    .quad 0, 0
+    .quad 0, 0, 0
 uring_next:
     .quad 1
+// Closed rings whose requests the kernel did not give back in time.
+unfinished_lock:
+    .quad 0
+unfinished_head:
+    .quad 0
 
 .section .text, align=16
 
@@ -43,19 +54,85 @@ fn ring_get(handle: i64) -> ptr {
     lea rdi, [rip + @uring_table]
     xor edx, edx
     call @__fol_rt_slots_load
-    mov rcx, -4096
+    mov rcx, -4203
     test rax, rax
     cmovz rax, rcx
     add rsp, 8
     ret
 }
 
-// Releases a borrowed ring entry; its last user tears down mmaps, fd, and pins.
-fn ring_put(entry: ptr) -> void {
+// Releases a borrowed ring entry. Its last user takes back all requests before
+// the memory goes, or leaves the ring to later calls when that takes too long.
+fn ring_put(ring: ptr) -> void {
     lock dec qword ptr [rdi]
     jnz .done
-    push rbx; push r12; push r13; push r14
+    push rbx
+    mov rbx, rdi
+    mov esi, 50
+    call @ring_finish
+    mov rdi, rbx
+    pop rbx
+    test eax, eax
+    jz .later
+    jmp @ring_free
+.later:
+    jmp @ring_postpone
+.done:
+    ret
+}
+
+fn ring_postpone(ring: ptr) -> void {
+    push rbx
+    mov rbx, rdi
+    lea rdi, [rip + @unfinished_lock]
+    call @__fol_rt_lock
+    mov rax, [rip + @unfinished_head]
+    mov [rbx + 168], rax
+    mov [rip + @unfinished_head], rbx
+    lea rdi, [rip + @unfinished_lock]
+    call @__fol_rt_unlock
+    pop rbx
+    ret
+}
+
+// Frees the unfinished rings whose requests have come back.
+fn sweep_unfinished() -> void {
+    cmp qword ptr [rip + @unfinished_head], 0
+    je .none
+    push rbx; push r12
     sub rsp, 8
+    lea rdi, [rip + @unfinished_lock]
+    call @__fol_rt_lock
+    mov rbx, [rip + @unfinished_head]
+    mov qword ptr [rip + @unfinished_head], 0
+    lea rdi, [rip + @unfinished_lock]
+    call @__fol_rt_unlock
+.ring:
+    test rbx, rbx
+    jz .done
+    mov r12, rbx
+    mov rbx, [rbx + 168]
+    mov rdi, r12
+    xor esi, esi
+    call @ring_finish
+    mov rdi, r12
+    test eax, eax
+    jz .later
+    call @ring_free
+    jmp .ring
+.later:
+    call @ring_postpone
+    jmp .ring
+.done:
+    add rsp, 8
+    pop r12; pop rbx
+.none:
+    ret
+}
+
+// Releases the mappings, the descriptor and the memory of a ring.
+fn ring_free(ring: ptr) -> void {
+    push rbx
     mov rbx, rdi
     mov rdi, [rbx + 56]
     mov rsi, [rbx + 64]
@@ -80,116 +157,385 @@ fn ring_put(entry: ptr) -> void {
 .close_fd:
     mov edi, [rbx + 8]
     call @__fol_rt_close
-    mov r12, [rbx + 144]
-    test r12, r12
-    jz .free_entry
-    xor r13d, r13d
-.release_pin:
-    cmp r13d, [rbx + 152]
-    jae .free_pins
-    mov rax, r13
-    imul rax, rax, 192
-    add rax, r12
-    cmp dword ptr [rax], -1
-    jne .next_pin
-    mov r14, rax
-    mov rdi, [r14 + 24]
-    test rdi, rdi
-    jz .put_buf
-    call @__fol_rt_fd_put
-.put_buf:
-    mov rdi, [r14 + 32]
-    test rdi, rdi
-    jz .next_pin
-    call @__fol_rt_iobuf_put
-.next_pin:
-    inc r13d
-    jmp .release_pin
-.free_pins:
-    mov rdi, r12
+    mov rdi, [rbx + 144]
     mov esi, [rbx + 152]
     imul rsi, rsi, 192
     mov edx, 8
     call @fol_rt_free
-.free_entry:
     mov rdi, rbx
-    mov esi, 168
+    mov esi, 176
     mov edx, 8
     call @fol_rt_free
-    add rsp, 8
-    pop r14; pop r13; pop r12; pop rbx
-.done:
+    pop rbx
+    ret
+}
+
+// io_uring_enter(fd, submit, complete, GETEVENTS or not, null, 0), retrying
+// interruptions.
+fn enter(fd: i32, submit: u32, complete: u32, flags: u32) -> i64 {
+    mov r10d, ecx
+    xor r8d, r8d
+    xor r9d, r9d
+.again:
+    mov eax, 426
+    syscall
+    cmp rax, -4
+    je .again
     ret
 }
 
 // Acquires an SQE and pin slot under the ring lock.
-// Returns SQE ptr in rax and pin ptr in rdx (1-based pin index in rcx), or negative rax.
+// Returns SQE ptr in rax and pin ptr in rdx, or negative rax.
 fn acquire_sqe(ring: ptr, user_tag: i64, fd_entry: ptr, buf_entry: ptr, op_kind: u32) -> ptr {
-    push rbx; push r12; push r13; push r14; push r15
-    sub rsp, 16
-    mov qword ptr [rsp], 0
-    mov rbx, rdi
-    mov r12, rsi
-    mov r13, rdx
-    mov r14, rcx
-    mov r15d, r8d
-    // Acquire barrier before reading sq_head
-    lock or qword ptr [rsp], 0
-    mov rax, [rbx + 72]
+    push rbx; push r12; push r13
+    mov rax, -4203
+    cmp dword ptr [rdi + 12], 0
+    jne .refused
+    mov rax, [rdi + 72]
     mov eax, [rax]
-    mov ecx, [rbx + 140]
-    sub ecx, eax
-    cmp ecx, [rbx + 92]
+    mov r9d, [rdi + 164]
+    sub r9d, eax
+    cmp r9d, [rdi + 92]
     jae .full
-    mov eax, [rbx + 156]
-    test eax, eax
+    mov ebx, [rdi + 156]
+    test ebx, ebx
     js .full
-    mov r8d, eax
-    imul rax, rax, 192
-    add rax, [rbx + 144]
-    mov ecx, [rax + 4]
-    mov [rbx + 156], ecx
-    mov dword ptr [rax], -1
-    mov dword ptr [rax + 4], -1
-    mov [rax + 8], r15d
-    mov [rax + 16], r12
-    mov [rax + 24], r13
-    mov [rax + 32], r14
-    inc dword ptr [rbx + 160]
-    // Compute SQE index from local tail
-    mov r9d, [rbx + 140]
-    and r9d, [rbx + 88]
-    mov rdx, [rbx + 96]
-    mov [rdx + r9*4], r9d
-    shl r9, 6
-    add r9, [rbx + 56]
-    mov [rsp + 8], rax
-    mov r12, r8
-    mov rdi, r9
-    mov esi, 64
-    call @__fol_rt_zero
-    lea rcx, [r12 + 1]
-    mov [r9 + 32], rcx
-    inc dword ptr [rbx + 140]
-    inc dword ptr [rbx + 136]
-    mov rdx, [rsp + 8]
-    mov rax, r9
+    mov r12, rbx
+    imul r12, r12, 192
+    add r12, [rdi + 144]
+    mov eax, [r12 + 4]
+    mov [rdi + 156], eax
+    mov dword ptr [r12], -1
+    mov dword ptr [r12 + 4], -1
+    mov [r12 + 8], r8d
+    mov [r12 + 16], rsi
+    mov [r12 + 24], rdx
+    mov [r12 + 32], rcx
+    inc dword ptr [rdi + 160]
+    mov r13d, [r12 + 184]
+    shl r13, 32
+    lea r13, [r13 + rbx + 1]
+    call @next_sqe
+    mov [rax + 32], r13
+    mov rdx, r12
     jmp .done
 .full:
     mov rax, -16
+.refused:
+    xor edx, edx
+.done:
+    pop r13; pop r12; pop rbx
+    ret
+}
+
+// Zeroed SQE at the local tail, which it takes. The caller knows there is room.
+fn next_sqe(ring: ptr) -> ptr {
+    push rbx
+    mov ecx, [rdi + 164]
+    mov eax, ecx
+    and eax, [rdi + 88]
+    mov rdx, [rdi + 96]
+    mov [rdx + rax*4], eax
+    shl rax, 6
+    add rax, [rdi + 56]
+    mov rbx, rax
+    inc ecx
+    mov [rdi + 164], ecx
+    mov rdi, rax
+    mov esi, 64
+    call @__fol_rt_zero
+    mov rax, rbx
+    pop rbx
+    ret
+}
+
+// Submits all prepared SQEs under the ring lock: how many the kernel took, or an
+// error when it took none.
+fn submit_sqes(ring: ptr) -> i64 {
+    push rbx; push r12
+    sub rsp, 8
+    mov rbx, rdi
+    xor r12d, r12d
+    mov rax, [rbx + 80]
+    mov edx, [rbx + 164]
+    xchg [rax], edx
+.more:
+    mov rax, [rbx + 72]
+    mov eax, [rax]
+    mov esi, [rbx + 164]
+    sub esi, eax
+    jz .taken
+    mov edi, [rbx + 8]
     xor edx, edx
     xor ecx, ecx
+    call @enter
+    test rax, rax
+    js .failed
+    jz .taken
+    add r12, rax
+    jmp .more
+.failed:
+    test r12, r12
+    jz .done
+.taken:
+    mov rax, r12
+.done:
+    add rsp, 8
+    pop r12; pop rbx
+    ret
+}
+
+// Submits a request of the runtime itself: a nop (0) or the end of another one
+// (14), whose name is target. The local tail is where the kernel is.
+fn submit_own(ring: ptr, opcode: u64, target: u64) -> void {
+    push rbx; push r12; push r13
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13, rdx
+    call @next_sqe
+    mov byte ptr [rax], r12b
+    mov dword ptr [rax + 4], -1
+    mov [rax + 16], r13
+    mov rdi, rbx
+    call @submit_sqes
+    mov rdi, rbx
+    call @drop_unsubmitted
+    pop r13; pop r12; pop rbx
+    ret
+}
+
+// Takes back the SQEs that the kernel has not seen. A descriptor that one of them
+// was to close is closed here.
+fn drop_unsubmitted(ring: ptr) -> void {
+    push rbx; push r12; push r13
+    mov rbx, rdi
+    mov rax, [rbx + 72]
+    mov r12d, [rax]
+    mov r13d, r12d
+.next:
+    cmp r12d, [rbx + 164]
+    je .dropped
+    mov eax, r12d
+    and eax, [rbx + 88]
+    shl rax, 6
+    add rax, [rbx + 56]
+    inc r12d
+    mov esi, [rax + 32]
+    test esi, esi
+    jz .next
+    dec rsi
+    imul rsi, rsi, 192
+    add rsi, [rbx + 144]
+    mov rdi, rbx
+    call @pin_abandon
+    jmp .next
+.dropped:
+    mov [rbx + 164], r13d
+    mov rax, [rbx + 80]
+    xchg [rax], r13d
+    pop r13; pop r12; pop rbx
+    ret
+}
+
+// Ends a pin whose request never ran.
+fn pin_abandon(ring: ptr, pin: ptr) -> void {
+    cmp dword ptr [rsi + 8], 2
+    jne .release
+    push rdi
+    push rsi
+    sub rsp, 8
+    mov edi, [rsi + 12]
+    call @__fol_rt_close
+    add rsp, 8
+    pop rsi
+    pop rdi
+.release:
+    jmp @pin_release
+}
+
+// Returns what a pin borrows and frees its slot.
+fn pin_release(ring: ptr, pin: ptr) -> void {
+    push rbx; push r12
+    sub rsp, 8
+    mov rbx, rdi
+    mov r12, rsi
+    mov rdi, [r12 + 24]
+    test rdi, rdi
+    jz .buffer
+    call @__fol_rt_fd_put
+.buffer:
+    mov rdi, [r12 + 32]
+    test rdi, rdi
+    jz .slot
+    call @__fol_rt_iobuf_put
+.slot:
+    mov dword ptr [r12], 0
+    mov qword ptr [r12 + 24], 0
+    mov qword ptr [r12 + 32], 0
+    inc dword ptr [r12 + 184]
+    mov eax, [rbx + 156]
+    mov [r12 + 4], eax
+    mov rax, r12
+    sub rax, [rbx + 144]
+    xor edx, edx
+    mov ecx, 192
+    div rcx
+    mov [rbx + 156], eax
+    dec dword ptr [rbx + 160]
+    add rsp, 8
+    pop r12; pop rbx
+    ret
+}
+
+// Takes the oldest completion under the ring lock: rax is zero without one, 1 for
+// one of the program and 2 for one of the runtime. A program's has its tag in
+// rdx, its result in rcx and its flags in r8. An accepted descriptor becomes a
+// handle when adopt is set and is closed otherwise.
+fn take_completion(ring: ptr, adopt: u64) -> u64 {
+    push rbx; push r12; push r13; push r14; push r15
+    sub rsp, 16
+    mov rbx, rdi
+    mov [rsp], rsi
+    mov rdx, [rbx + 104]
+    mov r12d, [rdx]
+    mov rax, [rbx + 112]
+    mov ecx, [rax]
+    xor eax, eax
+    cmp r12d, ecx
+    je .done
+    mov eax, r12d
+    and eax, [rbx + 120]
+    shl rax, 4
+    add rax, [rbx + 128]
+    mov r13, [rax]
+    movsxd r14, dword ptr [rax + 8]
+    mov r15d, [rax + 12]
+    inc r12d
+    xchg [rdx], r12d
+    mov ecx, r13d
+    shr r13, 32
+    mov eax, 2
+    dec rcx
+    js .done
+    cmp ecx, [rbx + 152]
+    jae .done
+    imul r12, rcx, 192
+    add r12, [rbx + 144]
+    cmp dword ptr [r12], -1
+    jne .done
+    cmp [r12 + 184], r13d
+    jne .done
+    mov eax, [r12 + 8]
+    cmp eax, 1
+    je .accepted
+    cmp eax, 2
+    jne .end
+    // A close that was cancelled, or that the kernel does not know, is done here.
+    cmp r14, -125
+    je .close
+    cmp r14, -22
+    jne .end
+    xor r14d, r14d
+.close:
+    mov edi, [r12 + 12]
+    call @__fol_rt_close
+    jmp .end
+.accepted:
+    test r14, r14
+    js .end
+    mov rdi, r14
+    cmp qword ptr [rsp], 0
+    jne .adopt
+    call @__fol_rt_close
+    jmp .end
+.adopt:
+    mov esi, [r12 + 12]
+    call @__fol_rt_fd_add
+    mov r14, rax
+.end:
+    mov r13, [r12 + 16]
+    mov rdi, rbx
+    mov rsi, r12
+    call @pin_release
+    mov eax, 1
+    mov rdx, r13
+    mov rcx, r14
+    mov r8, r15
 .done:
     add rsp, 16
     pop r15; pop r14; pop r13; pop r12; pop rbx
     ret
 }
 
-// Publishes sq_local_tail to the kernel sq_tail with a release fence.
-fn publish_sq_tail(ring: ptr) -> void {
-    mov rax, [rdi + 80]
-    mov edx, [rdi + 140]
-    xchg [rax], edx
+// Asks the kernel to end every request it has.
+fn cancel_all(ring: ptr) -> void {
+    push rbx; push r12; push r13
+    mov rbx, rdi
+    mov r12, [rbx + 144]
+    xor r13d, r13d
+.pin:
+    cmp r13d, [rbx + 152]
+    jae .done
+    inc r13d
+    cmp dword ptr [r12], -1
+    jne .next
+    mov edx, [r12 + 184]
+    shl rdx, 32
+    or rdx, r13
+    mov rdi, rbx
+    mov esi, 14
+    call @submit_own
+.next:
+    add r12, 192
+    jmp .pin
+.done:
+    pop r13; pop r12; pop rbx
+    ret
+}
+
+// Takes back all requests of a ring without other users: one when the kernel has
+// none left, or zero after a number of rounds of up to 20 ms.
+fn ring_finish(ring: ptr, rounds: u64) -> u64 {
+    push rbx; push r12
+    sub rsp, 8
+    mov rbx, rdi
+    mov r12, rsi
+    call @drop_unsubmitted
+.round:
+    mov edi, [rbx + 8]
+    xor esi, esi
+    xor edx, edx
+    mov ecx, 1
+    call @enter
+.reap:
+    mov rdi, rbx
+    xor esi, esi
+    call @take_completion
+    test eax, eax
+    jnz .reap
+    mov rax, [rbx + 136]
+    test dword ptr [rax], 2
+    jnz .round
+    mov eax, 1
+    cmp dword ptr [rbx + 160], 0
+    je .done
+    xor eax, eax
+    dec r12
+    js .done
+    mov rdi, rbx
+    call @cancel_all
+    mov eax, [rbx + 8]
+    mov [rsp], eax
+    mov dword ptr [rsp + 4], 1
+    mov rdi, rsp
+    mov esi, 1
+    mov edx, 20
+    mov eax, 7
+    syscall
+    jmp .round
+.done:
+    add rsp, 8
+    pop r12; pop rbx
     ret
 }
 
@@ -206,6 +552,7 @@ fn publish_sq_tail(ring: ptr) -> void {
     lea rdi, [rsp]
     mov esi, 120
     call @__fol_rt_zero
+    call @sweep_unfinished
     // io_uring_setup(entries, &params) = syscall 425
     mov rdi, rbx
     lea rsi, [rsp]
@@ -214,13 +561,21 @@ fn publish_sq_tail(ring: ptr) -> void {
     test rax, rax
     js .finish
     mov r12, rax
+    // Without IORING_FEAT_NODROP (bit 1 of the features) completions get lost.
+    test dword ptr [rsp + 20], 2
+    jnz .lossless
+    mov edi, r12d
+    call @__fol_rt_close
+    mov rax, -38
+    jmp .finish
+.lossless:
     // Allocate ring entry
-    mov edi, 168
+    mov edi, 176
     mov esi, 8
     call @fol_rt_alloc
     mov rbp, rax
     mov rdi, rbp
-    mov esi, 168
+    mov esi, 176
     call @__fol_rt_zero
     mov qword ptr [rbp], 1
     mov [rbp + 8], r12d
@@ -301,6 +656,9 @@ fn publish_sq_tail(ring: ptr) -> void {
     mov ecx, [rsp + 64]
     lea rdx, [rax + rcx]
     mov [rbp + 96], rdx
+    mov ecx, [rsp + 56]
+    lea rdx, [rax + rcx]
+    mov [rbp + 136], rdx
     // Populate CQ pointers
     mov rax, [rbp + 40]
     mov ecx, [rsp + 80]
@@ -358,7 +716,7 @@ fn publish_sq_tail(ring: ptr) -> void {
 .fail_mmap:
     mov r13, rax
     mov rdi, rbp
-    call @ring_put
+    call @ring_free
     mov rax, r13
 .finish:
     mov rdi, rax
@@ -368,22 +726,37 @@ fn publish_sq_tail(ring: ptr) -> void {
     ret
 }
 
+// Closes a ring. Threads that wait on it return with what they have.
 .export fn fol_rt_uring_close(ring: i64) -> i64 {
-    sub rsp, 8
+    push rbx
     lea rsi, [rdi - 1]
     lea rdi, [rip + @uring_table]
     mov edx, 1
     call @__fol_rt_slots_load
-    mov rdi, rax
-    mov rax, -4096
-    test rdi, rdi
+    mov rbx, rax
+    mov rax, -4203
+    test rbx, rbx
     jz .finish
+    lea rdi, [rbx + 16]
+    call @__fol_rt_lock
+    mov dword ptr [rbx + 12], 1
+    mov rdi, rbx
+    call @drop_unsubmitted
+    mov rdi, rbx
+    call @cancel_all
+    mov rdi, rbx
+    xor esi, esi
+    xor edx, edx
+    call @submit_own
+    lea rdi, [rbx + 16]
+    call @__fol_rt_unlock
+    mov rdi, rbx
     call @ring_put
     xor eax, eax
 .finish:
     mov rdi, rax
     call @__fol_rt_finish
-    add rsp, 8
+    pop rbx
     ret
 }
 
@@ -550,7 +923,9 @@ fn publish_sq_tail(ring: ptr) -> void {
     jne .next_slot
     cmp [rax + 16], r12
     jne .next_slot
-    lea r14, [rcx + 1]
+    mov r14d, [rax + 184]
+    shl r14, 32
+    lea r14, [r14 + rcx + 1]
     jmp .prep
 .next_slot:
     inc ecx
@@ -953,7 +1328,6 @@ fn prep_rw(
 .export fn fol_rt_uring_prep_close(ring: i64, fd: i64, user_data: i64) -> i64 {
     push rbx; push r12; push r13; push r14
     sub rsp, 24
-    mov qword ptr [rsp], 0
     mov r12, rsi
     mov r13, rdx
     call @ring_get
@@ -963,10 +1337,12 @@ fn prep_rw(
     lea rdi, [rbx + 16]
     call @__fol_rt_lock
     // Verify SQE and pin slot availability before detaching the handle
-    lock or qword ptr [rsp], 0
+    mov rax, -4203
+    cmp dword ptr [rbx + 12], 0
+    jne .unlock
     mov rax, [rbx + 72]
     mov eax, [rax]
-    mov ecx, [rbx + 140]
+    mov ecx, [rbx + 164]
     sub ecx, eax
     mov rax, -16
     cmp ecx, [rbx + 92]
@@ -982,10 +1358,11 @@ fn prep_rw(
     mov rsi, r13
     xor edx, edx
     xor ecx, ecx
-    xor r8d, r8d
+    mov r8d, 2
     call @acquire_sqe
     test rax, rax
     js .fail_sqe
+    mov [rdx + 12], r14d
     mov byte ptr [rax], 19
     mov [rax + 4], r14d
     xor eax, eax
@@ -1014,241 +1391,171 @@ fn prep_rw(
 }
 
 .export fn fol_rt_uring_submit(ring: i64) -> i64 {
-    push rbx; push r12; push r13
+    push rbx; push r12
+    sub rsp, 8
     call @ring_get
     test rax, rax
     js .finish
     mov rbx, rax
     lea rdi, [rbx + 16]
     call @__fol_rt_lock
-    mov r12d, [rbx + 136]
-    test r12d, r12d
-    jz .zero
     mov rdi, rbx
-    call @publish_sq_tail
-.retry:
-    // io_uring_enter(fd, to_submit, 0, 0, NULL, 0) = syscall 426
-    mov edi, [rbx + 8]
-    mov esi, r12d
-    xor edx, edx
-    xor r10d, r10d
-    xor r8d, r8d
-    xor r9d, r9d
-    mov eax, 426
-    syscall
-    cmp rax, -4
-    je .retry
-    mov r13, rax
-    test rax, rax
-    js .unlock
-    mov ecx, r12d
-    cmp eax, ecx
-    cmova eax, ecx
-    sub [rbx + 136], eax
-    jmp .unlock
-.zero:
-    xor r13d, r13d
-.unlock:
-    lea rdi, [rbx + 16]
-    call @__fol_rt_unlock
-    mov rdi, rbx
-    call @ring_put
-    mov rax, r13
-.finish:
-    mov rdi, rax
-    call @__fol_rt_finish
-    pop r13; pop r12; pop rbx
-    ret
-}
-
-// Submits any pending SQEs, waits for min_complete completions, and returns
-// a flat vec[int] of [user_data, res, flags, ...] up to max_events entries.
-.export fn fol_rt_uring_wait(ring: i64, min_complete: i64, max_events: i64, out: ptr) -> void {
-    push rbx; push rbp; push r12; push r13; push r14; push r15
-    sub rsp, 72
-    // Stack: +0 fence word, +8 out, +16 max_events, +24 results ptr, +32 count_words,
-    //        +40 saved_pin, +48 saved_tag, +56 saved_flags
-    mov qword ptr [rsp], 0
-    mov [rsp + 8], rcx
-    mov r12, rsi
-    mov r13, rdx
-    test r12, r12
-    js .invalid
-    mov rax, 0x7fffffff
-    cmp r12, rax
-    ja .invalid
-    test r13, r13
-    jle .invalid
-    cmp r13, 65536
-    ja .invalid
-    mov [rsp + 16], r13
-    call @ring_get
-    test rax, rax
-    js .fail
-    mov rbx, rax
-    lea rdi, [rbx + 16]
-    call @__fol_rt_lock
-    // Check if CQ already has >= min_complete and no pending SQEs
-    mov r14d, [rbx + 136]
-    test r14d, r14d
-    jz .check_enter
-    mov rdi, rbx
-    call @publish_sq_tail
-.check_enter:
-    xor r10d, r10d
-    test r12, r12
-    jz .maybe_enter
-    mov r10d, 1
-.maybe_enter:
-    test r14d, r14d
-    jnz .do_enter
-    test r10d, r10d
-    jz .reap
-.do_enter:
-    mov r15d, r10d
-.enter_retry:
-    mov edi, [rbx + 8]
-    mov esi, r14d
-    mov edx, r12d
-    mov r10d, r15d
-    xor r8d, r8d
-    xor r9d, r9d
-    mov eax, 426
-    syscall
-    cmp rax, -4
-    je .enter_retry
-    test rax, rax
-    js .enter_err
-    test r14d, r14d
-    jz .reap
-    mov ecx, r14d
-    cmp eax, ecx
-    cmova eax, ecx
-    sub [rbx + 136], eax
-.reap:
-    // Allocate temporary word array of max_events * 3 qwords
-    mov rdi, [rsp + 16]
-    imul rdi, rdi, 24
-    mov esi, 8
-    call @fol_rt_alloc
-    mov [rsp + 24], rax
-    mov qword ptr [rsp + 32], 0
-    // Acquire barrier before reading cq_tail
-    lock or qword ptr [rsp], 0
-    mov rax, [rbx + 104]
-    mov r12d, [rax]
-    mov rax, [rbx + 112]
-    mov r13d, [rax]
-    xor r14d, r14d
-.cqe_loop:
-    cmp r12d, r13d
-    je .cqe_done
-    cmp r14, [rsp + 16]
-    jae .cqe_done
-    mov eax, r12d
-    and eax, [rbx + 120]
-    shl rax, 4
-    add rax, [rbx + 128]
-    mov rbp, [rax]
-    movsxd r15, dword ptr [rax + 8]
-    mov ecx, [rax + 12]
-    // Look up pin slot by 1-based user_data in rbp
-    mov r8, rbp
-    test rbp, rbp
-    jz .emit_cqe
-    dec rbp
-    mov eax, [rbx + 152]
-    cmp rbp, rax
-    jae .emit_cqe
-    mov rax, rbp
-    imul rax, rax, 192
-    add rax, [rbx + 144]
-    mov r8, [rax + 16]
-    mov [rsp + 40], rax
-    mov [rsp + 48], r8
-    mov [rsp + 56], rcx
-    // Accept op_kind == 1 adopts non-negative raw fd into fd_table with recorded kind
-    cmp dword ptr [rax + 8], 1
-    jne .release_pin
-    test r15, r15
-    js .release_pin
-    mov esi, [rax + 12]
-    test esi, esi
-    jnz .do_adopt
-    mov esi, 16
-.do_adopt:
-    mov rdi, r15
-    call @__fol_rt_fd_add
-    mov r15, rax
-.release_pin:
-    mov rax, [rsp + 40]
-    mov rdi, [rax + 24]
-    test rdi, rdi
-    jz .rel_buf
-    call @__fol_rt_fd_put
-.rel_buf:
-    mov rax, [rsp + 40]
-    mov rdi, [rax + 32]
-    test rdi, rdi
-    jz .free_slot
-    call @__fol_rt_iobuf_put
-.free_slot:
-    mov rax, [rsp + 40]
-    mov r8, [rsp + 48]
-    mov rcx, [rsp + 56]
-    mov dword ptr [rax], 0
-    mov qword ptr [rax + 24], 0
-    mov qword ptr [rax + 32], 0
-    mov edx, [rbx + 156]
-    mov [rax + 4], edx
-    mov [rbx + 156], ebp
-    dec dword ptr [rbx + 160]
-.emit_cqe:
-    mov rdx, [rsp + 32]
-    mov rax, [rsp + 24]
-    mov [rax + rdx*8], r8
-    mov [rax + rdx*8 + 8], r15
-    mov [rax + rdx*8 + 16], rcx
-    add rdx, 3
-    mov [rsp + 32], rdx
-    inc r12d
-    inc r14
-    jmp .cqe_loop
-.cqe_done:
-    // Publish updated cq_head
-    mov rax, [rbx + 104]
-    xchg [rax], r12d
-    lea rdi, [rbx + 16]
-    call @__fol_rt_unlock
-    mov rdi, rbx
-    call @ring_put
-    mov rdi, [rsp + 8]
-    mov rsi, [rsp + 24]
-    mov rdx, [rsp + 32]
-    call @__fol_rt_finish_words
-    mov rdi, [rsp + 24]
-    mov rsi, [rsp + 16]
-    imul rsi, rsi, 24
-    mov edx, 8
-    call @fol_rt_free
-    jmp .done
-.enter_err:
+    call @submit_sqes
     mov r12, rax
     lea rdi, [rbx + 16]
     call @__fol_rt_unlock
     mov rdi, rbx
     call @ring_put
     mov rax, r12
-    jmp .fail
-.invalid:
+.finish:
+    mov rdi, rax
+    call @__fol_rt_finish
+    add rsp, 8
+    pop r12; pop rbx
+    ret
+}
+
+// Submits any pending SQEs, waits for min_complete completions, and returns
+// a flat vec[int] of [user_data, res, flags, ...] up to max_events entries. The
+// ring is free for other threads while this one waits.
+// Frame: +0 result of the submission, +8 out, +16 completions stored before the
+// last look.
+.export fn fol_rt_uring_wait(ring: i64, min_complete: i64, max_events: i64, out: ptr) -> void {
+    push rbx; push rbp; push r12; push r13; push r14; push r15
+    sub rsp, 24
+    mov [rsp + 8], rcx
+    mov r12, rsi
+    mov r13, rdx
     mov rax, -22
-.fail:
+    mov ecx, 0x7fffffff
+    cmp r12, rcx
+    ja .refuse
+    lea rcx, [r13 - 1]
+    cmp rcx, 65536
+    jae .refuse
+    call @ring_get
+    test rax, rax
+    js .refuse
+    mov rbx, rax
+    // r12 is the least and r13 the greatest count, r14 the words and r15 how many
+    // completions they hold.
+    cmp r12, r13
+    cmova r12, r13
+    lea rdi, [r13 + r13*2]
+    shl rdi, 3
+    mov esi, 8
+    call @__fol_rt_raw_alloc
+    mov r14, rax
+    xor r15d, r15d
+.enter:
+    lea rdi, [rbx + 16]
+    call @__fol_rt_lock
+    mov rdi, rbx
+    call @submit_sqes
+    mov [rsp], rax
+    mov [rsp + 16], r15
+.completion:
+    cmp r15, r13
+    jae .leave
+    mov rdi, rbx
+    mov esi, 1
+    call @take_completion
+    test eax, eax
+    jz .reaped
+    cmp eax, 2
+    je .completion
+    lea rax, [r15 + r15*2]
+    lea rax, [r14 + rax*8]
+    mov [rax], rdx
+    mov [rax + 8], rcx
+    mov [rax + 16], r8
+    inc r15
+    jmp .completion
+.reaped:
+    cmp dword ptr [rbx + 12], 0
+    jne .closing
+    cmp r15, r12
+    jb .sleep
+    // Completions that found no room are given out on entry to the kernel.
+    test r15, r15
+    jz .look
+    mov rax, [rbx + 136]
+    test dword ptr [rax], 2
+    jz .leave
+.look:
+    cmp qword ptr [rsp + 16], -1
+    je .leave
+    mov edi, [rbx + 8]
+    xor esi, esi
+    xor edx, edx
+    mov ecx, 1
+    call @enter
+    mov qword ptr [rsp + 16], -1
+    mov rax, [rbx + 104]
+    mov eax, [rax]
+    mov rcx, [rbx + 112]
+    cmp eax, [rcx]
+    je .leave
+    mov [rsp + 16], r15
+    jmp .completion
+.sleep:
+    test r15, r15
+    jnz .wait
+    cmp qword ptr [rsp], 0
+    js .leave
+.wait:
+    lea rdi, [rbx + 16]
+    call @__fol_rt_unlock
+    mov edi, [rbx + 8]
+    xor esi, esi
+    mov edx, 1
+    mov ecx, 1
+    call @enter
+    test rax, rax
+    jns .enter
+    mov rbp, rax
+    lea rdi, [rbx + 16]
+    call @__fol_rt_lock
+    mov [rsp], rbp
+    jmp .leave
+.closing:
+    mov qword ptr [rsp], -4203
+.leave:
+    // Once the ring is closed, the next thread that waits has to wake as well.
+    cmp dword ptr [rbx + 12], 0
+    je .unlock
+    mov rdi, rbx
+    xor esi, esi
+    xor edx, edx
+    call @submit_own
+.unlock:
+    lea rdi, [rbx + 16]
+    call @__fol_rt_unlock
+    mov rdi, rbx
+    call @ring_put
+    lea rdx, [r15 + r15*2]
+    test r15, r15
+    jnz .store
+    mov rax, [rsp]
+    test rax, rax
+    cmovs rdx, rax
+.store:
+    mov rdi, [rsp + 8]
+    mov rsi, r14
+    call @__fol_rt_finish_words
+    mov rdi, r14
+    lea rsi, [r13 + r13*2]
+    shl rsi, 3
+    mov edx, 8
+    call @fol_rt_free
+    jmp .done
+.refuse:
     mov rdi, [rsp + 8]
     xor esi, esi
     mov rdx, rax
     call @__fol_rt_finish_words
 .done:
-    add rsp, 72
+    add rsp, 24
     pop r15; pop r14; pop r13; pop r12; pop rbp; pop rbx
     ret
 }

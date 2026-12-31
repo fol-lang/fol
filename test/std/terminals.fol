@@ -1,0 +1,83 @@
+use std: pkg = {"std"};
+
+fun[] no_int(): vec[int] = { return {}; };
+
+pro[] s(name: str, v: str): non = {
+    std::io::write(name + "=[" + v + "]\n");
+    return;
+};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+// Notes whether standard input is read line by line.
+pro[] note(name: str): non = {
+    var modes: vec[int] = std::term::getattr(std::term::STDIN) || no_int();
+    var[mut] state: str = "raw";
+    if (.len(modes) == 6 and .bit_and(modes[3], 2) != 0) { state = "lines"; };
+    std::fs::append_file("notes", name + ": " + state + "\n") || {};
+    return;
+};
+
+pro[] guard(): std::term::RawMode = {
+    return std::term::enter_raw_mode() || on (_err) { return { active = false }; };
+};
+
+pro[] inner(): non = {
+    var _held: std::term::RawMode = guard();
+    note("inner");
+    return;
+};
+
+// Parts of this program that run on a terminal.
+pro[] part(name: str): int = {
+    note("start");
+    if (name == "nested") {
+        var[mut] outer: std::term::RawMode = guard();
+        note("outer");
+        inner();
+        note("after the inner one");
+        var[mut] second: std::term::RawMode = guard();
+        std::term::leave_raw_mode([mut, bor]outer);
+        std::term::leave_raw_mode([mut, bor]outer);
+        note("the second one alone");
+        std::term::leave_raw_mode([mut, bor]second);
+        note("none");
+        if (std::term::raw_mode(true)) { note("switched on"); };
+        inner();
+        note("still on");
+        if (std::term::raw_mode(false) == false) { note("switched off"); };
+        inner();
+        note("none");
+        return 5;
+    };
+    var _held: std::term::RawMode = guard();
+    note("held");
+    panic "with raw mode on";
+};
+
+pro[] run(name: str): non = {
+    var ends: vec[int] = std::term::pty_open(80, 24, 0, 0) || no_int();
+    var words: vec[str] = { name };
+    var none: vec[str] = {};
+    var[mut] child: std::os::Child = std::term::pty_spawn(ends[1], std::os::program(), [bor]words, "", [bor]none) || std::os::child_from_handle(0 - 1);
+    n(name, std::os::await_child([mut, bor]child) || 0 - 1);
+    std::io::write(std::fs::read_file("notes") || "?");
+    std::fs::remove_file("notes") || {};
+    var modes: vec[int] = std::term::getattr(ends[1]) || no_int();
+    n("line by line afterwards", .bit_and(modes[3], 2));
+    each (end in ends) { std::unix::close(end) || {}; };
+    return;
+};
+
+pro[] main(): int = {
+    if (std::os::arg_count() > 0) {
+        return part(std::os::arg(0));
+    };
+    if (check(std::term::enter_raw_mode())) { s("no terminal", std::os::error()); };
+    run("nested");
+    run("panicking");
+    return 0;
+};

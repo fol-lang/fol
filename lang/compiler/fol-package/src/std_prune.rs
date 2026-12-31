@@ -88,6 +88,12 @@ fn cached_std_module_graph(std_root: &Path) -> Option<StdModuleGraph> {
     computed
 }
 
+/// The submodules `std_root/lib.fol` mounts, or `None` when that file cannot
+/// be read as a list of module imports.
+pub fn std_submodule_names(std_root: &Path) -> Option<BTreeSet<String>> {
+    cached_std_module_graph(std_root).map(|(names, _)| names)
+}
+
 /// Computes the exact transitive set of bundled `std` submodules referenced by
 /// `prepared`, or returns `None` to fall back to loading all of `std`.
 pub fn compute_needed_std_submodules(

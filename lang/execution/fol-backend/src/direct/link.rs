@@ -88,6 +88,66 @@ fn static_system_archives(
     Ok(archives)
 }
 
+/// The provider files of its C imports that a static library carries: archives
+/// and objects. A shared library stays with the program that links the archive.
+fn bundled_providers(config: &BackendConfig) -> BackendResult<(Vec<PathBuf>, Vec<PathBuf>)> {
+    let (mut archives, mut objects) = (Vec::new(), Vec::new());
+    let inputs = config.linked_imports.iter();
+    for path in inputs.flat_map(|linked| linked.link_inputs()) {
+        let kept = match carried_input(path)? {
+            Some(CarriedInput::Archive) => &mut archives,
+            Some(CarriedInput::Object) => &mut objects,
+            None => continue,
+        };
+        if !kept.contains(path) {
+            kept.push(path.clone());
+        }
+    }
+    Ok((archives, objects))
+}
+
+enum CarriedInput {
+    Archive,
+    Object,
+}
+
+/// What a provider file adds to an archive, by its first bytes. The type field
+/// of an ELF header tells an object from a shared library.
+fn carried_input(path: &Path) -> BackendResult<Option<CarriedInput>> {
+    use std::io::Read as _;
+
+    const OBJECT_TYPE: [u8; 2] = 1u16.to_le_bytes();
+    let mut head = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(18).read_to_end(&mut head))
+        .map_err(|error| {
+            BackendError::new(
+                BackendErrorKind::BuildFailure,
+                format!("failed to read C provider '{}': {error}", path.display()),
+            )
+        })?;
+    Ok(if head.starts_with(b"!<arch>\n") {
+        Some(CarriedInput::Archive)
+    } else if head.starts_with(b"\x7fELF") && head.get(16..18) == Some(&OBJECT_TYPE) {
+        Some(CarriedInput::Object)
+    } else {
+        None
+    })
+}
+
+/// The files among `inputs` that a static library leaves to whoever links it.
+pub fn inputs_left_to_the_linker<'a>(
+    inputs: impl Iterator<Item = &'a PathBuf>,
+) -> BackendResult<Vec<PathBuf>> {
+    let mut left = Vec::new();
+    for path in inputs {
+        if carried_input(path)?.is_none() && !left.contains(path) {
+            left.push(path.clone());
+        }
+    }
+    Ok(left)
+}
+
 /// The archives a `lib<name>.a` file stands for: itself, or the ones named by a
 /// linker script installed in its place.
 fn archive_files(path: &Path) -> Option<Vec<PathBuf>> {
@@ -105,7 +165,7 @@ fn archive_files(path: &Path) -> Option<Vec<PathBuf>> {
     (!members.is_empty() && members.iter().all(|member| member.is_file())).then_some(members)
 }
 
-/// Writes `output` from the members of `archives` followed by `objects`.
+/// Writes `output` from the members of `archives`, then `objects` and `providers`.
 ///
 /// An `ar` script cannot quote a path, so the inputs are linked into
 /// `bundle_dir` and named relative to it.
@@ -114,6 +174,7 @@ fn bundle_archives(
     bundle_dir: &Path,
     archives: &[PathBuf],
     objects: &[&Path],
+    providers: &[PathBuf],
     output: &Path,
 ) -> std::io::Result<std::process::Output> {
     let _ = fs::remove_dir_all(bundle_dir);
@@ -128,6 +189,11 @@ fn bundle_archives(
         let name = object.file_name().unwrap_or_default();
         link_or_copy(object, &bundle_dir.join(name))?;
         script.push_str(&format!("ADDMOD {}\n", name.to_string_lossy()));
+    }
+    for (index, provider) in providers.iter().enumerate() {
+        let name = format!("provider{index}.o");
+        link_or_copy(provider, &bundle_dir.join(&name))?;
+        script.push_str(&format!("ADDMOD {name}\n"));
     }
     script.push_str("SAVE\nEND\n");
 
@@ -415,7 +481,9 @@ fn link_direct_dev_binary_inner(
         if let Some(link_plan) = &config.native_link_plan {
             bundled_archives.extend(static_system_archives(link_plan, &config.machine_target)?);
         }
-        let output = if !bundled_archives.is_empty() {
+        let (provider_archives, provider_objects) = bundled_providers(config)?;
+        bundled_archives.extend(provider_archives);
+        let output = if !bundled_archives.is_empty() || !provider_objects.is_empty() {
             let objects: Vec<&Path> = std::iter::once(obj_path)
                 .chain(asm_objects.iter().map(PathBuf::as_path))
                 .collect();
@@ -426,6 +494,7 @@ fn link_direct_dev_binary_inner(
                 &bundle_dir,
                 &bundled_archives,
                 &objects,
+                &provider_objects,
                 &staged_binary,
             );
             let _ = fs::remove_dir_all(&bundle_dir);

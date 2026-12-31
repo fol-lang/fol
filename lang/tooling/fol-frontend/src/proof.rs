@@ -89,7 +89,8 @@ fn options(
         pointer_width: Some(pointer_width),
         deny_admit: config.proof_deny_admit,
         record_trace: false,
-        trace_target: None,
+        trace: Default::default(),
+        cancel: None,
     }
 }
 
@@ -258,6 +259,9 @@ fn fuzz(
     Ok(FrontendCommandResult::new(
         "proof fuzz",
         format!("fuzz checked {tested} sample(s) across {targets} target(s)"),
+    )
+    .with_json_payload(
+        fol_json::json!({ "samples_tested": tested, "targets_checked": targets }).to_string(),
     ))
 }
 

@@ -2,6 +2,9 @@
 // separator is `/` and there is no drive-letter or UNC case to carry.
 
 use strn: loc = {"../strn"};
+use os: loc = {"../os"};
+
+ali[exp] Error: os::Error;
 
 con[exp] SEP: str = "/";
 // A one-character literal infers as `chr` where nothing expects a `str`, so the
@@ -153,12 +156,14 @@ fun[exp] normalize(value: str): str = {
     return joined;
 };
 
-// Computes the relative path from `base` to `target` using textual normalization.
-fun[exp] relative_to(target: str, base: str): str = {
+// The path that leads from the folder `base` to `target`, found from their text
+// alone. It reports an error where that takes the current folder: when only one
+// of them is absolute, or `base` climbs out of a folder that `target` stays in.
+fun[exp] relative_to(target: str, base: str): str / Error = {
     var norm_target: str = normalize(target);
     var norm_base: str = normalize(base);
     if (is_absolute(norm_target) != is_absolute(norm_base)) {
-        return norm_target;
+        report os::make_error(os::ERR_INVALID_INPUT, "the relative path depends on the current folder");
     } else {
     };
     var t_parts: vec[str] = components(norm_target);
@@ -170,7 +175,7 @@ fun[exp] relative_to(target: str, base: str): str = {
         common = common + 1;
     };
     if (common < b_len and b_parts[common] == UP) {
-        return norm_target;
+        report os::make_error(os::ERR_INVALID_INPUT, "the relative path depends on the current folder");
     } else {
     };
     var[mut] out: vec[str] = {};

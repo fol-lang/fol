@@ -2146,7 +2146,7 @@ fn lsp_server_refuses_same_package_namespaced_rename_outside_safe_boundary() {
 }
 
 #[test]
-fn lsp_server_refuses_imported_symbol_rename_outside_the_safe_boundary() {
+fn lsp_server_renames_an_imported_symbol_where_it_is_declared_and_used() {
     let (root, uri) = sample_loc_workspace_root("rename_imported_boundary");
     fs::write(
         root.join("app/src/main.fol"),
@@ -2162,7 +2162,7 @@ fn lsp_server_refuses_imported_symbol_rename_outside_the_safe_boundary() {
     let mut server = EditorLspServer::new(EditorConfig::default());
     open_document(&mut server, uri.clone(), &text);
 
-    let error = server
+    let response = server
         .handle_request(JsonRpcRequest {
             jsonrpc: "2.0".to_string(),
             id: JsonRpcId::Number(944),
@@ -2179,13 +2179,20 @@ fn lsp_server_refuses_imported_symbol_rename_outside_the_safe_boundary() {
                 .unwrap(),
             ),
         })
-        .expect_err("imported rename should stay outside the first safe boundary");
+        .unwrap()
+        .unwrap();
 
-    assert_eq!(error.kind, crate::EditorErrorKind::InvalidInput);
-    assert_eq!(
-        error.message, "rename currently supports same-file symbols only",
-        "imported symbol rename should stay outside the safe boundary"
-    );
+    let edit: crate::LspWorkspaceEdit = fol_json::from_value(response.result.unwrap()).unwrap();
+    let places: Vec<_> = edit
+        .changes
+        .iter()
+        .map(|(uri, edits)| {
+            let name = uri.rsplit('/').next().unwrap();
+            let start = edits[0].range.start;
+            (name, edits.len(), start.line, start.character)
+        })
+        .collect();
+    assert_eq!(places, [("main.fol", 1, 3, 19), ("lib.fol", 1, 0, 9)]);
 
     fs::remove_dir_all(root).ok();
 }

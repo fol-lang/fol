@@ -26,11 +26,16 @@ minus_one:
 .section .data, align=8
 // Children behind handles 1 and up. An entry holds +0 users, +8 lock,
 // +16 process, +24 state (0 running, 1 exited, 2 signaled), +32 its value,
-// +40 one while a thread waits.
+// +40 one while a thread waits, +48 next in the list of released children.
 child_table:
-    .quad 0, 0
+    .quad 0, 0, 0
 child_next:
     .quad 1
+// Children that were released while they ran.
+released_lock:
+    .quad 0
+released_head:
+    .quad 0
 
 .section .text, align=16
 
@@ -416,11 +421,86 @@ fn child_reap(pid: i64, options: u64) -> i64 {
     ret
 }
 
+// Reaps the released children that have ended and forgets them.
+fn sweep_released() -> void {
+    cmp qword ptr [rip + @released_head], 0
+    je .none
+    push rbx; push r12; push r13
+    lea rdi, [rip + @released_lock]
+    call @__fol_rt_lock
+    // rbx is the link that leads to the child in r12.
+    lea rbx, [rip + @released_head]
+.child:
+    mov r12, [rbx]
+    test r12, r12
+    jz .done
+    lea rdi, [r12 + 8]
+    call @__fol_rt_lock
+    mov r13d, 1
+    cmp qword ptr [r12 + 24], 0
+    jne .unlock
+    xor r13d, r13d
+    cmp qword ptr [r12 + 40], 0
+    jne .unlock
+    mov rdi, [r12 + 16]
+    mov esi, 1
+    call @child_reap
+    test rax, rax
+    setne r13b
+.unlock:
+    lea rdi, [r12 + 8]
+    call @__fol_rt_unlock
+    test r13d, r13d
+    jnz .forget
+    lea rbx, [r12 + 48]
+    jmp .child
+.forget:
+    mov rax, [r12 + 48]
+    mov [rbx], rax
+    mov rdi, r12
+    call @child_put
+    jmp .child
+.done:
+    lea rdi, [rip + @released_lock]
+    call @__fol_rt_unlock
+    pop r13; pop r12; pop rbx
+.none:
+    ret
+}
+
+// Gives up a child's handle without waiting. The child runs on, and is reaped
+// once it has ended by a later release or start of a child.
+.export fn fol_rt_child_release(handle: i64) -> i64 {
+    push rbx
+    lea rsi, [rdi - 1]
+    lea rdi, [rip + @child_table]
+    mov edx, 1
+    call @__fol_rt_slots_load
+    mov rbx, rax
+    mov rdi, -4116
+    test rax, rax
+    jz .finish
+    lea rdi, [rip + @released_lock]
+    call @__fol_rt_lock
+    mov rax, [rip + @released_head]
+    mov [rbx + 48], rax
+    mov [rip + @released_head], rbx
+    lea rdi, [rip + @released_lock]
+    call @__fol_rt_unlock
+    call @sweep_released
+    xor edi, edi
+.finish:
+    call @__fol_rt_finish
+    pop rbx
+    ret
+}
+
 // Starts the described child and releases the record's blocks and stream
 // descriptors. Returns the process number or a failure code.
 fn launch(rec: ptr) -> i64 {
     push rbx; push r12; push r13
     mov rbx, rdi
+    call @sweep_released
     call @__fol_rt_env_enter
     mov rax, [rbx + 128]
     or rax, [rbx + 136]
@@ -683,7 +763,7 @@ fn launch_register(rec: ptr, prepared: i64) -> i64 {
     test rax, rax
     js .finish
     mov r12, rax
-    mov edi, 48
+    mov edi, 56
     mov esi, 8
     call @fol_rt_alloc
     mov qword ptr [rax], 1
@@ -872,7 +952,7 @@ fn split_status(status: u32) -> u64 {
 fn child_put(entry: ptr) -> void {
     lock dec qword ptr [rdi]
     jnz .done
-    mov esi, 48
+    mov esi, 56
     mov edx, 8
     jmp @fol_rt_free
 .done:
@@ -1144,25 +1224,29 @@ fn child_get(handle: i64) -> ptr {
 }
 
 // Starts the described child and waits for it: rax and rdx as split_status, or
-// rax zero when it could not be started or reaped.
+// rax zero with the error recorded when it could not be started or reaped.
 fn launch_wait(rec: ptr) -> u64 {
-    sub rsp, 8
+    push rbx
     call @launch
     mov rdi, rax
     test rax, rax
     js .failed
     xor esi, esi
     call @child_reap
+    mov rdi, rax
     test rax, rax
     js .failed
-    mov edi, edx
+    mov ebx, edx
+    call @__fol_rt_clear_os_error
+    mov edi, ebx
     call @split_status
     jmp .done
 .failed:
+    call @__fol_rt_finish
     xor eax, eax
     xor edx, edx
 .done:
-    add rsp, 8
+    pop rbx
     ret
 }
 
@@ -1382,18 +1466,23 @@ fn launch_exchange(rec: ptr, exchange: ptr, input: ptr, input_len: u64) -> u64 {
     mov dword ptr [r12 + 64], -1
     jmp .exchange
 .settled:
+    call @__fol_rt_clear_os_error
     mov rdi, [r12 + 88]
     xor esi, esi
     call @child_reap
+    mov [r12 + 88], rax
     test rax, rax
     js .failed
     mov edi, edx
     call @split_status
     jmp .done
 .abandon:
+    mov [r12 + 88], rax
     mov rdi, rbx
     call @launch_end
 .failed:
+    mov rdi, [r12 + 88]
+    call @__fol_rt_finish
     mov edi, [r12 + 48]
     call @__fol_rt_close
     mov edi, [r12 + 56]
@@ -1552,7 +1641,7 @@ fn store_capture(exchange: ptr, kind: u64, code: u64, out: ptr) -> void {
 }
 
 // Replaces the current process image via execve(2); returns -1 only on error.
-// If env is empty, inherits the current environment; otherwise uses env entries.
+// The entries of env are its whole environment.
 .export fn fol_rt_process_execve(program: ptr, len: u64, args: ptr, env: ptr) -> i64 {
     push rbx; push r12; push r13; push r14; push r15
     sub rsp, 160
@@ -1569,8 +1658,6 @@ fn store_capture(exchange: ptr, kind: u64, code: u64, out: ptr) -> void {
     call @__fol_rt_text_vec
     mov r13, rax
     mov r14, rdx
-    test r14, r14
-    jz .inherit_env
     lea rsi, [r14*8 + 8]
     mov rdi, rsp
     call @launch_alloc
@@ -1593,11 +1680,6 @@ fn store_capture(exchange: ptr, kind: u64, code: u64, out: ptr) -> void {
     test rax, rax
     js .fail
     mov rdx, r15
-    jmp .do_exec
-.inherit_env:
-    call @__fol_rt_environ
-    mov rdx, rax
-.do_exec:
     mov rdi, [rsp + 8]
     mov rsi, [rsp + 16]
     mov eax, 59

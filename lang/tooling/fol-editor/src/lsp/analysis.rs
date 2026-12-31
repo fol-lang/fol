@@ -144,24 +144,10 @@ fn analyze_sources<'a>(
         // sibling artifacts under the standalone Std default.
         let diagnostics = parse_single_file_diagnostics(&mapping.document_path, &document.text)?;
         return Ok(SemanticSnapshot {
-            source_analysis_root: mapping.analysis_root.clone(),
-            analyzed_analysis_root: mapping.analysis_root.clone(),
-            analyzed_path: Some(mapping.document_path.clone()),
-            analyzed_package_root: mapping.package_root.clone(),
-            source_document_path: mapping.document_path.clone(),
-            source_package_root: mapping.package_root.clone(),
             active_fol_model: None,
-            active_internal_standard_aliases: mapping.active_internal_standard_aliases.clone(),
-            fol_model_scope_unresolved: true,
-            compiler_diagnostics: diagnostics.clone(),
             diagnostics: diagnostics.iter().map(diagnostic_to_lsp).collect(),
-            resolved_workspace: None,
-            typed_workspace: None,
-            c_imports: Vec::new(),
-            proof_input: None,
-            proof_outcome: Arc::new(super::proofs::ProofOutcomeCache::new()),
-            span_index: std::sync::OnceLock::new(),
-            asm_snapshot: None,
+            compiler_diagnostics: diagnostics,
+            ..SemanticSnapshot::of_document(document, mapping)
         });
     }
 
@@ -172,7 +158,7 @@ fn analyze_sources<'a>(
         if let Ok(canon) = std::fs::canonicalize(&mapping.document_path) {
             virtual_overlay.insert(canon, shared);
         }
-        return fol_stream::with_source_overlay(&virtual_overlay, || {
+        let mut snapshot = fol_stream::with_source_overlay(&virtual_overlay, || {
             analyze_document_in_roots(
                 document,
                 mapping,
@@ -182,7 +168,9 @@ fn analyze_sources<'a>(
                 &mapping.document_path,
                 defer_proofs,
             )
-        });
+        })?;
+        snapshot.open_sources = virtual_overlay;
+        return Ok(snapshot);
     }
 
     #[cfg(test)]
@@ -240,7 +228,7 @@ fn analyze_sources<'a>(
                     .unwrap_or_else(|| mapping.document_path.clone())
             });
 
-        return fol_stream::with_source_overlay(&virtual_overlay, || {
+        let mut snapshot = fol_stream::with_source_overlay(&virtual_overlay, || {
             analyze_document_in_roots(
                 document,
                 mapping,
@@ -250,7 +238,9 @@ fn analyze_sources<'a>(
                 &analyzed_document_path,
                 defer_proofs,
             )
-        });
+        })?;
+        snapshot.open_sources = virtual_overlay;
+        return Ok(snapshot);
     }
 
     let overlay = materialize_open_documents_overlay(mapping, document, open_docs)?;
@@ -275,415 +265,312 @@ fn analyze_document_in_roots(
     analyzed_document_path: &Path,
     defer_proofs: bool,
 ) -> EditorResult<SemanticSnapshot> {
-    if let Some(package_root) = analyzed_package_root {
-        let source_scope = analyzed_source_scope.unwrap_or(package_root);
-        let formal_package_root = mapping.package_root.as_deref().unwrap_or(package_root);
-        let (c_imports, stale_c_warnings) =
-            checked_c_imports(formal_package_root, &mapping.c_import_aliases);
-        let (parser_diags, pre_prepared) =
-            parse_directory_with_prepared_entry(source_scope, formal_package_root)?;
-        let parser_lsp_diags = parser_diags
+    let mut snapshot = match analyzed_package_root {
+        Some(package_root) => {
+            let base = SemanticSnapshot {
+                analyzed_analysis_root: analyzed_analysis_root.to_path_buf(),
+                analyzed_path: Some(analyzed_document_path.to_path_buf()),
+                analyzed_package_root: Some(package_root.to_path_buf()),
+                ..SemanticSnapshot::of_document(document, mapping)
+            };
+            analyze_package_document(
+                document,
+                mapping,
+                package_root,
+                analyzed_source_scope.unwrap_or(package_root),
+                analyzed_document_path,
+                base,
+            )?
+        }
+        None => analyze_standalone_document(document, mapping)?,
+    };
+    snapshot.proofs_are_deferred = defer_proofs;
+    Ok(snapshot)
+}
+
+/// Runs the compiler front end over the package around the document. Every
+/// stage that fails still leaves what the earlier ones found in the snapshot.
+fn analyze_package_document(
+    document: &EditorDocument,
+    mapping: &EditorWorkspaceMapping,
+    package_root: &Path,
+    source_scope: &Path,
+    analyzed_document_path: &Path,
+    base: SemanticSnapshot,
+) -> EditorResult<SemanticSnapshot> {
+    let formal_package_root = mapping.package_root.as_deref().unwrap_or(package_root);
+    let (c_imports, stale_c_warnings) =
+        checked_c_imports(formal_package_root, &mapping.c_import_aliases);
+    let base = SemanticSnapshot {
+        c_imports: c_imports.clone(),
+        ..base
+    };
+    let in_document = |diagnostics: &[Diagnostic]| -> Vec<crate::LspDiagnostic> {
+        diagnostics
             .iter()
             .filter(|diagnostic| diagnostic_targets_path(diagnostic, analyzed_document_path))
             .map(diagnostic_to_lsp)
-            .collect::<Vec<_>>();
-        if !parser_lsp_diags.is_empty() && pre_prepared.is_none() {
+            .collect()
+    };
+    let (parser_diags, pre_prepared) =
+        parse_directory_with_prepared_entry(source_scope, formal_package_root)?;
+    if pre_prepared.is_none() {
+        let current = in_document(&parser_diags);
+        if !current.is_empty() {
             return Ok(SemanticSnapshot {
-                source_analysis_root: mapping.analysis_root.clone(),
-                analyzed_analysis_root: analyzed_analysis_root.to_path_buf(),
-                analyzed_path: Some(analyzed_document_path.to_path_buf()),
-                analyzed_package_root: analyzed_package_root.map(Path::to_path_buf),
-                source_document_path: mapping.document_path.clone(),
-                source_package_root: mapping.package_root.clone(),
-                active_fol_model: mapping.active_fol_model,
-                active_internal_standard_aliases: mapping.active_internal_standard_aliases.clone(),
-                fol_model_scope_unresolved: mapping.fol_model_scope_unresolved,
                 compiler_diagnostics: parser_diags,
-                diagnostics: parser_lsp_diags,
-                resolved_workspace: None,
-                typed_workspace: None,
-                c_imports,
-                proof_input: None,
-                proof_outcome: Arc::new(super::proofs::ProofOutcomeCache::new()),
-                span_index: std::sync::OnceLock::new(),
-                asm_snapshot: None,
+                diagnostics: current,
+                ..base
             });
         }
-        if !parser_diags.is_empty() && pre_prepared.is_none() {
+        if !parser_diags.is_empty() {
             let current_parser_diags =
                 parse_single_file_diagnostics(analyzed_document_path, &document.text)?;
             if !current_parser_diags.is_empty() {
                 return Ok(SemanticSnapshot {
-                    source_analysis_root: mapping.analysis_root.clone(),
-                    analyzed_analysis_root: analyzed_analysis_root.to_path_buf(),
-                    analyzed_path: Some(analyzed_document_path.to_path_buf()),
-                    analyzed_package_root: analyzed_package_root.map(Path::to_path_buf),
-                    source_document_path: mapping.document_path.clone(),
-                    source_package_root: mapping.package_root.clone(),
-                    active_fol_model: mapping.active_fol_model,
-                    active_internal_standard_aliases: mapping
-                        .active_internal_standard_aliases
-                        .clone(),
-                    fol_model_scope_unresolved: mapping.fol_model_scope_unresolved,
                     diagnostics: current_parser_diags.iter().map(diagnostic_to_lsp).collect(),
                     compiler_diagnostics: current_parser_diags,
-                    resolved_workspace: None,
-                    typed_workspace: None,
-                    c_imports,
-                    proof_input: None,
-                    proof_outcome: Arc::new(super::proofs::ProofOutcomeCache::new()),
-                    span_index: std::sync::OnceLock::new(),
-                    asm_snapshot: None,
+                    ..base
                 });
             }
         }
+    }
 
-        let unfinished = match pre_prepared {
-            Some(_) => parser_diags.clone(),
-            None => Vec::new(),
-        };
+    let unfinished = match pre_prepared {
+        Some(_) => parser_diags.clone(),
+        None => Vec::new(),
+    };
 
-        #[cfg(test)]
-        LOAD_DIRECTORY_PACKAGE_CALLS.with(|cell| cell.set(cell.get() + 1));
-        let prepared = match pre_prepared {
-            Some(prepared) => prepared,
-            None => match prepare_analysis_entry_package(source_scope, formal_package_root) {
-                Ok(prepared) => prepared,
-                Err(error) => {
-                    let diagnostic = error.to_diagnostic();
-                    let lsp_diags = parser_diags
-                        .iter()
-                        .filter(|diagnostic| {
-                            diagnostic_targets_path(diagnostic, analyzed_document_path)
-                        })
-                        .map(diagnostic_to_lsp)
-                        .chain(
-                            diagnostic_targets_path(&diagnostic, analyzed_document_path)
-                                .then(|| diagnostic_to_lsp(&diagnostic)),
-                        )
-                        .collect();
-                    return Ok(SemanticSnapshot {
-                        source_analysis_root: mapping.analysis_root.clone(),
-                        analyzed_analysis_root: analyzed_analysis_root.to_path_buf(),
-                        analyzed_path: Some(analyzed_document_path.to_path_buf()),
-                        analyzed_package_root: analyzed_package_root.map(Path::to_path_buf),
-                        source_document_path: mapping.document_path.clone(),
-                        source_package_root: mapping.package_root.clone(),
-                        active_fol_model: mapping.active_fol_model,
-                        active_internal_standard_aliases: mapping
-                            .active_internal_standard_aliases
-                            .clone(),
-                        fol_model_scope_unresolved: mapping.fol_model_scope_unresolved,
-                        compiler_diagnostics: parser_diags
-                            .into_iter()
-                            .chain([diagnostic])
-                            .collect(),
-                        diagnostics: lsp_diags,
-                        resolved_workspace: None,
-                        typed_workspace: None,
-                        c_imports,
-                        proof_input: None,
-                        proof_outcome: Arc::new(super::proofs::ProofOutcomeCache::new()),
-                        span_index: std::sync::OnceLock::new(),
-                        asm_snapshot: None,
-                    });
-                }
-            },
-        };
-
-        let mut prepared = prepared;
-        let build_path = package_root.join("build.fol");
-        let mut has_non_internal_deps = false;
-        if build_path.is_file() {
-            if let Ok(mut meta) = fol_package::parse_package_metadata_from_build(&build_path) {
-                has_non_internal_deps = meta.dependencies.iter().any(|dep| {
-                    !(dep.source_kind == fol_package::PackageDependencySourceKind::Internal
-                        && dep.target == "standard")
-                });
-                meta.dependencies.retain(|dep| {
-                    if dep.source_kind == fol_package::PackageDependencySourceKind::Internal
-                        && dep.target == "standard"
-                    {
-                        mapping
-                            .active_internal_standard_aliases
-                            .iter()
-                            .any(|alias| alias == &dep.alias)
-                    } else {
-                        true
-                    }
-                });
-                prepared.metadata = Some(meta);
-            }
-        }
-
-        let (declared_std, declared_store) =
-            read_workspace_root_overrides(mapping.workspace_root.as_deref());
-        let project_root = mapping
-            .workspace_root
-            .as_deref()
-            .unwrap_or(formal_package_root);
-        let overlay_store = package_root.join(".fol/pkg");
-        let package_store_root = if overlay_store.is_dir() && package_root != formal_package_root {
-            Some(overlay_store)
-        } else {
-            let env_store = std::env::var_os("FOL_PACKAGE_STORE_ROOT")
-                .filter(|v| !v.is_empty())
-                .map(std::path::PathBuf::from);
-            let local_store = env_store
-                .or_else(|| declared_store.clone())
-                .or_else(|| {
-                    let ws_store = project_root.join(".fol/pkg");
-                    ws_store.is_dir().then_some(ws_store)
-                })
-                .or_else(|| {
-                    let pkg_local = formal_package_root.join(".fol/pkg");
-                    pkg_local.is_dir().then_some(pkg_local)
-                });
-            local_store.or_else(|| {
-                has_non_internal_deps
-                    .then(|| {
-                        fol_package::effective_package_store_root(fol_package::StoreRootLayers {
-                            explicit: None,
-                            declared: declared_store.as_deref(),
-                            project_root: Some(project_root),
-                        })
-                        .filter(|p| p.is_dir())
-                    })
-                    .flatten()
-            })
-        };
-        let effective_std_root = fol_package::effective_std_root_path(fol_package::StdRootLayers {
-            explicit: None,
-            declared: declared_std.as_deref(),
-        });
-        let allow_std_resolution =
-            !mapping.active_internal_standard_aliases.is_empty() || has_non_internal_deps;
-        let std_root = allow_std_resolution
-            .then(|| {
-                effective_std_root
-                    .as_ref()
-                    .map(|p| p.to_string_lossy().to_string())
-            })
-            .flatten();
-        let allowed_std_submodules = if std::env::var_os("FOL_FULL_STD").is_none() {
-            effective_std_root.as_deref().and_then(|std_dir| {
-                fol_package::compute_needed_std_submodules(package_root, &prepared, std_dir)
-            })
-        } else {
-            None
-        };
-        let mut resolver = Resolver::new();
-        #[cfg(test)]
-        RESOLVE_WORKSPACE_CALLS.with(|cell| cell.set(cell.get() + 1));
-        let resolved = match resolver.resolve_prepared_workspace_with_config(
-            prepared,
-            ResolverConfig {
-                std_root,
-                package_store_root: package_store_root.map(|p| p.to_string_lossy().to_string()),
-                c_imports: c_imports.clone(),
-                allowed_std_submodules,
-            },
-        ) {
-            Ok(resolved) => resolved,
-            Err(errors) => {
-                let diagnostics = unfinished
-                    .into_iter()
-                    .chain(errors.iter().map(|error| error.to_diagnostic()))
-                    .collect::<Vec<_>>();
+    #[cfg(test)]
+    LOAD_DIRECTORY_PACKAGE_CALLS.with(|cell| cell.set(cell.get() + 1));
+    let mut prepared = match pre_prepared {
+        Some(prepared) => prepared,
+        None => match prepare_analysis_entry_package(source_scope, formal_package_root) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                let mut diagnostics = parser_diags;
+                diagnostics.push(error.to_diagnostic());
                 return Ok(SemanticSnapshot {
-                    source_analysis_root: mapping.analysis_root.clone(),
-                    analyzed_analysis_root: analyzed_analysis_root.to_path_buf(),
-                    analyzed_path: Some(analyzed_document_path.to_path_buf()),
-                    analyzed_package_root: analyzed_package_root.map(Path::to_path_buf),
-                    source_document_path: mapping.document_path.clone(),
-                    source_package_root: mapping.package_root.clone(),
-                    active_fol_model: mapping.active_fol_model,
-                    active_internal_standard_aliases: mapping
-                        .active_internal_standard_aliases
-                        .clone(),
-                    fol_model_scope_unresolved: mapping.fol_model_scope_unresolved,
-                    compiler_diagnostics: diagnostics.clone(),
-                    diagnostics: diagnostics
-                        .iter()
-                        .filter(|diagnostic| {
-                            diagnostic_targets_path(diagnostic, analyzed_document_path)
-                        })
-                        .map(diagnostic_to_lsp)
-                        .collect(),
-                    resolved_workspace: None,
-                    typed_workspace: None,
-                    c_imports,
-                    proof_input: None,
-                    proof_outcome: Arc::new(super::proofs::ProofOutcomeCache::new()),
-                    span_index: std::sync::OnceLock::new(),
-                    asm_snapshot: None,
+                    diagnostics: in_document(&diagnostics),
+                    compiler_diagnostics: diagnostics,
+                    ..base
                 });
             }
-        };
+        },
+    };
 
-        let mut typechecker = Typechecker::with_config(TypecheckConfig {
-            capability_model: if mapping.fol_model_scope_unresolved {
-                TypecheckCapabilityModel::Core
-            } else {
-                mapping.active_fol_model.unwrap_or_default()
-            },
-        })
-        .with_c_imports(c_imports.clone());
-        #[cfg(test)]
-        TYPECHECK_WORKSPACE_CALLS.with(|cell| cell.set(cell.get() + 1));
-        let proof_input = super::proofs::collect_proof_input(&resolved);
-        match typechecker.check_resolved_workspace(resolved.clone()) {
-            Ok(typed_workspace) => {
-                let mut snapshot = SemanticSnapshot {
-                    source_analysis_root: mapping.analysis_root.clone(),
-                    analyzed_analysis_root: analyzed_analysis_root.to_path_buf(),
-                    analyzed_path: Some(analyzed_document_path.to_path_buf()),
-                    analyzed_package_root: analyzed_package_root.map(Path::to_path_buf),
-                    source_document_path: mapping.document_path.clone(),
-                    source_package_root: mapping.package_root.clone(),
-                    active_fol_model: mapping.active_fol_model,
-                    active_internal_standard_aliases: mapping
-                        .active_internal_standard_aliases
-                        .clone(),
-                    fol_model_scope_unresolved: mapping.fol_model_scope_unresolved,
-                    compiler_diagnostics: unfinished
-                        .iter()
-                        .chain(&stale_c_warnings)
-                        .cloned()
-                        .collect(),
-                    diagnostics: unfinished
-                        .iter()
-                        .filter(|diagnostic| {
-                            diagnostic_targets_path(diagnostic, analyzed_document_path)
-                        })
-                        .chain(stale_c_warnings.iter().filter(|diagnostic| {
-                            diagnostic_targets_path(diagnostic, &mapping.document_path)
-                        }))
-                        .map(diagnostic_to_lsp)
-                        .collect(),
-                    resolved_workspace: Some(resolved),
-                    typed_workspace: Some(typed_workspace),
-                    c_imports,
-                    proof_input,
-                    proof_outcome: Arc::new(super::proofs::ProofOutcomeCache::new()),
-                    span_index: std::sync::OnceLock::new(),
-                    asm_snapshot: None,
-                };
-                if !defer_proofs {
-                    snapshot.collect_proof_diagnostics();
-                }
-                Ok(snapshot)
-            }
-            Err(errors) => {
-                let diagnostics = unfinished
-                    .into_iter()
-                    .chain(errors.iter().map(|error| error.to_diagnostic()))
-                    .collect::<Vec<_>>();
-                Ok(SemanticSnapshot {
-                    source_analysis_root: mapping.analysis_root.clone(),
-                    analyzed_analysis_root: analyzed_analysis_root.to_path_buf(),
-                    analyzed_path: Some(analyzed_document_path.to_path_buf()),
-                    analyzed_package_root: analyzed_package_root.map(Path::to_path_buf),
-                    source_document_path: mapping.document_path.clone(),
-                    source_package_root: mapping.package_root.clone(),
-                    active_fol_model: mapping.active_fol_model,
-                    active_internal_standard_aliases: mapping
-                        .active_internal_standard_aliases
-                        .clone(),
-                    fol_model_scope_unresolved: mapping.fol_model_scope_unresolved,
-                    compiler_diagnostics: diagnostics.clone(),
-                    diagnostics: diagnostics
-                        .iter()
-                        .filter(|diagnostic| {
-                            diagnostic_targets_path(diagnostic, analyzed_document_path)
-                        })
-                        .map(diagnostic_to_lsp)
-                        .collect(),
-                    resolved_workspace: Some(resolved),
-                    typed_workspace: None,
-                    c_imports,
-                    proof_input,
-                    proof_outcome: Arc::new(super::proofs::ProofOutcomeCache::new()),
-                    span_index: std::sync::OnceLock::new(),
-                    asm_snapshot: None,
-                })
-            }
-        }
-    } else {
-        let (diagnostics, resolved_workspace) =
-            match parse_single_file_package(&mapping.document_path, &document.text)? {
-                Ok(syntax) => {
-                    let canonical_root = mapping
-                        .analysis_root
-                        .canonicalize()
-                        .unwrap_or_else(|_| mapping.analysis_root.clone());
-                    let display_name = mapping
-                        .document_path
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .and_then(fol_stream::sanitize_package_name)
-                        .unwrap_or_else(|| "main".to_string());
-                    let prepared = PreparedPackage::new(
-                        PackageIdentity {
-                            source_kind: PackageSourceKind::Entry,
-                            canonical_root: canonical_root.to_string_lossy().to_string(),
-                            display_name,
-                        },
-                        syntax,
-                    );
-                    match Resolver::new().resolve_prepared_workspace(prepared) {
-                        Ok(resolved) => (Vec::new(), Some(resolved)),
-                        Err(errors) => (errors.iter().map(|e| e.to_diagnostic()).collect(), None),
-                    }
-                }
-                Err(diagnostics) => (diagnostics, None),
-            };
-        let mut compiler_diagnostics = diagnostics;
-        let (typed_workspace, proof_input) = if let Some(resolved) = resolved_workspace.as_ref() {
-            let proof_input = super::proofs::collect_proof_input(resolved);
-            let mut typechecker = Typechecker::with_config(TypecheckConfig {
-                capability_model: mapping.active_fol_model.unwrap_or_default(),
+    let build_path = package_root.join("build.fol");
+    let mut has_non_internal_deps = false;
+    if build_path.is_file() {
+        if let Ok(mut meta) = fol_package::parse_package_metadata_from_build(&build_path) {
+            has_non_internal_deps = meta.dependencies.iter().any(|dep| {
+                !(dep.source_kind == fol_package::PackageDependencySourceKind::Internal
+                    && dep.target == "standard")
             });
-            match typechecker.check_resolved_workspace(resolved.clone()) {
-                Ok(typed) => (Some(typed), proof_input),
-                Err(errors) => {
-                    compiler_diagnostics.extend(errors.iter().map(|e| e.to_diagnostic()));
-                    (None, proof_input)
+            meta.dependencies.retain(|dep| {
+                if dep.source_kind == fol_package::PackageDependencySourceKind::Internal
+                    && dep.target == "standard"
+                {
+                    mapping
+                        .active_internal_standard_aliases
+                        .iter()
+                        .any(|alias| alias == &dep.alias)
+                } else {
+                    true
                 }
-            }
+            });
+            prepared.metadata = Some(meta);
+        }
+    }
+
+    let (declared_std, declared_store) =
+        read_workspace_root_overrides(mapping.workspace_root.as_deref());
+    let project_root = mapping
+        .workspace_root
+        .as_deref()
+        .unwrap_or(formal_package_root);
+    let overlay_store = package_root.join(".fol/pkg");
+    let package_store_root = if overlay_store.is_dir() && package_root != formal_package_root {
+        Some(overlay_store)
+    } else {
+        let env_store = std::env::var_os("FOL_PACKAGE_STORE_ROOT")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from);
+        let local_store = env_store
+            .or_else(|| declared_store.clone())
+            .or_else(|| {
+                let ws_store = project_root.join(".fol/pkg");
+                ws_store.is_dir().then_some(ws_store)
+            })
+            .or_else(|| {
+                let pkg_local = formal_package_root.join(".fol/pkg");
+                pkg_local.is_dir().then_some(pkg_local)
+            });
+        local_store.or_else(|| {
+            has_non_internal_deps
+                .then(|| {
+                    fol_package::effective_package_store_root(fol_package::StoreRootLayers {
+                        explicit: None,
+                        declared: declared_store.as_deref(),
+                        project_root: Some(project_root),
+                    })
+                    .filter(|p| p.is_dir())
+                })
+                .flatten()
+        })
+    };
+    let effective_std_root = fol_package::effective_std_root_path(fol_package::StdRootLayers {
+        explicit: None,
+        declared: declared_std.as_deref(),
+    });
+    let allow_std_resolution =
+        !mapping.active_internal_standard_aliases.is_empty() || has_non_internal_deps;
+    let std_root = allow_std_resolution
+        .then(|| {
+            effective_std_root
+                .as_ref()
+                .map(|p| p.to_string_lossy().to_string())
+        })
+        .flatten();
+    let allowed_std_submodules = if std::env::var_os("FOL_FULL_STD").is_none() {
+        effective_std_root.as_deref().and_then(|std_dir| {
+            fol_package::compute_needed_std_submodules(package_root, &prepared, std_dir)
+        })
+    } else {
+        None
+    };
+    let base = SemanticSnapshot {
+        std_root: effective_std_root,
+        ..base
+    };
+    #[cfg(test)]
+    RESOLVE_WORKSPACE_CALLS.with(|cell| cell.set(cell.get() + 1));
+    let resolved = match Resolver::new().resolve_prepared_workspace_with_config(
+        prepared,
+        ResolverConfig {
+            std_root,
+            package_store_root: package_store_root.map(|p| p.to_string_lossy().to_string()),
+            c_imports: c_imports.clone(),
+            allowed_std_submodules,
+        },
+    ) {
+        Ok(resolved) => resolved,
+        Err(errors) => {
+            let diagnostics = unfinished
+                .into_iter()
+                .chain(errors.iter().map(|error| error.to_diagnostic()))
+                .collect::<Vec<_>>();
+            return Ok(SemanticSnapshot {
+                diagnostics: in_document(&diagnostics),
+                compiler_diagnostics: diagnostics,
+                ..base
+            });
+        }
+    };
+
+    let mut typechecker = Typechecker::with_config(TypecheckConfig {
+        capability_model: if mapping.fol_model_scope_unresolved {
+            TypecheckCapabilityModel::Core
         } else {
-            (None, None)
-        };
-        let lsp_diagnostics = compiler_diagnostics
+            mapping.active_fol_model.unwrap_or_default()
+        },
+    })
+    .with_target_board(mapping.target_board)
+    .with_pointer_width(mapping.pointer_width)
+    .with_c_imports(c_imports);
+    #[cfg(test)]
+    TYPECHECK_WORKSPACE_CALLS.with(|cell| cell.set(cell.get() + 1));
+    let proof_input = super::proofs::collect_proof_input(&resolved);
+    let (typed, errors) = typechecker.check_resolved_workspace_partially(resolved.clone());
+    let has_type_errors = !errors.is_empty();
+    let mut compiler_diagnostics = unfinished;
+    let mut diagnostics = in_document(&compiler_diagnostics);
+    if has_type_errors {
+        let found: Vec<_> = errors.iter().map(|error| error.to_diagnostic()).collect();
+        diagnostics.extend(in_document(&found));
+        compiler_diagnostics.extend(found);
+    } else {
+        diagnostics.extend(
+            stale_c_warnings
+                .iter()
+                .filter(|diagnostic| diagnostic_targets_path(diagnostic, &mapping.document_path))
+                .map(diagnostic_to_lsp),
+        );
+        compiler_diagnostics.extend(stale_c_warnings);
+    }
+    Ok(SemanticSnapshot {
+        compiler_diagnostics,
+        diagnostics,
+        resolved_workspace: Some(resolved),
+        typed_workspace: Some(typed),
+        has_type_errors,
+        proof_input,
+        ..base
+    })
+}
+
+fn analyze_standalone_document(
+    document: &EditorDocument,
+    mapping: &EditorWorkspaceMapping,
+) -> EditorResult<SemanticSnapshot> {
+    let base = SemanticSnapshot::of_document(document, mapping);
+    let in_document = |diagnostics: &[Diagnostic]| -> Vec<crate::LspDiagnostic> {
+        diagnostics
             .iter()
             .filter(|diagnostic| diagnostic_targets_path(diagnostic, &mapping.document_path))
             .map(diagnostic_to_lsp)
-            .collect();
-        let mut snapshot = SemanticSnapshot {
-            source_analysis_root: mapping.analysis_root.clone(),
-            analyzed_analysis_root: mapping.analysis_root.clone(),
-            analyzed_path: Some(mapping.document_path.clone()),
-            analyzed_package_root: mapping.package_root.clone(),
-            source_document_path: mapping.document_path.clone(),
-            source_package_root: mapping.package_root.clone(),
-            active_fol_model: mapping.active_fol_model,
-            active_internal_standard_aliases: mapping.active_internal_standard_aliases.clone(),
-            fol_model_scope_unresolved: mapping.fol_model_scope_unresolved,
-            compiler_diagnostics,
-            diagnostics: lsp_diagnostics,
-            resolved_workspace,
-            typed_workspace,
-            c_imports: Vec::new(),
-            proof_input,
-            proof_outcome: Arc::new(super::proofs::ProofOutcomeCache::new()),
-            span_index: std::sync::OnceLock::new(),
-            asm_snapshot: None,
-        };
-        if snapshot.typed_workspace.is_some() && !defer_proofs {
-            snapshot.collect_proof_diagnostics();
+            .collect()
+    };
+    let failed = |diagnostics: Vec<Diagnostic>, base: SemanticSnapshot| SemanticSnapshot {
+        diagnostics: in_document(&diagnostics),
+        compiler_diagnostics: diagnostics,
+        ..base
+    };
+    let syntax = match parse_single_file_package(&mapping.document_path, &document.text)? {
+        Ok(syntax) => syntax,
+        Err(diagnostics) => return Ok(failed(diagnostics, base)),
+    };
+    let canonical_root = mapping
+        .analysis_root
+        .canonicalize()
+        .unwrap_or_else(|_| mapping.analysis_root.clone());
+    let display_name = mapping
+        .document_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .and_then(fol_stream::sanitize_package_name)
+        .unwrap_or_else(|| "main".to_string());
+    let prepared = PreparedPackage::new(
+        PackageIdentity {
+            source_kind: PackageSourceKind::Entry,
+            canonical_root: canonical_root.to_string_lossy().to_string(),
+            display_name,
+        },
+        syntax,
+    );
+    let resolved = match Resolver::new().resolve_prepared_workspace(prepared) {
+        Ok(resolved) => resolved,
+        Err(errors) => {
+            let diagnostics = errors.iter().map(|e| e.to_diagnostic()).collect();
+            return Ok(failed(diagnostics, base));
         }
-        Ok(snapshot)
-    }
+    };
+    let proof_input = super::proofs::collect_proof_input(&resolved);
+    let (typed, errors) = Typechecker::with_config(TypecheckConfig {
+        capability_model: mapping.active_fol_model.unwrap_or_default(),
+    })
+    .check_resolved_workspace_partially(resolved.clone());
+    let has_type_errors = !errors.is_empty();
+    let compiler_diagnostics: Vec<_> = errors.iter().map(|e| e.to_diagnostic()).collect();
+    Ok(SemanticSnapshot {
+        diagnostics: in_document(&compiler_diagnostics),
+        compiler_diagnostics,
+        resolved_workspace: Some(resolved),
+        typed_workspace: Some(typed),
+        has_type_errors,
+        proof_input,
+        ..base
+    })
 }
 
 /// Reads each C import's cached manifest from `.fol/abi/<alias>.folabi.json`.
@@ -833,7 +720,7 @@ pub(super) fn diagnostic_targets_path(diagnostic: &Diagnostic, path: &Path) -> b
         .unwrap_or(false)
 }
 
-fn parse_single_file_package(
+pub(super) fn parse_single_file_package(
     path: &Path,
     text: &str,
 ) -> EditorResult<Result<fol_parser::ast::ParsedPackage, Vec<Diagnostic>>> {
@@ -1006,7 +893,12 @@ pub(crate) struct SyntaxSpanIndex {
 }
 
 impl SyntaxSpanIndex {
-    pub(crate) fn build(program: &fol_resolver::ResolvedProgram) -> Self {
+    /// Indexes `program`. `document` is the file whose scopes are looked up,
+    /// with the text that was analyzed; the ends of its scopes are read off it.
+    pub(crate) fn build(
+        program: &fol_resolver::ResolvedProgram,
+        document: Option<(&Path, &str)>,
+    ) -> Self {
         let mut spans_by_file: std::collections::HashMap<String, Vec<SpanEntry>> =
             std::collections::HashMap::new();
         let mut scopes_by_file: std::collections::HashMap<String, Vec<ScopeEntry>> =
@@ -1038,7 +930,9 @@ impl SyntaxSpanIndex {
                     length: origin.length,
                     syntax_id,
                 });
-            if let Some(scope_id) = program.scope_for_syntax(syntax_id) {
+            let own = program.scope_for_syntax(syntax_id);
+            let bodies = program.body_scopes().get(&syntax_id);
+            for scope_id in own.into_iter().chain(bodies.into_iter().flatten().copied()) {
                 scopes_by_file
                     .entry(file.to_string())
                     .or_default()
@@ -1050,74 +944,16 @@ impl SyntaxSpanIndex {
                         scope_id,
                     });
             }
-            if let Some(body_scopes) = program.body_scopes().get(&syntax_id) {
-                for &scope_id in body_scopes {
-                    scopes_by_file
-                        .entry(file.to_string())
-                        .or_default()
-                        .push(ScopeEntry {
-                            line,
-                            col: start_character,
-                            end_line: u32::MAX,
-                            end_col: u32::MAX,
-                            scope_id,
-                        });
-                }
-            }
         }
         for spans in spans_by_file.values_mut() {
             spans.sort_by_key(|e| (e.line, e.start_character));
         }
-        for (file, scopes) in scopes_by_file.iter_mut() {
-            if let Ok(text) = fol_stream::read_source_text(Path::new(file)) {
-                let mut pairs: Vec<((u32, u32), (u32, u32))> = Vec::new();
-                let mut stack: Vec<(u32, u32)> = Vec::new();
-                for event in crate::source_scan::brace_events(&text) {
-                    let pos = (event.position.line, event.position.character);
-                    match event.kind {
-                        crate::source_scan::BraceKind::Open => stack.push(pos),
-                        crate::source_scan::BraceKind::Close => {
-                            if let Some(open) = stack.pop() {
-                                pairs.push((open, pos));
-                            }
-                        }
-                    }
-                }
-                for entry in scopes.iter_mut() {
-                    let is_root = matches!(
-                        program.scope(entry.scope_id).map(|s| &s.kind),
-                        Some(
-                            fol_resolver::ScopeKind::ProgramRoot { .. }
-                                | fol_resolver::ScopeKind::NamespaceRoot { .. }
-                                | fol_resolver::ScopeKind::SourceUnitRoot { .. }
-                        )
-                    );
-                    if is_root {
-                        continue;
-                    }
-                    let start = (entry.line, entry.col);
-                    // Prefer the smallest enclosing brace block that contains `start`
-                    // (for `if`/`else`/`when`/`loop` body scopes anchored on their first stmt),
-                    // or if `start` is a routine header before its `{`, the first brace block
-                    // opening after `start` (not nested inside an earlier sibling block).
-                    let enclosing = pairs
-                        .iter()
-                        .filter(|&&(open, close)| open <= start && start <= close)
-                        .min_by_key(|&&(open, close)| (close.0 - open.0, close.1));
-                    let next_open = pairs
-                        .iter()
-                        .filter(|&&(open, _)| open >= start)
-                        .min_by_key(|&&(open, _)| open);
-                    let chosen = match program.scope(entry.scope_id).map(|s| &s.kind) {
-                        Some(fol_resolver::ScopeKind::Routine) => next_open.or(enclosing),
-                        _ => enclosing.or(next_open),
-                    };
-                    if let Some(&(_, close)) = chosen {
-                        entry.end_line = close.0;
-                        entry.end_col = close.1;
-                    }
-                }
+        if let Some((path, text)) = document {
+            if let Some(scopes) = scopes_by_file.get_mut(path.to_string_lossy().as_ref()) {
+                close_scopes(program, scopes, text);
             }
+        }
+        for scopes in scopes_by_file.values_mut() {
             scopes.sort_by_key(|e| (e.line, e.col));
         }
         Self {
@@ -1187,32 +1023,53 @@ impl SyntaxSpanIndex {
     }
 }
 
-pub(super) fn syntax_at_position(
-    program: &fol_resolver::ResolvedProgram,
-    path: &Path,
-    position: crate::LspPosition,
-) -> Option<fol_parser::ast::SyntaxNodeId> {
-    let path_text = path.to_string_lossy();
-    let mut best: Option<(fol_parser::ast::SyntaxNodeId, usize)> = None;
-    for (syntax_id, origin) in program.syntax_index().iter() {
-        let Some(file) = origin.file.as_deref() else {
-            continue;
-        };
-        if file != path_text.as_ref() {
-            continue;
-        }
-        let start_line = origin.line.saturating_sub(1) as u32;
-        let start_character = origin.column.saturating_sub(1) as u32;
-        let end_character = start_character + origin.length.max(1) as u32;
-        let contains = position.line == start_line
-            && position.character >= start_character
-            && position.character < end_character;
-        if contains {
-            match best {
-                Some((_, current_len)) if current_len <= origin.length => {}
-                _ => best = Some((syntax_id, origin.length)),
+/// Ends every scope of `scopes` at the closing brace of its block in `text`.
+fn close_scopes(program: &fol_resolver::ResolvedProgram, scopes: &mut [ScopeEntry], text: &str) {
+    let mut pairs: Vec<((u32, u32), (u32, u32))> = Vec::new();
+    let mut stack: Vec<(u32, u32)> = Vec::new();
+    for event in crate::source_scan::brace_events(text) {
+        let pos = (event.position.line, event.position.character);
+        match event.kind {
+            crate::source_scan::BraceKind::Open => stack.push(pos),
+            crate::source_scan::BraceKind::Close => {
+                if let Some(open) = stack.pop() {
+                    pairs.push((open, pos));
+                }
             }
         }
     }
-    best.map(|(syntax_id, _)| syntax_id)
+    for entry in scopes {
+        let kind = program.scope(entry.scope_id).map(|s| &s.kind);
+        if matches!(
+            kind,
+            Some(
+                fol_resolver::ScopeKind::ProgramRoot { .. }
+                    | fol_resolver::ScopeKind::NamespaceRoot { .. }
+                    | fol_resolver::ScopeKind::SourceUnitRoot { .. }
+            )
+        ) {
+            continue;
+        }
+        let start = (entry.line, entry.col);
+        // Prefer the smallest enclosing brace block that contains `start`
+        // (for `if`/`else`/`when`/`loop` body scopes anchored on their first stmt),
+        // or if `start` is a routine header before its `{`, the first brace block
+        // opening after `start` (not nested inside an earlier sibling block).
+        let enclosing = pairs
+            .iter()
+            .filter(|&&(open, close)| open <= start && start <= close)
+            .min_by_key(|&&(open, close)| (close.0 - open.0, close.1));
+        let next_open = pairs
+            .iter()
+            .filter(|&&(open, _)| open >= start)
+            .min_by_key(|&&(open, _)| open);
+        let chosen = match kind {
+            Some(fol_resolver::ScopeKind::Routine) => next_open.or(enclosing),
+            _ => enclosing.or(next_open),
+        };
+        if let Some(&(_, close)) = chosen {
+            entry.end_line = close.0;
+            entry.end_col = close.1;
+        }
+    }
 }

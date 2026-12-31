@@ -106,3 +106,217 @@ fn phase7_completions_include_self_aliases_and_strip_leading_overrides() {
         assert!(shells.contains(&sh.to_string()), "missing shell {sh}");
     }
 }
+
+struct Shell {
+    name: &'static str,
+    program: std::path::PathBuf,
+    script: std::path::PathBuf,
+    home: fol_testkit::TempFixture,
+}
+
+/// The first program of this name that can complete. Some builds of bash that
+/// only run scripts have no `compgen`.
+fn installed(name: &str) -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let probe = if name == "bash" { "type compgen" } else { ":" };
+    std::env::split_paths(&path)
+        .map(|directory| directory.join(name))
+        .find(|program| {
+            std::process::Command::new(program)
+                .args(["-c", probe])
+                .output()
+                .is_ok_and(|output| output.status.success())
+        })
+}
+
+fn installed_shells() -> Vec<Shell> {
+    let mut shells = Vec::new();
+    for (name, script) in [
+        ("bash", generate_bash_completion_script().unwrap()),
+        ("zsh", generate_zsh_completion_script().unwrap()),
+        ("fish", generate_fish_completion_script().unwrap()),
+    ] {
+        let Some(program) = installed(name) else {
+            continue;
+        };
+        let home = fol_testkit::TempFixture::new(&format!("completion_{name}"));
+        std::fs::create_dir_all(home.path().join("sub dir")).unwrap();
+        std::fs::write(home.path().join("a file.fol"), "").unwrap();
+        let path = home.path().join("script");
+        std::fs::write(&path, script).unwrap();
+        shells.push(Shell {
+            name,
+            program,
+            script: path,
+            home,
+        });
+    }
+    shells
+}
+
+impl Shell {
+    /// What the shell offers for the last word of a command line.
+    fn complete(&self, line: &[&str]) -> Vec<String> {
+        let script = self.script.display();
+        let quoted = line
+            .iter()
+            .map(|word| format!("'{word}'"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let last = line.len() - 1;
+        let program = match self.name {
+            "bash" => format!(
+                "source '{script}'; COMP_WORDS=({quoted}); COMP_CWORD={last}; _fol; \
+                 printf '%s\\n' \"${{COMPREPLY[@]}}\""
+            ),
+            "zsh" => format!(
+                "compdef() {{ :; }}; compset() {{ :; }}\n\
+                 compadd() {{ shift; print -l -- \"$@\"; }}\n\
+                 _files() {{ print -l -- \"$1\" *(N); }}\n\
+                 _describe() {{ print -l -- ${{(P)2}}; }}\n\
+                 source '{script}'; words=({quoted}); CURRENT={}; _fol",
+                last + 1
+            ),
+            _ => format!("source '{script}'; complete -C '{}'", line.join(" ")),
+        };
+        let output = std::process::Command::new(&self.program)
+            .args(match self.name {
+                "bash" => &["--norc", "--noprofile"][..],
+                "zsh" => &["-f"],
+                _ => &["--no-config"],
+            })
+            .args(["-c", &program])
+            .current_dir(self.home.path())
+            .env("HOME", self.home.path())
+            .env("XDG_CONFIG_HOME", self.home.path())
+            .env("XDG_DATA_HOME", self.home.path())
+            .env("TERM", "dumb")
+            .output()
+            .unwrap();
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(errors.is_empty(), "{} {line:?}: {errors}", self.name);
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(|line| line.split('\t').next().unwrap_or("").to_string())
+            .filter(|line| !line.is_empty())
+            .collect()
+    }
+
+    fn assert_offers(&self, line: &[&str], wanted: &[&str], unwanted: &[&str]) {
+        let offered = self.complete(line);
+        let has = |word: &str| {
+            offered
+                .iter()
+                .any(|offer| offer == word || offer.starts_with(&format!("{word}:")))
+        };
+        for word in wanted {
+            assert!(
+                has(word),
+                "{} {line:?}: no {word} in {offered:?}",
+                self.name
+            );
+        }
+        for word in unwanted {
+            assert!(!has(word), "{} {line:?}: {word} in {offered:?}", self.name);
+        }
+    }
+}
+
+#[test]
+fn shells_offer_the_commands_and_flags_of_the_command_line() {
+    for shell in installed_shells() {
+        shell.assert_offers(
+            &["fol", ""],
+            &["work", "tool", "self"],
+            &["format", "--json"],
+        );
+        for before in [
+            &["fol", "tool"][..],
+            &["fol", "t"],
+            &["fol", "+0.9.3", "tool"],
+            &["fol", "--output", "json", "--release", "tool"],
+        ] {
+            let mut line = before.to_vec();
+            line.push("");
+            shell.assert_offers(&line, &["format", "editor-setup"], &["work", "build"]);
+        }
+        shell.assert_offers(
+            &["fol", "tool", "format", "--"],
+            &["--check", "--diff", "--stdin", "--json", "--help"],
+            &["--release", "--locked", "--apply"],
+        );
+        shell.assert_offers(
+            &["folc", "code", "b", "--"],
+            &["--locked", "--sanitize", "--keep-build-dir", "--release"],
+            &["--check", "--stdin", "--proof-only"],
+        );
+        shell.assert_offers(
+            &["fol", "tool", "asm", "assemble", "-"],
+            &["--out", "-o", "--target"],
+            &["--routine", "--check"],
+        );
+        shell.assert_offers(
+            &["fol", "--"],
+            &["--version", "--dump-lowered"],
+            &["--check"],
+        );
+        shell.assert_offers(
+            &["fol", "tool", "abi", ""],
+            &["inspect", "check", "package"],
+            &["disasm"],
+        );
+    }
+}
+
+#[test]
+fn shells_offer_the_values_of_a_flag_and_the_files_of_an_operand() {
+    for shell in installed_shells() {
+        shell.assert_offers(
+            &["fol", "tool", "format", "--output", ""],
+            &["human", "plain", "json"],
+            &["a file.fol", "--check"],
+        );
+        shell.assert_offers(
+            &["fol", "code", "build", "--profile", "re"],
+            &["release"],
+            &["json"],
+        );
+        shell.assert_offers(
+            &["fol", "tool", "completion", ""],
+            &["bash", "zsh", "fish"],
+            &["a file.fol"],
+        );
+        assert_eq!(
+            shell.complete(&["fol", "code", "build", "--target", ""]),
+            Vec::<String>::new(),
+            "{} offers something for free text",
+            shell.name
+        );
+        let files = shell.complete(&["fol", "tool", "format", "--check", "a"]);
+        let files = files
+            .iter()
+            .any(|file| file.replace('\\', "") == "a file.fol");
+        assert!(files, "{} offers no files", shell.name);
+    }
+}
+
+#[test]
+fn bash_and_fish_complete_a_value_behind_an_equals_sign() {
+    for shell in installed_shells() {
+        match shell.name {
+            "bash" => {
+                shell.assert_offers(
+                    &["fol", "tool", "--output", "=", "js"],
+                    &["json"],
+                    &["plain"],
+                );
+                shell.assert_offers(&["fol", "tool", "--output", "="], &["json", "plain"], &[]);
+                shell.assert_offers(&["fol", "tool", "--output=js"], &["--output=json"], &[]);
+            }
+            "fish" => {
+                shell.assert_offers(&["fol", "tool", "--output=js"], &["--output=json"], &[]);
+            }
+            _ => {}
+        }
+    }
+}

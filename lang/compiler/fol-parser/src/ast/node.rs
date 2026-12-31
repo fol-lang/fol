@@ -501,6 +501,20 @@ pub enum AstNode {
 }
 
 impl AstNode {
+    /// Whether this is `{}`, with nothing but comments between the braces.
+    pub fn is_empty_block(&self) -> bool {
+        matches!(self, AstNode::Block { statements, .. }
+            if statements.iter().all(|node| matches!(node, AstNode::Comment { .. })))
+    }
+
+    /// The literal `{}`.
+    pub fn empty_literal() -> Self {
+        AstNode::ContainerLiteral {
+            container_type: ContainerType::Array,
+            elements: Vec::new(),
+        }
+    }
+
     pub fn declaration_visibility(&self) -> Option<ParsedDeclVisibility> {
         match self {
             AstNode::VarDecl { options, .. }

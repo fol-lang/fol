@@ -97,39 +97,26 @@ impl PackageGitSourceSession {
         };
         let uses_default = git.selector.rev.is_none()
             && git.selector.tag.is_none()
-            && git.selector.branch.is_none()
-            && git.selector.semver.is_none();
+            && git.selector.branch.is_none();
 
         let cache_root = git_cache_path(&self.cache_base_root, locator);
         let _lock = RepositoryLock::acquire(&cache_root, locator)?;
         if cache_root.is_dir() {
             if !options.offline {
-                let default_fetch = [
-                    "fetch",
-                    "--atomic",
-                    "--tags",
-                    "--prune",
-                    "--prune-tags",
+                // A tag that moved or vanished upstream does so here as well.
+                let mut fetch = vec!["fetch", "--prune", "--no-tags"];
+                if uses_default {
+                    fetch.push("--atomic");
+                }
+                fetch.extend([
                     "origin",
                     "+refs/heads/*:refs/remotes/origin/*",
+                    "+refs/tags/*:refs/tags/*",
                     FETCH_DEFAULT_HEAD,
-                ];
-                let selected_fetch = [
-                    "fetch",
-                    "--tags",
-                    "--prune",
-                    "--prune-tags",
-                    "origin",
-                    "+refs/heads/*:refs/remotes/origin/*",
-                    FETCH_DEFAULT_HEAD,
-                ];
+                ]);
                 run_git(
                     Some(&cache_root),
-                    if uses_default {
-                        &default_fetch
-                    } else {
-                        &selected_fetch
-                    },
+                    &fetch,
                     locator,
                     if options.refresh {
                         "refresh from source cache"
@@ -222,6 +209,85 @@ impl PackageGitSourceSession {
         .map(|value| value.trim().to_string())
     }
 
+    /// Where the local cache last saw a tag, without asking the repository.
+    pub fn cached_tag_revision(&self, locator: &PackageLocator, tag: &str) -> Option<String> {
+        let cache_root = git_cache_path(&self.cache_base_root, locator);
+        let known = cache_root.is_dir();
+        known.then(|| self.resolve_tag_revision(locator, &cache_root, tag).ok())?
+    }
+
+    /// Undoes edits in a checked-out revision. True when there were any.
+    pub fn restore_checkout(
+        &self,
+        locator: &PackageLocator,
+        revision: &str,
+    ) -> Result<bool, PackageError> {
+        let checkout = git_store_path(&self.store_base_root, locator, revision);
+        if !checkout.join(".git").exists() {
+            return Ok(false);
+        }
+        let is_right = || {
+            let ask = |args: &[&str]| {
+                run_git_capture(Some(&checkout), args, locator, "check a pinned revision")
+            };
+            let head = ask(&["rev-parse", "HEAD"])?;
+            let edits = ask(&[
+                "status",
+                "--porcelain",
+                "--ignored",
+                "--untracked-files=normal",
+                "--",
+                ".",
+                ":!.fol",
+            ])?;
+            Ok::<bool, PackageError>(head.trim() == revision && edits.is_empty())
+        };
+        if is_right().unwrap_or(true) {
+            return Ok(false);
+        }
+        let _lock =
+            RepositoryLock::acquire(&git_cache_path(&self.cache_base_root, locator), locator)?;
+        for args in [
+            ["checkout", "--force", revision, "--"],
+            ["clean", "-ffdxq", "--", "."],
+        ] {
+            run_git(
+                Some(&checkout),
+                &args,
+                locator,
+                "restore an edited pinned revision",
+            )?;
+        }
+        Ok(true)
+    }
+
+    /// Asks the repository for one commit that none of its branches and tags
+    /// lead to any more.
+    fn fetch_lost_revision(
+        &self,
+        locator: &PackageLocator,
+        cache_root: &Path,
+        revision: &str,
+    ) -> Result<(), PackageError> {
+        let commit = format!("{revision}^{{commit}}");
+        let known = run_git_capture(
+            Some(cache_root),
+            &["rev-parse", "--verify", "--end-of-options", commit.as_str()],
+            locator,
+            "check pinned revision",
+        );
+        if known.is_ok() {
+            return Ok(());
+        }
+        let _lock = RepositoryLock::acquire(cache_root, locator)?;
+        run_git(
+            Some(cache_root),
+            &["fetch", "--no-tags", "--", "origin", revision],
+            locator,
+            "find the pinned revision, which no branch or tag leads to",
+        )
+    }
+
     pub fn resolve_revision(
         &self,
         locator: &PackageLocator,
@@ -236,28 +302,6 @@ impl PackageGitSourceSession {
                 ),
             )
         })?;
-        if let Some(semver_raw) = &git.selector.semver {
-            let req = crate::SemverReq::parse(semver_raw).ok_or_else(|| {
-                PackageError::new(
-                    PackageErrorKind::InvalidInput,
-                    format!(
-                        "git dependency '{}' has invalid semver requirement '{}'",
-                        locator.raw, semver_raw
-                    ),
-                )
-            })?;
-            let tags = self.list_tags(locator, cache_root)?;
-            let Some((tag, _)) = crate::select_mvs_tag(&[req], &tags) else {
-                return Err(PackageError::new(
-                    PackageErrorKind::InvalidInput,
-                    format!(
-                        "git dependency '{}' has no tag matching semver constraint '{}'",
-                        locator.raw, semver_raw
-                    ),
-                ));
-            };
-            return self.resolve_tag_revision(locator, cache_root, &tag);
-        }
         let spec = if let Some(rev) = &git.selector.rev {
             validate_git_ref_arg("rev", rev, locator)?;
             format!("{rev}^{{commit}}")
@@ -290,7 +334,7 @@ impl PackageGitSourceSession {
         .map(|value| value.trim().to_string())
     }
 
-    fn verify_selected_revision(
+    pub fn verify_selected_revision(
         &self,
         locator: &PackageLocator,
         selected_revision: &str,
@@ -353,7 +397,11 @@ impl PackageGitSourceSession {
             let cache_root = if cache_has_rev {
                 local_cache
             } else {
-                self.sync_source_cache_with_options(locator, options)?
+                let cache_root = self.sync_source_cache_with_options(locator, options)?;
+                if !options.offline {
+                    self.fetch_lost_revision(locator, &cache_root, trimmed_rev)?;
+                }
+                cache_root
             };
             (cache_root, trimmed_rev.to_string())
         } else {
@@ -566,17 +614,36 @@ fn publish(
         .map_err(|error| wrap_git_failure(action, locator, error.to_string()))
 }
 
+/// A git call that works on `cwd` and on nothing else: a git hook, for one,
+/// names its own repository in the environment.
+fn git_command(cwd: Option<&Path>, args: &[&str]) -> Command {
+    let mut command = Command::new("git");
+    command.args(args);
+    for name in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+        "GIT_PREFIX",
+    ] {
+        command.env_remove(name);
+    }
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    command
+}
+
 fn run_git(
     cwd: Option<&Path>,
     args: &[&str],
     locator: &PackageLocator,
     action: &str,
 ) -> Result<(), PackageError> {
-    let mut command = Command::new("git");
-    command.args(args);
-    if let Some(cwd) = cwd {
-        command.current_dir(cwd);
-    }
+    let mut command = git_command(cwd, args);
     let output = command
         .output()
         .map_err(|error| wrap_git_failure(action, locator, error.to_string()))?;
@@ -596,11 +663,7 @@ fn run_git_capture(
     locator: &PackageLocator,
     action: &str,
 ) -> Result<String, PackageError> {
-    let mut command = Command::new("git");
-    command.args(args);
-    if let Some(cwd) = cwd {
-        command.current_dir(cwd);
-    }
+    let mut command = git_command(cwd, args);
     let output = command
         .output()
         .map_err(|error| wrap_git_failure(action, locator, error.to_string()))?;
@@ -649,7 +712,6 @@ mod tests {
                 branch: None,
                 tag: Some("v1".to_string()),
                 rev: None,
-                semver: None,
                 hash: None,
             },
         );
@@ -884,7 +946,6 @@ mod tests {
                 branch: Some("main".to_string()),
                 tag: None,
                 rev: None,
-                semver: None,
                 hash: Some(expected_revision.clone()),
             },
         );
@@ -914,7 +975,6 @@ mod tests {
                 branch: None,
                 tag: Some("v0.1.0".to_string()),
                 rev: None,
-                semver: None,
                 hash: None,
             },
         );
@@ -925,6 +985,64 @@ mod tests {
 
         assert_eq!(materialization.selected_revision, expected_revision);
         std::fs::remove_dir_all(temp_root).ok();
+    }
+
+    #[test]
+    fn the_cache_follows_moved_and_deleted_tags_and_keeps_pinned_commits() {
+        let temp_root = temp_root("moved_tags");
+        let remote = temp_root.join("remote");
+        create_package_repo(&remote, "0.1.0");
+        let first = git_output(&remote, &["rev-parse", "HEAD"]);
+        let locator = parse_package_locator(&format!("git+file://{}", remote.display())).unwrap();
+        let session =
+            PackageGitSourceSession::new(temp_root.join("cache"), temp_root.join("store"));
+        let sync = || {
+            let cache = session.sync_source_cache_with_options(&locator, Default::default());
+            session.list_tags(&locator, &cache.unwrap()).unwrap()
+        };
+        git(&remote, &["tag", "v0.1.1"]);
+        assert_eq!(sync(), ["v0.1.0", "v0.1.1"]);
+
+        git(&remote, &["tag", "-d", "v0.1.1"]);
+        git(&remote, &["checkout", "--orphan", "again"]);
+        git(&remote, &["commit", "--no-gpg-sign", "-m", "test: rewrite"]);
+        git(&remote, &["branch", "-D", "main"]);
+        git(&remote, &["tag", "-f", "v0.1.0"]);
+        assert_eq!(sync(), ["v0.1.0"]);
+        let moved = session.cached_tag_revision(&locator, "v0.1.0");
+        assert_eq!(moved, Some(git_output(&remote, &["rev-parse", "HEAD"])));
+
+        git(
+            &remote,
+            &["config", "uploadpack.allowAnySHA1InWant", "true"],
+        );
+        std::fs::remove_dir_all(temp_root.join("cache")).unwrap();
+        let pinned = session
+            .materialize_revision_with_options(&locator, &first, Default::default())
+            .expect("a commit without a branch or tag is still there");
+        assert_eq!(pinned.selected_revision, first);
+    }
+
+    #[test]
+    fn an_edited_checkout_is_restored() {
+        let temp_root = temp_root("edited");
+        let remote = temp_root.join("remote");
+        create_package_repo(&remote, "0.1.0");
+        let locator = parse_package_locator(&format!("git+file://{}", remote.display())).unwrap();
+        let session =
+            PackageGitSourceSession::new(temp_root.join("cache"), temp_root.join("store"));
+        let made = session.materialize_selected_revision(&locator).unwrap();
+        let restore = || session.restore_checkout(&locator, &made.selected_revision);
+        assert!(!restore().unwrap());
+
+        let source = made.store_root.join("src/lib.fol");
+        let original = std::fs::read_to_string(&source).unwrap();
+        std::fs::write(&source, "edited").unwrap();
+        std::fs::write(made.store_root.join("src/extra.fol"), "extra").unwrap();
+        assert!(restore().unwrap());
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), original);
+        assert!(!made.store_root.join("src/extra.fol").exists());
+        assert!(!restore().unwrap());
     }
 
     #[test]
@@ -943,7 +1061,6 @@ mod tests {
                 branch: Some("main".to_string()),
                 tag: None,
                 rev: None,
-                semver: None,
                 hash: Some("deadbeef".to_string()),
             },
         );

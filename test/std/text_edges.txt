@@ -1,0 +1,45 @@
+to_bytes=68c3a9
+from_bytes=hé
+valid=true
+broken=false
+from broken=
+crc32=cbf43926
+crc32 raw=86cc8503
+base64 QQ===41 "A"
+base64 QR===error base64 text has unused bits that are not zero ""
+base64 QUI==4142 "AB"
+base64 QUJ==error base64 text has unused bits that are not zero ""
+base64 QUJD=414243 "ABC"
+base64 /w===ff ""
+base64 = ""
+base64 Q====error invalid base64 character ""
+base64 QQ==error base64 length must be a multiple of 4 ""
+base64 QQ==QQ===error invalid base64 character ""
+base64 Q Q==error invalid base64 character ""
+wrap 9=[one two][three][four]3
+wrap 12=[first line][second line][of text][][last]5
+wrap 10=[a][b]2
+wrap 6=[extrao][rdinar][ily][long]4
+wrap 4=[ab][abcd][efgh][cd]4
+wrap 5=[日本][語文][x]3
+wrap 1=[日][本]2
+wrap 2=[éé][é]2
+wrap 5=[]0
+wrap 5=[]1
+wrap 0=[as is]1
+up=../b/c
+same=.
+down=b/c
+out of base=../../x
+both out=../x
+unknown=error the relative path depends on the current folder
+unknown deeper=error the relative path depends on the current folder
+folded=error the relative path depends on the current folder
+mixed=error the relative path depends on the current folder
+mixed back=error the relative path depends on the current folder
+above root=../a
+os_int=true
+group 0=9
+group 1=12
+group 2=7
+one group=200000 199999

@@ -1,0 +1,61 @@
+use std: pkg = {"std"};
+
+typ Held: ent = {
+    con LIST: vec[str];
+    con TEXT: str;
+    con DEEP: vec[Held];
+};
+typ Box: rec = { held: Held, n: int };
+
+// An arm that keeps, hands on or changes its payload has a value of its own.
+fun taken(value[bor]: Held): vec[str] = {
+    when(value) {
+        is(Held::LIST(items)) { var[mut] own: vec[str] = items; own.push("new"); return own; }
+        is(Held::TEXT(text)) { return {text}; }
+        is(Held::DEEP(inner)) { return taken([bor]inner[0]); }
+    }
+};
+fun handed(items: vec[str]): int = { return .len(items); };
+fun counted(value[bor]: Held): int = {
+    when(value) {
+        is(Held::LIST(items)) { return handed(items); }
+        is(Held::DEEP(inner)) {
+            when(inner[0]) { is(Held::TEXT(text)) { return .len(text); } * { return counted([bor]inner[0]); } }
+        }
+        * { return 0; }
+    }
+};
+pro changed(box[mut, bor]: Box): non = {
+    when(box.held) {
+        is(Held::LIST(items)) {
+            box.held = Held::TEXT("replaced");
+            .echo(.len(items));
+            .echo(items[0]);
+        }
+        * { .echo("other"); }
+    };
+    return;
+};
+fun joined(items: vec[str]): str = {
+    var[mut] out: str = "";
+    each (item in items) { out = out + item + ","; };
+    return out;
+};
+
+pro[] main(): int = {
+    var list: Held = Held::LIST({"a" + .int_to_str(1), "b" + .int_to_str(2)});
+    var text: Held = Held::TEXT("text" + .int_to_str(3));
+    var deep: Held = Held::DEEP({[cln]text, [cln]list});
+    .echo(joined(taken([bor]list))); .echo(joined(taken([bor]list)));
+    .echo(joined(taken([bor]text))); .echo(joined(taken([bor]deep)));
+    .echo(counted([bor]list)); .echo(counted([bor]deep));
+    var[mut] box: Box = { held = [mov]list, n = 1 };
+    changed([mut, bor]box); changed([mut, bor]box);
+    var[mut] owner: Held = Held::LIST({"x" + .int_to_str(9)});
+    when(owner) {
+        is(Held::LIST(items)) { owner = Held::TEXT("gone"); .echo(joined(items)); }
+        * {}
+    };
+    when(owner) { is(Held::TEXT(now)) { .echo(now); } * {} };
+    return 0;
+};

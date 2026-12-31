@@ -12,5 +12,5 @@
 (seg_decl name: (identifier) @name) @definition.module
 (std_decl name: (identifier) @name) @definition.interface
 (call_expr callee: (identifier) @name) @reference.call
-(call_expr callee: (field_access field: (identifier) @name)) @reference.call
+(call_expr callee: (field_access field: [(identifier) (keyword_name)] @name)) @reference.call
 (call_expr callee: (qualified_path segment: (identifier) @name .)) @reference.call

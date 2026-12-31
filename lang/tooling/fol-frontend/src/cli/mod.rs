@@ -16,4 +16,4 @@ pub use args::{
     PackCommand, PackSubcommand, ProofCommand, ProofSubcommand, RunCommand, TestCommand,
     ToolCommand, ToolSubcommand, TreeSubcommand, UnitCommand, UpdateCommand, WorkSubcommand,
 };
-pub use parser::{FrontendCli, ParseError, ParseErrorKind};
+pub use parser::{requested_output_mode, FrontendCli, ParseError, ParseErrorKind};

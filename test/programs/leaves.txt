@@ -1,0 +1,9 @@
+0
+1
+2
+3
+30
+name 10
+name 10
+name 20
+exit 0

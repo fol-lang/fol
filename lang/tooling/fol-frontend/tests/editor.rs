@@ -579,10 +579,10 @@ fn editor_references_command_can_exclude_declarations() {
 }
 
 #[test]
-fn editor_rename_command_surfaces_safe_boundary_failures() {
-    let root = temp_root("rename_multipackage_boundary");
+fn editor_rename_command_edits_dependent_packages() {
+    let root = temp_root("rename_multipackage");
     write_cross_package_rename_fixture(&root);
-    let error = run_command_from_args_in_dir(
+    let (_, renamed) = run_command_from_args_in_dir(
         [
             "fol",
             "tool",
@@ -596,16 +596,14 @@ fn editor_rename_command_surfaces_safe_boundary_failures() {
         ],
         &root,
     )
-    .expect_err("cross-package rename should stay outside the safe boundary");
-    let json = fol_frontend::FrontendOutput::new(fol_frontend::FrontendOutputConfig {
-        mode: fol_frontend::OutputMode::Json,
-    })
-    .render_error(&error)
-    .expect("json render should succeed");
-
-    let parsed: fol_json::Value = fol_json::from_str(&json).expect("rendered error should be json");
-    assert_eq!(parsed["diagnostics"][0]["code"], "F1004");
-    assert!(json.contains("same-file symbols only"));
+    .expect("a symbol of another workspace package should rename");
+    for part in [
+        "shared/lib.fol:1:10-1:16->entry",
+        "app/src/main.fol:4:20-4:26->entry",
+        "touched_files=2",
+    ] {
+        assert!(renamed.summary.contains(part), "{}", renamed.summary);
+    }
 
     fs::remove_dir_all(root).ok();
 }
@@ -884,6 +882,11 @@ fn editor_lsp_reports_workspace_guidance_when_no_root_is_present() {
 fn editor_rename_json_error_stays_snapshot_stable() {
     let root = temp_root("rename_json_error_snapshot");
     write_cross_package_rename_fixture(&root);
+    fs::write(
+        root.join("shared/more.fol"),
+        "fun[exp] entry(): int = {\n    return 8;\n};\n",
+    )
+    .expect("should write a clashing routine");
     let error = run_command_from_args_in_dir(
         [
             "fol",
@@ -900,7 +903,7 @@ fn editor_rename_json_error_stays_snapshot_stable() {
         ],
         &root,
     )
-    .expect_err("cross-package rename should stay outside the safe boundary");
+    .expect_err("a rename to a taken name should be refused");
     let rendered = fol_frontend::FrontendOutput::new(fol_frontend::FrontendOutputConfig {
         mode: fol_frontend::OutputMode::Json,
     })
@@ -910,10 +913,11 @@ fn editor_rename_json_error_stays_snapshot_stable() {
 
     let diagnostic = &parsed["diagnostics"][0];
     assert_eq!(diagnostic["code"], "F1004");
-    assert_eq!(
-        diagnostic["message"],
-        "rename currently supports same-file symbols only"
-    );
+    let message = diagnostic["message"].as_str().unwrap_or_default();
+    assert!(message.starts_with("rename refused: "), "{message}");
+    assert!(message.contains("duplicate symbol 'entry'"), "{message}");
+    assert!(message.contains("more.fol:1:10"), "{message}");
+    assert!(!message.contains("Some("), "{message}");
 
     fs::remove_dir_all(root).ok();
 }
@@ -1042,4 +1046,58 @@ fn phase7_cli_help_json_payloads_and_rename_apply() {
     assert!(updated.contains("return compute();"), "{updated}");
 
     fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn format_reports_its_files_in_json() {
+    let root = temp_root("format_json");
+    fs::create_dir_all(root.join("src")).unwrap();
+    let path = root.join("src/main.fol");
+    fs::write(&path, "fun[] main(): int = {\nreturn 0;\n};\n").unwrap();
+    fs::write(root.join("src/lib.fol"), "var a: int = 1;\n").unwrap();
+    let path = path.canonicalize().unwrap().display().to_string();
+    let payload = |args: &[&str]| -> fol_json::Value {
+        let args = ["fol", "tool", "format", "--json"].iter().chain(args);
+        let (output, result) = run_command_from_args_in_dir(args.copied(), &root).unwrap();
+        let rendered = output.render_command_summary(&result).unwrap();
+        let mut parsed: fol_json::Value = fol_json::from_str(&rendered).unwrap();
+        parsed["payload"].take()
+    };
+    let folder = root.display().to_string();
+
+    let preview = payload(&["--diff", &folder]);
+    assert_eq!(preview["files"], fol_json::json!(2));
+    assert_eq!(preview["changed"], fol_json::json!([path]));
+    let diff = preview["diff"].as_str().unwrap();
+    assert!(diff.contains("-return 0;\n+    return 0;\n"), "{diff}");
+
+    let single = payload(&[&path]);
+    assert_eq!(single["changed"], fol_json::json!([path]));
+    let clean = payload(&["--check", &folder]);
+    assert_eq!(clean, fol_json::json!({ "files": 2, "changed": [] }));
+}
+
+/// The VSCode problem matcher reads `--> path:line:column` as an absolute path.
+#[test]
+fn plain_diagnostics_name_absolute_paths() {
+    let root = temp_root("plain_paths");
+    write_rename_fixture_package(&root);
+    let main = root.join("src/main.fol");
+    fs::write(&main, "fun[] main(): int = {\n    return nope;\n};\n").unwrap();
+    let error = run_command_from_args_in_dir(["fol", "code", "check"], &root).unwrap_err();
+    let rendered = fol_frontend::FrontendOutput::new(fol_frontend::FrontendOutputConfig {
+        mode: fol_frontend::OutputMode::Plain,
+    })
+    .render_error(&error)
+    .unwrap();
+    let place = rendered
+        .lines()
+        .find_map(|line| line.trim_start().strip_prefix("--> "))
+        .unwrap_or_else(|| panic!("no place in {rendered}"));
+    let path = place.rsplitn(3, ':').last().unwrap();
+    assert!(Path::new(path).is_absolute(), "{place}");
+    assert_eq!(
+        Path::new(path).canonicalize().unwrap(),
+        main.canonicalize().unwrap()
+    );
 }

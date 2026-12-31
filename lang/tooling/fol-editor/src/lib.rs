@@ -10,6 +10,8 @@ mod convert;
 mod documents;
 mod error;
 mod format;
+#[cfg(test)]
+mod format_layout_tests;
 mod grammar;
 mod lsp;
 mod paths;

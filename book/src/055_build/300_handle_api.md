@@ -349,8 +349,8 @@ Source import roots remain separate. A dependency can still be imported in
 ordinary package source through its alias even when it exports no build-facing
 handles at all.
 
-Import resolution still follows the current alias-projection model under
-`.fol/pkg/<alias>`. Dependency handles do not replace ordinary package imports;
+Imports resolve by the alias that `build.fol` declares, to the package that
+`.fol/pkg/.links` has for it. Dependency handles do not replace ordinary package imports;
 they expose the build-facing surface of the already-declared dependency.
 
 ### `dependency.module`

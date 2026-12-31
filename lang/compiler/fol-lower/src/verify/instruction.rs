@@ -720,6 +720,7 @@ pub(super) fn verify_instruction(
         }
         crate::LoweredInstrKind::FinalizeEach {
             container,
+            start,
             callee,
             secondary_callee,
             form,
@@ -731,6 +732,9 @@ pub(super) fn verify_instruction(
                 *container,
                 errors,
             );
+            if let Some(start) = start {
+                verify_local_reference(routine, instr.id.0, "finalizer start", *start, errors);
+            }
             if !valid_routine_ids.contains(callee) {
                 errors.push(LoweringError::with_kind(
                     LoweringErrorKind::InvalidInput,

@@ -117,6 +117,11 @@ fn every_value_is_finalized_exactly_once() {
 }
 
 #[test]
+fn growing_containers_finalize_what_they_lose() {
+    assert_dropped_once(&run_every_way("growing.fol"), 79);
+}
+
+#[test]
 fn loops_move_and_fill_outer_bindings() {
     let lines = run_every_way("loops.fol");
     assert_dropped_once(&lines, 30);
@@ -136,6 +141,27 @@ fn values_that_only_move_are_never_copied() {
     let has = |name: &[u8]| bytes.windows(name.len()).any(|part| part == name);
     assert!(has(b"__fol_drop_ty_"), "the program names its helpers");
     assert!(!has(b"__fol_clone_ty_"), "a value is copied");
+}
+
+/// Reading a payload of a borrowed entry takes no copy of it.
+#[test]
+fn arms_read_borrowed_payloads_in_place() {
+    let printed = run_every_way("peeks.fol").join(" ");
+    assert_eq!(printed, "3 2 102 0 4 -2 15 6 20 15 -1 -2 15 -3");
+    let (_fixture, program) = build("peeks.fol", &["--release"]);
+    let bytes = std::fs::read(program).expect("read the program");
+    let has = |name: &[u8]| bytes.windows(name.len()).any(|part| part == name);
+    assert!(has(b"__fol_drop_ty_"), "the program names its helpers");
+    assert!(!has(b"__fol_clone_ty_"), "a payload is copied");
+}
+
+#[test]
+fn arms_that_keep_a_borrowed_payload_have_their_own() {
+    let printed = run_every_way("keeps.fol").join(" ");
+    assert_eq!(
+        printed,
+        "a1,b2,new, a1,b2,new, text3, text3, 2 5 2 a1 other x9, gone"
+    );
 }
 
 #[test]
@@ -269,6 +295,9 @@ fn an_instance_cannot_lose_a_linear_value() {
     let replaced = |place: &str| {
         format!("assigning over '{place}' would drop a linear resource without releasing it")
     };
+    let emptied = |place: &str| {
+        format!("emptying '{place}' would drop a linear resource without releasing it")
+    };
     let shell = "var o: opt[T] = [mov]x;";
     let entry = "var o: Slot[T] = Slot::FULL([mov]x);";
     let hold = "var h: Hold[T] = { item = [mov]x };";
@@ -289,6 +318,9 @@ fn an_instance_cannot_lose_a_linear_value() {
         (format!("{hold} return;"), ends("h.item")),
         (format!("{hold} if (k == 1) {{ eat([mov]h.item); }} else {{}}; return;"), may_end("h.item")),
         ("var v: vec[T] = {[mov]x}; return;".to_string(), ends("v")),
+        ("var[mut] v: vec[T] = {[mov]x}; v.clear(); return;".to_string(), emptied("v")),
+        ("var[mut] v: vec[T] = {[mov]x}; v.truncate(k); return;".to_string(), emptied("v")),
+        ("var v: vec[T] = {[mov]x}; empty([mov]v); return;\n};\npro empty(T)(xs: vec[T]): non = { var[mut] v: vec[T] = [mov]xs; v.clear(); return;".to_string(), emptied("v")),
         ("var p: ptr[T] = [ref]x; return;".to_string(), ends("p")),
         ("dfr [x[mov]] { .echo(1); }; return;".to_string(), ends("x")),
         (format!("{hold} h.drop(); return;\n}};\npro (Hold[T])drop(T)(): non = {{ return;"), ends("self.item")),

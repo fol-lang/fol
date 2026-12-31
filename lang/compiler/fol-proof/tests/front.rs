@@ -240,3 +240,49 @@ fn qualified_generic_calls_work_in_proof_expressions() {
     assert!(out.is_ok(), "{msgs:#?}");
     assert_eq!(out.theorems().filter(|v| v.accepted).count(), 1);
 }
+
+#[test]
+fn chosen_theorems_are_traced_in_one_pass_and_a_cancelled_pass_stores_nothing() {
+    let temp = fol_testkit::TempFixture::new("fol_proof_trace");
+    std::fs::create_dir_all(temp.path()).expect("scratch");
+    let file = temp.join("main.fol");
+    let theorems = (0..6).map(|n| format!("thm same_{n}(a: int): a == a = prf {{ rfl; }};\n"));
+    std::fs::write(&file, theorems.collect::<String>()).expect("writes");
+    let (input, _) = rsupport::front_path(&file).expect("resolves");
+    let cancelled = ProofOptions {
+        cache_path: Some(temp.join("cancelled")),
+        cancel: Some(std::sync::Arc::new(true.into())),
+        ..ProofOptions::default()
+    };
+    assert_eq!(check(&input, None, &cancelled).theorems().count(), 0);
+    assert!(!temp.join("cancelled").exists());
+
+    let opts = ProofOptions {
+        cache_path: Some(temp.join("verdicts")),
+        record_trace: true,
+        ..ProofOptions::default()
+    };
+    assert!(check(&input, None, &opts).is_ok());
+    let replayed = check(&input, None, &opts);
+    let session = replayed.session.as_ref().expect("a session");
+    let paths: Vec<String> = replayed.theorems().map(|v| v.path.clone()).collect();
+    let lacks_trace = |path: &String| session.record(path).expect("a record").lacks_trace();
+    assert!(paths.iter().all(lacks_trace), "{paths:?}");
+
+    let wanted = [paths[1].clone(), paths[4].clone()];
+    let traced = check(
+        &input,
+        None,
+        &ProofOptions {
+            trace: wanted.iter().cloned().collect(),
+            ..opts
+        },
+    );
+    let session = traced.session.as_ref().expect("a session");
+    for path in &wanted {
+        let record = session.record(path).expect("a record");
+        assert!(record.accepted && !record.trace.is_empty(), "{record:?}");
+        let moved = record.clone().moved(7);
+        assert_eq!(moved.trace[0].span.start, record.trace[0].span.start + 7);
+    }
+}

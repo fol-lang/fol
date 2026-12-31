@@ -470,9 +470,14 @@ fn lsp_server_ignores_comment_braces_for_folding_and_selection() {
         chain.push(range.range);
         current = range.parent.as_deref();
     }
-    assert_eq!(chain.len(), 3, "word -> routine block -> file: {chain:?}");
-    assert_eq!(chain[1].start.line, 1);
-    assert_eq!(chain[1].end.line, 6);
+    let lines: Vec<_> = chain.iter().map(|r| (r.start.line, r.end.line)).collect();
+    assert_eq!(
+        lines,
+        [(5, 5), (5, 5), (1, 6), (1, 6), (0, 8)],
+        "word -> statement -> block -> routine -> file: {chain:?}"
+    );
+    assert_eq!(chain[2].start.character, 20);
+    assert_eq!(chain[3].start.character, 0);
     fs::remove_dir_all(root).ok();
 }
 
@@ -577,13 +582,19 @@ fn selection_ranges_orders_same_line_nested_blocks_and_preserves_trailing_newlin
         chain.push(range.range);
         current = range.parent.as_deref();
     }
-    assert_eq!(chain.len(), 4, "word -> inner -> outer -> file: {chain:?}");
+    assert_eq!(
+        chain.len(),
+        5,
+        "word -> inner -> outer -> routine -> file: {chain:?}"
+    );
     assert_eq!(chain[1].start.character, 22);
     assert_eq!(chain[1].end.character, 29);
     assert_eq!(chain[2].start.character, 20);
     assert_eq!(chain[2].end.character, 31);
-    assert_eq!(chain[3].end.line, 1);
-    assert_eq!(chain[3].end.character, 0);
+    assert_eq!(chain[3].start.character, 0);
+    assert_eq!(chain[3].end.character, 32);
+    assert_eq!(chain[4].end.line, 1);
+    assert_eq!(chain[4].end.character, 0);
     fs::remove_dir_all(root).ok();
 }
 
@@ -1156,111 +1167,6 @@ fn lsp_server_typechecks_standalone_files_and_retains_last_good_inlays_mid_edit(
 }
 
 #[test]
-fn lsp_stdio_async_proof_worker_emits_progress_and_deferred_diagnostics_and_handles_cancel() {
-    let (root, uri) = sample_package_root("async_proof_worker");
-    let source = concat!(
-        "thm[] broken(n: int): n == n + 1 = prf {\n",
-        "    rfl;\n",
-        "};\n",
-        "fun[] main(): int = { return 0; };\n",
-    );
-    fs::write(root.join("src/main.fol"), source).unwrap();
-
-    let mut input = Vec::new();
-    let push_msg = |buf: &mut Vec<u8>, value: fol_json::Value| {
-        let body = fol_json::to_string(&value).unwrap();
-        buf.extend_from_slice(format!("Content-Length: {}\r\n\r\n{}", body.len(), body).as_bytes());
-    };
-    push_msg(
-        &mut input,
-        fol_json::json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "capabilities": {
-                    "window": { "workDoneProgress": true }
-                }
-            }
-        }),
-    );
-    push_msg(
-        &mut input,
-        fol_json::json!({
-            "jsonrpc": "2.0",
-            "method": "textDocument/didOpen",
-            "params": {
-                "textDocument": {
-                    "uri": uri,
-                    "languageId": "fol",
-                    "version": 1,
-                    "text": source,
-                }
-            }
-        }),
-    );
-    push_msg(
-        &mut input,
-        fol_json::json!({
-            "jsonrpc": "2.0",
-            "method": "$/cancelRequest",
-            "params": { "id": 77 }
-        }),
-    );
-    push_msg(
-        &mut input,
-        fol_json::json!({
-            "jsonrpc": "2.0",
-            "id": 77,
-            "method": "textDocument/hover",
-            "params": {
-                "textDocument": { "uri": uri },
-                "position": { "line": 3, "character": 6 }
-            }
-        }),
-    );
-    push_msg(
-        &mut input,
-        fol_json::json!({ "jsonrpc": "2.0", "id": 78, "method": "shutdown", "params": null }),
-    );
-    push_msg(
-        &mut input,
-        fol_json::json!({
-            "jsonrpc": "2.0",
-            "method": "exit",
-            "params": {}
-        }),
-    );
-
-    let mut output = Vec::new();
-    let config = EditorConfig {
-        async_proofs: true,
-        ..EditorConfig::default()
-    };
-    super::super::run_lsp_stdio_with_io(std::io::Cursor::new(input), &mut output, config).unwrap();
-
-    let rendered = String::from_utf8(output).unwrap();
-    assert!(
-        rendered.contains("\"$/progress\"") && rendered.contains("\"kind\":\"begin\""),
-        "expected $/progress begin notification: {rendered}"
-    );
-    assert!(
-        rendered.contains("\"kind\":\"end\""),
-        "expected $/progress end notification: {rendered}"
-    );
-    assert!(
-        rendered.contains("V100"),
-        "expected deferred proof diagnostic V100x from background worker: {rendered}"
-    );
-    assert!(
-        rendered.contains("-32800"),
-        "expected -32800 RequestCancelled response for cancelled request 77: {rendered}"
-    );
-
-    fs::remove_dir_all(root).ok();
-}
-
-#[test]
 fn lsp_server_executes_codelens_commands_and_rejects_post_shutdown_requests() {
     let source = concat!(
         "std Geo: pro = { fun area(): int; };\n",
@@ -1354,7 +1260,7 @@ fn lsp_smart_code_actions_auto_import_when_arms_mutability_organize_and_only_fil
         "fun[] main(c: Color): int = {\n",
         "    var count: int = 0;\n",
         "    when(c) {\n",
-        "        is(Red) { }\n",
+        "        is(Color::Red) { }\n",
         "    };\n",
         "    return count;\n",
         "};\n",
@@ -1428,8 +1334,15 @@ fn lsp_smart_code_actions_auto_import_when_arms_mutability_organize_and_only_fil
         "expected var -> var[mut] action, got: {mut_actions:?}"
     );
 
-    // 3. Exhaustive `when(c)` arm filler on line 11
-    let when_actions = server
+    // 3. Exhaustive `when(c)` arm filler on line 11, in a file whose only
+    // error is the missing arms.
+    let only_when = src
+        .replace("use b: loc = {\"../b\"};", "")
+        .replace("use std: pkg = {\"std\"};", "")
+        .replace("main(c: Color)", "pick(c: Color)");
+    let mut when_server = EditorLspServer::new(EditorConfig::default());
+    open_document(&mut when_server, uri.clone(), &only_when);
+    let when_actions = when_server
         .code_actions(
             &crate::EditorDocumentUri::parse(&uri).unwrap(),
             LspRange {
@@ -1507,7 +1420,7 @@ fn lsp_3_17_range_tokens_on_type_formatting_linked_editing_and_pull_diagnostics(
             jsonrpc: "2.0".to_string(),
             id: JsonRpcId::Number(1),
             method: "initialize".to_string(),
-            params: Some(fol_json::json!({})),
+            params: Some(fol_json::json!({ "capabilities": super::live::pulling_client() })),
         })
         .unwrap()
         .unwrap();
@@ -1640,7 +1553,7 @@ fn lsp_3_17_range_tokens_on_type_formatting_linked_editing_and_pull_diagnostics(
     let report: crate::LspDocumentDiagnosticReport =
         fol_json::from_value(diag_resp.result.unwrap()).unwrap();
     assert_eq!(report.kind, "full");
-    assert!(report.items.is_empty());
+    assert!(report.items.as_deref().is_some_and(<[_]>::is_empty));
 
     fs::remove_dir_all(root).ok();
 }

@@ -108,12 +108,12 @@ const TREE_SITTER_CONFIG: &str = include_str!("../tree-sitter/tree-sitter.json")
 const HIGHLIGHTS_QUERY_BASE: &str = include_str!("../queries/fol/highlights.base.scm");
 #[cfg(test)]
 const CHECKED_IN_HIGHLIGHTS_QUERY: &str = include_str!("../queries/fol/highlights.scm");
-const LOCALS_QUERY: &str = include_str!("../queries/fol/locals.scm");
+pub(crate) const LOCALS_QUERY: &str = include_str!("../queries/fol/locals.scm");
 const SYMBOLS_QUERY: &str = include_str!("../queries/fol/symbols.scm");
 const FOLDS_QUERY: &str = include_str!("../queries/fol/folds.scm");
-const INDENTS_QUERY: &str = include_str!("../queries/fol/indents.scm");
-const TEXTOBJECTS_QUERY: &str = include_str!("../queries/fol/textobjects.scm");
-const INJECTIONS_QUERY: &str = include_str!("../queries/fol/injections.scm");
+pub(crate) const INDENTS_QUERY: &str = include_str!("../queries/fol/indents.scm");
+pub(crate) const TEXTOBJECTS_QUERY: &str = include_str!("../queries/fol/textobjects.scm");
+pub(crate) const INJECTIONS_QUERY: &str = include_str!("../queries/fol/injections.scm");
 const TAGS_QUERY: &str = include_str!("../queries/fol/tags.scm");
 const CORPUS_DECLARATIONS: &str = include_str!("../tree-sitter/test/corpus/declarations.txt");
 const CORPUS_EXPRESSIONS: &str = include_str!("../tree-sitter/test/corpus/expressions.txt");
@@ -1224,7 +1224,7 @@ mod tests {
             "(lab_decl (typed_binding name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @variable))",
             "(field_init name: (identifier) @property)",
             "(field_init \"=\" @operator)",
-            "(field_access field: (identifier) @property)",
+            "(field_access field: [(identifier) (keyword_name)] @property)",
             "(binary_expr operator: \"^\" @operator)",
             "(range_expr \"..\" @operator)",
             "(range_expr \"...\" @operator)",
@@ -1279,7 +1279,7 @@ mod tests {
             "(block \"{\" @punctuation.bracket \"}\" @punctuation.bracket)",
             "(type_block \"{\" @punctuation.bracket \"}\" @punctuation.bracket)",
             "(field_access receiver:",
-            "(field_access field: (identifier) @property)",
+            "(field_access field: [(identifier) (keyword_name)] @property)",
             "(qualified_path root: (identifier) @namespace)",
             "(qualified_path segment: (identifier) @namespace)",
             "(var_decl (typed_binding name: (identifier) @constant)",
@@ -1299,7 +1299,7 @@ mod tests {
             "@local.scope",
             "@local.definition",
             "@local.reference",
-            "(param name: [(identifier) (string_literal) (raw_string_literal) (char_literal)] @local.definition)",
+            "(param name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @local.definition)",
             "(var_decl (typed_binding name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @local.definition))",
             "(fun_decl declaration: (plain_fun_decl name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @local.definition.function))",
         ] {

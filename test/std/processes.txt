@@ -21,7 +21,7 @@ shk=137
 sh0=0
 sh127=127
 shn=127
-   shn kind=13 an environment variable name must be non-empty without '=' or NUL, and a value may not contain NUL
+   shn kind=13 nul byte found in provided data
 capst=0
 capout=[cap-ok
 ]

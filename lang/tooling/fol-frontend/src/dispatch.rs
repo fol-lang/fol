@@ -285,9 +285,10 @@ pub fn dispatch_workspace_command(
                 workspace,
                 &config_for_roots(config, &command.roots),
             ),
-            PackSubcommand::Update(command) => crate::update_workspace_with_config(
+            PackSubcommand::Update(command) => crate::update_workspace_packages(
                 workspace,
                 &config_for_roots(config, &command.roots),
+                &command.packages,
             ),
         },
         FrontendCommand::Code(code) => match &code.command {
@@ -555,7 +556,9 @@ where
             }
         }
         Err(error) => {
-            let output = FrontendOutput::new(FrontendOutputConfig::default());
+            let output = FrontendOutput::new(FrontendOutputConfig {
+                mode: cli::requested_output_mode(&args),
+            });
             let note = cli::advice::parse_error_note(&args, &error);
             let error = FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
                 .with_note(note);

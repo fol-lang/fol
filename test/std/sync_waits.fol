@@ -1,0 +1,128 @@
+use std: pkg = {"std"};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+pro[] b(name: str, v: bol): non = {
+    std::io::write(name + "=" + std::fmt::bol_to_str(v) + "\n");
+    return;
+};
+
+// Processor time of this process in microseconds.
+pro[] spent(): int = {
+    var no: vec[int] = {};
+    var usage: vec[int] = std::os::getrusage(false) || no;
+    return usage[0] + usage[1];
+};
+
+pro[] slow_init(): non = {
+    std::time::sleep_ms(400);
+    std::io::write("init\n");
+    return;
+};
+
+pro[] once_user(once: std::sync::Once, group: std::sync::WaitGroup): non = {
+    std::sync::once_call(once, slow_init);
+    if (std::sync::once_is_done(once) == false) { std::io::write("too early\n"); };
+    std::sync::wg_done(group);
+    return;
+};
+
+pro[] late_release(gate: std::sync::Semaphore): non = {
+    std::time::sleep_ms(400);
+    std::sync::sem_release(gate);
+    return;
+};
+
+// Holds a permit for a moment and notes how many tasks do so at once.
+pro[] visitor(gate: std::sync::Semaphore, inside: std::sync::AtomicInt, most: std::sync::AtomicInt, group: std::sync::WaitGroup): non = {
+    var[mut] round: int = 0;
+    loop (round < 500) {
+        std::sync::sem_acquire(gate);
+        var now: int = std::sync::atomic_int_add(inside, 1) + 1;
+        var[mut] top: int = std::sync::atomic_int_load(most);
+        loop (now > top and std::sync::atomic_int_cas(most, top, now) == false) {
+            top = std::sync::atomic_int_load(most);
+        };
+        if (round % 50 == 0) { std::sync::relax(); };
+        std::sync::atomic_int_sub(inside, 1);
+        std::sync::sem_release(gate);
+        round = round + 1;
+    };
+    std::sync::wg_done(group);
+    return;
+};
+
+pro[] group_waiter(first: std::sync::WaitGroup, second: std::sync::WaitGroup): non = {
+    std::sync::wg_wait(first);
+    std::sync::wg_done(second);
+    return;
+};
+
+pro[] main(): int = {
+    var start: int = spent();
+    var once: std::sync::Once = std::sync::once_new();
+    var group: std::sync::WaitGroup = std::sync::wait_group();
+    std::sync::wg_add(group, 6);
+    var[mut] i: int = 0;
+    loop (i < 6) {
+        [>]once_user(once, group);
+        i = i + 1;
+    };
+    std::sync::wg_wait(group);
+    var gate: std::sync::Semaphore = std::sync::semaphore(0);
+    [>]late_release(gate);
+    std::sync::sem_acquire(gate);
+    n("available", std::sync::sem_available(gate));
+    // Seven waits of 400 ms take next to no processor time.
+    b("asleep", spent() - start < 200000);
+
+    var inside: std::sync::AtomicInt = std::sync::atomic_int(0);
+    var most: std::sync::AtomicInt = std::sync::atomic_int(0);
+    std::sync::sem_release(gate);
+    std::sync::sem_release(gate);
+    std::sync::wg_add(group, 8);
+    i = 0;
+    loop (i < 8) {
+        [>]visitor(gate, inside, most, group);
+        i = i + 1;
+    };
+    std::sync::wg_wait(group);
+    n("inside", std::sync::atomic_int_load(inside));
+    b("within the permits", std::sync::atomic_int_load(most) <= 2);
+    n("available", std::sync::sem_available(gate));
+
+    // Many short groups whose cells are used again at once.
+    var[mut] round: int = 0;
+    loop (round < 200) {
+        var first: std::sync::WaitGroup = std::sync::wait_group();
+        var second: std::sync::WaitGroup = std::sync::wait_group();
+        std::sync::wg_add(first, 1);
+        std::sync::wg_add(second, 3);
+        i = 0;
+        loop (i < 3) {
+            [>]group_waiter(first, second);
+            i = i + 1;
+        };
+        std::sync::wg_done(first);
+        std::sync::wg_wait(second);
+        std::sync::wg_free(first);
+        std::sync::wg_free(second);
+        round = round + 1;
+    };
+
+    // A group that is freed lets its waiting tasks go.
+    var lost: std::sync::WaitGroup = std::sync::wait_group();
+    std::sync::wg_add(lost, 1);
+    std::sync::wg_add(group, 1);
+    [>]group_waiter(lost, group);
+    std::time::sleep_ms(50);
+    std::sync::wg_free(lost);
+    std::sync::wg_wait(group);
+    std::io::write("end\n");
+    std::sync::sem_free(gate);
+    std::sync::sem_acquire(gate);
+    return 0;
+};

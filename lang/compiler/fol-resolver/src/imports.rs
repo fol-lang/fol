@@ -236,12 +236,10 @@ fn resolve_package_target_from_store(
                     ),
                 )
             })?;
-            let effective_target = session.scoped_store_target_for_active_package(
+            session.load_package_and_subpath_from_store_target(
                 Path::new(&store_root),
                 &import.import_target,
-            );
-            let target = effective_target.as_deref().unwrap_or(&import.import_target);
-            session.load_package_and_subpath_from_store_target(Path::new(&store_root), target)?
+            )?
         }
     };
     let root_scope = program.mount_loaded_package(&loaded)?;

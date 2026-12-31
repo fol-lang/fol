@@ -18,7 +18,6 @@ pub struct PackageGitSelector {
     pub branch: Option<String>,
     pub tag: Option<String>,
     pub rev: Option<String>,
-    pub semver: Option<String>,
     pub hash: Option<String>,
 }
 
@@ -487,10 +486,12 @@ pub fn normalize_git_repository_identity(raw: &str) -> String {
         trimmed.to_string()
     };
 
+    let normalized = normalized.trim_end_matches(".git");
     let normalized = normalized
-        .trim_start_matches('/')
-        .trim_end_matches(".git")
-        .to_string();
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect::<Vec<_>>()
+        .join("/");
 
     if let Some((host, rest)) = normalized.split_once('/') {
         format!("{}/{}", host.to_ascii_lowercase(), rest)
@@ -561,7 +562,6 @@ mod tests {
                 branch: Some("main".to_string()),
                 tag: None,
                 rev: None,
-                semver: None,
                 hash: None,
             },
         );

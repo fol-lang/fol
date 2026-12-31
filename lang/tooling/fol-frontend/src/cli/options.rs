@@ -2,7 +2,10 @@ use super::parser::{opt, section};
 
 type Row = (&'static str, &'static str);
 
-const OUTPUT: Row = ("--output <MODE>", "Select output mode [human|plain|json]");
+const OUTPUT: [Row; 2] = [
+    ("--output <MODE>", "Select output mode [human|plain|json]"),
+    ("--json", "Shorthand for --output json"),
+];
 const PROFILE: [Row; 3] = [
     (
         "--profile <NAME>",
@@ -57,11 +60,15 @@ fn with_rows(usage: &str, rows: &[&[Row]]) -> String {
 pub(super) fn work_options(usage: &str) -> String {
     with_rows(
         usage,
-        &[&[
-            ("--workspace", "Create an empty workspace"),
-            ("--bin", "Create a program (the default)"),
-            ("--lib", "Create a library"),
-        ]],
+        &[
+            &OUTPUT,
+            &[("--path <DIR>", "Use the workspace in this directory")],
+            &[
+                ("--workspace", "Create an empty workspace"),
+                ("--bin", "Create a program (the default)"),
+                ("--lib", "Create a library"),
+            ],
+        ],
     )
 }
 
@@ -69,7 +76,7 @@ pub(super) fn fetch_options(usage: &str) -> String {
     with_rows(
         usage,
         &[
-            &[OUTPUT],
+            &OUTPUT,
             &ROOTS,
             &[
                 ("--locked", "Fail when fol.lock would change"),
@@ -81,22 +88,22 @@ pub(super) fn fetch_options(usage: &str) -> String {
 }
 
 pub(super) fn update_options(usage: &str) -> String {
-    with_rows(usage, &[&[OUTPUT], &ROOTS])
+    with_rows(usage, &[&OUTPUT, &ROOTS])
 }
 
 pub(super) fn build_options(usage: &str) -> String {
-    with_rows(usage, &[&[OUTPUT], &PROFILE, &ROOTS, &GRAPH, &[KEEP]])
+    with_rows(usage, &[&OUTPUT, &PROFILE, &ROOTS, &GRAPH, &[KEEP]])
 }
 
 pub(super) fn check_options(usage: &str) -> String {
-    with_rows(usage, &[&[OUTPUT], &PROFILE, &ROOTS, &GRAPH])
+    with_rows(usage, &[&OUTPUT, &PROFILE, &ROOTS, &GRAPH])
 }
 
 pub(super) fn test_options(usage: &str) -> String {
     with_rows(
         usage,
         &[
-            &[OUTPUT],
+            &OUTPUT,
             &PROFILE,
             &ROOTS,
             &GRAPH,
@@ -110,5 +117,5 @@ pub(super) fn test_options(usage: &str) -> String {
 }
 
 pub(super) fn emit_options(usage: &str) -> String {
-    with_rows(usage, &[&[OUTPUT], &PROFILE, &ROOTS])
+    with_rows(usage, &[&OUTPUT, &PROFILE, &ROOTS])
 }

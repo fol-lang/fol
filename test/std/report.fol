@@ -19,7 +19,7 @@ typ Item: rec = { sku: str, qty: int, cents: int };
 
 fun[] load(text: str): vec[Item] = {
     var[mut] out: vec[Item] = {};
-    var rows: vec[vec[str]] = std::csv::parse(text);
+    var rows: vec[vec[str]] = std::csv::parse(text) || panic "malformed";
     var[mut] i: int = 1;
     loop (i < .len(rows)) {
         var c: vec[str] = [cln]rows[i];

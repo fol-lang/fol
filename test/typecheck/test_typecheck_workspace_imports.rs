@@ -2185,3 +2185,61 @@ fn import_aliases_win_over_the_package_self_name_on_fallback() {
     )
     .expect("the import alias must win when the package self-name path resolves nothing");
 }
+
+#[test]
+fn an_error_in_a_shared_package_is_reported_once() {
+    let root = unique_temp_dir("failed_import");
+    write_fixture_files(
+        &root,
+        &[
+            (
+                "broken/lib.fol",
+                "fun[exp] one(): int = { return \"text\"; };\n\
+                 fun[exp] two(): int = { return 2; };\n",
+            ),
+            (
+                "left/lib.fol",
+                "use broken: loc = {\"../broken\"};\n\
+                 fun[exp] left(): int = { return broken::two(); };\n",
+            ),
+            (
+                "right/lib.fol",
+                "use broken: loc = {\"../broken\"};\n\
+                 fun[exp] right(): int = { return broken::one(); };\n",
+            ),
+            (
+                "app/main.fol",
+                "use left: loc = {\"../left\"};\n\
+                 use right: loc = {\"../right\"};\n\
+                 fun[] main(): int = { return left::left() + right::right(); };\n",
+            ),
+        ],
+    );
+    let errors = typecheck_fixture_workspace_with_config(&root, "app", ResolverConfig::default())
+        .expect_err("the broken package must keep the program from being accepted");
+    let messages: Vec<_> = errors.iter().map(|error| error.message()).collect();
+    assert_eq!(errors.len(), 1, "{messages:#?}");
+    assert_eq!(errors[0].kind(), TypecheckErrorKind::IncompatibleType);
+}
+
+#[test]
+fn the_errors_of_two_independent_packages_are_all_reported() {
+    let root = unique_temp_dir("two_failed_imports");
+    let broken = "fun[exp] one(): int = { return \"text\"; };\n";
+    write_fixture_files(
+        &root,
+        &[
+            ("first/lib.fol", broken),
+            ("second/lib.fol", broken),
+            (
+                "app/main.fol",
+                "use first: loc = {\"../first\"};\n\
+                 use second: loc = {\"../second\"};\n\
+                 fun[] main(): int = { return first::one() + second::one(); };\n",
+            ),
+        ],
+    );
+    let errors = typecheck_fixture_workspace_with_config(&root, "app", ResolverConfig::default())
+        .expect_err("both packages are broken");
+    assert_eq!(errors.len(), 2, "{errors:#?}");
+}

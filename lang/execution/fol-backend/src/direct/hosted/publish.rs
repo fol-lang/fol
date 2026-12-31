@@ -11,20 +11,25 @@ use std::time::{Duration, Instant};
 /// open file until it runs its own program, and Linux refuses to start a file
 /// that somebody may write.
 pub fn write_program(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    const LONGEST_WAIT: Duration = Duration::from_secs(2);
-    const PAUSE: Duration = Duration::from_micros(100);
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o777);
     options.open(path)?.write_all(bytes)?;
+    wait_for_writers(&File::open(path)?);
+    Ok(())
+}
 
-    let file = File::open(path)?;
+/// Waits until no process has the file open for writing, or for two seconds.
+/// Returns whether none has.
+fn wait_for_writers(file: &File) -> bool {
+    const LONGEST_WAIT: Duration = Duration::from_secs(2);
+    const PAUSE: Duration = Duration::from_micros(100);
     let start = Instant::now();
-    while is_written(&file) && start.elapsed() < LONGEST_WAIT {
+    while is_written(file) && start.elapsed() < LONGEST_WAIT {
         std::thread::sleep(PAUSE);
     }
-    Ok(())
+    !is_written(file)
 }
 
 /// Whether some process has the file open for writing. The kernel grants a read
@@ -57,7 +62,7 @@ fn is_written(_: &File) -> bool {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::{is_written, write_program};
+    use super::{is_written, wait_for_writers, write_program};
     use std::fs::{File, OpenOptions};
     use std::process::Command;
 
@@ -74,7 +79,7 @@ mod tests {
             .unwrap();
         assert!(is_written(&File::open(&path).unwrap()));
         drop(writer);
-        assert!(!is_written(&File::open(&path).unwrap()));
+        assert!(wait_for_writers(&File::open(&path).unwrap()));
     }
 
     #[test]

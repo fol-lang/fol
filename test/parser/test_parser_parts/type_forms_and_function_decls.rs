@@ -754,7 +754,7 @@ fn test_routine_generic_headers_parse_for_functions_and_procedures() {
                             && generics.len() == 1
                             && matches!(
                                 generics.first(),
-                                Some(fol_parser::ast::Generic { name, constraints })
+                                Some(fol_parser::ast::Generic { name, constraints, .. })
                                     if name == "T"
                                         && matches!(
                                             constraints.as_slice(),

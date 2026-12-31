@@ -42,3 +42,9 @@ for (let count = 0; count < 20000; count += 1) {
   store.close();
 }
 say(memory.buffer.byteLength === before);
+
+app.pile(300000);
+app.pile(300000);
+const settled = memory.buffer.byteLength;
+for (let count = 0; count < 20; count += 1) app.pile(300000);
+say(memory.buffer.byteLength === settled);

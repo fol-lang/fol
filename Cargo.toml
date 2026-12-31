@@ -54,7 +54,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.9.4"
+version = "0.10.0"
 
 [package]
 name = "fol"
@@ -84,6 +84,11 @@ test = false
 [[test]]
 name = "frontend_hardening"
 path = "test/frontend_hardening.rs"
+
+# The language server behind its pipes; its edits are judged by the compiler.
+[[test]]
+name = "editor_gate"
+path = "test/editor_gate.rs"
 
 [[test]]
 name = "native"

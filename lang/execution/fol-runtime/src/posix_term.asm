@@ -23,6 +23,11 @@ raw_endpoint:
     .quad 0
 raw_saved:
     .zero 64
+// Holds on raw mode, and one when it was on before the first.
+raw_holds:
+    .quad 0
+raw_before:
+    .quad 0
 // Size probed last, as rows in the low and columns in the high half.
 size_probed:
     .quad 0
@@ -46,6 +51,12 @@ input_held:
     .quad 0
 // One once fork frees the input in a child.
 input_hooked:
+    .quad 0
+// Input that a failed text read had taken already, as a buffer, and how many of
+// its bytes were given out since. It goes before input_bytes.
+input_kept:
+    .quad 0, 0, 0
+input_kept_used:
     .quad 0
 .section .bss, align=16
 input_bytes:
@@ -587,28 +598,23 @@ fn clamp_byte(value: i64) -> u64 {
     ret
 }
 
-// Puts the terminal on standard input into raw mode, or restores it. Returns
-// whether raw mode is held.
-.export fn fol_rt_raw_mode(enable: u8) -> u8 {
+// Puts the terminal on standard input into raw mode, or restores it: zero or a
+// failure code. The caller holds the lock.
+fn raw_switch(enable: u8) -> i64 {
     push rbx; push r12; push r13
     sub rsp, 64
-    mov r12d, edi
     xor r13d, r13d
-    mov edi, 4
-    call @__fol_rt_shared_lock
     mov rbx, [rip + @raw_endpoint]
-    test r12b, r12b
+    test dil, dil
     jz .restore
     test rbx, rbx
     jnz .done
     xor edi, edi
     mov esi, 3
     call @__fol_rt_dup
-    test rax, rax
-    jns .dup_ok
     mov r13, rax
-    jmp .done
-.dup_ok:
+    test rax, rax
+    js .done
     mov r12, rax
     mov edi, eax
     mov esi, 0x5401
@@ -649,26 +655,90 @@ fn clamp_byte(value: i64) -> u64 {
     mov esi, 0x5402
     lea rdx, [rip + @raw_saved]
     call @control
-    test rax, rax
-    jns .restored
     mov r13, rax
-    jmp .done
-.restored:
+    test rax, rax
+    js .done
     lea edi, [rbx - 1]
     call @__fol_rt_close
     xor ebx, ebx
 .remember:
     mov [rip + @raw_endpoint], rbx
+    xor r13d, r13d
 .done:
+    mov rax, r13
+    add rsp, 64
+    pop r13; pop r12; pop rbx
+    ret
+}
+
+// Ends a change of raw mode with its result. Returns whether raw mode is held.
+fn raw_finish(result: i64) -> u8 {
+    push rbx; push r12
+    sub rsp, 8
+    mov r12, rdi
+    mov rbx, [rip + @raw_endpoint]
     mov edi, 4
     call @__fol_rt_shared_unlock
-    mov rdi, r13
+    mov rdi, r12
     call @__fol_rt_finish
     xor eax, eax
     test rbx, rbx
     setne al
-    add rsp, 64
-    pop r13; pop r12; pop rbx
+    add rsp, 8
+    pop r12; pop rbx
+    ret
+}
+
+// Switches raw mode on or off, whatever holds there are.
+.export fn fol_rt_raw_mode(enable: u8) -> u8 {
+    push rbx
+    mov ebx, edi
+    mov edi, 4
+    call @__fol_rt_shared_lock
+    mov edi, ebx
+    call @raw_switch
+    mov rdi, rax
+    call @raw_finish
+    pop rbx
+    ret
+}
+
+// Adds a hold on raw mode or ends one. The first hold switches raw mode on, and
+// the end of the last switches it off unless it was on before the first.
+.export fn fol_rt_raw_mode_hold(enable: u8) -> u8 {
+    push rbx
+    mov ebx, edi
+    mov edi, 4
+    call @__fol_rt_shared_lock
+    test bl, bl
+    jz .end
+    cmp qword ptr [rip + @raw_holds], 0
+    jne .hold
+    xor eax, eax
+    cmp qword ptr [rip + @raw_endpoint], 0
+    setne al
+    mov [rip + @raw_before], rax
+.hold:
+    mov edi, 1
+    call @raw_switch
+    test rax, rax
+    js .done
+    inc qword ptr [rip + @raw_holds]
+    jmp .done
+.end:
+    xor eax, eax
+    cmp qword ptr [rip + @raw_holds], 0
+    je .done
+    dec qword ptr [rip + @raw_holds]
+    jnz .done
+    cmp qword ptr [rip + @raw_before], 0
+    jne .done
+    xor edi, edi
+    call @raw_switch
+.done:
+    mov rdi, rax
+    call @raw_finish
+    pop rbx
     ret
 }
 
@@ -820,10 +890,98 @@ fn input_fill() -> i64 {
     ret
 }
 
-// Next byte of the locked input: -1 at the end or on failure, which ends the
-// keys for good.
-fn input_key() -> i64 {
+// Moves the kept input into an empty buffer.
+fn kept_take(buf: ptr) -> void {
+    lea r8, [rip + @input_kept]
+    mov rcx, [r8 + 24]
+    mov rdx, [r8 + 8]
+    sub rdx, rcx
+    mov rsi, [r8]
+    mov rax, [r8 + 16]
+    mov [rdi], rsi
+    mov [rdi + 8], rdx
+    mov [rdi + 16], rax
+    xor eax, eax
+    mov [r8], rax
+    mov [r8 + 8], rax
+    mov [r8 + 16], rax
+    mov [r8 + 24], rax
+    // Drop the bytes given out before.
+    test rcx, rcx
+    jz .done
+    add rcx, rsi
+.move:
+    cmp rax, rdx
+    jae .done
+    mov r8b, byte ptr [rcx + rax]
+    mov byte ptr [rsi + rax], r8b
+    inc rax
+    jmp .move
+.done:
+    ret
+}
+
+// Keeps the bytes of a buffer for the next reader and leaves the buffer empty.
+// No other input is kept meanwhile.
+fn kept_put(buf: ptr) -> void {
+    mov rdx, [rdi + 8]
+    test rdx, rdx
+    jz .done
+    lea r8, [rip + @input_kept]
+    mov rsi, [rdi]
+    mov rax, [rdi + 16]
+    mov [r8], rsi
+    mov [r8 + 8], rdx
+    mov [r8 + 16], rax
+    xor eax, eax
+    mov [rdi], rax
+    mov [rdi + 8], rax
+    mov [rdi + 16], rax
+.done:
+    ret
+}
+
+// Gives out the next count bytes of the kept input: their address, which stays
+// valid until kept_trim.
+fn kept_step(count: u64) -> ptr {
+    lea rdx, [rip + @input_kept]
+    mov rax, [rdx + 24]
+    add [rdx + 24], rdi
+    add rax, [rdx]
+    ret
+}
+
+// Frees the kept input once all of it was given out.
+fn kept_trim() -> void {
     sub rsp, 8
+    lea rdi, [rip + @input_kept]
+    mov rax, [rdi + 24]
+    cmp rax, [rdi + 8]
+    jb .done
+    call @__fol_rt_buf_free
+    lea rdi, [rip + @input_kept]
+    xor eax, eax
+    mov [rdi], rax
+    mov [rdi + 8], rax
+    mov [rdi + 16], rax
+    mov [rdi + 24], rax
+.done:
+    add rsp, 8
+    ret
+}
+
+// Next byte of the locked input: -1 at the end or on failure, which ends the
+// keys for good, or -11 when the input would block.
+fn input_key() -> i64 {
+    push rbx
+    cmp qword ptr [rip + @input_kept], 0
+    je .look
+    mov edi, 1
+    call @kept_step
+    movzx ebx, byte ptr [rax]
+    call @kept_trim
+    mov rax, rbx
+    jmp .done
 .look:
     mov rcx, [rip + @input_used]
     cmp rcx, [rip + @input_filled]
@@ -837,12 +995,14 @@ fn input_key() -> i64 {
     call @input_fill
     cmp rax, -4
     je .look
+    cmp rax, -11
+    je .done
     test rax, rax
     jg .look
     mov qword ptr [rip + @input_ended], 1
     mov rax, -1
 .done:
-    add rsp, 8
+    pop rbx
     ret
 }
 
@@ -861,11 +1021,14 @@ fn next_key(deadline: i64) -> i64 {
     cmp qword ptr [rip + @input_ended], 0
     jne .leave
 .look:
+    cmp qword ptr [rip + @input_kept], 0
+    jne .read
     mov rcx, [rip + @input_used]
     cmp rcx, [rip + @input_filled]
     jb .read
     cmp rbx, -1
     je .read
+.await:
     // Wait for standard input to become readable.
     mov rdi, rbx
     call @__fol_rt_time_left
@@ -886,6 +1049,8 @@ fn next_key(deadline: i64) -> i64 {
     jmp .leave
 .read:
     call @input_key
+    cmp rax, -11
+    je .await
     mov r12, rax
     mov qword ptr [rip + @input_owed], 0
 .leave:
@@ -909,8 +1074,10 @@ fn text_enter() -> void {
     call @input_enter
     cmp qword ptr [rip + @input_owed], 0
     je .done
-    mov qword ptr [rip + @input_owed], 0
     call @input_key
+    cmp rax, -11
+    je .done
+    mov qword ptr [rip + @input_owed], 0
     inc rax
     mov [rip + @input_held], rax
 .done:
@@ -947,17 +1114,75 @@ fn store_input(out: ptr, buf: ptr, result: i64) -> void {
     ret
 }
 
-// Stores the next line of standard input without its line ending; empty at the
-// end of input or on failure.
-.export fn fol_rt_read_line(out: ptr) -> void {
+// Appends bytes to a buffer.
+fn buf_append(buf: ptr, p: ptr, len: u64) -> void {
     push rbx; push r12; push r13
-    sub rsp, 32
     mov rbx, rdi
+    mov r12, rsi
+    mov r13, rdx
+    mov rsi, [rbx + 8]
+    add rsi, r13
+    cmp rsi, [rbx + 16]
+    jbe .copy
+    add rsi, rsi
+    call @__fol_rt_buf_reserve
+.copy:
+    mov rdi, [rbx]
+    add rdi, [rbx + 8]
+    mov rsi, r12
+    mov rdx, r13
+    call @__fol_rt_memcpy
+    add [rbx + 8], r13
+    pop r13; pop r12; pop rbx
+    ret
+}
+
+// Length of the first line of len bytes with its line feed, or len when it has
+// none, and whether it has one in rdx.
+fn line_span(p: ptr, len: u64) -> u64 {
     xor eax, eax
-    mov [rsp], rax
-    mov [rsp + 8], rax
-    mov [rsp + 16], rax
-    call @text_enter
+    xor edx, edx
+.letter:
+    cmp rax, rsi
+    je .done
+    inc rax
+    cmp byte ptr [rdi + rax - 1], 10
+    jne .letter
+    mov edx, 1
+.done:
+    ret
+}
+
+// Appends the next line of the entered input to an empty buffer without its line
+// ending: zero or a failure code, with the bytes that were read in rdx. After a
+// failure the bytes are kept for the next reader.
+fn take_line(buf: ptr) -> i64 {
+    push rbx; push r12; push r13
+    mov rbx, rdi
+    lea rcx, [rip + @input_kept]
+    mov rdi, [rcx]
+    test rdi, rdi
+    jz .look
+    mov rsi, [rcx + 8]
+    sub rsi, [rcx + 24]
+    add rdi, [rcx + 24]
+    call @line_span
+    test rdx, rdx
+    jz .resume
+    // A failed read of all input kept whole lines.
+    mov r13, rax
+    mov rdi, rax
+    call @kept_step
+    mov rdi, rbx
+    mov rsi, rax
+    mov rdx, r13
+    call @buf_append
+    call @kept_trim
+    xor eax, eax
+    jmp .ended
+.resume:
+    mov rdi, rbx
+    call @kept_take
 .look:
     mov r12, [rip + @input_used]
     mov r13, [rip + @input_filled]
@@ -968,84 +1193,130 @@ fn store_input(out: ptr, buf: ptr, result: i64) -> void {
     je .look
     test rax, rax
     jg .look
-    jmp .store
+    jns .ended
+    mov r12, rax
+    mov rdi, rbx
+    call @kept_put
+    mov rax, r12
+    xor edx, edx
+    jmp .done
 .scan:
-    lea rsi, [rip + @input_bytes]
-    mov rcx, r12
-.letter:
-    cmp rcx, r13
-    je .span
-    inc rcx
-    cmp byte ptr [rsi + rcx - 1], 10
-    jne .letter
-.span:
-    mov [rip + @input_used], rcx
-    mov r13, rcx
-    sub r13, r12
-    add r12, rsi
-    mov rdi, rsp
-    mov rsi, [rsp + 8]
-    add rsi, r13
-    cmp rsi, [rsp + 16]
-    jbe .append
-    add rsi, rsi
-    call @__fol_rt_buf_reserve
-.append:
-    mov rdi, [rsp]
-    add rdi, [rsp + 8]
+    lea rdi, [rip + @input_bytes]
+    add rdi, r12
+    mov rsi, r13
+    sub rsi, r12
+    mov r12, rdi
+    call @line_span
+    mov r13, rdx
+    add [rip + @input_used], rax
+    mov rdi, rbx
     mov rsi, r12
-    mov rdx, r13
-    call @__fol_rt_memcpy
-    add [rsp + 8], r13
-    cmp byte ptr [r12 + r13 - 1], 10
-    jne .look
-    xor eax, eax
-.store:
     mov rdx, rax
+    call @buf_append
+    test r13, r13
+    jz .look
+    xor eax, eax
+.ended:
+    mov rdx, [rbx + 8]
     // Drop every trailing line feed and carriage return.
-    mov rcx, [rsp]
+    mov rsi, [rbx]
+    mov rcx, rdx
 .trim:
-    mov rax, [rsp + 8]
-    test rax, rax
+    test rcx, rcx
     jz .trimmed
-    cmp byte ptr [rcx + rax - 1], 10
+    cmp byte ptr [rsi + rcx - 1], 10
     je .drop
-    cmp byte ptr [rcx + rax - 1], 13
+    cmp byte ptr [rsi + rcx - 1], 13
     jne .trimmed
 .drop:
-    dec qword ptr [rsp + 8]
+    dec rcx
     jmp .trim
 .trimmed:
-    mov rdi, rbx
-    mov rsi, rsp
-    call @store_input
-    add rsp, 32
+    mov [rbx + 8], rcx
+.done:
     pop r13; pop r12; pop rbx
     ret
 }
 
-// Stores the rest of standard input; empty on failure.
-.export fn fol_rt_read_all(out: ptr) -> void {
+// Stores the next line of standard input without its line ending; empty at the
+// end of input or on failure.
+.export fn fol_rt_read_line(out: ptr) -> void {
     push rbx
     sub rsp, 32
+    mov rbx, rdi
+    xor eax, eax
+    mov [rsp], rax
+    mov [rsp + 8], rax
+    mov [rsp + 16], rax
+    call @text_enter
+    mov rdi, rsp
+    call @take_line
+    mov rdi, rbx
+    mov rsi, rsp
+    mov rdx, rax
+    call @store_input
+    add rsp, 32
+    pop rbx
+    ret
+}
+
+// Stores the next line as the only text of a vector, which is empty at the end of
+// input and on failure.
+.export fn fol_rt_next_line(out: ptr) -> void {
+    push rbx; push r12
+    sub rsp, 40
+    mov rbx, rdi
+    xor eax, eax
+    mov [rsp], rax
+    mov [rsp + 8], rax
+    mov [rsp + 16], rax
+    call @text_enter
+    mov rdi, rsp
+    call @take_line
+    mov r12, rdx
+    lea rdi, [rsp + 24]
+    mov rsi, rsp
+    mov rdx, rax
+    call @store_input
+    call @fol_rt_os_error_kind
+    xor edx, edx
+    test rax, rax
+    jnz .store
+    test r12, r12
+    setne dl
+.store:
+    mov rdi, rbx
+    lea rsi, [rsp + 24]
+    mov ecx, 16
+    call @__fol_rt_out_vec
+    add rsp, 40
+    pop r12; pop rbx
+    ret
+}
+
+// Stores the rest of standard input; empty on failure, which keeps what was read
+// for the next reader.
+.export fn fol_rt_read_all(out: ptr) -> void {
+    push rbx; push r12
+    sub rsp, 40
     mov rbx, rdi
     mov qword ptr [rsp], 0
     mov qword ptr [rsp + 8], 0
     mov qword ptr [rsp + 16], 0
     call @text_enter
     mov rdi, rsp
+    call @kept_take
+    mov rdi, rsp
     mov esi, 8192
     call @__fol_rt_buf_reserve
     mov rsi, [rip + @input_used]
     mov rdx, [rip + @input_filled]
+    mov [rip + @input_used], rdx
     sub rdx, rsi
-    mov [rsp + 8], rdx
     lea rax, [rip + @input_bytes]
     add rsi, rax
-    mov rdi, [rsp]
-    call @__fol_rt_memcpy
-    mov rax, [rip + @input_filled]
-    mov [rip + @input_used], rax
+    mov rdi, rsp
+    call @buf_append
 .read:
     xor edi, edi
     mov rsi, rsp
@@ -1055,12 +1326,18 @@ fn store_input(out: ptr, buf: ptr, result: i64) -> void {
     cmp rax, -9
     mov ecx, 0
     cmove rax, rcx
+    mov r12, rax
+    test rax, rax
+    jns .store
+    mov rdi, rsp
+    call @kept_put
+.store:
     mov rdi, rbx
     mov rsi, rsp
-    mov rdx, rax
+    mov rdx, r12
     call @store_input
-    add rsp, 32
-    pop rbx
+    add rsp, 40
+    pop r12; pop rbx
     ret
 }
 

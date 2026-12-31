@@ -1,0 +1,63 @@
+use std: pkg = {"std"};
+
+pro[] n(name: str, v: int): non = {
+    std::io::write(name + "=" + .int_to_str(v) + "\n");
+    return;
+};
+
+// The most memory that was in use since the last reset, in KiB.
+pro[] peak(): int = {
+    var lines: vec[str] = std::fs::read_lines("/proc/self/status") || panic "no status";
+    each (line in lines) {
+        if (std::strn::starts_with(line, "VmHWM:")) {
+            return .parse_int(std::strn::trim(.str_sub(line, 6, .len(line) - 8)), 0);
+        };
+    };
+    panic "no peak";
+};
+
+pro[] reset(): non = {
+    std::fs::write_file("/proc/self/clear_refs", "5") || {};
+    return;
+};
+
+// Whether a call held no second copy of the 32 MiB it was given.
+pro[] lent(name: str, before: int): non = {
+    var more: int = peak() - before;
+    if (more < 16000) {
+        std::io::write(name + " lent\n");
+    } else {
+        n(name + " copied, KiB", more);
+    };
+    reset();
+    return;
+};
+
+pro[] main(): int = {
+    var count: int = 33554432;
+    var letters: str = std::strn::repeat("abcdefgh", count / 8);
+    var bytes: vec[u8] = .str_bytes(letters);
+    var sink: int = .fd_dup(.file_open("/dev/null", 1));
+    var fd: int = std::unix::memfd_create("lent", 4096) || panic "memory";
+    var mapping: std::unix::Mmap = std::unix::mmap_open(fd, 0, 4096, 3, true) || panic "map";
+    reset();
+    var before: int = peak();
+    n("write", std::unix::write(sink, [bor]bytes) || 0 - 1);
+    lent("write", before);
+    n("too long", std::unix::mmap_write_bytes([bor]mapping, 0, [bor]bytes) || 0 - 1);
+    lent("mmap_write_bytes", before);
+    std::unix::mmap_blit_alpha([bor]mapping, 32, 0, 0, 2, 2, [bor]bytes, 16777215, 0) || {};
+    lent("mmap_blit_alpha", before);
+    var file: std::fs::File = std::fs::open_write("/dev/null") || panic "open";
+    n("chunk", std::fs::write_chunk([bor]file, [bor]bytes) || 0 - 1);
+    lent("write_chunk", before);
+    std::fs::write_bytes("/dev/null", [bor]bytes) || {};
+    lent("write_bytes", before);
+    var _hash: int = std::hash::hash_bytes([bor]bytes);
+    lent("hash_bytes", before);
+    if (std::strn::bytes_valid_utf8([bor]bytes)) { std::io::write("valid\n"); };
+    lent("valid_utf8", before);
+    n("length", .len(bytes));
+    n("last", .widen(bytes[count - 1]));
+    return 0;
+};

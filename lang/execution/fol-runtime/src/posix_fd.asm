@@ -8,7 +8,7 @@
 // Descriptors behind handles 100 and up, as a slot table whose entries hold
 // +0 users, +8 descriptor, +12 kind.
 fd_table:
-    .quad 0, 0
+    .quad 0, 0, 0
 fd_next:
     .quad 100
 // Permanent entries of the three standard streams.
@@ -135,69 +135,140 @@ fd_standard:
     ret
 }
 
-// Slot tables map handle numbers to entries whose first word counts users:
-// +0 slot array, +8 capacity. One shared lock guards them all. An entry stays valid
-// while borrowed, even after its slot is emptied.
+// Slot tables map handle numbers, which are never given twice, to entries whose
+// first word counts users: +0 directory of pages, +8 pages it has room for,
+// +16 newest page. A page holds 512 slots and the count of those in use, and is
+// freed once it is empty and older than the newest. One shared lock guards all
+// tables. An entry stays valid while borrowed, even after its slot is emptied.
+
+// Address of an index's slot, or null when its page is absent.
+fn slot_find(table: ptr, index: u64) -> ptr {
+    xor eax, eax
+    mov rcx, rsi
+    shr rcx, 9
+    cmp rcx, [rdi + 8]
+    jae .done
+    mov rdx, [rdi]
+    mov rdx, [rdx + rcx*8]
+    test rdx, rdx
+    jz .done
+    and esi, 511
+    lea rax, [rdx + rsi*8]
+.done:
+    ret
+}
+
+// Frees a page that is empty and not the newest.
+fn page_settle(table: ptr, page: u64) -> void {
+    cmp rsi, [rdi + 16]
+    je .done
+    mov rax, [rdi]
+    lea rax, [rax + rsi*8]
+    mov rdi, [rax]
+    test rdi, rdi
+    jz .done
+    cmp qword ptr [rdi + 4096], 0
+    jne .done
+    mov qword ptr [rax], 0
+    jmp @__fol_rt_heap_free
+.done:
+    ret
+}
+
+// Empties the slot of an index whose page is present.
+fn slot_vacate(table: ptr, index: u64) -> void {
+    mov rcx, rsi
+    shr rcx, 9
+    mov rdx, [rdi]
+    mov rdx, [rdx + rcx*8]
+    and esi, 511
+    mov qword ptr [rdx + rsi*8], 0
+    dec qword ptr [rdx + 4096]
+    mov rsi, rcx
+    jmp @page_settle
+}
 
 // Stores an entry at an index, growing the table to hold it.
 .export fn __fol_rt_slots_store(table: ptr, index: u64, entry: ptr) -> void {
-    push rbx; push r12; push r13; push r14
-    sub rsp, 8
+    push rbx; push r12; push r13; push r14; push r15
     mov rbx, rdi
     mov r12, rsi
     mov r13, rdx
+    mov r14, rsi
+    shr r14, 9
     mov edi, 9
     call @__fol_rt_shared_lock
     mov rsi, [rbx + 8]
-    cmp r12, rsi
-    jb .store
-    lea r14, [r12 + r12 + 64]
+    cmp r14, rsi
+    jb .roomy
+    lea r15, [r14 + r14 + 8]
     mov rdi, [rbx]
     shl rsi, 3
-    lea rdx, [r14*8]
+    lea rdx, [r15*8]
     mov ecx, 8
     call @__fol_rt_own_realloc
     mov [rbx], rax
-    mov [rbx + 8], r14
-.store:
+    mov [rbx + 8], r15
+.roomy:
+    mov rsi, [rbx + 16]
+    cmp r14, rsi
+    jbe .page
+    mov [rbx + 16], r14
+    mov rdi, rbx
+    call @page_settle
+.page:
     mov rax, [rbx]
+    lea r15, [rax + r14*8]
+    mov rax, [r15]
+    test rax, rax
+    jnz .store
+    mov edi, 4104
+    mov esi, 8
+    call @__fol_rt_own_alloc
+    mov [r15], rax
+.store:
+    inc qword ptr [rax + 4096]
+    and r12d, 511
     mov [rax + r12*8], r13
     mov edi, 9
     call @__fol_rt_shared_unlock
-    add rsp, 8
-    pop r14; pop r13; pop r12; pop rbx
+    pop r15; pop r14; pop r13; pop r12; pop rbx
     ret
 }
 
 // Borrows the entry at an index, or takes it out of the table when take is
 // set. Returns null for an empty slot.
 .export fn __fol_rt_slots_load(table: ptr, index: u64, take: u64) -> ptr {
-    push rbx; push r12; push r13
+    push rbx; push r12; push r13; push r14
+    sub rsp, 8
     mov rbx, rdi
     mov r12, rsi
     mov r13, rdx
+    xor r14d, r14d
     mov edi, 9
     call @__fol_rt_shared_lock
-    xor edx, edx
-    cmp r12, [rbx + 8]
-    jae .unlock
-    mov rax, [rbx]
-    lea rax, [rax + r12*8]
-    mov rdx, [rax]
-    test rdx, rdx
+    mov rdi, rbx
+    mov rsi, r12
+    call @slot_find
+    test rax, rax
+    jz .unlock
+    mov r14, [rax]
+    test r14, r14
     jz .unlock
     test r13, r13
     jnz .take
-    lock inc qword ptr [rdx]
+    lock inc qword ptr [r14]
     jmp .unlock
 .take:
-    mov qword ptr [rax], 0
+    mov rdi, rbx
+    mov rsi, r12
+    call @slot_vacate
 .unlock:
-    mov r12, rdx
     mov edi, 9
     call @__fol_rt_shared_unlock
-    mov rax, r12
-    pop r13; pop r12; pop rbx
+    mov rax, r14
+    add rsp, 8
+    pop r14; pop r13; pop r12; pop rbx
     ret
 }
 
@@ -316,12 +387,19 @@ fd_standard:
     mov edi, 9
     call @__fol_rt_shared_lock
     xor r13d, r13d
-    mov rcx, [r12 + 8]
-    mov rdx, [r12]
-.slot:
-    test rcx, rcx
+    mov rsi, [r12 + 8]
+    mov rdi, [r12]
+.page:
+    test rsi, rsi
     jz .unlock
+    dec rsi
+    mov rdx, [rdi + rsi*8]
+    test rdx, rdx
+    jz .page
+    mov ecx, 512
+.slot:
     dec rcx
+    js .page
     mov rax, [rdx + rcx*8]
     test rax, rax
     jz .slot
@@ -423,20 +501,22 @@ fd_standard:
     lea rbx, [rdi - 100]
     mov edi, 9
     call @__fol_rt_shared_lock
-    lea r12, [rip + @fd_table]
     mov r13, -4096
-    cmp rbx, [r12 + 8]
-    jae .unlock
-    mov rcx, [r12]
-    lea rcx, [rcx + rbx*8]
-    mov rdx, [rcx]
-    test rdx, rdx
+    lea rdi, [rip + @fd_table]
+    mov rsi, rbx
+    call @slot_find
+    test rax, rax
+    jz .unlock
+    mov r12, [rax]
+    test r12, r12
     jz .unlock
     mov r13, -16
-    cmp qword ptr [rdx], 1
+    cmp qword ptr [r12], 1
     jne .unlock
-    mov qword ptr [rcx], 0
-    mov r13, rdx
+    mov r13, r12
+    lea rdi, [rip + @fd_table]
+    mov rsi, rbx
+    call @slot_vacate
 .unlock:
     mov edi, 9
     call @__fol_rt_shared_unlock

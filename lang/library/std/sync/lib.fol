@@ -1,4 +1,4 @@
-// Shared atomics, synchronization primitives, worker pools, and thread utilities.
+// Shared atomics, synchronization primitives, job counters, and thread utilities.
 
 typ[exp] Counter: rec = {
     handle: int,
@@ -231,20 +231,16 @@ pro[exp] once_new(): Once = {
     return { handle = .atomic_new(0) };
 };
 
+// Runs init unless a call before did, and returns once one is complete. When init
+// ends by a fault that does not end the program, a later call runs it again.
 pro[exp] once_call(cell: Once, init: {pro (): non}): non = {
-    if (.atomic_load(cell.handle) == 2) {
-        return;
-    } else {
+    var turn: int = .once_begin(cell.handle);
+    if (turn < 0) {
+        panic "once_call on a freed Once";
     };
-    var prev: int = .atomic_cas(cell.handle, 0, 1);
-    if (prev == 0) {
+    if (turn == 1) {
         init();
-        .atomic_store(cell.handle, 2);
-        return;
-    } else {
-    };
-    loop (.atomic_load(cell.handle) == 1) {
-        .thread_yield();
+        .once_end(cell.handle);
     };
     return;
 };
@@ -266,21 +262,29 @@ pro[exp] wait_group(): WaitGroup = {
     return { handle = .atomic_new(0) };
 };
 
+// Changes the count and returns the one before. At zero the waiting threads wake.
 pro[exp] wg_add(wg: WaitGroup, delta: int): int = {
-    return .atomic_add(wg.handle, delta);
+    var before: int = .atomic_add(wg.handle, delta);
+    if (before + delta <= 0) {
+        .atomic_wake(wg.handle, 9223372036854775807);
+    };
+    return before;
 };
 
 pro[exp] wg_done(wg: WaitGroup): int = {
-    return .atomic_add(wg.handle, 0 - 1);
+    return wg_add(wg, 0 - 1);
 };
 
 pro[exp] wg_count(wg: WaitGroup): int = {
     return .atomic_load(wg.handle);
 };
 
+// Sleeps until the count is zero or the group is freed.
 pro[exp] wg_wait(wg: WaitGroup): non = {
-    loop (.atomic_load(wg.handle) > 0) {
-        .thread_yield();
+    var[mut] count: int = .atomic_load(wg.handle);
+    loop (count > 0) {
+        .atomic_wait(wg.handle, count);
+        count = .atomic_load(wg.handle);
     };
     return;
 };
@@ -298,7 +302,6 @@ pro[exp] semaphore(permits: int): Semaphore = {
     var[mut] init: int = permits;
     if (init < 0) {
         init = 0;
-    } else {
     };
     return { handle = .atomic_new(init) };
 };
@@ -309,22 +312,26 @@ pro[exp] sem_try_acquire(sem: Semaphore): bol = {
         var prev: int = .atomic_cas(sem.handle, cur, cur - 1);
         if (prev == cur) {
             return true;
-        } else {
         };
         cur = prev;
     };
     return false;
 };
 
+// Sleeps until a permit is free and takes it.
 pro[exp] sem_acquire(sem: Semaphore): non = {
     loop (sem_try_acquire(sem) == false) {
-        .thread_yield();
+        if (.atomic_wait(sem.handle, 0) != 0) {
+            panic "sem_acquire on a freed Semaphore";
+        };
     };
     return;
 };
 
 pro[exp] sem_release(sem: Semaphore): int = {
-    return .atomic_add(sem.handle, 1);
+    var before: int = .atomic_add(sem.handle, 1);
+    .atomic_wake(sem.handle, 1);
+    return before;
 };
 
 pro[exp] sem_available(sem: Semaphore): int = {
@@ -335,22 +342,20 @@ pro[exp] sem_free(sem: Semaphore): int = {
     return .atomic_free(sem.handle);
 };
 
-// Shared worker-pool coordination primitives for spawned worker tasks.
-typ[exp] WorkerPool: rec = {
+// Numbered jobs that tasks of the caller share. It starts no tasks: each task
+// claims jobs until none is left and then says that it is done.
+typ[exp] JobCounter: rec = {
     cursor: Counter,
     total: int,
     wg: WaitGroup,
     closed: AtomicBool,
 };
 
-pro[exp] worker_pool(total_jobs: int, workers: int): WorkerPool = {
-    var[mut] n_workers: int = workers;
-    if (n_workers < 0) {
-        n_workers = 0;
-    } else {
-    };
+pro[exp] job_counter(total_jobs: int, tasks: int): JobCounter = {
     var wg: WaitGroup = wait_group();
-    wg_add(wg, n_workers);
+    if (tasks > 0) {
+        wg_add(wg, tasks);
+    };
     return {
         cursor = counter(0),
         total = total_jobs,
@@ -360,38 +365,37 @@ pro[exp] worker_pool(total_jobs: int, workers: int): WorkerPool = {
 };
 
 // Claims the next job index in [0, total), or -1 when all jobs are taken or closed.
-pro[exp] pool_claim(pool: WorkerPool): int = {
-    if (atomic_bool_load(pool.closed)) {
+pro[exp] job_claim(jobs: JobCounter): int = {
+    if (atomic_bool_load(jobs.closed)) {
         return 0 - 1;
-    } else {
     };
-    var idx: int = .atomic_add(pool.cursor.handle, 1);
-    if (idx >= pool.total) {
+    var idx: int = .atomic_add(jobs.cursor.handle, 1);
+    if (idx >= jobs.total) {
         return 0 - 1;
-    } else {
     };
     return idx;
 };
 
-pro[exp] pool_worker_done(pool: WorkerPool): non = {
-    wg_done(pool.wg);
+pro[exp] job_task_done(jobs: JobCounter): non = {
+    wg_done(jobs.wg);
     return;
 };
 
-pro[exp] pool_cancel(pool: WorkerPool): non = {
-    atomic_bool_store(pool.closed, true);
+pro[exp] job_cancel(jobs: JobCounter): non = {
+    atomic_bool_store(jobs.closed, true);
     return;
 };
 
-pro[exp] pool_wait(pool: WorkerPool): non = {
-    wg_wait(pool.wg);
+// Sleeps until every task is done.
+pro[exp] job_wait(jobs: JobCounter): non = {
+    wg_wait(jobs.wg);
     return;
 };
 
-pro[exp] pool_free(pool: WorkerPool): non = {
-    counter_free(pool.cursor);
-    wg_free(pool.wg);
-    atomic_bool_free(pool.closed);
+pro[exp] job_free(jobs: JobCounter): non = {
+    counter_free(jobs.cursor);
+    wg_free(jobs.wg);
+    atomic_bool_free(jobs.closed);
     return;
 };
 

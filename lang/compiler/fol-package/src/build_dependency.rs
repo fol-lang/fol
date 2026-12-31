@@ -462,6 +462,16 @@ pub fn dependency_modules_from_exports(
         .collect()
 }
 
+fn artifact_surface_kind(kind: fol_build::BuildArtifactKind) -> &'static str {
+    match kind {
+        fol_build::BuildArtifactKind::Executable => "exe",
+        fol_build::BuildArtifactKind::StaticLibrary => "static-lib",
+        fol_build::BuildArtifactKind::SharedLibrary => "shared-lib",
+        fol_build::BuildArtifactKind::Test => "test",
+        fol_build::BuildArtifactKind::Object => "object",
+    }
+}
+
 pub fn project_dependency_surface(
     alias: &str,
     package_root: &Path,
@@ -519,29 +529,6 @@ pub(crate) fn project_dependency_surface_from_eval(
         .collect::<Vec<_>>();
     projected_modules.sort_by(|left, right| left.name.cmp(&right.name));
     projected_modules.dedup_by(|left, right| left.name == right.name);
-
-    let provenance = fol_build::plan::ResolvedProvenance::default();
-    let mut projected_artifacts =
-        fol_build::plan::resolve_graph_artifacts(&plan.graph, &provenance)
-            .into_iter()
-            .map(|artifact| DependencyArtifactSurface {
-                artifact_kind: match artifact.kind {
-                    fol_build::plan::ResolvedArtifactKind::Executable => "exe".to_string(),
-                    fol_build::plan::ResolvedArtifactKind::StaticLibrary => {
-                        "static-lib".to_string()
-                    }
-                    fol_build::plan::ResolvedArtifactKind::SharedLibrary => {
-                        "shared-lib".to_string()
-                    }
-                    fol_build::plan::ResolvedArtifactKind::TestExecutable => "test".to_string(),
-                    fol_build::plan::ResolvedArtifactKind::Object => "object".to_string(),
-                },
-                fol_model: artifact.fol_model.as_str().to_string(),
-                name: artifact.name,
-            })
-            .collect::<Vec<_>>();
-    projected_artifacts.sort_by(|left, right| left.name.cmp(&right.name));
-    projected_artifacts.dedup_by(|left, right| left.name == right.name);
 
     let mut projected_steps = fol_build::project_graph_steps(&plan.graph)
         .into_iter()
@@ -606,16 +593,16 @@ pub(crate) fn project_dependency_surface_from_eval(
         .iter()
         .any(|export| export.kind == fol_build::BuildRuntimeDependencyExportKind::Artifact)
     {
-        let projected = projected_artifacts
-            .into_iter()
-            .map(|artifact| (artifact.name.clone(), artifact))
-            .collect::<std::collections::BTreeMap<_, _>>();
         exec_output
             .dependency_exports
             .iter()
             .filter(|export| export.kind == fol_build::BuildRuntimeDependencyExportKind::Artifact)
             .map(|export| {
-                let artifact = projected.get(&export.target_name).ok_or_else(|| {
+                let declared = plan.graph.artifacts().iter().find(|artifact| {
+                    artifact.name == export.target_name
+                        && export.artifact.is_none_or(|kind| kind == artifact.kind)
+                });
+                let artifact = declared.ok_or_else(|| {
                     PackageError::new(
                         PackageErrorKind::InvalidInput,
                         format!(
@@ -627,8 +614,8 @@ pub(crate) fn project_dependency_surface_from_eval(
                 })?;
                 Ok(DependencyArtifactSurface {
                     name: export.name.clone(),
-                    artifact_kind: artifact.artifact_kind.clone(),
-                    fol_model: artifact.fol_model.clone(),
+                    artifact_kind: artifact_surface_kind(artifact.kind).to_string(),
+                    fol_model: artifact.fol_model.as_str().to_string(),
                 })
             })
             .collect::<Result<Vec<_>, PackageError>>()?

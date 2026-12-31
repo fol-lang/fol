@@ -1,0 +1,139 @@
+use std: pkg = {"std"};
+
+pro[] say(name: str, value: str): non = { std::io::write(name + "=" + value + "\n"); return; };
+pro[] n(name: str, value: int): non = { say(name, .int_to_str(value)); return; };
+pro[] x(name: str, value: flt): non = { say(name, .flt_to_str_exact(value)); return; };
+pro[] b(name: str, value: bol): non = { say(name, std::fmt::bol_to_str(value)); return; };
+// Rounded, since the last digits of these are not part of the promise.
+pro[] about(name: str, value: flt): non = { x(name, std::math::round_to(value, 12)); return; };
+
+pro[] curves(): non = {
+    about("tan", std::math::tan(1.0));
+    about("asin", std::math::asin(0.5));
+    about("acos", std::math::acos(0.5));
+    about("atan", std::math::atan(1.0));
+    about("atan2", std::math::atan2(-1.0, -1.0));
+    b("asin out", std::math::is_nan(std::math::asin(2.0)));
+    return;
+};
+
+pro[] floats(): non = {
+    x("abs", std::math::abs_flt(-2.5));
+    x("trunc", std::math::trunc_flt(-2.7));
+    x("rem", std::math::rem_flt(-7.5, 2.0));
+    x("mul_add", std::math::mul_add(3.0, 4.0, 5.0));
+    x("fused", std::math::mul_add(1.0000000000000002, 1.0000000000000002, -1.0000000000000004));
+    x("next up", std::math::next_after(1.0, 2.0));
+    x("next down", std::math::next_after(1.0, 0.0));
+    n("bits", std::math::flt_bits(1.0));
+    x("from bits", std::math::flt_from_bits(4611686018427387904));
+    n("to int", std::math::flt_to_int(-3.99));
+    x("to flt", std::math::int_to_flt(-7));
+    var inf: flt = std::math::flt_from_bits(9218868437227405312);
+    var nan: flt = std::math::flt_from_bits(9221120237041090560);
+    b("nan", std::math::is_nan(nan) and not std::math::is_nan(inf) and not std::math::is_nan(1.0));
+    b("inf", std::math::is_inf(inf) and not std::math::is_inf(nan) and not std::math::is_inf(1.0));
+    b("finite", std::math::is_finite(1.0) and not std::math::is_finite(inf) and not std::math::is_finite(nan));
+    x("exact", 0.1 + 0.2);
+    say("flt_exact", std::fmt::flt_exact(0.1 + 0.2));
+    return;
+};
+
+pro[] whole(): non = {
+    var top: int = std::math::INT_MAX;
+    var low: int = 0 - top - 1;
+    n("abs", std::math::abs_int(-9));
+    n("min", std::math::min_int(-9, 4));
+    n("max", std::math::max_int(-9, 4));
+    n("rotl", std::math::rotl(-9223372036854775807, 4));
+    n("rotr", std::math::rotr(24, 4));
+    n("not", std::math::bit_not(5));
+    n("and", std::math::bit_and(12, 10));
+    n("or", std::math::bit_or(12, 10));
+    n("xor", std::math::bit_xor(12, 10));
+    n("shl", std::math::shl(3, 4));
+    n("shr", std::math::shr(-16, 2));
+    n("checked_sub", std::math::checked_sub(low + 1, 1));
+    n("checked_mul", std::math::checked_mul(-3, 7));
+    n("saturating_sub", std::math::saturating_sub(low, 1));
+    n("saturating_sub up", std::math::saturating_sub(top, -1));
+    n("saturating_mul", std::math::saturating_mul(top, 2));
+    n("saturating_mul down", std::math::saturating_mul(top, -2));
+    n("wrapping_add", std::math::wrapping_add(top, 1));
+    n("wrapping_sub", std::math::wrapping_sub(low, 1));
+    n("wrapping_mul", std::math::wrapping_mul(top, 2));
+    return;
+};
+
+pro[] rounded(value: flt, decimals: int): non = {
+    x("round " + .flt_to_str_exact(value) + " " + .int_to_str(decimals), std::math::round_to(value, decimals));
+    return;
+};
+
+pro[] rounding(): non = {
+    rounded(123456789.123, 12);
+    rounded(10000000.5, 12);
+    rounded(10000000000000000000.0, 2);
+    rounded(0.000000000000001, 15);
+    rounded(0.0000000000000014, 15);
+    rounded(1.005, 2);
+    rounded(1.115, 2);
+    rounded(2.675, 2);
+    rounded(0.125, 2);
+    rounded(-0.125, 2);
+    rounded(2.5, 0);
+    rounded(-2.5, 0);
+    rounded(0.49999999999999994, 0);
+    rounded(4503599627370495.5, 0);
+    rounded(-0.4, 0);
+    rounded(3.7, -3);
+    rounded(9.9999, 3);
+    rounded(1.7976931348623157, 300);
+    var tiny: flt = 0.000000000000000000000000000001;
+    rounded(tiny * 1.5, 30);
+    rounded(tiny * 9.96, 31);
+    rounded(tiny * -1.4, 30);
+    rounded(tiny * 0.4, 30);
+    rounded(tiny, 9223372036854775807);
+    var huge: flt = std::math::flt_from_bits(9094988624985637232);
+    b("huge", std::math::round_to(huge, 0) == huge and std::math::round_to(huge, 40) == huge);
+    // As the text with three decimals says, which rounds the exact value too.
+    var[mut] rng: std::rand::Rng = std::rand::seeded(7);
+    var[mut] same: int = 0;
+    var[mut] i: int = 0;
+    loop (i < 20000) {
+        var draw: std::rand::DrawFlt = std::rand::next_flt(rng);
+        rng = draw.rng;
+        var value: flt = (draw.value - 0.5) * 5000.0;
+        var spelled: flt = std::strn::to_flt(.float_to_str(value, 3), 0.0);
+        if (std::math::round_to(value, 3) == spelled) { same = same + 1; } else {};
+        i = i + 1;
+    };
+    n("as text", same);
+    return;
+};
+
+pro[] statistics(): non = {
+    var none: vec[flt] = {};
+    b("of none", std::math::is_nan(std::math::mean([bor]none)) and std::math::is_nan(std::math::median([bor]none)));
+    b("spread of none", std::math::is_nan(std::math::variance([bor]none)) and std::math::is_nan(std::math::stddev([bor]none)));
+    var some: vec[flt] = {4.0, 1.0, 3.0, 2.0};
+    x("mean", std::math::mean([bor]some));
+    x("median", std::math::median([bor]some));
+    x("variance", std::math::variance([bor]some));
+    var one: vec[flt] = {-3.5};
+    x("one", std::math::median([bor]one) + std::math::variance([bor]one));
+    var huge: flt = std::math::flt_from_bits(9094988624985637232);
+    var wide: vec[flt] = {huge, huge, huge, huge};
+    b("wide", std::math::median([bor]wide) == huge and std::math::is_finite(std::math::mean([bor]wide)));
+    return;
+};
+
+pro[] main(): int = {
+    curves();
+    floats();
+    whole();
+    rounding();
+    statistics();
+    return 0;
+};

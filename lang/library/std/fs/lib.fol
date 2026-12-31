@@ -70,6 +70,14 @@ fun[exp] file_handle(file[bor]: File): int = {
     return file.handle;
 };
 
+// Takes the handle out: from here on the caller closes it.
+fun[exp] file_into_handle(file: File): int = {
+    var[mut] owner: File = [mov]file;
+    var handle: int = owner.handle;
+    owner.handle = 0 - 1;
+    return handle;
+};
+
 // Path predicates and environment directories.
 pro[exp] exists(target: str): bol = {
     return .file_exists(target);
@@ -160,24 +168,37 @@ pro[exp] dir_entries(target: str): vec[str] / Error = {
     return entries;
 };
 
-pro walk_into(dir: str, out[mut, bor]: vec[str]): non / Error = {
-    var entries: vec[str] = dir_entries(dir) || report;
+// The entries of a folder that is one of the entries found before. One that may
+// not be read, or is gone by now, has none.
+pro entries_below(dir: str): vec[str] / Error = {
+    return dir_entries(dir) || on (err) {
+        if (err.kind != os::ERR_DENIED and err.kind != os::ERR_NOT_FOUND) {
+            report err;
+        };
+        var none: vec[str] = {};
+        return none;
+    };
+};
+
+pro walk_into(dir: str, entries[bor]: vec[str], out[mut, bor]: vec[str]): non / Error = {
     var[mut] i: int = 0;
     loop (i < .len(entries)) {
         var child: str = path::join(dir, entries[i]);
         out.push(child);
         if (.file_is_link(child) == false and .is_dir(child)) {
-            walk_into(child, out) || report;
-        } else {
+            var below: vec[str] = entries_below(child) || report;
+            walk_into(child, [bor]below, out) || report;
         };
         i = i + 1;
     };
     return;
 };
 
+// Every path below a folder, which has to be readable itself.
 pro[exp] walk(root: str): vec[str] / Error = {
+    var entries: vec[str] = dir_entries(root) || report;
     var[mut] out: vec[str] = {};
-    walk_into(root, [mut, bor]out) || report;
+    walk_into(root, [bor]entries, [mut, bor]out) || report;
     return out;
 };
 
@@ -208,7 +229,7 @@ pro[exp] write_file(target: str, contents: str): non / Error = {
 };
 
 pro[exp] write_bytes(target: str, bytes[bor]: vec[u8]): non / Error = {
-    if (.write_bytes(target, [cln]bytes) != 0) {
+    if (.write_bytes(target, bytes) != 0) {
         report os::last_error();
     } else {
     };
@@ -343,7 +364,7 @@ pro[exp] pipe(): vec[int] / Error = {
 };
 
 pro[exp] poll_read(handles[bor]: vec[int], timeout_ms: int): vec[int] / Error = {
-    var ready: vec[int] = .file_poll_read([cln]handles, timeout_ms);
+    var ready: vec[int] = .file_poll_read(handles, timeout_ms);
     if (os::failed()) {
         report os::last_error();
     } else {
@@ -395,7 +416,7 @@ pro[exp] read_chunk(file[bor]: File, count: int): vec[u8] / Error = {
 };
 
 pro[exp] write_chunk(file[bor]: File, bytes[bor]: vec[u8]): int / Error = {
-    var n: int = .file_write(file.handle, [cln]bytes);
+    var n: int = .file_write(file.handle, bytes);
     if (n < 0) {
         report os::last_error();
     } else {
@@ -991,7 +1012,7 @@ pro[exp] pread(file[bor]: File, offset: int, count: int): vec[u8] / Error = {
 };
 
 pro[exp] pwrite(file[bor]: File, offset: int, bytes[bor]: vec[u8]): int / Error = {
-    var n: int = .file_pwrite(file.handle, offset, [cln]bytes);
+    var n: int = .file_pwrite(file.handle, offset, bytes);
     if (n < 0) {
         report os::last_error();
     } else {

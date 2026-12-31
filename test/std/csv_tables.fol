@@ -1,0 +1,76 @@
+use std: pkg = {"std"};
+
+pro[] say(name: str, value: str): non = { std::io::write(name + "=" + value + "\n"); return; };
+fun[] spelled(rows[bor]: vec[vec[str]]): str = {
+    var[mut] out: str = "";
+    var[mut] i: int = 0;
+    loop (i < .len(rows)) {
+        out = out + "{";
+        each (field in rows[i]) { out = out + "<" + field + ">"; };
+        out = out + "}";
+        i = i + 1;
+    };
+    return out;
+};
+fun[] table(text: str, sep: chr): str = {
+    var rows: vec[vec[str]] = std::csv::parse_sep(text, sep) || on(err) {
+        return .int_to_str(err.line) + ":" + .int_to_str(err.column) + " " + err.message;
+    };
+    return spelled([bor]rows);
+};
+fun[] single(text: str, sep: chr): str = {
+    var row: vec[str] = std::csv::parse_row_sep(text, sep) || on(err) {
+        return .int_to_str(err.line) + ":" + .int_to_str(err.column) + " " + err.message;
+    };
+    var rows: vec[vec[str]] = {row};
+    return spelled([bor]rows);
+};
+
+pro[] broken(): non = {
+    each (t in {
+        "\"unterminated", "a,b\n\"x\ny", "\"a\"x", "\"a\" ,b", "a\"b", "\u{e9}\u{e9},\"a\"\u{e9}",
+        "1\r\n2\r3\n4,\"5\"6", "\"a\"\"", "\"a\"\"\"", "\"\"\"\"", "\"\"", "\"a\"\r\n\"b\"", "\n\n", "a,\n,b",
+    }) { say(t, table(t, ',')); };
+    each (t in {"", "\"", "a\nb", "\"a\nb\",c", "x\"", ";;"}) { say("row " + t, single(t, ';')); };
+    say("quote", table("a", std::chars::from_code(34)));
+    say("break", table("a", std::chars::from_code(10)));
+    say("count", .int_to_str(std::csv::column_count("\"a") || on(err) { return; }));
+    return;
+};
+
+pro[] kept(name: str, rows: vec[vec[str]], sep: chr): non = {
+    var text: str = std::csv::encode_sep([bor]rows, sep);
+    var again: str = table(text, sep);
+    if (again == spelled([bor]rows)) { say(name, text); } else { say(name, "changed to " + again); };
+    return;
+};
+
+pro[] main(): int = {
+    var comma: chr = ',';
+    var bar: chr = '|';
+    broken();
+    kept("one empty", {{""}}, comma);
+    kept("last empty", {{"a"}, {""}}, comma);
+    kept("first empty", {{""}, {"a"}}, comma);
+    kept("two empty", {{"", ""}, {"", ""}}, comma);
+    kept("quotes", {{"\"", "\"\"", "a\"b"}, {"a\nb", "\r", "\r\n"}}, comma);
+    kept("spaces", {{" a ", "\t", " "}}, comma);
+    kept("bar", {{"a|b", "c,d"}, {"|", ""}}, bar);
+    kept("section", {{"a\u{a7}b", "\u{a6}", "\u{e9}"}, {"\u{a7}"}}, std::chars::from_code(167));
+    kept("wide", {{"\u{65e5}\u{672c}", "x"}, {"\u{1f600}"}}, std::chars::from_code(128512));
+    var fields: vec[str] = {"a\u{e9}b", "c", ""};
+    say("row", std::csv::encode_row_sep([bor]fields, std::chars::from_code(233)));
+    say("row back", single(std::csv::encode_row_sep([bor]fields, std::chars::from_code(233)), std::chars::from_code(233)));
+
+    // Every table of two rows from these fields comes back.
+    var parts: vec[str] = {"", "a", "\"", ",", "\n", "\r\n", "a\"\"b"};
+    var[mut] same: int = 0;
+    each (first in parts) { each (second in parts) { each (third in parts) {
+        var rows: vec[vec[str]] = {{first, second}, {third}};
+        var text: str = std::csv::encode([bor]rows);
+        if (table(text, comma) == spelled([bor]rows)) { same = same + 1; } else {};
+        if (table(text + "\n", comma) == spelled([bor]rows)) { same = same + 1; } else {};
+    }; }; };
+    say("same", .int_to_str(same));
+    return 0;
+};

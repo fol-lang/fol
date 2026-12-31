@@ -43,40 +43,61 @@ fun[exp] is_nan(x: flt): bol = { return .is_nan(x); };
 fun[exp] is_inf(x: flt): bol = { return .is_inf(x); };
 fun[exp] is_finite(x: flt): bol = { return .flt_is_finite(x); };
 
-fun[exp] round_to(value: flt, decimals: int): flt = {
-    if (.flt_is_finite(value) == false) {
+// Rounds a magnitude below 4.5e-7 by the digits that spell it.
+fun round_digits(value: flt, decimals: int): flt = {
+    var text: str = .flt_to_str_exact(value);
+    var[mut] digits: vec[u8] = .str_bytes(text);
+    var cut: int = .min(decimals, 400) + 2;
+    if (.len(digits) <= cut) {
         return value;
     } else {
     };
-    if (.flt_abs(value) >= 4503599627370496.0) {
-        return value;
-    } else {
-    };
-    if (decimals <= 0) {
-        if (value >= 0.0) {
-            return .flt_floor_f(value + 0.5);
+    var[mut] carries: bol = digits[cut] >= 53;
+    digits.truncate(cut);
+    var[mut] i: int = cut - 1;
+    loop (carries and i > 1) {
+        if (digits[i] == 57) {
+            digits[i] = 48;
         } else {
-            return .flt_ceil_f(value - 0.5);
+            digits[i] = digits[i] + 1;
+            carries = false;
         };
+        i = i - 1;
+    };
+    return .parse_flt_strict(.str_from_bytes(digits));
+};
+
+// Rounds to `decimals` decimals, a tie away from zero. The value counts exactly
+// as it is stored: 1.005 is a little less than its text and gives 1.0.
+fun[exp] round_to(value: flt, decimals: int): flt = {
+    var size: flt = .flt_abs(value);
+    if (.flt_is_finite(value) == false or size >= 4503599627370496.0) {
+        return value;
     } else {
     };
     var[mut] scale: flt = 1.0;
     var[mut] i: int = 0;
-    var limit: int = .min(decimals, 12);
-    loop (i < limit) {
+    loop (i < decimals and i < 22) {
         scale = scale * 10.0;
         i = i + 1;
     };
-    var scaled: flt = value * scale;
-    if (.flt_is_finite(scaled) == false or .flt_abs(scaled) >= 4503599627370496.0) {
+    var scaled: flt = size * scale;
+    if (scaled >= 4503599627370496.0) {
         return value;
     } else {
     };
-    if (scaled >= 0.0) {
-        return .flt_floor_f(scaled + 0.5) / scale;
+    if (decimals > 22) {
+        return .flt_copysign(round_digits(size, decimals), value);
     } else {
-        return .flt_ceil_f(scaled - 0.5) / scale;
     };
+    var low: flt = .flt_floor_f(scaled);
+    var rest: flt = scaled - low;
+    var missed: flt = .flt_mul_add(size, scale, 0.0 - scaled);
+    if (rest > 0.5 or (rest == 0.5 and missed >= 0.0)) {
+        return .flt_copysign((low + 1.0) / scale, value);
+    } else {
+    };
+    return .flt_copysign(low / scale, value);
 };
 
 // Integer and bitwise operations.
@@ -245,26 +266,39 @@ fun[exp] radians_to_degrees(value: flt): flt = {
     return value * 180.0 / PI;
 };
 
-// Descriptive statistics over borrowed float vectors.
+// Descriptive statistics over borrowed float vectors. No values have no
+// statistics, which is NaN.
+fun not_a_number(): flt = {
+    return .flt_from_bits(9221120237041090560);
+};
+
 fun[exp] mean(values[bor]: vec[flt]): flt = {
     var n: int = .len(values);
     if (n == 0) {
-        return 0.0;
+        return not_a_number();
     } else {
     };
+    var count: flt = .int_to_flt(n);
     var[mut] total: flt = 0.0;
+    var[mut] parts: flt = 0.0;
     var[mut] i: int = 0;
     loop (i < n) {
         total = total + values[i];
+        parts = parts + values[i] / count;
         i = i + 1;
     };
-    return total / .int_to_flt(n);
+    // The sum may leave the range of floats where the mean does not.
+    if (.flt_is_finite(total)) {
+        return total / count;
+    } else {
+    };
+    return parts;
 };
 
 fun[exp] median(values[bor]: vec[flt]): flt = {
     var n: int = .len(values);
     if (n == 0) {
-        return 0.0;
+        return not_a_number();
     } else {
     };
     var[mut] sorted: vec[flt] = [cln]values;
@@ -274,13 +308,18 @@ fun[exp] median(values[bor]: vec[flt]): flt = {
         return sorted[mid];
     } else {
     };
-    return (sorted[mid - 1] + sorted[mid]) / 2.0;
+    var total: flt = sorted[mid - 1] + sorted[mid];
+    if (.flt_is_finite(total)) {
+        return total / 2.0;
+    } else {
+    };
+    return sorted[mid - 1] / 2.0 + sorted[mid] / 2.0;
 };
 
 fun[exp] variance(values[bor]: vec[flt]): flt = {
     var n: int = .len(values);
     if (n == 0) {
-        return 0.0;
+        return not_a_number();
     } else {
     };
     var avg: flt = mean(values);

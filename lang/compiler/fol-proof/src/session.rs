@@ -38,6 +38,39 @@ pub struct DeclRecord {
     pub cached: bool,
 }
 
+impl DeclRecord {
+    /// Whether running the declaration again could tell more about its goals.
+    pub fn lacks_trace(&self) -> bool {
+        self.cached && self.trace.is_empty()
+    }
+
+    /// The entry of the trace for the tactic at byte `offset`, or the next one
+    /// when none stands there.
+    pub fn step_at(&self, offset: u32) -> Option<usize> {
+        let mut best: Option<usize> = None;
+        for (idx, e) in self.trace.iter().enumerate() {
+            if e.span.contains(offset) {
+                match best {
+                    Some(b) if self.trace[b].span.len() <= e.span.len() => {}
+                    _ => best = Some(idx),
+                }
+            }
+        }
+        best.or_else(|| self.trace.iter().position(|e| e.span.start >= offset))
+            .or_else(|| self.trace.len().checked_sub(1))
+    }
+
+    /// The record of the same text, standing `shift` bytes further on.
+    pub fn moved(mut self, shift: i64) -> DeclRecord {
+        let by = |at: u32| (i64::from(at) + shift) as u32;
+        self.span = Span::new(by(self.span.start), by(self.span.end));
+        for entry in &mut self.trace {
+            entry.span = Span::new(by(entry.span.start), by(entry.span.end));
+        }
+        self
+    }
+}
+
 /// The outcome of checking one module.
 #[derive(Clone, Debug, Default)]
 pub struct ModuleReport {
@@ -492,39 +525,8 @@ impl Session {
 
     /// The goals before the tactic at byte `offset` inside `theorem`'s proof.
     pub fn goals_at(&self, theorem: &str, offset: u32) -> Option<Vec<GoalView>> {
-        self.goals_before_and_after(theorem, offset).map(|(b, _)| b)
-    }
-
-    /// The goals before and immediately after the tactic at byte `offset`.
-    pub fn goals_before_and_after(
-        &self,
-        theorem: &str,
-        offset: u32,
-    ) -> Option<(Vec<GoalView>, Vec<GoalView>)> {
-        let r = self.records.get(theorem)?;
-        let mut best: Option<usize> = None;
-        for (idx, e) in r.trace.iter().enumerate() {
-            if e.span.contains(offset) {
-                match best {
-                    Some(b) if r.trace[b].span.len() <= e.span.len() => {}
-                    _ => best = Some(idx),
-                }
-            }
-        }
-        if best.is_none() {
-            best = r.trace.iter().position(|e| e.span.start >= offset);
-        }
-        if best.is_none() && !r.trace.is_empty() {
-            best = Some(r.trace.len() - 1);
-        }
-        let idx = best?;
-        let before = r.trace[idx].goals.clone();
-        let after = r
-            .trace
-            .get(idx + 1)
-            .map(|e| e.goals.clone())
-            .unwrap_or_default();
-        Some((before, after))
+        let record = self.records.get(theorem)?;
+        Some(record.trace[record.step_at(offset)?].goals.clone())
     }
 
     /// Every axiom `theorem` depends on, transitively, by kernel name.

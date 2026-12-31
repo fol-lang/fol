@@ -1,0 +1,126 @@
+document=6
+copy alike=0
+tree=0
+letters=0
+leaf
+maps=0
+chain=0
+shared=0
+turns=0
+document=17
+copy alike=0
+tree=1
+letters=10
+leaf
+maps=1
+chain=1
+shared=1
+turns=3
+document=39
+copy alike=0
+tree=6
+letters=30
+leaf
+maps=6
+chain=3
+shared=3
+turns=5
+document=83
+copy alike=0
+tree=28
+letters=70
+leaf
+maps=28
+chain=7
+shared=7
+turns=9
+document=176
+copy alike=0
+tree=120
+letters=156
+leaf
+maps=120
+chain=15
+shared=15
+turns=17
+document=368
+copy alike=0
+tree=496
+letters=332
+leaf
+maps=496
+chain=31
+shared=31
+turns=33
+document=752
+copy alike=0
+tree=2016
+letters=684
+leaf
+maps=2016
+chain=63
+shared=63
+turns=65
+document=1547
+copy alike=0
+tree=8128
+letters=1416
+leaf
+maps=8128
+chain=127
+shared=127
+turns=129
+document=3211
+copy alike=0
+tree=32640
+letters=2952
+leaf
+maps=32640
+chain=255
+shared=255
+turns=257
+document=3088896
+copy alike=0
+tree=20000100000
+letters=2888895
+leaf
+maps=20000100000
+chain=200000
+shared=200000
+turns=200002
+document=3088896
+copy alike=0
+tree=20000100000
+letters=2888895
+leaf
+maps=20000100000
+chain=200000
+shared=200000
+turns=200002
+document=3088896
+copy alike=0
+tree=20000100000
+letters=2888895
+leaf
+maps=20000100000
+chain=200000
+shared=200000
+turns=200002
+document=3088896
+copy alike=0
+tree=20000100000
+letters=2888895
+leaf
+maps=20000100000
+chain=200000
+shared=200000
+turns=200002
+document=3088896
+copy alike=0
+tree=20000100000
+letters=2888895
+leaf
+maps=20000100000
+chain=200000
+shared=200000
+turns=200002

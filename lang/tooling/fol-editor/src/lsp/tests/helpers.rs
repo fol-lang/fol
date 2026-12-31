@@ -141,3 +141,16 @@ pub(super) fn open_document(
         })
         .unwrap()
 }
+
+pub(super) fn change_document(server: &mut EditorLspServer, uri: &str, version: i32, text: &str) {
+    server
+        .handle_notification(JsonRpcNotification {
+            jsonrpc: "2.0".to_string(),
+            method: "textDocument/didChange".to_string(),
+            params: Some(fol_json::json!({
+                "textDocument": { "uri": uri, "version": version },
+                "contentChanges": [{ "text": text }],
+            })),
+        })
+        .unwrap();
+}

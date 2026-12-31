@@ -97,13 +97,16 @@ fn everywhere(action: impl Fn((&str, &[&str]), &[&str])) {
     }
 }
 
-/// Runs a program of the library, which ends with `code` and prints the recorded
-/// text.
-fn check(name: &str, code: i32) {
+/// Runs a program of the library in the engines that `suits` takes. It ends with
+/// `code` and prints the recorded text.
+fn check(name: &str, code: i32, suits: impl Fn(&str) -> bool) {
     let source = repository().join(format!("test/std/{name}.fol"));
     let expected = std::fs::read(repository().join(format!("test/std/{name}.txt"))).unwrap();
     let fixture = TempFixture::new("native_wasm");
     everywhere(|engine, target| {
+        if !suits(engine.0) {
+            return;
+        }
         // The fast build runs in one engine, and the plain one in the others.
         let mut arguments = target.to_vec();
         if engine.0 == "node" || fol_testkit::which("node").is_none() {
@@ -125,7 +128,7 @@ macro_rules! programs {
         $(
             #[test]
             fn $name() {
-                check(stringify!($name), $code);
+                check(stringify!($name), $code, |_| true);
             }
         )*
     };
@@ -135,10 +138,12 @@ macro_rules! programs {
 // sockets, modes of files, and other programs.
 programs! {
     arithmetic: 0,
+    calendar: 0,
     characters: 101,
     closures: 0,
     counters: 0,
     csv: 0,
+    csv_tables: 0,
     decoding: 0,
     digests: 0,
     encodings: 0,
@@ -149,17 +154,49 @@ programs! {
     json_flat: 0,
     json_text: 0,
     json_tree: 0,
+    json_values: 0,
     maps: 0,
     names: 0,
+    numbers: 0,
     paths: 0,
+    queues: 0,
     random: 0,
     rationals: 0,
     report: 0,
     sets: 0,
+    sync_cells: 0,
     text_building: 0,
+    text_edges: 0,
     text_parsing: 0,
     text_search: 0,
     vectors: 0,
+}
+
+/// Values with very many levels are copied and released on the stack of the engine.
+/// Bun 1.2 now and then crashes when memory grows as much as this needs.
+#[test]
+fn deep_values() {
+    check("deep_values", 0, |engine| engine != "bun");
+}
+
+/// Containers that grow and shrink finalize the same values as on Linux.
+#[test]
+fn growing_containers_finalize_what_they_lose() {
+    let source = repository().join("test/moves/growing.fol");
+    let fixture = TempFixture::new("native_wasm_growing");
+    let native = build(&fixture.path().join("native"), &source, &[], &[]);
+    let program = native.join("program");
+    let place = fixture.path().join("run");
+    let expected = run((program.to_str().unwrap(), &[]), Path::new("one"), &place);
+    assert_eq!(expected.status.code(), Some(0));
+    everywhere(|engine, target| {
+        let package = fixture.path().join(target.concat());
+        let script = build(&package, &source, target, &[]).join("program.js");
+        let output = run(engine, &script, &place);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{target:?}: {error}");
+        assert_eq!(output.stdout, expected.stdout, "{target:?}: {error}");
+    });
 }
 
 /// Files, folders, the environment and times do what they do on Linux.
@@ -197,7 +234,7 @@ fn javascript_calls_routines() {
     let expected = std::fs::read_to_string(sources.join("routines.txt")).unwrap();
     let fixture = TempFixture::new("native_wasm_routines");
     let plain = [
-        "add", "greet", "total", "words", "pick", "halve", "move", "find", "show", "arms",
+        "add", "greet", "total", "words", "pick", "halve", "move", "find", "show", "arms", "pile",
     ];
     let mut routines: Vec<(&str, &str)> = plain.map(|name| (name, "")).to_vec();
     let makes = ", handle = \"Store\", handle_role = \"produces\", destroy = \"drop_store\"";

@@ -375,15 +375,14 @@ fol_json::json_struct! {
 pub struct LspDocumentDiagnosticReport {
     pub kind: String,
     pub result_id: Option<String>,
-    pub items: Vec<LspDiagnostic>,
-    pub related_documents: std::collections::BTreeMap<String, LspDocumentDiagnosticReport>,
+    /// Present, even when empty, in every report but an unchanged one.
+    pub items: Option<Vec<LspDiagnostic>>,
 }
 fol_json::json_struct! {
     LspDocumentDiagnosticReport {
         kind: "kind",
         result_id: "resultId" [default, skip_if = Option::is_none],
-        items: "items" [default, skip_if = Vec::is_empty],
-        related_documents: "relatedDocuments" [default, skip_if = std::collections::BTreeMap::is_empty],
+        items: "items" [default, skip_if = Option::is_none],
     }
 }
 

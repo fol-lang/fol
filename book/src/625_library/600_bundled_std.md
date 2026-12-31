@@ -161,7 +161,7 @@ The bundled standard library ships 25 modules under `lang/library/std/`
 - `std::rand` — deterministic xorshift64* PRNG, distributions, generic sampling, and OS randomness
 - `std::sets` — typed `Set[T]` over sorted unique vectors
 - `std::strn` — string slicing, search, UTF-8 metrics, splitting, wrapping, and normalization
-- `std::sync` — counters, `AtomicInt`/`AtomicBool`/`AtomicU64`, `Once`, `WaitGroup`, `Semaphore`, and `WorkerPool`
+- `std::sync` — counters, `AtomicInt`/`AtomicBool`/`AtomicU64`, `Once`, `WaitGroup`, `Semaphore`, and `JobCounter`
 - `std::term` — RAII `RawMode`, terminal dimensions, and PTYs
 - `std::time` — `Duration`, `Instant`, `DateTime`, RFC 3339, clocks, and sleep
 - `std::unix` — Linux/POSIX descriptors, epoll, AF_UNIX, RAII `Mmap`, `IoBuf`, and `IoUring`

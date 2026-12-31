@@ -5,7 +5,7 @@ use crate::{
     },
     metadata::PackageDependencySourceKind,
     PackageBuildDefinition, PackageBuildMode, PackageConfig, PackageError, PackageErrorKind,
-    PackageIdentity, PackageSourceKind, PreparedPackage,
+    PackageIdentity, PackageSourceKind, PreparedPackage, StoreLinks,
 };
 use fol_parser::ast::{parse_planned_sources, ParsedPackage, UsePathSegment};
 use fol_parser::outline::BodyPlan;
@@ -19,6 +19,7 @@ pub struct PackageSession {
     config: PackageConfig,
     prepared_packages: BTreeMap<PackageIdentity, PreparedPackage>,
     loading_stack: Vec<PackageIdentity>,
+    links: BTreeMap<PathBuf, Option<Arc<StoreLinks>>>,
     plan: Option<Arc<BodyPlan>>,
 }
 
@@ -36,6 +37,7 @@ impl PackageSession {
             config,
             prepared_packages: BTreeMap::new(),
             loading_stack: Vec::new(),
+            links: BTreeMap::new(),
             plan: None,
         }
     }
@@ -351,6 +353,32 @@ impl PackageSession {
         )
     }
 
+    fn load_dependency(
+        &mut self,
+        root: &Path,
+        store_root: Option<&Path>,
+        restrict_local_to_root: bool,
+    ) -> Result<PreparedPackage, PackageError> {
+        let canonical_root = canonical_directory_root(root, PackageSourceKind::Package)?;
+        let canonical_root_str = canonical_root.to_string_lossy().to_string();
+        self.load_formal_package_root(
+            canonical_root.as_path(),
+            canonical_root_str,
+            PackageSourceKind::Package,
+            store_root,
+            restrict_local_to_root,
+        )
+    }
+
+    /// The links of a store, which are read once.
+    pub fn links_of(&mut self, store_root: &Path) -> Option<Arc<StoreLinks>> {
+        if !self.links.contains_key(store_root) {
+            let links = StoreLinks::read(store_root).map(Arc::new);
+            self.links.insert(store_root.to_path_buf(), links);
+        }
+        self.links[store_root].clone()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn load_formal_package_root_filtered(
         &mut self,
@@ -430,14 +458,23 @@ impl PackageSession {
             return Ok(cached);
         }
 
+        let links = store_root.and_then(|store_root| self.links_of(store_root));
+        let find = |dependency: &crate::PackageDependencyDecl| {
+            crate::declared_dependency_root(
+                store_root,
+                links.as_deref(),
+                canonical_root,
+                Some(&metadata.name),
+                dependency,
+            )
+        };
         if confined_to_root {
             for dependency in metadata
                 .dependencies
                 .iter()
                 .filter(|d| d.source_kind == PackageDependencySourceKind::Local)
             {
-                let target_path = Path::new(&dependency.target);
-                if target_path.is_absolute() {
+                if Path::new(&dependency.target).is_absolute() {
                     return Err(PackageError::new(
                         PackageErrorKind::InvalidInput,
                         format!(
@@ -446,41 +483,21 @@ impl PackageSession {
                         ),
                     ));
                 }
-                let direct_root = canonical_root.join(target_path);
-                let has_store_slot = store_root
-                    .filter(|_| !crate::is_unsafe_path_segment(&dependency.alias))
-                    .is_some_and(|store| {
-                        let sanitized_parent: String = metadata
-                            .name
-                            .chars()
-                            .map(|ch| {
-                                if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-') {
-                                    ch
-                                } else {
-                                    '_'
-                                }
-                            })
-                            .collect();
-                        store
-                            .join(format!("{sanitized_parent}__{}", dependency.alias))
-                            .join("build.fol")
-                            .is_file()
-                            || store.join(&dependency.alias).join("build.fol").is_file()
-                    });
-                if !has_store_slot && direct_root.exists() {
-                    let canonical_dep =
-                        canonical_directory_root(&direct_root, PackageSourceKind::Package)?;
-                    if !canonical_dep.starts_with(canonical_root) {
-                        return Err(PackageError::new(
-                            PackageErrorKind::InvalidInput,
-                            format!(
-                                "remote or store package '{}' local dependency '{}' escapes package root '{}'",
-                                metadata.name,
-                                dependency.alias,
-                                canonical_root.display()
-                            ),
-                        ));
-                    }
+                let Some(found) = find(dependency).filter(|found| found.is_declared_path) else {
+                    continue;
+                };
+                let canonical_dep =
+                    canonical_directory_root(&found.root, PackageSourceKind::Package)?;
+                if !canonical_dep.starts_with(canonical_root) {
+                    return Err(PackageError::new(
+                        PackageErrorKind::InvalidInput,
+                        format!(
+                            "remote or store package '{}' local dependency '{}' escapes package root '{}'",
+                            metadata.name,
+                            dependency.alias,
+                            canonical_root.display()
+                        ),
+                    ));
                 }
             }
         }
@@ -499,68 +516,15 @@ impl PackageSession {
                             ),
                         ));
                     };
-                    let path_segments = dependency
-                        .target
-                        .split('/')
-                        .filter(|segment| !segment.trim().is_empty())
-                        .enumerate()
-                        .map(|(index, part)| UsePathSegment {
-                            separator: (index > 0)
-                                .then_some(fol_parser::ast::UsePathSeparator::Slash),
-                            spelling: part.to_string(),
-                        })
-                        .collect::<Vec<_>>();
-                    self.load_package_from_store(store_root, &path_segments)?;
+                    reject_escaping_store_target(&dependency.target)?;
+                    let root = find(dependency).map_or_else(
+                        || resolve_directory_target(store_root, &dependency.target),
+                        |found| found.root,
+                    );
+                    self.load_dependency(&root, Some(store_root), false)?;
                 }
                 PackageDependencySourceKind::Local => {
-                    let target_path = Path::new(&dependency.target);
-                    if confined_to_root && target_path.is_absolute() {
-                        return Err(PackageError::new(
-                            PackageErrorKind::InvalidInput,
-                            format!(
-                                "remote or store package '{}' cannot declare absolute local dependency '{}' -> '{}'",
-                                metadata.name, dependency.alias, dependency.target
-                            ),
-                        ));
-                    }
-                    let direct_root = if target_path.is_absolute() {
-                        target_path.to_path_buf()
-                    } else {
-                        canonical_root.join(target_path)
-                    };
-                    let store_candidate = store_root
-                        .filter(|_| !crate::is_unsafe_path_segment(&dependency.alias))
-                        .and_then(|store| {
-                            let sanitized_parent: String = metadata
-                                .name
-                                .chars()
-                                .map(|ch| {
-                                    if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-') {
-                                        ch
-                                    } else {
-                                        '_'
-                                    }
-                                })
-                                .collect();
-                            let scoped =
-                                store.join(format!("{sanitized_parent}__{}", dependency.alias));
-                            if scoped.join("build.fol").is_file() {
-                                Some((scoped, false))
-                            } else {
-                                let unscoped = store.join(&dependency.alias);
-                                unscoped
-                                    .join("build.fol")
-                                    .is_file()
-                                    .then_some((unscoped, false))
-                            }
-                        });
-                    let candidate = store_candidate.or_else(|| {
-                        direct_root
-                            .join("build.fol")
-                            .is_file()
-                            .then_some((direct_root, true))
-                    });
-                    let Some((dep_root, from_direct_target)) = candidate else {
+                    let Some(found) = find(dependency) else {
                         return Err(PackageError::new(
                             PackageErrorKind::InvalidInput,
                             format!(
@@ -569,65 +533,15 @@ impl PackageSession {
                             ),
                         ));
                     };
-                    let canonical_dep =
-                        canonical_directory_root(&dep_root, PackageSourceKind::Package)?;
-                    if confined_to_root
-                        && from_direct_target
-                        && !canonical_dep.starts_with(canonical_root)
-                    {
-                        return Err(PackageError::new(
-                            PackageErrorKind::InvalidInput,
-                            format!(
-                                "remote or store package '{}' local dependency '{}' escapes package root '{}'",
-                                metadata.name,
-                                dependency.alias,
-                                canonical_root.display()
-                            ),
-                        ));
-                    }
-                    let canonical_dep_str = canonical_dep.to_string_lossy().to_string();
-                    self.load_formal_package_root(
-                        canonical_dep.as_path(),
-                        canonical_dep_str,
-                        PackageSourceKind::Package,
+                    self.load_dependency(
+                        &found.root,
                         store_root,
-                        confined_to_root && from_direct_target,
+                        confined_to_root && found.is_declared_path,
                     )?;
                 }
                 PackageDependencySourceKind::Git => {
-                    if let Some(store_root) =
-                        store_root.filter(|_| !crate::is_unsafe_path_segment(&dependency.alias))
-                    {
-                        let sanitized_parent: String = metadata
-                            .name
-                            .chars()
-                            .map(|ch| {
-                                if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-') {
-                                    ch
-                                } else {
-                                    '_'
-                                }
-                            })
-                            .collect();
-                        let scoped_root =
-                            store_root.join(format!("{sanitized_parent}__{}", dependency.alias));
-                        let alias_root = if scoped_root.join("build.fol").is_file() {
-                            scoped_root
-                        } else {
-                            store_root.join(&dependency.alias)
-                        };
-                        if alias_root.join("build.fol").is_file() {
-                            let canonical_dep =
-                                canonical_directory_root(&alias_root, PackageSourceKind::Package)?;
-                            let canonical_dep_str = canonical_dep.to_string_lossy().to_string();
-                            self.load_formal_package_root(
-                                canonical_dep.as_path(),
-                                canonical_dep_str,
-                                PackageSourceKind::Package,
-                                Some(store_root),
-                                false,
-                            )?;
-                        }
+                    if let Some(found) = find(dependency) {
+                        self.load_dependency(&found.root, store_root, false)?;
                     }
                 }
                 PackageDependencySourceKind::Internal if dependency.target == "standard" => {

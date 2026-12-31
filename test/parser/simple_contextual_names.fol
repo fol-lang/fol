@@ -1,0 +1,32 @@
+typ Row: rec = {
+    seg: int;
+    def: int;
+    log: int;
+};
+
+fun[] add(seg: int, def: int): int = {
+    return seg + def;
+};
+
+fun[] first(seg[bor]: vec[int], def: int): int = {
+    return seg[def];
+};
+
+fun[] seg(def: int): int = {
+    return def;
+};
+
+fun[] main(): int = {
+    var seg: int = 1;
+    var def: vec[int] = { 1, 2, 3 };
+    var row: Row = { seg = seg, def = 2, log = 3 };
+    var total: int = add(seg = seg, def = row.def) + row.seg + row.log;
+    each (seg in def) {
+        total = total + seg;
+    };
+    var pick = fun(seg: int): int = { return seg; };
+    if (seg > .len(def) or seg == def[1]) {
+        return first([bor]def, seg);
+    };
+    return total + pick(seg) + (seg) + [cln]def[0];
+};

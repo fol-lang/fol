@@ -325,6 +325,8 @@ pub struct Parameter {
 pub struct Generic {
     pub name: String,
     pub constraints: Vec<FolType>,
+    /// Syntax id of the name token, so tooling can locate the declaration.
+    pub syntax_id: Option<SyntaxNodeId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -588,6 +590,8 @@ pub enum LoopCondition {
     /// loop(var in iterable) - for-like loop
     Iteration {
         var: String,
+        /// Syntax id of the binder's name token.
+        syntax_id: Option<SyntaxNodeId>,
         type_hint: Option<FolType>,
         iterable: Box<AstNode>,
         condition: Option<Box<AstNode>>,

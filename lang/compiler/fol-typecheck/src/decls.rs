@@ -1964,7 +1964,7 @@ fn lower_named_routine_signature(
             if !error.message().starts_with(unknown) {
                 return error;
             }
-            error.with_note(&format!(
+            error.with_ending(&format!(
                 "; a type parameter of the receiver is declared after the routine name, as in '{name}(T)()'"
             ))
         })?;
@@ -4667,11 +4667,9 @@ pub(crate) fn substitute_generic_checked_type(
                 .iter()
                 .map(|arg| substitute_generic_checked_type(typed, *arg, bindings, origin.clone()))
                 .collect::<Result<Vec<_>, _>>()?;
-            let template = typed.typed_symbol(symbol).and_then(|s| s.declared_type);
-            let generic_params = typed
-                .typed_symbol(symbol)
-                .map(|s| s.generic_params.clone())
-                .unwrap_or_default();
+            let (generic_params, template) = typed
+                .generic_template(symbol)
+                .map_or((Vec::new(), None), |(params, shape)| (params, Some(shape)));
             let instance = typed.type_table_mut().intern(CheckedType::Declared {
                 symbol,
                 name,

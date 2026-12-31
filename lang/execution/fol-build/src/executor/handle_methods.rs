@@ -1299,17 +1299,17 @@ impl BuildBodyExecutor {
                             name: export_name,
                             target_name,
                             kind: BuildRuntimeDependencyExportKind::Module,
+                            artifact: None,
                         }
                     }
                     "export_artifact" => {
-                        let target_name = match fields.iter().find(|field| field.name == "artifact")
-                        {
+                        let target = match fields.iter().find(|field| field.name == "artifact") {
                             Some(field) => match &field.value {
                                 AstNode::Identifier { name, .. } => match self
                                     .scope
                                     .get(name.as_str())
                                 {
-                                    Some(ExecValue::Artifact(artifact)) => artifact.name.clone(),
+                                    Some(ExecValue::Artifact(artifact)) => artifact.reference(),
                                     _ => return Err(self.invalid_config(
                                         method,
                                         "build.export_artifact requires handle field 'artifact'",
@@ -1331,8 +1331,9 @@ impl BuildBodyExecutor {
                         };
                         BuildRuntimeDependencyExport {
                             name: export_name,
-                            target_name,
+                            target_name: target.name,
                             kind: BuildRuntimeDependencyExportKind::Artifact,
+                            artifact: target.kind,
                         }
                     }
                     "export_step" => {
@@ -1368,6 +1369,7 @@ impl BuildBodyExecutor {
                             name: export_name,
                             target_name,
                             kind: BuildRuntimeDependencyExportKind::Step,
+                            artifact: None,
                         }
                     }
                     "export_file" => {
@@ -1402,6 +1404,7 @@ impl BuildBodyExecutor {
                             name: export_name,
                             target_name,
                             kind: BuildRuntimeDependencyExportKind::File,
+                            artifact: None,
                         }
                     }
                     "export_dir" => {
@@ -1441,6 +1444,7 @@ impl BuildBodyExecutor {
                             name: export_name,
                             target_name,
                             kind: BuildRuntimeDependencyExportKind::Dir,
+                            artifact: None,
                         }
                     }
                     "export_path" => {
@@ -1475,6 +1479,7 @@ impl BuildBodyExecutor {
                             name: export_name,
                             target_name,
                             kind: BuildRuntimeDependencyExportKind::Path,
+                            artifact: None,
                         }
                     }
                     "export_output" => {
@@ -1507,6 +1512,7 @@ impl BuildBodyExecutor {
                             name: export_name,
                             target_name,
                             kind: BuildRuntimeDependencyExportKind::GeneratedOutput,
+                            artifact: None,
                         }
                     }
                     _ => return Err(self.unsupported(method)),
@@ -1529,6 +1535,7 @@ impl BuildBodyExecutor {
                         name: export_name.clone(),
                         target_name: request.alias.clone(),
                         kind: BuildRuntimeDependencyExportKind::CImport,
+                        artifact: None,
                     },
                 )?;
                 let declaration = crate::graph::BuildCImportDeclaration {
@@ -1720,7 +1727,7 @@ impl BuildBodyExecutor {
 
             // Artifact handle methods
             ExecValue::Artifact(artifact) if method == "link" => {
-                let artifact_name = artifact.name.clone();
+                let artifact_name = artifact.reference();
                 let [arg] = args else {
                     return Err(self.unsupported(method));
                 };
@@ -1731,7 +1738,7 @@ impl BuildBodyExecutor {
                                 origin: self.current_origin.clone(),
                                 kind: BuildEvaluationOperationKind::ArtifactLink {
                                     artifact: artifact_name,
-                                    linked: a.name.clone(),
+                                    linked: a.reference(),
                                 },
                             });
                         }
@@ -1752,7 +1759,7 @@ impl BuildBodyExecutor {
             }
 
             ExecValue::Artifact(artifact) if method == "import" => {
-                let artifact_name = artifact.name.clone();
+                let artifact_name = artifact.reference();
                 let [arg] = args else {
                     return Err(self.unsupported(method));
                 };
@@ -1777,7 +1784,7 @@ impl BuildBodyExecutor {
             }
 
             ExecValue::Artifact(artifact) if method == "add_asm" => {
-                let artifact_name = artifact.name.clone();
+                let artifact_name = artifact.reference();
                 let [arg] = args else {
                     return Err(self.invalid_config(
                         method,
@@ -1861,7 +1868,7 @@ impl BuildBodyExecutor {
             }
 
             ExecValue::Artifact(artifact) if method == "add_generated" => {
-                let artifact_name = artifact.name.clone();
+                let artifact_name = artifact.reference();
                 let [arg] = args else {
                     return Err(self.unsupported(method));
                 };
@@ -1925,7 +1932,7 @@ impl BuildBodyExecutor {
                         {
                             self.output.artifact_dependency_c_imports.push(
                                 crate::runtime::BuildRuntimeArtifactDependencyCImport {
-                                    artifact: artifact.name.clone(),
+                                    artifact: artifact.reference(),
                                     dependency_alias: alias,
                                     export_name: query_name,
                                     alias_override: None,
@@ -1942,7 +1949,7 @@ impl BuildBodyExecutor {
                 self.output.operations.push(BuildEvaluationOperation {
                     origin: self.current_origin.clone(),
                     kind: BuildEvaluationOperationKind::ArtifactAddCImport {
-                        artifact: artifact.name.clone(),
+                        artifact: artifact.reference(),
                         request,
                     },
                 });
@@ -2032,7 +2039,7 @@ impl BuildBodyExecutor {
                 };
                 self.output.artifact_dependency_c_imports.push(
                     crate::runtime::BuildRuntimeArtifactDependencyCImport {
-                        artifact: artifact.name.clone(),
+                        artifact: artifact.reference(),
                         dependency_alias,
                         export_name,
                         alias_override,
@@ -2051,7 +2058,7 @@ impl BuildBodyExecutor {
                 self.output.operations.push(BuildEvaluationOperation {
                     origin: self.current_origin.clone(),
                     kind: BuildEvaluationOperationKind::ArtifactSetAbiVersion {
-                        artifact: artifact.name.clone(),
+                        artifact: artifact.reference(),
                         major,
                         minor,
                     },
@@ -2076,7 +2083,7 @@ impl BuildBodyExecutor {
                 self.output.operations.push(BuildEvaluationOperation {
                     origin: self.current_origin.clone(),
                     kind: BuildEvaluationOperationKind::ArtifactAddAbiExport {
-                        artifact: artifact.name.clone(),
+                        artifact: artifact.reference(),
                         routine,
                         symbol,
                         handle,

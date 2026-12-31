@@ -85,6 +85,7 @@ pub fn run_direct_compile(
     }
     let fol_model =
         crate::compile::runtime_model_for_direct_input(Path::new(&config.input), frontend_config)?;
+    crate::fetch::sync_dependencies_of_file(frontend_config, Path::new(&config.input))?;
     let stem = Path::new(&config.input)
         .file_name()
         .and_then(|name| name.to_str())
@@ -598,7 +599,8 @@ fn compile_file_with_axioms(
                                         pointer_width: Some(pointer_width),
                                         deny_admit: frontend_config.proof_deny_admit,
                                         record_trace: false,
-                                        trace_target: None,
+                                        trace: Default::default(),
+                                        cancel: None,
                                     };
                                     let mut outcome = fol_proof::front::check(
                                         &proofs,

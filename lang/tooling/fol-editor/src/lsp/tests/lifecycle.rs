@@ -2639,7 +2639,7 @@ fn lsp_server_returns_safe_empty_results_for_broken_when_blocks() {
 }
 
 #[test]
-fn lsp_server_returns_safe_empty_results_for_incomplete_calls() {
+fn lsp_server_helps_inside_incomplete_calls() {
     let (root, uri) = sample_package_root("incomplete_call_safe_empty");
     let text = "fun[] helper(left: int): int = {\n    return left;\n};\n\nfun[] main(): int = {\n    return helper(;\n};\n";
     fs::write(root.join("src/main.fol"), text).unwrap();
@@ -2669,7 +2669,10 @@ fn lsp_server_returns_safe_empty_results_for_incomplete_calls() {
         .unwrap();
     let signature_help: Option<LspSignatureHelp> =
         fol_json::from_value(signature_help.result.unwrap()).unwrap();
-    assert!(signature_help.is_none());
+    assert_eq!(
+        signature_help.expect("the call being typed").signatures[0].label,
+        "helper(left: int): int"
+    );
 
     let completion = server
         .handle_request(JsonRpcRequest {
@@ -2692,9 +2695,8 @@ fn lsp_server_returns_safe_empty_results_for_incomplete_calls() {
         .unwrap()
         .unwrap();
     let completion: LspCompletionList = fol_json::from_value(completion.result.unwrap()).unwrap();
-    // Inside the broken call, signature help is safely unavailable (asserted
-    // above). Completion still stays authoritative: among resolver-backed
-    // (non-keyword) items it only surfaces the real in-scope `helper` routine
+    // Completion stays authoritative inside the broken call: among resolver-backed
+    // (non-keyword) items it only surfaces the real routines
     // and never fabricates misleading text-fallback entries from the incomplete
     // syntax. Language keywords (kind 14) are context-free and offered alongside.
     assert!(!completion.items.is_empty());
@@ -2702,7 +2704,7 @@ fn lsp_server_returns_safe_empty_results_for_incomplete_calls() {
         .items
         .iter()
         .filter(|item| item.kind != 14 && item.kind != 15)
-        .all(|item| item.label == "helper" && item.kind == 3));
+        .all(|item| matches!(item.label.as_str(), "helper" | "main") && item.kind == 3));
 
     fs::remove_dir_all(root).ok();
 }
@@ -2735,7 +2737,10 @@ fn lsp_server_recovers_semantic_results_after_incomplete_call_becomes_valid() {
         .unwrap()
         .unwrap();
     let before: Option<LspSignatureHelp> = fol_json::from_value(before.result.unwrap()).unwrap();
-    assert!(before.is_none());
+    assert_eq!(
+        before.expect("the call being typed").signatures[0].label,
+        "helper(left: int): int"
+    );
 
     let recovered = "fun[] helper(left: int): int = {\n    return left;\n};\n\nfun[] main(): int = {\n    return helper(7);\n};\n";
     server
@@ -3331,6 +3336,7 @@ fn phase2_transport_overlays_and_pull_diagnostics() {
     let pull_diag = pull_report
         .items
         .iter()
+        .flatten()
         .find(|d| d.message.contains("missing_sym"))
         .expect("pull diagnostic for missing_sym");
     assert_eq!(push_diag.range, pull_diag.range);
@@ -3399,94 +3405,6 @@ fn phase2_transport_overlays_and_pull_diagnostics() {
     );
 
     fs::remove_file(&solo_path).ok();
-    fs::remove_dir_all(root).ok();
-}
-
-#[test]
-fn phase7_ci_gate_live_stdio_async_proofs_unicode_spaces_and_standalone() {
-    let root = temp_root("phase7 gate spaces");
-    fs::create_dir_all(root.join("src")).unwrap();
-    fs::write(
-        root.join("build.fol"),
-        "pro[] build(): non = {\n    var build = .build();\n    build.meta({ name = \"gate\", version = \"0.1.0\" });\n    var graph = build.graph();\n    graph.add_exe({ name = \"gate\", root = \"src/main.fol\", fol_model = \"memo\" });\n    return;\n};\n",
-    )
-    .unwrap();
-    let main_path = root.join("src/main.fol");
-    let source = concat!(
-        "thm[] ok_id(x: int): x == x = prf {\n",
-        "    rfl;\n",
-        "};\n",
-        "fun[] main(): int = {\n",
-        "    var msg: str = \"🚀\";\n",
-        "    var v: vec[int] = {1, 2};\n",
-        "    v.push(3);\n",
-        "    return 0;\n",
-        "};\n",
-    );
-    fs::write(&main_path, source).unwrap();
-    let uri = crate::EditorDocumentUri::from_file_path(main_path.clone()).unwrap();
-
-    let mut wire = Vec::new();
-    let push_msg = |buf: &mut Vec<u8>, body: &str| {
-        buf.extend_from_slice(format!("Content-Length: {}\r\n\r\n{}", body.len(), body).as_bytes());
-    };
-    push_msg(
-        &mut wire,
-        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"workspaceFolders":null,"capabilities":{}}}"#,
-    );
-    push_msg(
-        &mut wire,
-        r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#,
-    );
-    push_msg(
-        &mut wire,
-        &fol_json::json!({
-            "jsonrpc": "2.0",
-            "method": "textDocument/didOpen",
-            "params": {
-                "textDocument": {
-                    "uri": uri.as_str(),
-                    "languageId": "fol",
-                    "version": 1,
-                    "text": source,
-                }
-            }
-        })
-        .to_string(),
-    );
-    push_msg(
-        &mut wire,
-        &fol_json::json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "textDocument/diagnostic",
-            "params": { "textDocument": { "uri": uri.as_str() } }
-        })
-        .to_string(),
-    );
-    push_msg(&mut wire, r#"{"jsonrpc":"2.0","id":3,"method":"shutdown"}"#);
-    push_msg(&mut wire, r#"{"jsonrpc":"2.0","method":"exit"}"#);
-
-    let config = EditorConfig {
-        async_proofs: true,
-        ..EditorConfig::default()
-    };
-    let mut out = Vec::new();
-    crate::lsp::run_lsp_stdio_with_io(std::io::Cursor::new(wire), &mut out, config).unwrap();
-    let rendered = String::from_utf8(out).unwrap();
-    assert!(
-        !rendered.contains("/tmp/fol_editor_overlay_"),
-        "wire output leaked overlay URI: {rendered}"
-    );
-    assert!(
-        rendered.contains("\"documentRangeFormattingProvider\":true"),
-        "capabilities must advertise documentRangeFormattingProvider: {rendered}"
-    );
-    assert!(
-        rendered.contains("\"kind\":\"full\""),
-        "pull diagnostics must return full report: {rendered}"
-    );
-
     fs::remove_dir_all(root).ok();
 }
 
