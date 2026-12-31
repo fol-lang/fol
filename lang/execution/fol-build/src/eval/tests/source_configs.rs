@@ -1725,3 +1725,56 @@ fn build_source_evaluator_rejects_install_dir_with_dependency_path_handle() {
         "install_dir config is invalid: 'source' must be a source-dir handle, not a dependency-path handle"
     );
 }
+
+#[test]
+fn build_source_evaluator_rejects_unknown_fields_in_add_dep_and_override_dep() {
+    let add_dep_src = concat!(
+        "pro[] build(): non = {\n",
+        "    var build = .build();\n",
+        "    build.meta({ name = \"demo\", version = \"0.1.0\" });\n",
+        "    build.add_dep({ alias = \"core\", source = \"pkg\", target = \"core\", follow = { a = \"b\" } });\n",
+        "    return;\n",
+        "};\n",
+    );
+    let (pkg_root, build_path) = temp_build_package(add_dep_src);
+    let req = BuildEvaluationRequest {
+        package_root: pkg_root.display().to_string(),
+        inputs: BuildEvaluationInputs {
+            working_directory: pkg_root.display().to_string(),
+            ..BuildEvaluationInputs::default()
+        },
+        operations: Vec::new(),
+    };
+    let err = evaluate_build_source(&req, &build_path, add_dep_src)
+        .expect_err("add_dep must reject unknown field 'follow'");
+    assert!(
+        err.message().contains("follow"),
+        "expected error mentioning unknown field 'follow', got: {}",
+        err.message()
+    );
+
+    let override_src = concat!(
+        "pro[] build(): non = {\n",
+        "    var build = .build();\n",
+        "    build.meta({ name = \"demo\", version = \"0.1.0\" });\n",
+        "    build.override_dep({ match_target = \"git+https://example.com/a\", source = \"loc\", target = \"../a\", ver = \"tag:v1.0.0\" });\n",
+        "    return;\n",
+        "};\n",
+    );
+    let (pkg_root2, build_path2) = temp_build_package(override_src);
+    let req2 = BuildEvaluationRequest {
+        package_root: pkg_root2.display().to_string(),
+        inputs: BuildEvaluationInputs {
+            working_directory: pkg_root2.display().to_string(),
+            ..BuildEvaluationInputs::default()
+        },
+        operations: Vec::new(),
+    };
+    let err2 = evaluate_build_source(&req2, &build_path2, override_src)
+        .expect_err("override_dep must reject unknown field 'ver'");
+    assert!(
+        err2.message().contains("ver"),
+        "expected error mentioning unknown field 'ver', got: {}",
+        err2.message()
+    );
+}

@@ -1206,7 +1206,7 @@ pub(super) fn syntax_at_position(
         let end_character = start_character + origin.length.max(1) as u32;
         let contains = position.line == start_line
             && position.character >= start_character
-            && position.character <= end_character;
+            && position.character < end_character;
         if contains {
             match best {
                 Some((_, current_len)) if current_len <= origin.length => {}

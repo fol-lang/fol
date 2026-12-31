@@ -1477,10 +1477,13 @@ pub fn config_shape_for_method(method: &str) -> Option<BuildSemanticRecordShape>
         "add_c_import" => "CImportConfig",
         "set_abi_version" => "AbiVersionConfig",
         "add_abi_export" => "AbiExportConfig",
+        "add_dep" => "BuildDependencyConfig",
+        "override_dep" => "BuildOverrideDepConfig",
         _ => return None,
     };
     canonical_artifact_config_shapes()
         .into_iter()
+        .chain(canonical_build_context_config_shapes())
         .find(|shape| shape.name == name)
 }
 
@@ -1503,6 +1506,14 @@ mod config_shape_tests {
         assert_eq!(
             config_shape_for_method("add_c_import").map(|shape| shape.name),
             Some("CImportConfig".to_string())
+        );
+        assert_eq!(
+            config_shape_for_method("add_dep").map(|shape| shape.name),
+            Some("BuildDependencyConfig".to_string())
+        );
+        assert_eq!(
+            config_shape_for_method("override_dep").map(|shape| shape.name),
+            Some("BuildOverrideDepConfig".to_string())
         );
         // A method without a shape is not schema-checked, and says so by
         // returning nothing rather than an empty list -- an empty list would
