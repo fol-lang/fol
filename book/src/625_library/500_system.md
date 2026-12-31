@@ -78,10 +78,10 @@ has nobody to tell about an error: call `buf_flush` when that matters.
 typ[exp] File()(fin): rec = { handle: int };
 fun[exp] file_from_handle(handle: int): File
 fun[exp] file_handle(file[bor]: File): int
+fun[exp] file_into_handle(file: File): int
 
 pro[exp] exists(target: str): bol
 pro[exp] is_file(target: str): bol
-fun[exp] file_into_handle(file: File): int
 pro[exp] is_dir(target: str): bol
 pro[exp] is_link(target: str): bol
 pro[exp] file_size(target: str): int / Error
@@ -194,16 +194,16 @@ typ[exp] UdpTextPacket: rec = { text: str, peer: str };
 
 fun[exp] tcp_listener_from_handle(handle: int): TcpListener
 fun[exp] tcp_listener_handle(listener[bor]: TcpListener): int
+fun[exp] tcp_listener_into_handle(listener: TcpListener): int
 fun[exp] tcp_stream_from_handle(handle: int): TcpStream
 fun[exp] tcp_stream_handle(stream[bor]: TcpStream): int
-fun[exp] udp_socket_from_handle(handle: int): UdpSocket
-fun[exp] tcp_listener_into_handle(listener: TcpListener): int
-fun[exp] udp_socket_handle(sock[bor]: UdpSocket): int
-
 fun[exp] tcp_stream_into_handle(stream: TcpStream): int
+fun[exp] udp_socket_from_handle(handle: int): UdpSocket
+fun[exp] udp_socket_handle(sock[bor]: UdpSocket): int
+fun[exp] udp_socket_into_handle(sock: UdpSocket): int
+
 pro[exp] sock_open(family: int, kind: int, nonblock: bol): int / Error
 pro[exp] sock_bind(handle: int, addr: str): non / Error
-fun[exp] udp_socket_into_handle(sock: UdpSocket): int
 pro[exp] sock_listen(handle: int, backlog: int): non / Error
 pro[exp] sock_set_opt(handle: int, opt: int, value: int): non / Error
 pro[exp] sock_get_opt(handle: int, opt: int): int / Error
@@ -294,10 +294,10 @@ typ[exp] Command: rec = { program: str, args: vec[str], cwd: str, env: vec[str],
 
 fun[exp] child_from_handle(handle: int): Child
 fun[exp] child_handle(child[bor]: Child): int
+fun[exp] child_into_handle(child: Child): int
 fun[exp] still_running(): int
 pro[exp] run_capture(program: str, args[bor]: vec[str]): Output / Error
 pro[exp] run_input(program: str, args[bor]: vec[str], stdin_text: str): Output / Error
-fun[exp] child_into_handle(child: Child): int
 pro[exp] run_status(program: str, args[bor]: vec[str]): int / Error
 pro[exp] execve(program: str, args[bor]: vec[str], env[bor]: vec[str]): non / Error
 
@@ -458,10 +458,10 @@ pro[exp] shm_unlink(name: str): non / Error
 typ[exp] Mmap()(fin): rec = { handle: int };
 fun[exp] mmap_from_handle(handle: int): Mmap
 fun[exp] mmap_handle(mapping[bor]: Mmap): int
+fun[exp] mmap_into_handle(mapping: Mmap): int
 pro[exp] mmap_open(fd: int, offset: int, length: int, prot: int, shared: bol): Mmap / Error
 pro[exp] mmap_close(mapping[mut, bor]: Mmap): non / Error
 pro[exp] mmap_len(mapping[bor]: Mmap): int / Error
-fun[exp] mmap_into_handle(mapping: Mmap): int
 pro[exp] mmap_sync(mapping[bor]: Mmap): non / Error
 pro[exp] mmap_read_bytes(mapping[bor]: Mmap, offset: int, count: int): vec[u8] / Error
 pro[exp] mmap_write_bytes(mapping[bor]: Mmap, offset: int, bytes[bor]: vec[u8]): int / Error
@@ -474,10 +474,10 @@ pro[exp] mmap_blit_alpha(mapping[bor]: Mmap, stride_px: int, x: int, y: int, w: 
 typ[exp] IoBuf()(fin): rec = { handle: int };
 fun[exp] iobuf_from_handle(handle: int): IoBuf
 fun[exp] iobuf_handle(buf[bor]: IoBuf): int
+fun[exp] iobuf_into_handle(buf: IoBuf): int
 pro[exp] iobuf_alloc(length: int): IoBuf / Error
 pro[exp] iobuf_free(buf[mut, bor]: IoBuf): non / Error
 pro[exp] iobuf_len(buf[bor]: IoBuf): int / Error
-fun[exp] iobuf_into_handle(buf: IoBuf): int
 pro[exp] iobuf_read(buf[bor]: IoBuf, offset: int, count: int): vec[u8] / Error
 pro[exp] iobuf_write(buf[bor]: IoBuf, offset: int, bytes[bor]: vec[u8]): int / Error
 pro[exp] fd_read_buf(fd: int, buf[bor]: IoBuf, offset: int, count: int): int / Error
@@ -487,10 +487,10 @@ typ[exp] IoUring()(fin): rec = { handle: int };
 typ[exp] UringCqe: rec = { user_data: int, res: int, flags: int };
 fun[exp] uring_from_handle(handle: int): IoUring
 fun[exp] uring_handle(ring[bor]: IoUring): int
+fun[exp] uring_into_handle(ring: IoUring): int
 pro[exp] uring_open(entries: int): IoUring / Error
 pro[exp] uring_close(ring[mut, bor]: IoUring): non / Error
 pro[exp] uring_prep_nop(ring[bor]: IoUring, user_data: int): non / Error
-fun[exp] uring_into_handle(ring: IoUring): int
 pro[exp] uring_prep_poll(ring[bor]: IoUring, fd: int, events: int, user_data: int): non / Error
 pro[exp] uring_prep_timeout(ring[bor]: IoUring, timeout_ns: int, user_data: int): non / Error
 pro[exp] uring_prep_cancel(ring[bor]: IoUring, target_user_data: int, user_data: int): non / Error

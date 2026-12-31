@@ -152,3 +152,19 @@ observe(handle.descriptor);
 [fin]handle;
 // handle is now consumed; no second finalize at scope exit
 ```
+
+## Panics and faults
+
+A `panic` leaves the routine that it stands in: the `dfr` blocks and the finalizers
+of that routine run first. It does not go back through the routines that called this
+one, so what they own is not finalized and their `dfr` blocks do not run. A failed
+`assert` and a fault that the runtime raises, such as an index out of bounds, run no
+finalizer at all, not even in their own routine.
+
+In a program this ends the process, and the operating system takes back its files
+and sockets. In a library it does not: a fault inside a routine exported to C comes
+back as `FOL_STATUS_PANIC`, and the process goes on. The memory, the channel ends and
+the locks of the routines that were left are released then, but their finalizers do
+not run, so a `std::fs::File` or a socket that one of them held stays open. An
+exported routine that holds such a value while something may fail should `report` the
+failure, which runs every finalizer on its way.
