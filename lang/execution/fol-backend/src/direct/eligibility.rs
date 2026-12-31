@@ -1449,10 +1449,14 @@ fn check_workspace_eligibility(
         .map_err(|error| DirectIneligibleReason::new("abi-exports-surface", error.to_string()))?;
         let (exported_routines, surface_needs_runtime) =
             validate_direct_abi_export_surface(workspace, &surface)?;
-        let checker = EligibilityChecker::new(workspace, arch, !is_pure).with_pure(is_pure);
+        let checker = EligibilityChecker::new(workspace, arch, !is_pure)
+            .with_pure(is_pure)
+            .with_linked_imports(config.linked_imports.as_deref());
         checker.validate_abi_exports_and_walk(exported_routines, surface_needs_runtime)?
     } else {
-        let checker = EligibilityChecker::new(workspace, arch, false).with_pure(is_pure);
+        let checker = EligibilityChecker::new(workspace, arch, false)
+            .with_pure(is_pure)
+            .with_linked_imports(config.linked_imports.as_deref());
         checker.validate_library_and_walk()?
     };
 

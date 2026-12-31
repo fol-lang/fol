@@ -956,6 +956,8 @@ fn build_selected_artifacts_inner(
         let mut materialized_generated_installs = std::collections::BTreeSet::new();
         let mut produced = std::collections::BTreeMap::new();
         let mut interfaces = std::collections::BTreeMap::new();
+        let mut shared_providers: std::collections::BTreeMap<_, Vec<std::path::PathBuf>> =
+            std::collections::BTreeMap::new();
         for selection in with_linked_artifacts(selections) {
             let (lowered, summary) = compile_member_workspace_targeted_with_proofs(
                 workspace,
@@ -1019,6 +1021,33 @@ fn build_selected_artifacts_inner(
             let resolved_plan = selection.resolved_plan();
             announce_selected_artifact(config, selection, resolved_plan.as_ref());
             selected_backend_config.artifact_plan = resolved_plan;
+            for path in selection
+                .linked
+                .iter()
+                .filter_map(|linked| shared_providers.get(&linked.artifact_key()?))
+                .flatten()
+            {
+                let imports = selected_backend_config
+                    .linked_imports
+                    .get_or_insert_default();
+                let inputs = &mut std::sync::Arc::make_mut(imports).library_link_inputs;
+                if !inputs.contains(path) {
+                    inputs.push(path.clone());
+                }
+            }
+            // A static library carries the C files it was built with, but not
+            // the shared libraries. Those go to every artifact that links it.
+            if let (Some(imports), Some(key), fol_backend::BackendProductKind::StaticLibrary) = (
+                &selected_backend_config.linked_imports,
+                selection.artifact_key(),
+                selected_backend_config.product_kind(),
+            ) {
+                let left = fol_backend::direct::inputs_left_to_the_linker(imports.link_inputs())
+                    .map_err(|error| {
+                        FrontendError::new(FrontendErrorKind::CommandFailed, error.to_string())
+                    })?;
+                shared_providers.insert(key, left);
+            }
             // Resolve and validate the native link plan before anything is built:
             // a wrong-target archive must fail here, not inside `ld`.
             if let Some(binding) = &selection.graph_binding {

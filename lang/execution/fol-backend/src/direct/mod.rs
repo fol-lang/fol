@@ -37,7 +37,7 @@ pub use layout::{
     LayoutCache, ParamAbi, ParamLoc, RecordLayout, RecoverLayout, ReturnLoc, RoutineAbi,
     ShellLayout, TypeLayout, ValueClass,
 };
-pub use link::link_direct_dev_binary;
+pub use link::{inputs_left_to_the_linker, link_direct_dev_binary};
 pub use riscv64::emit_riscv64_object;
 pub use runtime_archive::{cached_runtime_archive, RUNTIME_ARCHIVE_NAME};
 
