@@ -79,7 +79,7 @@ The download behind it is shared. With `FOL_HOME` set, `fol pack fetch` clones a
 git dependency once into `$FOL_HOME/pkg/cache/git` and checks each revision out
 once into `$FOL_HOME/pkg/git`, keyed by repository and revision rather than by
 any project's alias. Every project that needs that revision, under any
-toolchain version, reuses it and copies it into its own `.fol/pkg/<alias>`.
+toolchain version, reuses it and copies it into its own `.fol/pkg`.
 Concurrent fetches take turns on a per-repository lock, and a revision appears
 in the shared store whole or not at all, so a fetch that dies half-way leaves
 nothing behind for the next one to trust. Without `FOL_HOME`, or with an

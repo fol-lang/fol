@@ -463,7 +463,7 @@ fn pack_subcommand_usage(sub: &str) -> String {
         "fetch" | "f" | "sync" => {
             "Usage: fol pack fetch [--locked] [--offline] [--refresh]".to_string()
         }
-        "update" | "u" | "upgrade" => "Usage: fol pack update".to_string(),
+        "update" | "u" | "upgrade" => "Usage: fol pack update [PACKAGE...]".to_string(),
         _ => "Usage: fol pack <COMMAND> [OPTIONS]".to_string(),
     }
 }
@@ -960,7 +960,7 @@ fn parse_update_command(
                 }
             }
         } else {
-            break;
+            cmd.packages.push(cursor.advance().unwrap().to_string());
         }
     }
     Ok(cmd)

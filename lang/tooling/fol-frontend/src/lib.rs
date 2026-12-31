@@ -87,8 +87,8 @@ pub use errors::{FrontendError, FrontendErrorKind, FrontendResult};
 pub use explain::{explain_command, render_explain, ExplainRendering};
 pub use fetch::{
     fetch_workspace, fetch_workspace_with_config, prepare_workspace_packages,
-    select_package_store_root, update_workspace, update_workspace_with_config,
-    FrontendPackagePreparation, FrontendPreparedPackage,
+    select_package_store_root, update_workspace, update_workspace_packages,
+    update_workspace_with_config, FrontendPackagePreparation, FrontendPreparedPackage,
 };
 pub use output::{FrontendOutputConfig, OutputMode};
 pub use result::{FrontendArtifactKind, FrontendArtifactSummary, FrontendCommandResult};

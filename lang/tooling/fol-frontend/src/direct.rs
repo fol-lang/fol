@@ -85,6 +85,7 @@ pub fn run_direct_compile(
     }
     let fol_model =
         crate::compile::runtime_model_for_direct_input(Path::new(&config.input), frontend_config)?;
+    crate::fetch::sync_dependencies_of_file(frontend_config, Path::new(&config.input))?;
     let stem = Path::new(&config.input)
         .file_name()
         .and_then(|name| name.to_str())

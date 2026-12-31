@@ -285,9 +285,10 @@ pub fn dispatch_workspace_command(
                 workspace,
                 &config_for_roots(config, &command.roots),
             ),
-            PackSubcommand::Update(command) => crate::update_workspace_with_config(
+            PackSubcommand::Update(command) => crate::update_workspace_packages(
                 workspace,
                 &config_for_roots(config, &command.roots),
+                &command.packages,
             ),
         },
         FrontendCommand::Code(code) => match &code.command {

@@ -94,6 +94,8 @@ pub struct FetchCommand {
 pub struct UpdateCommand {
     pub output: FrontendOutputArgs,
     pub roots: CompileRootArgs,
+    /// The packages to update; without one, all of them.
+    pub packages: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
