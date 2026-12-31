@@ -75,6 +75,7 @@
 
 ### <!-- 6 -->🧪 Testing
 
+- Wait for copies of an open file
 - Read the notes of an error, too
 - Cover unsaved buffers and traces
 - Judge lsp edits with the compiler
