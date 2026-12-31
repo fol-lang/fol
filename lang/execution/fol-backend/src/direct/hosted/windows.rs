@@ -18,6 +18,7 @@ const LIBRARIES: [(&str, &[&str]); 3] = [
     (
         "WS2_32.dll",
         &[
+            "WSADuplicateSocketW",
             "WSAPoll",
             "WSASocketW",
             "WSAStartup",
