@@ -11,6 +11,8 @@
 .section .rodata, align=8
 device_null:
     .ascii "/dev/null\0"
+device_terminal:
+    .ascii "/dev/ptmx\0"
 device_random:
     .ascii "/dev/urandom\0"
 memory_prefix:
@@ -411,6 +413,13 @@ fn open_at(directory: i64, path: ptr, flags: u64) -> i64 {
     call @differs
     test eax, eax
     jz .random
+    mov rdi, r12
+    lea rsi, [rip + @device_terminal]
+    mov edx, 1
+    call @differs
+    test eax, eax
+    mov rax, -38
+    jz .done
     mov rdi, r12
     lea rsi, [rip + @device_null]
     mov edx, 1
