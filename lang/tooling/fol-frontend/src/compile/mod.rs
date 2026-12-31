@@ -676,9 +676,6 @@ pub fn check_workspace_with_config(
     workspace: &FrontendWorkspace,
     config: &FrontendConfig,
 ) -> FrontendResult<FrontendCommandResult> {
-    if config.locked_fetch {
-        crate::fetch_workspace_with_config(workspace, config)?;
-    }
     crate::fetch::sync_local_dependencies_with_config(workspace, config)?;
     let progress = crate::progress::BuildProgress::start(
         config.output.mode,
@@ -920,9 +917,6 @@ fn build_selected_artifacts_inner(
     allow_proof_only: bool,
 ) -> FrontendResult<(FrontendCommandResult, crate::proof::ProofSummary, usize)> {
     let profile = effective_output_profile(profile, selections)?;
-    if config.locked_fetch {
-        crate::fetch_workspace_with_config(workspace, config)?;
-    }
     crate::fetch::sync_local_dependencies_with_config(workspace, config)?;
     let source_installs = if install_source_directories {
         source_install::plan(workspace, selections, config)?
@@ -1587,9 +1581,7 @@ pub fn test_workspace_with_config(
     workspace: &FrontendWorkspace,
     config: &FrontendConfig,
 ) -> FrontendResult<FrontendCommandResult> {
-    if config.locked_fetch {
-        crate::fetch_workspace_with_config(workspace, config)?;
-    }
+    crate::fetch::sync_local_dependencies_with_config(workspace, config)?;
     test_workspace_selected_with_config(workspace, config, None)
 }
 
@@ -2478,20 +2470,6 @@ pub(crate) fn validate_build_dependency_queries_with_eval(
     Ok(())
 }
 
-fn resolve_store_alias_root(
-    package_store_root: &Path,
-    parent_name: Option<&str>,
-    alias: &str,
-) -> std::path::PathBuf {
-    if let Some(parent) = parent_name {
-        let scoped = package_store_root.join(crate::fetch::scoped_store_slot_name(parent, alias));
-        if scoped.join("build.fol").is_file() {
-            return scoped;
-        }
-    }
-    package_store_root.join(alias)
-}
-
 fn resolve_dependency_query_root(
     package_root: &Path,
     parent_name: Option<&str>,
@@ -2501,21 +2479,29 @@ fn resolve_dependency_query_root(
     evaluated_dependency: Option<&fol_package::DependencyRequest>,
 ) -> FrontendResult<std::path::PathBuf> {
     if let Some(dependency) = metadata_dependency {
-        return Ok(match dependency.source_kind {
-            fol_package::PackageDependencySourceKind::Local => {
+        let kind = dependency.source_kind;
+        if kind == fol_package::PackageDependencySourceKind::Internal {
+            if let Some(std_root) = std_root {
+                return Ok(std_root.to_path_buf());
+            }
+        }
+        let links = fol_package::StoreLinks::read(package_store_root);
+        let found = fol_package::declared_dependency_root(
+            Some(package_store_root),
+            links.as_ref(),
+            package_root,
+            parent_name,
+            dependency,
+        );
+        return Ok(match (found, kind) {
+            (Some(found), _) => found.root,
+            (None, fol_package::PackageDependencySourceKind::Local) => {
                 package_root.join(&dependency.target)
             }
-            fol_package::PackageDependencySourceKind::PackageStore => {
+            (None, fol_package::PackageDependencySourceKind::PackageStore) => {
                 package_store_root.join(&dependency.target)
             }
-            fol_package::PackageDependencySourceKind::Git => {
-                resolve_store_alias_root(package_store_root, parent_name, &dependency.alias)
-            }
-            fol_package::PackageDependencySourceKind::Internal => {
-                std_root.map(Path::to_path_buf).unwrap_or_else(|| {
-                    resolve_store_alias_root(package_store_root, parent_name, &dependency.alias)
-                })
-            }
+            (None, _) => package_store_root.join(&dependency.alias),
         });
     }
 
@@ -2528,8 +2514,7 @@ fn resolve_dependency_query_root(
         if package_root.join("build.fol").is_file() {
             return Ok(package_root);
         }
-        let alias_root =
-            resolve_store_alias_root(package_store_root, parent_name, &dependency.alias);
+        let alias_root = package_store_root.join(&dependency.alias);
         if alias_root.join("build.fol").is_file() {
             return Ok(alias_root);
         }

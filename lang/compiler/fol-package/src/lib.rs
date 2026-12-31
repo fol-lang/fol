@@ -31,6 +31,7 @@ pub mod config;
 pub mod errors;
 pub mod git;
 pub mod identity;
+pub mod links;
 pub mod locator;
 pub mod lockfile;
 pub mod metadata;
@@ -38,6 +39,7 @@ pub mod model;
 pub mod paths;
 pub mod semver;
 pub mod session;
+pub mod solver;
 pub mod std_prune;
 
 pub use std_prune::compute_needed_std_submodules;
@@ -159,13 +161,18 @@ pub use git::{
     wrap_git_failure, PackageGitFetchOptions, PackageGitMaterialization, PackageGitSourceSession,
 };
 pub use identity::{PackageIdentity, PackageSourceKind};
+pub use links::{
+    declared_dependency_root, plain_path, DependencyRoot, LinkLookup, LinkedPackage, StoreLinks,
+    STORE_LINKS_FILE, STORE_PACKAGES_DIR,
+};
 pub use locator::{
     is_unsafe_path_segment, normalize_git_repository_identity, parse_package_locator,
     PackageGitLocator, PackageGitSelector, PackageGitTransport, PackageLocator, PackageLocatorKind,
 };
 pub use lockfile::{
-    parse_package_lockfile, read_package_lockfile, render_package_lockfile,
+    declared_lockfile_version, parse_package_lockfile, read_package_lockfile, stable_hash,
     try_render_package_lockfile, validate_package_lockfile, PackageLockEntry, PackageLockfile,
+    LOCKFILE_VERSION,
 };
 pub use metadata::{
     extract_package_dependencies_from_build, extract_package_metadata_fields_from_build,
@@ -174,14 +181,15 @@ pub use metadata::{
 };
 pub use model::{PreparedExportMount, PreparedPackage};
 pub use paths::{git_cache_path, git_store_path};
-pub use semver::{
-    resolve_mvs_graph, resolve_repo_mvs_buckets, select_mvs_for_req, select_mvs_tag, MvsGraphEdge,
-    MvsSelectionMap, SemverCompatBucket, SemverReq, SemverVersion,
-};
+pub use semver::{SemverCompatBucket, SemverReq, SemverVersion};
 pub use session::{
     canonical_directory_root, infer_package_root, parse_directory_package_syntax,
     parse_planned_directory_package_syntax, resolve_directory_path, resolve_directory_target,
     PackageSession,
+};
+pub use solver::{
+    solve_revisions, PinPolicy, ReachedRequirements, RevisionGraph, RevisionRequest,
+    RevisionRequirement, RevisionSelection, SelectedRevision, SolvedRevisions,
 };
 
 #[cfg(test)]

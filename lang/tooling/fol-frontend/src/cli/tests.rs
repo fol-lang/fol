@@ -1182,7 +1182,6 @@ fn a_stray_positional_is_rejected_by_every_subcommand() {
         (vec!["fol", "work", "status", "stray"], "stray"),
         (vec!["fol", "work", "new", "demo", "extra"], "extra"),
         (vec!["fol", "pack", "fetch", "stray"], "stray"),
-        (vec!["fol", "pack", "update", "stray"], "stray"),
         (vec!["fol", "tool", "clean", "stray"], "stray"),
         (vec!["fol", "tool", "lsp", "stray"], "stray"),
         (vec!["fol", "tool", "format", "good.fol", "stray"], "stray"),
@@ -1493,4 +1492,17 @@ fn cli_supports_test_roots_abi_extra_args_asm_help_and_tool_help() {
         FrontendCli::try_parse_from(["fol", "code", "check", "--keep-build-dir"]).is_err(),
         "code check must reject --keep-build-dir"
     );
+}
+
+#[test]
+fn update_takes_the_names_of_packages() {
+    let update = parse_clean(&["fol", "pack", "update", "leaf", "--output", "plain", "mid"]);
+    let Some(FrontendCommand::Pack(PackCommand {
+        command: PackSubcommand::Update(command),
+        ..
+    })) = update.command
+    else {
+        panic!("not an update");
+    };
+    assert_eq!(command.packages, ["leaf", "mid"]);
 }

@@ -1,22 +1,24 @@
-use crate::{PackageDependencySourceKind, PackageError, PackageErrorKind};
+use crate::{PackageError, PackageErrorKind, RevisionRequest, RevisionSelection, SelectedRevision};
 use fol_parser::ast::SyntaxOrigin;
-use std::hash::{Hash, Hasher};
+use std::collections::BTreeSet;
 use std::path::Path;
 
-const LOCKFILE_VERSION: u32 = 1;
+/// The lock format that this build reads and writes.
+pub const LOCKFILE_VERSION: u32 = 2;
 const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
 const FNV_PRIME: u64 = 0x00000100000001b3;
 
-fn fnv1a_bytes(hash: &mut u64, bytes: &[u8]) {
-    for &byte in bytes {
-        *hash ^= u64::from(byte);
-        *hash = hash.wrapping_mul(FNV_PRIME);
+/// A stable 64-bit name for a list of texts.
+pub fn stable_hash<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
+    let mut hash = FNV_OFFSET_BASIS;
+    for part in parts {
+        let length = (part.len() as u64).to_le_bytes();
+        for &byte in length.iter().chain(part.as_bytes()) {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(FNV_PRIME);
+        }
     }
-}
-
-fn fnv1a_str(hash: &mut u64, value: &str) {
-    fnv1a_bytes(hash, &(value.len() as u64).to_le_bytes());
-    fnv1a_bytes(hash, value.as_bytes());
+    format!("{hash:016x}")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,18 +27,26 @@ pub struct PackageLockfile {
     pub entries: Vec<PackageLockEntry>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One package at one revision, with every request that led to it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PackageLockEntry {
-    pub alias: String,
-    pub source_kind: PackageDependencySourceKind,
-    pub locator: String,
+    pub package: String,
+    pub repository: String,
     pub selected_revision: String,
     pub selected_tag: Option<String>,
-    pub materialized_root: String,
+    pub wants: BTreeSet<RevisionRequest>,
+}
+
+impl PackageLockEntry {
+    /// The repository without its transport, as requests are compared by it.
+    pub fn repository_identity(&self) -> String {
+        crate::normalize_git_repository_identity(&self.repository)
+    }
 }
 
 impl PackageLockfile {
-    pub fn new(entries: Vec<PackageLockEntry>) -> Self {
+    pub fn new(mut entries: Vec<PackageLockEntry>) -> Self {
+        entries.sort();
         Self {
             version: LOCKFILE_VERSION,
             entries,
@@ -44,54 +54,55 @@ impl PackageLockfile {
     }
 
     pub fn identity_hash(&self) -> String {
-        let mut hash = FNV_OFFSET_BASIS;
-        fnv1a_bytes(&mut hash, &self.version.to_le_bytes());
-        fnv1a_bytes(&mut hash, &(self.entries.len() as u64).to_le_bytes());
-        for entry in &self.entries {
-            fnv1a_str(&mut hash, &entry.alias);
-            fnv1a_str(&mut hash, source_kind_label(entry.source_kind));
-            fnv1a_str(&mut hash, &entry.locator);
-            fnv1a_str(&mut hash, &entry.selected_revision);
-            if let Some(tag) = &entry.selected_tag {
-                fnv1a_bytes(&mut hash, &[1u8]);
-                fnv1a_str(&mut hash, tag);
-            } else {
-                fnv1a_bytes(&mut hash, &[0u8]);
-            }
-        }
-        format!("{hash:016x}")
+        stable_hash([render_package_lockfile(self).as_str()])
+    }
+
+    /// What the lock answers to each request.
+    pub fn selection(&self) -> RevisionSelection {
+        self.entries
+            .iter()
+            .flat_map(|entry| {
+                let repository = entry.repository_identity();
+                entry.wants.iter().map(move |request| {
+                    (
+                        (repository.clone(), request.clone()),
+                        SelectedRevision {
+                            revision: entry.selected_revision.clone(),
+                            tag: entry.selected_tag.clone(),
+                        },
+                    )
+                })
+            })
+            .collect()
     }
 }
 
-impl Hash for PackageLockEntry {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.alias.hash(state);
-        self.source_kind.hash(state);
-        self.locator.hash(state);
-        self.selected_revision.hash(state);
-        self.selected_tag.hash(state);
-    }
+fn is_full_revision(revision: &str) -> bool {
+    matches!(revision.len(), 40 | 64)
+        && revision
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
-fn reject_lockfile_newlines(field: &str, value: &str) -> Result<(), PackageError> {
-    if value.contains('\n') || value.contains('\r') {
-        return Err(PackageError::new(
-            PackageErrorKind::InvalidInput,
-            format!("package lockfile field '{field}' must not contain newline characters"),
-        ));
-    }
-    Ok(())
-}
-
+/// Checks that every field can be written and read back.
 pub fn validate_package_lockfile(lockfile: &PackageLockfile) -> Result<(), PackageError> {
     for entry in &lockfile.entries {
-        reject_lockfile_newlines("alias", &entry.alias)?;
-        reject_lockfile_newlines("locator", &entry.locator)?;
-        reject_lockfile_newlines("revision", &entry.selected_revision)?;
-        if let Some(tag) = &entry.selected_tag {
-            reject_lockfile_newlines("tag", tag)?;
+        let wants: Vec<String> = entry.wants.iter().map(ToString::to_string).collect();
+        let fields = [
+            ("package", &entry.package),
+            ("repository", &entry.repository),
+            ("revision", &entry.selected_revision),
+        ];
+        let tag = entry.selected_tag.iter().map(|tag| ("tag", tag));
+        let wants = wants.iter().map(|want| ("wants", want));
+        for (field, value) in fields.into_iter().chain(tag).chain(wants) {
+            if value.contains(['\n', '\r']) {
+                return Err(PackageError::new(
+                    PackageErrorKind::InvalidInput,
+                    format!("package lockfile field '{field}' must not contain newline characters"),
+                ));
+            }
         }
-        reject_lockfile_newlines("root", &entry.materialized_root)?;
     }
     Ok(())
 }
@@ -101,29 +112,17 @@ pub fn try_render_package_lockfile(lockfile: &PackageLockfile) -> Result<String,
     Ok(render_package_lockfile(lockfile))
 }
 
-fn sanitize_single_line(value: &str) -> String {
-    value.replace(['\r', '\n'], " ")
-}
-
-pub fn render_package_lockfile(lockfile: &PackageLockfile) -> String {
+fn render_package_lockfile(lockfile: &PackageLockfile) -> String {
     let mut rendered = format!("version: {}\n", lockfile.version);
     for entry in &lockfile.entries {
-        rendered.push_str("- alias: ");
-        rendered.push_str(&sanitize_single_line(&entry.alias));
-        rendered.push('\n');
-        rendered.push_str("  source: ");
-        rendered.push_str(source_kind_label(entry.source_kind));
-        rendered.push('\n');
-        rendered.push_str("  locator: ");
-        rendered.push_str(&sanitize_single_line(&entry.locator));
-        rendered.push('\n');
-        rendered.push_str("  revision: ");
-        rendered.push_str(&sanitize_single_line(&entry.selected_revision));
-        rendered.push('\n');
+        rendered.push_str(&format!("- package: {}\n", entry.package));
+        rendered.push_str(&format!("  repository: {}\n", entry.repository));
+        rendered.push_str(&format!("  revision: {}\n", entry.selected_revision));
         if let Some(tag) = &entry.selected_tag {
-            rendered.push_str("  tag: ");
-            rendered.push_str(&sanitize_single_line(tag));
-            rendered.push('\n');
+            rendered.push_str(&format!("  tag: {tag}\n"));
+        }
+        for request in &entry.wants {
+            rendered.push_str(&format!("  wants: {request}\n"));
         }
     }
     rendered
@@ -146,6 +145,13 @@ pub fn read_package_lockfile(path: &Path) -> Result<PackageLockfile, PackageErro
         lockfile_error("lockfile is not UTF-8 text", Some(&file), line, 1)
     })?;
     read_lockfile_lines(&raw, Some(&file))
+}
+
+/// The version that the lockfile at `path` declares.
+pub fn declared_lockfile_version(path: &Path) -> Option<u32> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let line = raw.lines().find(|line| !line.trim().is_empty())?;
+    line.strip_prefix("version: ")?.trim().parse().ok()
 }
 
 pub fn parse_package_lockfile(raw: &str) -> Result<PackageLockfile, PackageError> {
@@ -196,6 +202,8 @@ struct LockReader {
     version: Option<u32>,
     entries: Vec<PackageLockEntry>,
     current: Option<PendingLockEntry>,
+    /// The requests that an entry has answered already.
+    answered: BTreeSet<(String, RevisionRequest)>,
     /// The line where the current entry starts.
     entry_line: usize,
 }
@@ -211,13 +219,16 @@ impl LockReader {
         if let Some(version) = line.strip_prefix("version: ") {
             return self.take_version(version.trim());
         }
-        if let Some(alias) = line.strip_prefix("- alias: ") {
+        if self.version.is_none() {
+            return Err("lockfile must start with its version".to_string());
+        }
+        if let Some(package) = line.strip_prefix("- package: ") {
             self.close_entry().map_err(|message| {
                 format!("{message}; the entry of line {} ends here", self.entry_line)
             })?;
             self.entry_line = number;
             self.current = Some(PendingLockEntry {
-                alias: alias.trim().to_string(),
+                package: package.trim().to_string(),
                 ..PendingLockEntry::default()
             });
             return Ok(());
@@ -225,31 +236,47 @@ impl LockReader {
         let field = line
             .strip_prefix("  ")
             .and_then(|field| field.split_once(": "))
-            .filter(|(name, _)| {
-                matches!(*name, "source" | "locator" | "revision" | "tag" | "root")
-            });
+            .filter(|(name, _)| matches!(*name, "repository" | "revision" | "tag" | "wants"));
         let Some((name, value)) = field else {
             return Err(format!("lockfile contains an unrecognized line '{line}'"));
         };
+        let value = value.trim();
         let Some(entry) = &mut self.current else {
             return Err(format!(
-                "lockfile field '{name}' appeared before '- alias:'"
+                "lockfile field '{name}' appeared before '- package:'"
             ));
         };
         let slot = match name {
-            "source" => &mut entry.source,
-            "locator" => &mut entry.locator,
-            "revision" => &mut entry.selected_revision,
+            "repository" => {
+                let locator = crate::parse_package_locator(value)
+                    .map_err(|error| format!("lockfile repository: {}", error.message()))?;
+                if locator.git.is_none() {
+                    return Err(format!("lockfile repository '{value}' is no git address"));
+                }
+                &mut entry.repository
+            }
+            "revision" => {
+                if !is_full_revision(value) {
+                    return Err(format!(
+                        "lockfile revision '{value}' is not a full commit id"
+                    ));
+                }
+                &mut entry.selected_revision
+            }
             "tag" => &mut entry.selected_tag,
-            _ => &mut entry.materialized_root,
+            _ => {
+                let request = parse_request(value)
+                    .ok_or_else(|| format!("lockfile request '{value}' is not understood"))?;
+                if !entry.wants.insert(request) {
+                    return Err(format!("lockfile entry contains '{value}' twice"));
+                }
+                return Ok(());
+            }
         };
         if slot.is_some() {
             return Err(format!("lockfile entry contains duplicate field '{name}'"));
         }
-        if name == "source" {
-            parse_source_kind(value.trim())?;
-        }
-        *slot = Some(value.trim().to_string());
+        *slot = Some(value.to_string());
         Ok(())
     }
 
@@ -260,9 +287,16 @@ impl LockReader {
         let version = text
             .parse::<u32>()
             .map_err(|_| format!("lockfile version '{text}' is not a valid integer"))?;
-        if version != LOCKFILE_VERSION {
+        if version > LOCKFILE_VERSION {
             return Err(format!(
-                "lockfile version {version} is not compatible with supported version {LOCKFILE_VERSION}"
+                "lockfile has version {version}, written by a newer FOL; this one reads version \
+                 {LOCKFILE_VERSION}, so update the toolchain with `fol self update`"
+            ));
+        }
+        if version < LOCKFILE_VERSION {
+            return Err(format!(
+                "lockfile has version {version}, written by an older FOL; \
+                 run `fol pack fetch` to write it again"
             ));
         }
         self.version = Some(version);
@@ -270,21 +304,31 @@ impl LockReader {
     }
 
     fn close_entry(&mut self) -> Result<(), String> {
-        if let Some(entry) = self.current.take() {
-            self.entries.push(entry.finish()?);
+        let Some(entry) = self.current.take() else {
+            return Ok(());
+        };
+        let entry = entry.finish()?;
+        for request in &entry.wants {
+            let key = (entry.repository_identity(), request.clone());
+            if !self.answered.insert(key) {
+                return Err(format!(
+                    "lockfile answers '{request}' of '{}' twice",
+                    entry.repository
+                ));
+            }
         }
+        self.entries.push(entry);
         Ok(())
     }
 }
 
 #[derive(Default)]
 struct PendingLockEntry {
-    alias: String,
-    source: Option<String>,
-    locator: Option<String>,
+    package: String,
+    repository: Option<String>,
     selected_revision: Option<String>,
     selected_tag: Option<String>,
-    materialized_root: Option<String>,
+    wants: BTreeSet<RevisionRequest>,
 }
 
 impl PendingLockEntry {
@@ -292,184 +336,165 @@ impl PendingLockEntry {
         let present = |field: &str, value: Option<String>| {
             value.ok_or_else(|| format!("lockfile entry is missing required field '{field}'"))
         };
+        if self.wants.is_empty() {
+            return Err("lockfile entry is missing required field 'wants'".to_string());
+        }
         Ok(PackageLockEntry {
-            alias: self.alias,
-            source_kind: parse_source_kind(&present("source", self.source)?)?,
-            locator: present("locator", self.locator)?,
+            package: self.package,
+            repository: present("repository", self.repository)?,
             selected_revision: present("revision", self.selected_revision)?,
             selected_tag: self.selected_tag,
-            materialized_root: self.materialized_root.unwrap_or_default(),
+            wants: self.wants,
         })
     }
 }
 
-fn source_kind_label(kind: PackageDependencySourceKind) -> &'static str {
-    match kind {
-        PackageDependencySourceKind::Local => "loc",
-        PackageDependencySourceKind::PackageStore => "pkg",
-        PackageDependencySourceKind::Git => "git",
-        PackageDependencySourceKind::Internal => "internal",
+fn parse_request(raw: &str) -> Option<RevisionRequest> {
+    let exact = raw == "default"
+        || ["tag:", "branch:", "commit:"].iter().any(|kind| {
+            raw.strip_prefix(kind)
+                .is_some_and(|value| !value.is_empty())
+        });
+    if exact {
+        return Some(RevisionRequest::Exact(raw.to_string()));
     }
-}
-
-fn parse_source_kind(raw: &str) -> Result<PackageDependencySourceKind, String> {
-    match raw {
-        "loc" => Ok(PackageDependencySourceKind::Local),
-        "pkg" => Ok(PackageDependencySourceKind::PackageStore),
-        "git" => Ok(PackageDependencySourceKind::Git),
-        "internal" => Ok(PackageDependencySourceKind::Internal),
-        _ => Err(format!("lockfile uses unsupported source kind '{raw}'")),
-    }
+    crate::SemverReq::parse(raw).map(RevisionRequest::Version)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_package_lockfile, render_package_lockfile, PackageLockEntry, PackageLockfile,
+        parse_package_lockfile, stable_hash, try_render_package_lockfile, PackageLockEntry,
+        PackageLockfile,
     };
-    use crate::PackageDependencySourceKind;
+    use crate::{RevisionRequest, SemverReq};
 
-    fn sample_lockfile() -> PackageLockfile {
-        PackageLockfile::new(vec![PackageLockEntry {
-            alias: "logtiny".to_string(),
-            source_kind: PackageDependencySourceKind::Git,
-            locator: "https://github.com/bresilla/logtiny.git".to_string(),
-            selected_revision: "abc123def456".to_string(),
-            selected_tag: None,
-            materialized_root: String::new(),
-        }])
+    const REVISION: &str = "f49abfa1038f0f5a3a2e09b9b3dd533182551006";
+
+    fn entry(package: &str, wants: &[&str]) -> PackageLockEntry {
+        PackageLockEntry {
+            package: package.to_string(),
+            repository: format!("https://github.com/bresilla/{package}.git"),
+            selected_revision: REVISION.to_string(),
+            selected_tag: Some("v0.1.2".to_string()),
+            wants: wants
+                .iter()
+                .map(|raw| super::parse_request(raw).unwrap())
+                .collect(),
+        }
+    }
+
+    fn sample() -> PackageLockfile {
+        PackageLockfile::new(vec![
+            entry("tiny", &["^0.1.0", "tag:v0.1.2"]),
+            entry("logtiny", &["default"]),
+        ])
+    }
+
+    fn text(lines: &str) -> String {
+        format!("version: 2\n- package: a\n  repository: https://x.org/a/b\n  {lines}")
     }
 
     #[test]
-    fn package_lockfile_renders_stably() {
-        let rendered = render_package_lockfile(&sample_lockfile());
-
+    fn a_lockfile_is_sorted_and_reads_back_the_same() {
+        let rendered = try_render_package_lockfile(&sample()).unwrap();
         assert_eq!(
             rendered,
-            "version: 1\n- alias: logtiny\n  source: git\n  locator: https://github.com/bresilla/logtiny.git\n  revision: abc123def456\n"
+            format!(
+                "version: 2\n\
+                 - package: logtiny\n  repository: https://github.com/bresilla/logtiny.git\n  \
+                 revision: {REVISION}\n  tag: v0.1.2\n  wants: default\n\
+                 - package: tiny\n  repository: https://github.com/bresilla/tiny.git\n  \
+                 revision: {REVISION}\n  tag: v0.1.2\n  wants: ^0.1.0\n  wants: tag:v0.1.2\n"
+            )
         );
-        assert!(!rendered.contains("root:"));
+        assert_eq!(parse_package_lockfile(&rendered).unwrap(), sample());
+        assert_eq!(sample().identity_hash().len(), 16);
     }
 
     #[test]
-    fn package_lockfile_accepts_legacy_root_field_and_optional_tag() {
-        let legacy = "version: 1\n- alias: logtiny\n  source: git\n  locator: https://github.com/bresilla/logtiny.git\n  revision: abc123def456\n  tag: v0.1.2\n  root: /tmp/machine-local/rev_abc123def456\n";
-        let parsed =
-            parse_package_lockfile(legacy).expect("legacy lockfile with root should parse");
-        assert_eq!(parsed.entries.len(), 1);
-        assert_eq!(parsed.entries[0].selected_tag.as_deref(), Some("v0.1.2"));
-        assert_eq!(
-            parsed.entries[0].materialized_root,
-            "/tmp/machine-local/rev_abc123def456"
+    fn a_lockfile_answers_requests_whatever_the_transport() {
+        let selection = sample().selection();
+        let key = (
+            "github.com/bresilla/tiny".to_string(),
+            RevisionRequest::Version(SemverReq::parse("^0.1.0").unwrap()),
         );
-        let rerendered = render_package_lockfile(&parsed);
-        assert!(!rerendered.contains("root:"));
-        assert!(rerendered.contains("  tag: v0.1.2\n"));
+        assert_eq!(selection[&key].revision, REVISION);
+        assert_eq!(selection.len(), 3);
     }
 
     #[test]
-    fn package_lockfile_roundtrips_through_text_format() {
-        let lockfile = sample_lockfile();
-        let reparsed = parse_package_lockfile(&render_package_lockfile(&lockfile))
-            .expect("lockfile should roundtrip");
-
-        assert_eq!(reparsed, lockfile);
-    }
-
-    #[test]
-    fn package_lockfile_identity_hash_is_stable_for_identical_content() {
-        let left = sample_lockfile();
-        let right = sample_lockfile();
-
-        assert_eq!(left.identity_hash(), right.identity_hash());
-    }
-
-    #[test]
-    fn package_lockfile_rejects_incompatible_version() {
-        let error = parse_package_lockfile("version: 99\n")
-            .expect_err("incompatible lockfile version should fail");
-
-        assert!(error
-            .message()
-            .contains("not compatible with supported version"));
+    fn other_lockfile_versions_say_what_to_do() {
+        let newer = parse_package_lockfile("version: 3\n- unknown: x\n").unwrap_err();
+        assert!(newer.message().contains("written by a newer FOL"));
+        assert!(newer.message().contains("fol self update"));
+        let older = parse_package_lockfile("version: 1\n- alias: a\n").unwrap_err();
+        assert!(older.message().contains("written by an older FOL"));
+        assert!(older.message().contains("fol pack fetch"));
     }
 
     #[test]
     fn a_damaged_lockfile_is_reported_with_its_line() {
+        let revision = format!("revision: {REVISION}\n");
+        let twice = format!(
+            "{}{}",
+            text(&format!("{revision}  wants: ^1.0.0\n")),
+            &text(&format!("{revision}  wants: ^1.0.0\n"))["version: 2\n".len()..]
+        );
         let cases = [
-            ("version: 1\n- alias: a\n  source: gut\n", 3),
-            ("version: 1\n\nnonsense\n", 3),
-            ("version: 1\n- alias: a\n  source: git\n- alias: b\n", 4),
-            ("version: 1\n- alias: a\n  source: git\n", 2),
-            ("version: 1\nversion: 1\n", 2),
-            ("- alias: a\nversion: 7\n", 2),
-            ("  root: x\n", 1),
-            ("", 1),
+            (text("revision: main\n"), 4),
+            (text("revision: abc123\n"), 4),
+            (text("wants: 1.x\n"), 4),
+            (text("wants: ^1.0.0\n  wants: ^1.0.0\n"), 5),
+            (text(&format!("{revision}  {revision}")), 5),
+            (text(&revision), 2),
+            (text("wants: ^1.0.0\n"), 2),
+            (twice, 6),
+            (
+                "version: 2\n- package: a\n  repository: ../a\n".to_string(),
+                3,
+            ),
+            ("version: 2\n\nnonsense\n".to_string(), 3),
+            ("version: 2\nversion: 2\n".to_string(), 2),
+            ("version: 2\n  tag: x\n".to_string(), 2),
+            ("- package: a\nversion: 2\n".to_string(), 1),
+            (String::new(), 1),
         ];
         for (text, line) in cases {
-            let error = parse_package_lockfile(text).expect_err(text);
+            let error = parse_package_lockfile(&text).expect_err(&text);
             assert_eq!(
                 error.origin().map(|origin| origin.line),
                 Some(line),
-                "{text}"
+                "{text}\n{}",
+                error.message()
             );
         }
     }
 
     #[test]
-    fn package_lockfile_rejects_missing_fields() {
-        let error = parse_package_lockfile(
-            "version: 1\n- alias: logtiny\n  source: git\n  locator: https://github.com/bresilla/logtiny.git\n",
-        )
-        .expect_err("missing fields should fail");
-
-        assert!(error
-            .message()
-            .contains("missing required field 'revision'"));
+    fn a_field_with_a_line_break_is_not_written() {
+        for break_in in 0..4 {
+            let mut bad = entry("tiny", &["default"]);
+            let evil = "x\n- package: injected".to_string();
+            match break_in {
+                0 => bad.package = evil,
+                1 => bad.repository = evil,
+                2 => bad.selected_tag = Some(evil),
+                _ => {
+                    bad.wants.insert(RevisionRequest::Exact(evil));
+                }
+            }
+            let error = try_render_package_lockfile(&PackageLockfile::new(vec![bad])).unwrap_err();
+            assert!(error
+                .message()
+                .contains("must not contain newline characters"));
+        }
     }
 
     #[test]
-    fn package_lockfile_keeps_structured_git_locator_strings() {
-        let lockfile = PackageLockfile::new(vec![PackageLockEntry {
-            alias: "logtiny".to_string(),
-            source_kind: PackageDependencySourceKind::Git,
-            locator: "git+https://github.com/bresilla/logtiny.git#tag:v0.1.2#hash:f49abfa1038f"
-                .to_string(),
-            selected_revision: "f49abfa1038f0f5a3a2e09b9b3dd533182551006".to_string(),
-            selected_tag: Some("v0.1.2".to_string()),
-            materialized_root: String::new(),
-        }]);
-
-        let rendered = render_package_lockfile(&lockfile);
-        let reparsed = parse_package_lockfile(&rendered)
-            .expect("structured git lockfile locator should roundtrip");
-
-        assert!(rendered.contains("#tag:v0.1.2#hash:f49abfa1038f"));
-        assert!(rendered.contains("  tag: v0.1.2\n"));
-        assert!(!rendered.contains("root:"));
-        assert_eq!(reparsed, lockfile);
-    }
-
-    #[test]
-    fn package_lockfile_rejects_newlines_duplicate_keys_and_hashes_deterministically() {
-        let bad = PackageLockfile::new(vec![PackageLockEntry {
-            alias: "evil\n- alias: injected".to_string(),
-            source_kind: PackageDependencySourceKind::Git,
-            locator: "https://github.com/a/b.git".to_string(),
-            selected_revision: "abc".to_string(),
-            selected_tag: None,
-            materialized_root: ".fol/pkg/b".to_string(),
-        }]);
-        assert!(super::try_render_package_lockfile(&bad).is_err());
-
-        let dup_ver = "version: 1\nversion: 1\n";
-        assert!(parse_package_lockfile(dup_ver).is_err());
-
-        let dup_field = "version: 1\n- alias: a\n  source: git\n  source: loc\n  locator: x\n  revision: r\n  root: p\n";
-        assert!(parse_package_lockfile(dup_field).is_err());
-
-        let golden = sample_lockfile().identity_hash();
-        assert_eq!(golden.len(), 16);
-        assert_eq!(golden, sample_lockfile().identity_hash());
+    fn stable_hash_separates_its_parts() {
+        assert_eq!(stable_hash(["a", "b"]), stable_hash(["a", "b"]));
+        assert_ne!(stable_hash(["ab"]), stable_hash(["a", "b"]));
+        assert_ne!(stable_hash(["a", "bc"]), stable_hash(["ab", "c"]));
     }
 }

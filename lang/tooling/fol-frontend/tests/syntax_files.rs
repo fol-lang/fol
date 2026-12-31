@@ -28,7 +28,7 @@ fn package(label: &str, build: &str) -> fol_testkit::TempFixture {
 fn a_damaged_lockfile_is_named_with_its_line() {
     let root = package("lock", BUILD);
     let lockfile = root.join("fol.lock");
-    let damaged = "version: 1\n- alias: tiny\n  sorce: git\n";
+    let damaged = "version: 2\n- package: tiny\n  sorce: git\n";
     fs::write(&lockfile, damaged).unwrap();
 
     let error = run_command_from_args_in_dir(["fol", "pack", "fetch", "--locked"], &root)

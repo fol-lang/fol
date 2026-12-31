@@ -415,18 +415,14 @@ fn fetch_supports_git_dependency_version_and_hash_fields() {
         )
         .expect("lockfile should parse");
         assert_eq!(lockfile.entries.len(), 1);
-        if let Some(version) = version {
-            assert!(
-                lockfile.entries[0].locator.contains(version),
-                "lockfile locator should keep requested version selector"
-            );
-        }
-        if let Some(hash) = hash {
-            assert!(
-                lockfile.entries[0].locator.contains(hash),
-                "lockfile locator should keep requested hash"
-            );
-        }
+        let wanted = version.as_deref().unwrap_or("default");
+        let wants: Vec<String> = lockfile.entries[0]
+            .wants
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(wants, [wanted]);
+        assert_eq!(lockfile.entries[0].selected_revision, revision);
     }
 
     fs::remove_dir_all(root).ok();
@@ -717,8 +713,6 @@ fn colliding_workspace_git_aliases_resolve_to_distinct_repos() {
     };
 
     fetch_workspace(&workspace).expect("fetch with colliding git aliases should succeed");
-    assert!(store_root.join("member_a__dep/build.fol").is_file());
-    assert!(store_root.join("member_b__dep/build.fol").is_file());
     assert!(
         !store_root.join("dep").exists(),
         "ambiguous unscoped slot should not remain after collision"
@@ -727,28 +721,12 @@ fn colliding_workspace_git_aliases_resolve_to_distinct_repos() {
     check_workspace(&workspace)
         .expect("both workspace members should resolve their own distinct git repos");
 
-    let stale_unscoped = store_root.join("dep");
-    fs::create_dir_all(stale_unscoped.join("src")).unwrap();
-    fs::create_dir_all(stale_unscoped.join("assets")).unwrap();
-    fs::copy(
-        store_root.join("member_a__dep/build.fol"),
-        stale_unscoped.join("build.fol"),
-    )
-    .unwrap();
-    fs::copy(
-        store_root.join("member_a__dep/src/lib.fol"),
-        stale_unscoped.join("src/lib.fol"),
-    )
-    .unwrap();
-    fs::copy(
-        store_root.join("member_a__dep/assets/info.txt"),
-        stale_unscoped.join("assets/info.txt"),
-    )
-    .unwrap();
-
-    check_workspace(&workspace).expect(
-        "scoped <parent>__<alias> slots must take precedence over an unscoped <alias> slot",
-    );
+    let foreign = store_root.join("dep");
+    fs::create_dir_all(foreign.join("src")).unwrap();
+    fs::write(foreign.join("build.fol"), semantic_lib_build("foreign")).unwrap();
+    fs::write(foreign.join("src/lib.fol"), "var[exp] wrong: int = 1;\n").unwrap();
+    check_workspace(&workspace)
+        .expect("the links of a member take precedence over a directory with its alias");
 }
 
 #[test]
@@ -790,15 +768,13 @@ fn diamond_same_tag_unifies_into_single_unscoped_slot_and_typechecks() {
     let fetched = fetch_workspace(&workspace).expect("same-tag diamond fetch should succeed");
     assert!(!fetched.summary.contains("warning: dependency split"));
     assert!(root.join(".fol/pkg/libzzz/src/lib.fol").is_file());
-    assert!(!root.join(".fol/pkg/libxxx__libzzz").exists());
-    assert!(!root.join(".fol/pkg/libyyy__libzzz").exists());
     let lock_text = fs::read_to_string(root.join("fol.lock")).expect("fol.lock should exist");
     let parsed = fol_package::parse_package_lockfile(&lock_text).expect("lockfile should parse");
     assert_eq!(
         parsed
             .entries
             .iter()
-            .filter(|e| e.alias == "libzzz")
+            .filter(|e| e.package == "libzzz")
             .count(),
         1
     );
@@ -947,8 +923,6 @@ fn diamond_semver_mvs_unifies_compatible_constraints_pins_portable_lockfile_and_
             .contains("TAG_VAL: int = 12"),
         "Go-style MVS must choose v0.1.2 (highest minimum), not v0.1.5"
     );
-    assert!(!root.join(".fol/pkg/libxxx__libzzz").exists());
-    assert!(!root.join(".fol/pkg/libyyy__libzzz").exists());
 
     let lock_text = fs::read_to_string(root.join("fol.lock")).expect("fol.lock should exist");
     assert!(

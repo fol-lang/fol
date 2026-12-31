@@ -59,20 +59,6 @@ struct ActivePackageDeps {
     dependencies: Vec<PackageDependencyDecl>,
 }
 
-pub(crate) fn scoped_store_slot_name(parent_id: &str, alias: &str) -> String {
-    let sanitized_parent: String = parent_id
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-') {
-                ch
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    format!("{sanitized_parent}__{alias}")
-}
-
 #[derive(Debug)]
 pub struct ResolverSession {
     config: ResolverConfig,
@@ -290,43 +276,15 @@ impl ResolverSession {
         store_root: &Path,
         import_target: &str,
     ) -> Result<(LoadedPackage, Option<String>), ResolverError> {
-        if let (Some(std_root_str), Some(allowed)) = (
-            self.config.std_root.as_deref(),
-            self.config.allowed_std_submodules.as_ref(),
-        ) {
-            let mut segments = import_target.split('/').filter(|s| !s.is_empty());
-            if let Some(first) = segments.next() {
-                let candidate = store_root.join(first);
-                let canon_cand = std::fs::canonicalize(&candidate).ok();
-                let canon_std = std::fs::canonicalize(std_root_str).ok();
-                if canon_cand.is_some() && canon_cand == canon_std {
-                    let std_root = PathBuf::from(std_root_str);
-                    let mut excluded_dirs = Vec::new();
-                    if let Ok(entries) = std::fs::read_dir(&std_root) {
-                        for entry in entries.flatten() {
-                            let path = entry.path();
-                            if path.is_dir() {
-                                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                                    if !allowed.contains(name) {
-                                        excluded_dirs.push(path);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    let prepared = self
-                        .package_session
-                        .load_formal_package_directory_filtered(
-                            &std_root,
-                            Some(store_root),
-                            &excluded_dirs,
-                            Some(allowed),
-                        )?;
-                    let loaded = self.load_prepared_package(prepared)?;
-                    let rest: Vec<&str> = segments.collect();
-                    let subpath = (!rest.is_empty()).then(|| rest.join("::"));
-                    return Ok((loaded, subpath));
-                }
+        let mut segments = import_target.split('/').filter(|part| !part.is_empty());
+        let candidate = store_root.join(segments.next().unwrap_or_default());
+        let std_root = self.config.std_root.as_deref().map(std::fs::canonicalize);
+        if let (Ok(candidate), Some(Ok(std_root))) = (std::fs::canonicalize(&candidate), std_root) {
+            if candidate == std_root && self.config.allowed_std_submodules.is_some() {
+                let loaded = self.load_dependency_root(&std_root, Some(store_root))?;
+                let rest: Vec<&str> = segments.collect();
+                let subpath = (!rest.is_empty()).then(|| rest.join("::"));
+                return Ok((loaded, subpath));
             }
         }
         let (prepared, subpath) = self
@@ -340,32 +298,6 @@ impl ResolverSession {
         self.package_deps_stack
             .last()
             .is_some_and(|active| active.dependencies.iter().any(|dep| dep.alias == alias))
-    }
-
-    pub(crate) fn scoped_store_target_for_active_package(
-        &self,
-        store_root: &Path,
-        import_target: &str,
-    ) -> Option<String> {
-        let parent_name = self.package_deps_stack.last()?.package_name.as_deref()?;
-        let segments: Vec<&str> = import_target
-            .split('/')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect();
-        let &alias = segments.first()?;
-        if fol_package::is_unsafe_path_segment(alias) {
-            return None;
-        }
-        let scoped_slot = scoped_store_slot_name(parent_name, alias);
-        if !store_root.join(&scoped_slot).join("build.fol").is_file() {
-            return None;
-        }
-        if segments.len() > 1 {
-            Some(format!("{scoped_slot}/{}", segments[1..].join("/")))
-        } else {
-            Some(scoped_slot)
-        }
     }
 
     pub(crate) fn resolve_declared_dependency_target(
@@ -382,140 +314,103 @@ impl ResolverSession {
         let active = self.package_deps_stack.last()?.clone();
         let dep = active.dependencies.iter().find(|dep| dep.alias == alias)?;
         let store_root = self.config.package_store_root.clone().map(PathBuf::from);
-        match dep.source_kind {
-            PackageDependencySourceKind::Local => {
-                let target_path = Path::new(&dep.target);
-                let confined_to_root = store_root.as_deref().is_some_and(|store| {
-                    let canon_store =
-                        std::fs::canonicalize(store).unwrap_or_else(|_| store.to_path_buf());
-                    active.canonical_root.starts_with(&canon_store)
-                });
-                let direct_root = if target_path.is_absolute() {
-                    target_path.to_path_buf()
-                } else {
-                    active.canonical_root.join(target_path)
-                };
-                let store_candidate = store_root
-                    .as_deref()
-                    .filter(|_| !fol_package::is_unsafe_path_segment(alias))
-                    .and_then(|store| {
-                        active
-                            .package_name
-                            .as_deref()
-                            .map(|parent_name| {
-                                store.join(scoped_store_slot_name(parent_name, alias))
-                            })
-                            .filter(|scoped| scoped.join("build.fol").is_file())
-                            .or_else(|| {
-                                let unscoped = store.join(alias);
-                                unscoped.join("build.fol").is_file().then_some(unscoped)
-                            })
-                            .map(|path| (path, false))
-                    });
-                let (dep_root, from_direct_target) = store_candidate.or_else(|| {
-                    direct_root
-                        .join("build.fol")
-                        .is_file()
-                        .then_some((direct_root, true))
-                })?;
-                if confined_to_root && from_direct_target {
-                    if target_path.is_absolute() {
-                        return Some(Err(ResolverError::new(
-                            crate::ResolverErrorKind::InvalidInput,
-                            format!(
-                                "remote or store package local dependency '{}' cannot use absolute path '{}'",
-                                alias, dep.target
-                            ),
-                        )));
-                    }
-                    let canonical_dep =
-                        std::fs::canonicalize(&dep_root).unwrap_or_else(|_| dep_root.clone());
-                    if !canonical_dep.starts_with(&active.canonical_root) {
-                        return Some(Err(ResolverError::new(
-                            crate::ResolverErrorKind::InvalidInput,
-                            format!(
-                                "remote or store package local dependency '{}' escapes package root '{}'",
-                                alias,
-                                active.canonical_root.display()
-                            ),
-                        )));
+        let links = store_root
+            .as_deref()
+            .and_then(|store_root| self.package_session.links_of(store_root));
+        let found = fol_package::declared_dependency_root(
+            store_root.as_deref(),
+            links.as_deref(),
+            &active.canonical_root,
+            active.package_name.as_deref(),
+            dep,
+        );
+        let is_standard =
+            dep.source_kind == PackageDependencySourceKind::Internal && dep.target == "standard";
+        let dep_root = match found {
+            Some(found) => {
+                if found.is_declared_path {
+                    if let Err(error) =
+                        confine_local_dependency(store_root.as_deref(), &active, dep, &found.root)
+                    {
+                        return Some(Err(error));
                     }
                 }
-                let result = self
-                    .package_session
-                    .load_formal_package_directory(&dep_root, store_root.as_deref())
-                    .map_err(ResolverError::from)
-                    .and_then(|prepared| self.load_prepared_package(prepared))
-                    .map(|loaded| (loaded, subpath));
-                Some(result)
+                found.root
             }
-            PackageDependencySourceKind::Git => {
-                let store_root = store_root.as_deref()?;
-                if fol_package::is_unsafe_path_segment(alias) {
-                    return None;
-                }
-                let dep_root = active
-                    .package_name
-                    .as_deref()
-                    .map(|parent_name| store_root.join(scoped_store_slot_name(parent_name, alias)))
-                    .filter(|scoped| scoped.join("build.fol").is_file())
-                    .or_else(|| {
-                        let unscoped = store_root.join(alias);
-                        unscoped.join("build.fol").is_file().then_some(unscoped)
-                    })?;
-                let result = self
-                    .package_session
-                    .load_formal_package_directory(&dep_root, Some(store_root))
-                    .map_err(ResolverError::from)
-                    .and_then(|prepared| self.load_prepared_package(prepared))
-                    .map(|loaded| (loaded, subpath));
-                Some(result)
-            }
-            PackageDependencySourceKind::Internal if dep.target == "standard" => {
-                if store_root.as_deref().is_some_and(|root| {
-                    active.package_name.as_deref().is_some_and(|parent_name| {
-                        root.join(scoped_store_slot_name(parent_name, alias))
-                            .join("build.fol")
-                            .is_file()
-                    }) || root.join(alias).join("build.fol").is_file()
-                }) {
-                    return None;
-                }
+            None if is_standard => {
                 let std_root = PathBuf::from(self.config.std_root.as_deref()?);
                 if !std_root.join("build.fol").is_file() {
                     return None;
                 }
-                let result = if let Some(allowed) = &self.config.allowed_std_submodules {
-                    let mut excluded_dirs = Vec::new();
-                    if let Ok(entries) = std::fs::read_dir(&std_root) {
-                        for entry in entries.flatten() {
-                            let path = entry.path();
-                            if path.is_dir() {
-                                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                                    if !allowed.contains(name) {
-                                        excluded_dirs.push(path);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    self.package_session.load_formal_package_directory_filtered(
+                std_root
+            }
+            None => {
+                let is_linked = links.is_some_and(|links| {
+                    let name = active.package_name.as_deref();
+                    links.lookup(&active.canonical_root, name, alias)
+                        != fol_package::LinkLookup::UnknownDependent
+                });
+                return is_linked.then(|| {
+                    Err(ResolverError::new(
+                        ResolverErrorKind::InvalidInput,
+                        format!(
+                            "the package directory '{}' does not exist",
+                            store_root.unwrap_or_default().join(alias).display()
+                        ),
+                    ))
+                });
+            }
+        };
+        Some(
+            self.load_dependency_root(&dep_root, store_root.as_deref())
+                .map(|loaded| (loaded, subpath)),
+        )
+    }
+
+    /// Loads the package at `root`, the standard library without the modules
+    /// that nothing uses.
+    fn load_dependency_root(
+        &mut self,
+        root: &Path,
+        store_root: Option<&Path>,
+    ) -> Result<LoadedPackage, ResolverError> {
+        let canonical = std::fs::canonicalize(root).ok();
+        let std_root = self
+            .config
+            .std_root
+            .as_deref()
+            .map(PathBuf::from)
+            .filter(|std_root| {
+                canonical.is_some() && std::fs::canonicalize(std_root).ok() == canonical
+            });
+        let prepared = match (std_root, self.config.allowed_std_submodules.as_ref()) {
+            (Some(std_root), Some(allowed)) => {
+                let excluded_dirs: Vec<PathBuf> = std::fs::read_dir(&std_root)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| {
+                        path.is_dir()
+                            && path
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .is_some_and(|name| !allowed.contains(name))
+                    })
+                    .collect();
+                self.package_session
+                    .load_formal_package_directory_filtered(
                         &std_root,
-                        store_root.as_deref(),
+                        store_root,
                         &excluded_dirs,
                         Some(allowed),
-                    )
-                } else {
-                    self.package_session
-                        .load_formal_package_directory(&std_root, store_root.as_deref())
-                }
-                .map_err(ResolverError::from)
-                .and_then(|prepared| self.load_prepared_package(prepared))
-                .map(|loaded| (loaded, subpath));
-                Some(result)
+                    )?
             }
-            _ => None,
-        }
+            _ => self
+                .package_session
+                .load_formal_package_directory(root, store_root)?,
+        };
+        self.load_prepared_package(prepared)
     }
 
     pub(crate) fn load_prepared_package_pub(
@@ -607,6 +502,40 @@ impl ResolverSession {
             format!("import cycle detected while loading package roots: {cycle}"),
         )
     }
+}
+
+/// Refuses a declared path that leads a package of the store out of itself.
+fn confine_local_dependency(
+    store_root: Option<&Path>,
+    active: &ActivePackageDeps,
+    dependency: &PackageDependencyDecl,
+    root: &Path,
+) -> Result<(), ResolverError> {
+    let canonical =
+        |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if !store_root.is_some_and(|store| active.canonical_root.starts_with(canonical(store))) {
+        return Ok(());
+    }
+    let alias = &dependency.alias;
+    if Path::new(&dependency.target).is_absolute() {
+        return Err(ResolverError::new(
+            ResolverErrorKind::InvalidInput,
+            format!(
+                "remote or store package local dependency '{alias}' cannot use absolute path '{}'",
+                dependency.target
+            ),
+        ));
+    }
+    if !canonical(root).starts_with(&active.canonical_root) {
+        return Err(ResolverError::new(
+            ResolverErrorKind::InvalidInput,
+            format!(
+                "remote or store package local dependency '{alias}' escapes package root '{}'",
+                active.canonical_root.display()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 impl Default for ResolverSession {
