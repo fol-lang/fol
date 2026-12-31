@@ -18,6 +18,7 @@ typ[exp] Error: rec = {
 typ[exp] Value: ent = {
     con Null;
     con Bool: bol;
+    con Int: int;
     con Num: flt;
     con Str: str;
     con Arr: vec[Value];
@@ -37,7 +38,7 @@ fun[exp] num_value(value: flt): Value = {
 };
 
 fun[exp] int_value(value: int): Value = {
-    return Value::Num(.int_to_flt(value));
+    return Value::Int(value);
 };
 
 fun[exp] str_value(value: str): Value = {
@@ -193,7 +194,12 @@ fun step_byte(b: u8, c: Cursor): Cursor = {
         return { pos = c.pos + 1, line = c.line + 1, col = 1, depth = c.depth };
     } else {
     };
-    return { pos = c.pos + 1, line = c.line, col = c.col + 1, depth = c.depth };
+    var[mut] col: int = c.col;
+    if (b < 128 or b >= 192) {
+        col = col + 1;
+    } else {
+    };
+    return { pos = c.pos + 1, line = c.line, col = col, depth = c.depth };
 };
 
 fun skip_ws(bytes[bor]: vec[u8], start: Cursor): Cursor = {
@@ -341,6 +347,38 @@ fun is_digit_byte(b: u8): bol = {
     return b >= 48 and b <= 57;
 };
 
+// The integer that a JSON number without fraction and exponent spells. A value
+// out of range and `-0` give nil.
+fun exact_int(raw[bor]: vec[u8]): opt[int] = {
+    var negative: bol = raw[0] == 45;
+    var[mut] i: int = 0;
+    if (negative) {
+        i = 1;
+    } else {
+    };
+    var[mut] value: int = 0;
+    loop (i < .len(raw)) {
+        var code: int = .widen(raw[i]);
+        var digit: int = code - 48;
+        if (value < -922337203685477580 or (value == -922337203685477580 and digit > 8)) {
+            return nil;
+        } else {
+        };
+        value = value * 10 - digit;
+        i = i + 1;
+    };
+    if (negative) {
+        if (value == 0) { return nil; } else {};
+        return value;
+    } else {
+    };
+    if (value < -9223372036854775807) {
+        return nil;
+    } else {
+    };
+    return 0 - value;
+};
+
 fun parse_number(bytes[bor]: vec[u8], start: Cursor): ParsedVal / Error = {
     var total: int = .len(bytes);
     var[mut] c: Cursor = start;
@@ -364,7 +402,9 @@ fun parse_number(bytes[bor]: vec[u8], start: Cursor): ParsedVal / Error = {
             c = step_byte(d, c);
         };
     };
+    var[mut] is_whole: bol = true;
     if (c.pos < total and bytes[c.pos] == 46) {
+        is_whole = false;
         raw.push(46);
         c = step_byte(46, c);
         if (c.pos >= total or is_digit_byte(bytes[c.pos]) == false) {
@@ -379,6 +419,7 @@ fun parse_number(bytes[bor]: vec[u8], start: Cursor): ParsedVal / Error = {
     } else {
     };
     if (c.pos < total and (bytes[c.pos] == 101 or bytes[c.pos] == 69)) {
+        is_whole = false;
         var e_b: u8 = bytes[c.pos];
         raw.push(e_b);
         c = step_byte(e_b, c);
@@ -397,6 +438,13 @@ fun parse_number(bytes[bor]: vec[u8], start: Cursor): ParsedVal / Error = {
             raw.push(d);
             c = step_byte(d, c);
         };
+    } else {
+    };
+    if (is_whole) {
+        when(exact_int([bor]raw)) {
+            on(n) { return { value = Value::Int(n), cur = c }; }
+            * { }
+        }
     } else {
     };
     var num_text: str = .str_from_bytes(raw);
@@ -667,13 +715,24 @@ fun[exp] as_bool(value[bor]: Value): opt[bol] = {
 fun[exp] as_flt(value[bor]: Value): opt[flt] = {
     when(value) {
         is(Value::Num(x)) { return x; }
+        is(Value::Int(n)) { return .int_to_flt(n); }
         * { return nil; }
     }
 };
 
+// The integer that `x` is, or nil for a fraction or a value out of range.
+fun whole_int(x: flt): opt[int] = {
+    if (x >= -9223372036854775808.0 and x < 9223372036854775808.0 and .flt_trunc_f(x) == x) {
+        return .flt_to_int(x);
+    } else {
+    };
+    return nil;
+};
+
 fun[exp] as_int(value[bor]: Value): opt[int] = {
     when(value) {
-        is(Value::Num(x)) { return .flt_to_int(x); }
+        is(Value::Int(n)) { return n; }
+        is(Value::Num(x)) { return whole_int(x); }
         * { return nil; }
     }
 };
@@ -699,6 +758,23 @@ fun[exp] as_obj(value[bor]: Value): opt[map[str, Value]] = {
     }
 };
 
+// The number of elements of an array or fields of an object, otherwise 0.
+fun[exp] len(value[bor]: Value): int = {
+    when(value) {
+        is(Value::Arr(items)) { return .len(items); }
+        is(Value::Obj(entries)) { return .len(entries); }
+        * { return 0; }
+    }
+};
+
+// The field names of an object in order, none for other values.
+fun[exp] keys(value[bor]: Value): vec[str] = {
+    when(value) {
+        is(Value::Obj(entries)) { return entries.keys(); }
+        * { return {}; }
+    }
+};
+
 fun[exp] get_field(value[bor]: Value, key: str): opt[Value] = {
     when(value) {
         is(Value::Obj(entries)) { return entries.get(key); }
@@ -719,55 +795,86 @@ fun[exp] get_index(value[bor]: Value, index: int): opt[Value] = {
     }
 };
 
-fun[exp] get_path(root[bor]: Value, query: str): opt[Value] = {
+typ Step: ent = {
+    con Field: str;
+    con Index: int;
+};
+
+// The steps of a path such as `users[0].name`, or nil when it is malformed.
+fun path_steps(query: str): opt[vec[Step]] = {
+    var[mut] steps: vec[Step] = {};
     if (.len(query) == 0) {
-        return [cln]root;
+        return steps;
     } else {
     };
-    var[mut] cur: Value = [cln]root;
-    var steps: vec[str] = strn::split(query, ".");
-    var[mut] i: int = 0;
-    loop (i < .len(steps)) {
-        var step: str = steps[i];
-        var open: int = strn::find(step, OPEN_ARR);
+    var parts: vec[str] = strn::split(query, ".");
+    each (part in parts) {
+        var open: int = strn::find(part, OPEN_ARR);
         if (open < 0) {
-            when(get_field([bor]cur, step)) {
-                on(next) { cur = next; }
-                * { return nil; }
-            }
+            steps.push(Step::Field(part));
         } else {
             if (open > 0) {
-                var name: str = .str_sub(step, 0, open);
-                when(get_field([bor]cur, name)) {
-                    on(next) { cur = next; }
-                    * { return nil; }
-                }
+                steps.push(Step::Field(.str_sub(part, 0, open)));
             } else {
             };
             var[mut] pos: int = open;
-            var step_len: int = .len(step);
-            loop (pos < step_len) {
-                if (.str_byte(step, pos) != 91) {
+            loop (pos < .len(part)) {
+                if (.str_byte(part, pos) != 91) {
                     return nil;
                 } else {
                 };
-                var close: int = strn::find_from(step, CLOSE_ARR, pos + 1);
+                var close: int = strn::find_from(part, CLOSE_ARR, pos + 1);
                 if (close < 0) {
                     return nil;
                 } else {
                 };
-                var digits: str = .str_sub(step, pos + 1, close - pos - 1);
-                var idx: int = strn::to_int(digits, 0 - 1);
-                when(get_index([bor]cur, idx)) {
-                    on(next) { cur = next; }
-                    * { return nil; }
-                }
+                var digits: str = .str_sub(part, pos + 1, close - pos - 1);
+                steps.push(Step::Index(strn::to_int(digits, 0 - 1)));
                 pos = close + 1;
             };
         };
-        i = i + 1;
     };
-    return cur;
+    return steps;
+};
+
+fun walk(value[bor]: Value, steps[bor]: vec[Step], done: int): opt[Value] = {
+    if (done == .len(steps)) {
+        return [cln]value;
+    } else {
+    };
+    when(steps[done]) {
+        is(Step::Field(key)) {
+            when(value) {
+                is(Value::Obj(entries)) {
+                    if (entries.contains(key)) {
+                        return walk([bor]entries[key], steps, done + 1);
+                    } else {
+                    };
+                    return nil;
+                }
+                * { return nil; }
+            }
+        }
+        is(Step::Index(index)) {
+            when(value) {
+                is(Value::Arr(items)) {
+                    if (index >= 0 and index < .len(items)) {
+                        return walk([bor]items[index], steps, done + 1);
+                    } else {
+                    };
+                    return nil;
+                }
+                * { return nil; }
+            }
+        }
+    }
+};
+
+fun[exp] get_path(root[bor]: Value, query: str): opt[Value] = {
+    when(path_steps(query)) {
+        on(steps) { return walk(root, [bor]steps, 0); }
+        * { return nil; }
+    }
 };
 
 // Compact and pretty-printed serialization.
@@ -795,107 +902,111 @@ fun format_number(x: flt): str = {
         return "null";
     } else {
     };
-    var truncated: int = .flt_to_int(x);
-    if (.int_to_flt(truncated) == x and x >= -9007199254740992.0 and x <= 9007199254740992.0) {
-        return .int_to_str(truncated);
-    } else {
-    };
-    return .flt_to_str_exact(x);
+    when(whole_int(x)) {
+        on(n) { return .int_to_str(n); }
+        * { return .flt_to_str_exact(x); }
+    }
 };
 
-typ SerVal: rec = {
+typ Nested: rec = {
     value: Value,
     level: int,
 };
 
-typ SerTask: ent = {
-    con Emit: SerVal;
+typ Task: ent = {
+    con Emit: Nested;
     con Raw: str;
-    con Pad: int;
+    con Line: int;
 };
 
+// Adds what stands around the elements of a container: `closing` once, and a
+// comma or a line break before each element.
+fun push_before(buf: vec[Task], is_first: bol, indent: int, level: int): vec[Task] = {
+    var[mut] tasks: vec[Task] = [mov]buf;
+    if (indent > 0) { tasks.push(Task::Line((level + 1) * indent)); };
+    if (is_first == false) { tasks.push(Task::Raw(",")); };
+    return tasks;
+};
+
+fun push_closing(buf: vec[Task], closing: str, indent: int, level: int): vec[Task] = {
+    var[mut] tasks: vec[Task] = [mov]buf;
+    tasks.push(Task::Raw(closing));
+    if (indent > 0) { tasks.push(Task::Line(level * indent)); };
+    return tasks;
+};
+
+fun items_tasks(buf: vec[Task], held: vec[Value], indent: int, level: int): vec[Task] = {
+    var[mut] tasks: vec[Task] = push_closing([mov]buf, "]", indent, level);
+    var[mut] items: vec[Value] = [mov]held;
+    loop (.len(items) > 0) {
+        when(items.pop()) {
+            on(value) { tasks.push(Task::Emit({ value = [mov]value, level = level + 1 })); }
+            * { }
+        }
+        tasks = push_before([mov]tasks, .len(items) == 0, indent, level);
+    };
+    return tasks;
+};
+
+fun fields_tasks(buf: vec[Task], held: map[str, Value], indent: int, level: int): vec[Task] = {
+    var[mut] tasks: vec[Task] = push_closing([mov]buf, "}", indent, level);
+    var[mut] fields: map[str, Value] = [mov]held;
+    var names: vec[str] = fields.keys();
+    var[mut] colon: str = ":";
+    if (indent > 0) { colon = ": "; };
+    var[mut] i: int = .len(names) - 1;
+    loop (i >= 0) {
+        var name: str = names[i];
+        when(fields.remove(name)) {
+            on(value) { tasks.push(Task::Emit({ value = [mov]value, level = level + 1 })); }
+            * { }
+        }
+        tasks.push(Task::Raw(encode_string(name) + colon));
+        tasks = push_before([mov]tasks, i == 0, indent, level);
+        i = i - 1;
+    };
+    return tasks;
+};
+
+// Writes a copy of `root`, whose parts move through a list of tasks, so nesting
+// takes no stack here.
 fun write_value(root[bor]: Value, indent: int): str = {
     var[mut] out: vec[u8] = {};
-    var[mut] tasks: vec[SerTask] = {};
-    tasks.push(SerTask::Emit({ value = [cln]root, level = 0 }));
+    var[mut] tasks: vec[Task] = {};
+    tasks.push(Task::Emit({ value = [cln]root, level = 0 }));
     loop (.len(tasks) > 0) {
         when(tasks.pop()) {
             on(task) {
                 when(task) {
-                    is(SerTask::Raw(text)) {
-                        out = push_text([mov]out, text);
-                    }
-                    is(SerTask::Pad(spaces)) {
+                    is(Task::Raw(text)) { out = push_text([mov]out, text); }
+                    is(Task::Line(spaces)) {
                         out.push(10);
                         out = push_spaces([mov]out, spaces);
                     }
-                    is(SerTask::Emit(item)) {
-                        var level: int = item.level;
-                        when(item.value) {
-                            is(Value::Null) {
-                                out = push_text([mov]out, "null");
-                            }
+                    is(Task::Emit(nested)) {
+                        var level: int = nested.level;
+                        when(nested.value) {
+                            is(Value::Null) { out = push_text([mov]out, "null"); }
                             is(Value::Bool(b)) {
                                 if (b) { out = push_text([mov]out, "true"); } else { out = push_text([mov]out, "false"); };
                             }
-                            is(Value::Num(x)) {
-                                out = push_text([mov]out, format_number(x));
-                            }
-                            is(Value::Str(s)) {
-                                out = push_text([mov]out, encode_string(s));
-                            }
+                            is(Value::Int(n)) { out = push_text([mov]out, .int_to_str(n)); }
+                            is(Value::Num(x)) { out = push_text([mov]out, format_number(x)); }
+                            is(Value::Str(s)) { out = push_text([mov]out, encode_string(s)); }
                             is(Value::Arr(items)) {
-                                var n: int = .len(items);
-                                if (n == 0) {
+                                if (.len(items) == 0) {
                                     out = push_text([mov]out, "[]");
                                 } else {
                                     out.push(91);
-                                    tasks.push(SerTask::Raw("]"));
-                                    if (indent > 0) {
-                                        tasks.push(SerTask::Pad(level * indent));
-                                    };
-                                    var[mut] i: int = n - 1;
-                                    loop (i >= 0) {
-                                        tasks.push(SerTask::Emit({ value = [cln]items[i], level = level + 1 }));
-                                        if (indent > 0) {
-                                            tasks.push(SerTask::Pad((level + 1) * indent));
-                                        };
-                                        if (i > 0) {
-                                            tasks.push(SerTask::Raw(","));
-                                        };
-                                        i = i - 1;
-                                    };
+                                    tasks = items_tasks([mov]tasks, [mov]items, indent, level);
                                 };
                             }
                             is(Value::Obj(entries)) {
-                                var keys: vec[str] = entries.keys();
-                                var n: int = .len(keys);
-                                if (n == 0) {
+                                if (.len(entries) == 0) {
                                     out = push_text([mov]out, "{}");
                                 } else {
                                     out.push(123);
-                                    tasks.push(SerTask::Raw("}"));
-                                    if (indent > 0) {
-                                        tasks.push(SerTask::Pad(level * indent));
-                                    };
-                                    var[mut] i: int = n - 1;
-                                    loop (i >= 0) {
-                                        var k: str = keys[i];
-                                        when(entries.get(k)) {
-                                            on(v) { tasks.push(SerTask::Emit({ value = v, level = level + 1 })); }
-                                            * { tasks.push(SerTask::Raw("null")); }
-                                        }
-                                        if (indent > 0) {
-                                            tasks.push(SerTask::Raw(encode_string(k) + ": "));
-                                            tasks.push(SerTask::Pad((level + 1) * indent));
-                                        } else {
-                                            tasks.push(SerTask::Raw(encode_string(k) + ":"));
-                                        };
-                                        if (i > 0) {
-                                            tasks.push(SerTask::Raw(","));
-                                        };
-                                        i = i - 1;
-                                    };
+                                    tasks = fields_tasks([mov]tasks, [mov]entries, indent, level);
                                 };
                             }
                         }
@@ -907,6 +1018,7 @@ fun write_value(root[bor]: Value, indent: int): str = {
     };
     return .str_from_bytes(out);
 };
+
 
 fun[exp] stringify(value[bor]: Value): str = {
     return write_value(value, 0);

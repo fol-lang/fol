@@ -1,0 +1,111 @@
+use std: pkg = {"std"};
+
+pro[] say(name: str, value: str): non = { std::io::write(name + "=" + value + "\n"); return; };
+fun[] text(value: std::json::Value): str = { return std::json::stringify([bor]value); };
+fun[] whole(value: std::json::Value): str = {
+    when(std::json::as_int([bor]value)) { on(n) { return .int_to_str(n); } * { return "nil"; } }
+};
+fun[] float(value: std::json::Value): str = {
+    when(std::json::as_flt([bor]value)) { on(n) { return .flt_to_str_exact(n); } * { return "nil"; } }
+};
+fun[] truth(value: std::json::Value): str = {
+    when(std::json::as_bool([bor]value)) { on(b) { return std::fmt::bol_to_str(b); } * { return "nil"; } }
+};
+fun[] shown(value: opt[std::json::Value]): str = {
+    when(value) { on(found) { return std::json::stringify([bor]found); } * { return "nil"; } }
+};
+fun[] bad(): std::json::Value = { return std::json::str_value("malformed"); };
+fun[] outcome(source: str): str = {
+    var doc: std::json::Value = std::json::parse(source) || on(err) {
+        return .int_to_str(err.line) + ":" + .int_to_str(err.column) + " " + err.message;
+    };
+    return text(doc);
+};
+
+pro[] numbers(): non = {
+    each (t in {
+        "9007199254740993", "9223372036854775807", "-9223372036854775808",
+        "9223372036854775808", "-9223372036854775809", "0", "-0", "1.0", "1e2", "-7",
+        "4611686018427387905", "0.1", "1.5", "true", "\"5\"",
+    }) {
+        var doc: std::json::Value = std::json::parse(t) || bad();
+        say(t, text([cln]doc) + " int " + whole([cln]doc) + " flt " + float(doc));
+    };
+    say("fraction", whole(std::json::num_value(1.5)));
+    say("huge", whole(std::json::num_value(10000000000000000000000.0)));
+    say("whole", whole(std::json::num_value(-3.0)));
+    say("limit", whole(std::json::num_value(9223372036854775808.0)));
+    say("lowest", whole(std::json::num_value(-9223372036854775808.0)));
+    say("int", text(std::json::int_value(9007199254740993)));
+    say("num", text(std::json::num_value(4611686018427387904.0)));
+    say("bool", truth(std::json::bool_value(false)) + truth(std::json::bool_value(true)) + truth(std::json::null_value()));
+    return;
+};
+
+pro[] places(): non = {
+    var doc: std::json::Value = std::json::parse("{\"b\":[1,{\"c\":[true,null]},2.5],\"a\":{},\"\":7}") || bad();
+    say("len", .int_to_str(std::json::len([bor]doc)));
+    var names: vec[str] = std::json::keys([bor]doc);
+    say("keys", std::strn::join([bor]names, "|"));
+    var row: std::json::Value = std::json::get_field([bor]doc, "b")[];
+    say("row len", .int_to_str(std::json::len([bor]row)));
+    say("row keys", .int_to_str(.len(std::json::keys([bor]row))));
+    each (i in {-1, 0, 1, 2, 3}) { say("at " + .int_to_str(i), shown(std::json::get_index([bor]row, i))); };
+    say("not a list", shown(std::json::get_index([bor]doc, 0)));
+    say("no field", shown(std::json::get_field([bor]doc, "z")));
+    each (q in {"", "b", "b[1].c[0]", "b[1].c[2]", "b[1]c", "b[1", "[0]", "b.c", ".", "b[1].c[1]", "a", "z"}) {
+        say("path " + q, shown(std::json::get_path([bor]doc, q)));
+    };
+    return;
+};
+
+pro[] errors(): non = {
+    each (t in {
+        "[\"\u{e9}\u{e9}\", x]", "[\"\u{1f600}\", x]", "\"a\nb\"", "\"a\tb\"", "[1,\n 2,\n  ?]", "{\"\u{65e5}\" 1}",
+        "\"\\q\"", "\"\\u00g0\"", "[1 2]", "", "01", "1.", "[1]\r\n\u{e9}",
+    }) {
+        say("parse", outcome(t));
+    };
+    return;
+};
+
+// Quadratic access would take minutes here.
+pro[] large(): non = {
+    var[mut] items: vec[std::json::Value] = {};
+    var[mut] fields: map[str, std::json::Value] = {};
+    var[mut] i: int = 0;
+    loop (i < 50000) {
+        items.push(std::json::str_value("item " + .int_to_str(i)));
+        fields.insert(.int_to_str(i), std::json::int_value(i));
+        i = i + 1;
+    };
+    var list: std::json::Value = std::json::arr_value([mov]items);
+    var object: std::json::Value = std::json::obj_value([mov]fields);
+    var[mut] size: int = 0;
+    var[mut] sum: int = 0;
+    i = 0;
+    loop (i < std::json::len([bor]list)) {
+        when(std::json::get_index([bor]list, i)) { on(v) { size = size + .len(text(v)); } * {} };
+        when(std::json::get_field([bor]object, .int_to_str(i))) { on(v) { sum = sum + (std::json::as_int([bor]v))[]; } * {} };
+        when(std::json::get_path([bor]object, .int_to_str(i))) { on(v) { sum = sum + (std::json::as_int([bor]v))[]; } * {} };
+        i = i + 1;
+    };
+    say("large", .int_to_str(size) + " " + .int_to_str(sum));
+    var[mut] deep: std::json::Value = [mov]list;
+    i = 0;
+    loop (i < 400) {
+        var one: vec[std::json::Value] = {[mov]deep};
+        deep = std::json::arr_value([mov]one);
+        i = i + 1;
+    };
+    say("deep", .int_to_str(.len(text(deep))));
+    return;
+};
+
+pro[] main(): int = {
+    numbers();
+    places();
+    errors();
+    large();
+    return 0;
+};
