@@ -1512,7 +1512,10 @@ pub fn resolve_link_plan(
         artifact.kind,
         crate::graph::BuildArtifactKind::SharedLibrary
     ) {
-        plan.set_soname(artifact.target.shared_library_file_name(&artifact.name));
+        plan.set_soname(match artifact.versioned_library() {
+            Some(versioned) => versioned.soname,
+            None => artifact.target.shared_library_file_name(&artifact.name),
+        });
     }
 
     let mut links: BTreeMap<crate::graph::BuildArtifactId, Vec<crate::graph::BuildArtifactId>> =

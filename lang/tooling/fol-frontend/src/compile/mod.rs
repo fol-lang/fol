@@ -7,6 +7,7 @@ use fol_build::{evaluate_build_source, BuildEvaluationInputs, BuildEvaluationReq
 use std::{fs, path::Path};
 
 mod abi_surface;
+mod c_package;
 mod source_install;
 
 #[cfg(test)]
@@ -1253,7 +1254,7 @@ fn build_selected_artifacts_inner(
                                 .to_string()
                         }),
                 );
-                for (role, relative, contents) in [
+                let mut files = vec![
                     (
                         FrontendArtifactKind::CHeader,
                         format!("include/{}.h", selection.label),
@@ -1269,7 +1270,15 @@ fn build_selected_artifacts_inner(
                         format!("share/fol/abi/{}.symbols", selection.label),
                         outputs.symbol_allowlist.clone(),
                     ),
-                ] {
+                ];
+                if !surface.interface.target.supports_freestanding_c_archive() {
+                    files.push((
+                        FrontendArtifactKind::PkgConfig,
+                        format!("lib/pkgconfig/{}.pc", selection.label),
+                        c_package::pkg_config(&selection.package_root, &selection.label)?,
+                    ));
+                }
+                for (role, relative, contents) in files {
                     let destination = install_prefix.join(&relative);
                     let written = (selection.label.clone(), contents.clone());
                     if let Some(other) = interfaces.insert(destination.clone(), written) {
@@ -1339,8 +1348,16 @@ fn build_selected_artifacts_inner(
                             let script = script
                                 .as_ref()
                                 .map(|from| (from.clone(), destination.with_extension("js")));
-                            let copied = std::fs::copy(&binary_path, &destination);
-                            let copied = copied.and_then(|_| match &script {
+                            let versioned = binding
+                                .graph
+                                .artifact(binding.artifact_id)
+                                .and_then(|artifact| artifact.versioned_library());
+                            let copied = c_package::install_product(
+                                Path::new(&binary_path),
+                                &destination,
+                                versioned.as_ref(),
+                            );
+                            let copied = copied.and_then(|()| match &script {
                                 Some((from, to)) => std::fs::copy(from, to),
                                 None => Ok(0),
                             });

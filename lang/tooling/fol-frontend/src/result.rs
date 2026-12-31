@@ -29,6 +29,8 @@ pub enum FrontendArtifactKind {
     AbiManifest,
     /// The exported-symbol allowlist.
     SymbolAllowlist,
+    /// The description of a C library for `pkg-config`.
+    PkgConfig,
     Installed,
     /// The intermediate files a build was asked to keep.
     BuildDirectory,
@@ -59,6 +61,7 @@ impl FrontendArtifactKind {
             Self::CHeader => "c-header",
             Self::AbiManifest => "abi-manifest",
             Self::SymbolAllowlist => "symbol-allowlist",
+            Self::PkgConfig => "pkg-config",
             Self::Installed => "installed",
             Self::BuildDirectory => "build-directory",
             Self::LoweredSnapshot => "lowered-snapshot",

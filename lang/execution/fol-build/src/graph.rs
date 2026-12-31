@@ -253,9 +253,34 @@ pub struct BuildArtifact {
     pub c_surface: fol_abi::SurfaceDeclaration,
 }
 
+/// The file of a versioned shared library, and the name that programs load.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionedLibrary {
+    pub file: String,
+    pub soname: String,
+}
+
 impl BuildArtifact {
     pub fn reference(&self) -> BuildArtifactRef {
         BuildArtifactRef::new(self.name.clone(), self.kind)
+    }
+
+    /// The names of a shared library with an ABI version, where the loader
+    /// looks for one.
+    pub fn versioned_library(&self) -> Option<VersionedLibrary> {
+        let (major, minor) = self.c_surface.version?;
+        let is_shared = matches!(self.kind, BuildArtifactKind::SharedLibrary);
+        if !is_shared || self.target.os() != fol_types::TargetOs::Linux {
+            return None;
+        }
+        let soname = format!(
+            "{}.{major}",
+            self.target.shared_library_file_name(&self.name)
+        );
+        Some(VersionedLibrary {
+            file: format!("{soname}.{minor}"),
+            soname,
+        })
     }
 }
 

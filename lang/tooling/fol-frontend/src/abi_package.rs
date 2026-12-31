@@ -147,6 +147,14 @@ fn stage(
                 failed(format!("could not stage {}: {error}", relative.display()))
             })?;
         }
+        // A name that leads to another file of its directory stays one.
+        #[cfg(unix)]
+        if let Some(target) = sibling_link(&source) {
+            std::os::unix::fs::symlink(target, &destination).map_err(|error| {
+                failed(format!("could not stage {}: {error}", relative.display()))
+            })?;
+            continue;
+        }
         std::fs::copy(&canonical_source, &destination)
             .map_err(|error| failed(format!("could not stage {}: {error}", relative.display())))?;
     }
@@ -203,6 +211,15 @@ fn stage(
         report,
         _fixture: fixture,
     })
+}
+
+/// What a link names, when that is a file beside it.
+#[cfg(unix)]
+fn sibling_link(path: &Path) -> Option<PathBuf> {
+    let target = std::fs::read_link(path).ok()?;
+    let mut parts = target.components();
+    let is_name = matches!(parts.next(), Some(std::path::Component::Normal(_)));
+    (is_name && parts.next().is_none()).then_some(target)
 }
 
 fn provenance_document(manifest: &fol_abi::AbiManifest, files: usize) -> String {
