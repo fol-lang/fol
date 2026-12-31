@@ -732,6 +732,20 @@ pub(crate) fn type_pipe_or(
     }
 
     let fallback = match stripped_right {
+        // After a call that gives a container or a record, `{}` is the empty one.
+        block if block.is_empty_block() && takes_empty_literal(typed, success_type) => {
+            type_node_with_expectation(
+                typed,
+                resolved,
+                context,
+                &AstNode::empty_literal(),
+                success_type,
+            )
+            .map_err(|error| match node_origin(resolved, right) {
+                Some(origin) => error.with_fallback_origin(origin),
+                None => error,
+            })
+        }
         AstNode::Block { statements, .. } => super::type_inline_body(
             typed,
             resolved,
@@ -799,6 +813,24 @@ pub(crate) fn type_pipe_or(
     }
     typed.merge_ownership_flows(&success_flow, &continuation_flows);
     Ok(result)
+}
+
+fn takes_empty_literal(typed: &TypedProgram, type_id: Option<crate::CheckedTypeId>) -> bool {
+    super::literals::expected_shell_payload(typed, type_id)
+        .and_then(|type_id| apparent_type_id(typed, type_id).ok())
+        .and_then(|type_id| typed.type_table().get(type_id))
+        .is_some_and(|shape| {
+            matches!(
+                shape,
+                CheckedType::Vector { .. }
+                    | CheckedType::Sequence { .. }
+                    | CheckedType::Array { .. }
+                    | CheckedType::Set { .. }
+                    | CheckedType::Map { .. }
+                    | CheckedType::Relation { .. }
+                    | CheckedType::Record { .. }
+            )
+        })
 }
 
 /// Refuses a fallback block that ends in a value nobody takes.

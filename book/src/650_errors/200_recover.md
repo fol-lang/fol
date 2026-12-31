@@ -143,6 +143,36 @@ fun must_succeed(path: str): int = {
 };
 ```
 
+### An empty fallback
+
+After a call that gives a container or a record, `|| {}` is the empty value of
+that type: a container without elements, or a record with the default of every
+field. It means the same as `|| ({})`.
+
+```fol
+typ Limits: rec = { low: int = 1, high: int = 9 };
+
+fun[] read_all(path: str): vec[int] / str = {
+    if (path == "") { report "no path"; };
+    return { 1, 2 };
+};
+fun[] read_limits(path: str): Limits / str = {
+    if (path == "") { report "no path"; };
+    return { low = 2, high = 3 };
+};
+
+fun[] sizes(path: str): int = {
+    var found: vec[int] = read_all(path) || {};
+    var limits: Limits = read_limits(path) || {};
+    return .len(found) + limits.high;
+};
+```
+
+A type without an empty literal, such as `int` or `str`, needs a value of its
+own, and so does an array with elements. After a call that gives nothing, `{}`
+is an empty block: it lets the error go. Braces with anything between them are a
+block too, so a fallback with elements needs parentheses: `|| ({ 1, 2 })`.
+
 ### Calls that give nothing
 
 A `non / ErrorType` routine either succeeds without a value or fails. Its calls

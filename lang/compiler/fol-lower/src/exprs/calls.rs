@@ -922,6 +922,20 @@ fn lower_pipe_or_fallback(
                 None => Ok(None),
             }
         }
+        // `{}` after a call that gives a value is the empty one of its type.
+        block if !nothing && block.is_empty_block() => lower_expression_observed(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            Some(expected_type),
+            &AstNode::empty_literal(),
+        )
+        .map(Some),
         AstNode::Block { statements, .. } => {
             let block_scope = super::flow::inline_body_scope(typed_package, scope_id, statements)
                 .unwrap_or(scope_id);
