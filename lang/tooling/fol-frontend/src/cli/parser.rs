@@ -454,7 +454,7 @@ fn work_subcommand_usage(sub: &str) -> String {
     match sub {
         "init" => "Usage: fol work init [--workspace] [--bin|--lib]".to_string(),
         "new" => "Usage: fol work new <NAME> [--workspace] [--bin|--lib]".to_string(),
-        _ => format!("Usage: fol work {sub} [--output <MODE>] [--path <PATH>]"),
+        _ => format!("Usage: fol work {sub} [--output <MODE>|--json] [--path <PATH>]"),
     }
 }
 
@@ -704,42 +704,73 @@ fn parse_work_command(cursor: &mut ArgCursor) -> Result<FrontendCommand, ParseEr
     let mut output = FrontendOutputArgs::default();
     let mut path: Option<String> = None;
 
-    // Consume group-level flags
-    while let Some(token) = cursor.peek() {
-        if token == "--help" || token == "-h" {
+    while cursor.peek().is_some_and(is_flag) {
+        if matches!(cursor.peek(), Some("--help" | "-h")) {
             return Err(ParseError::help(work_help()));
         }
-        if is_flag(token) {
-            let token = cursor.advance().unwrap().to_string();
-            let (key, _) = split_eq(&token);
-            match key {
-                "--output" => {
-                    output.output = Some(parse_output_mode(&cursor.take_value(&token, "output")?)?)
-                }
-                "--path" => path = Some(cursor.take_value(&token, "path")?),
-                _ => return Err(ParseError::invalid(format!("unknown flag for work: {key}"))),
-            }
-            continue;
-        }
-        break;
+        take_work_flag(cursor, "work", &mut output, &mut path)?;
     }
 
     let sub = cursor
         .advance()
         .ok_or_else(|| ParseError::help(work_help()))?
         .to_string();
+    if !matches!(
+        sub.as_str(),
+        "init" | "new" | "info" | "list" | "deps" | "status"
+    ) {
+        return Err(ParseError::invalid_subcommand(format!(
+            "unknown work subcommand: {sub}"
+        )));
+    }
+    let mut positional = Vec::new();
+    let (mut workspace, mut bin, mut lib) = (false, false, false);
+    let scaffolds = matches!(sub.as_str(), "init" | "new");
+    while let Some(token) = cursor.peek() {
+        match token {
+            "-h" | "--help" => {
+                let usage = work_subcommand_usage(&sub);
+                return Err(ParseError::help(if scaffolds {
+                    options::work_options(&usage)
+                } else {
+                    usage
+                }));
+            }
+            "--workspace" if scaffolds => workspace = true,
+            "--bin" if scaffolds => bin = true,
+            "--lib" if scaffolds => lib = true,
+            flag if is_flag(flag) => {
+                take_work_flag(cursor, &sub, &mut output, &mut path)?;
+                continue;
+            }
+            _ if sub == "new" && positional.is_empty() => positional.push(token.to_string()),
+            _ => break,
+        }
+        cursor.advance();
+    }
+    if bin && lib {
+        return Err(ParseError::conflict(
+            "--bin and --lib cannot be used together",
+        ));
+    }
     let subcommand = match sub.as_str() {
-        "init" => WorkSubcommand::Init(parse_init_command(cursor)?),
-        "new" => WorkSubcommand::New(parse_new_command(cursor)?),
+        "init" => WorkSubcommand::Init(InitCommand {
+            workspace,
+            bin,
+            lib,
+        }),
+        "new" => WorkSubcommand::New(NewCommand {
+            name: positional
+                .pop()
+                .ok_or_else(|| ParseError::missing("work new requires a project name"))?,
+            workspace,
+            bin,
+            lib,
+        }),
         "info" => WorkSubcommand::Info(UnitCommand),
         "list" => WorkSubcommand::List(UnitCommand),
         "deps" => WorkSubcommand::Deps(UnitCommand),
-        "status" => WorkSubcommand::Status(UnitCommand),
-        _ => {
-            return Err(ParseError::invalid_subcommand(format!(
-                "unknown work subcommand: {sub}"
-            )))
-        }
+        _ => WorkSubcommand::Status(UnitCommand),
     };
     reject_trailing(cursor, &format!("work {sub}"), &work_subcommand_usage(&sub))?;
 
@@ -750,88 +781,27 @@ fn parse_work_command(cursor: &mut ArgCursor) -> Result<FrontendCommand, ParseEr
     }))
 }
 
-fn parse_init_command(cursor: &mut ArgCursor) -> Result<InitCommand, ParseError> {
-    let mut cmd = InitCommand::default();
-    while let Some(token) = cursor.peek() {
-        match token {
-            "--workspace" => {
-                cursor.advance();
-                cmd.workspace = true;
-            }
-            "--bin" => {
-                cursor.advance();
-                cmd.bin = true;
-            }
-            "--lib" => {
-                cursor.advance();
-                cmd.lib = true;
-            }
-            "-h" | "--help" => {
-                return Err(ParseError::help(options::work_options(
-                    &work_subcommand_usage("init"),
-                )))
-            }
-            _ => {
-                return Err(ParseError::invalid(format!(
-                    "unknown flag for init: {token}"
-                )))
-            }
+/// Take one of the flags that every `fol work` command accepts.
+fn take_work_flag(
+    cursor: &mut ArgCursor,
+    command: &str,
+    output: &mut FrontendOutputArgs,
+    path: &mut Option<String>,
+) -> Result<(), ParseError> {
+    let token = cursor.advance().unwrap_or_default().to_string();
+    match split_eq(&token).0 {
+        "--json" => output.output = Some(OutputMode::Json),
+        "--output" => {
+            output.output = Some(parse_output_mode(&cursor.take_value(&token, "output")?)?)
+        }
+        "--path" => *path = Some(cursor.take_value(&token, "path")?),
+        key => {
+            return Err(ParseError::invalid(format!(
+                "unknown flag for {command}: {key}"
+            )))
         }
     }
-    if cmd.bin && cmd.lib {
-        return Err(ParseError::conflict(
-            "--bin and --lib cannot be used together",
-        ));
-    }
-    Ok(cmd)
-}
-
-fn parse_new_command(cursor: &mut ArgCursor) -> Result<NewCommand, ParseError> {
-    let mut workspace = false;
-    let mut bin = false;
-    let mut lib = false;
-    let mut name: Option<String> = None;
-
-    while let Some(token) = cursor.peek() {
-        match token {
-            "--workspace" => {
-                cursor.advance();
-                workspace = true;
-            }
-            "--bin" => {
-                cursor.advance();
-                bin = true;
-            }
-            "--lib" => {
-                cursor.advance();
-                lib = true;
-            }
-            "-h" | "--help" => {
-                return Err(ParseError::help(options::work_options(
-                    &work_subcommand_usage("new"),
-                )))
-            }
-            t if is_flag(t) => {
-                return Err(ParseError::invalid(format!("unknown flag for new: {t}")))
-            }
-            _ if name.is_none() => {
-                name = Some(cursor.advance().unwrap().to_string());
-            }
-            _ => break,
-        }
-    }
-    if bin && lib {
-        return Err(ParseError::conflict(
-            "--bin and --lib cannot be used together",
-        ));
-    }
-    let name = name.ok_or_else(|| ParseError::missing("work new requires a project name"))?;
-    Ok(NewCommand {
-        name,
-        workspace,
-        bin,
-        lib,
-    })
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -849,6 +819,7 @@ fn parse_pack_command(cursor: &mut ArgCursor) -> Result<FrontendCommand, ParseEr
             let token = cursor.advance().unwrap().to_string();
             let (key, _) = split_eq(&token);
             match key {
+                "--json" => output.output = Some(OutputMode::Json),
                 "--output" => {
                     output.output = Some(parse_output_mode(&cursor.take_value(&token, "output")?)?)
                 }
@@ -896,6 +867,7 @@ fn parse_fetch_command(
             let token = cursor.advance().unwrap().to_string();
             let (key, _) = split_eq(&token);
             match key {
+                "--json" => cmd.output.output = Some(OutputMode::Json),
                 "--output" => {
                     cmd.output.output =
                         Some(parse_output_mode(&cursor.take_value(&token, "output")?)?)
@@ -939,6 +911,7 @@ fn parse_update_command(
             let token = cursor.advance().unwrap().to_string();
             let (key, _) = split_eq(&token);
             match key {
+                "--json" => cmd.output.output = Some(OutputMode::Json),
                 "--output" => {
                     cmd.output.output =
                         Some(parse_output_mode(&cursor.take_value(&token, "output")?)?)
@@ -982,6 +955,7 @@ fn parse_code_command(cursor: &mut ArgCursor) -> Result<FrontendCommand, ParseEr
             let token = cursor.advance().unwrap().to_string();
             let (key, _) = split_eq(&token);
             match key {
+                "--json" => output.output = Some(OutputMode::Json),
                 "--output" => {
                     output.output = Some(parse_output_mode(&cursor.take_value(&token, "output")?)?)
                 }
@@ -1165,6 +1139,7 @@ fn parse_test_command(
             let token = cursor.advance().unwrap().to_string();
             let (key, _) = split_eq(&token);
             match key {
+                "--json" => cmd.output.output = Some(OutputMode::Json),
                 "--output" => {
                     cmd.output.output =
                         Some(parse_output_mode(&cursor.take_value(&token, "output")?)?)
@@ -1313,6 +1288,7 @@ fn parse_emit_lowered_command(cursor: &mut ArgCursor) -> Result<EmitLoweredComma
             let token = cursor.advance().unwrap().to_string();
             let (key, _) = split_eq(&token);
             match key {
+                "--json" => cmd.output.output = Some(OutputMode::Json),
                 "--output" => {
                     cmd.output.output =
                         Some(parse_output_mode(&cursor.take_value(&token, "output")?)?)
@@ -2304,6 +2280,7 @@ fn parse_build_flag(
 ) -> Result<(), ParseError> {
     let (key, _) = split_eq(token);
     match key {
+        "--json" => output.output = Some(OutputMode::Json),
         "--output" => {
             output.output = Some(parse_output_mode(&cursor.take_value(token, "output")?)?)
         }
@@ -2425,6 +2402,24 @@ fn check_profile_conflicts(profile: &FrontendProfileArgs) -> Result<(), ParseErr
         ));
     }
     Ok(())
+}
+
+/// The output mode that a command line asks for, read without parsing the
+/// rest of it, so that a rejected command line is reported in that mode too.
+pub fn requested_output_mode(args: &[String]) -> OutputMode {
+    let mut mode = env_output_mode();
+    let mut args = args.iter().skip(1).take_while(|arg| *arg != "--");
+    while let Some(arg) = args.next() {
+        let value = match arg.as_str() {
+            "--json" => Some("json"),
+            "--output" => args.next().map(String::as_str),
+            _ => arg.strip_prefix("--output="),
+        };
+        if let Some(requested) = value.and_then(|value| parse_output_mode(value).ok()) {
+            mode = requested;
+        }
+    }
+    mode
 }
 
 fn env_output_mode() -> OutputMode {
