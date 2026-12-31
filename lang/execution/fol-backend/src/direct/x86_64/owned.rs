@@ -832,7 +832,12 @@ impl Holders {
                 } = case
                 {
                     if holding.contains(local) {
-                        flows.push((*scrutinee, *local, false));
+                        let is_view =
+                            match routine.locals.get(*local).and_then(|local| local.type_id) {
+                                Some(id) => ctx.is_borrowed_type(id)?,
+                                None => false,
+                            };
+                        flows.push((*scrutinee, *local, is_view));
                     }
                 }
             }

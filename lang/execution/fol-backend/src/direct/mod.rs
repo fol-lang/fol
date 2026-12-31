@@ -19,6 +19,7 @@ pub(crate) mod thumb;
 pub mod translate;
 mod unset;
 mod values;
+mod views;
 pub mod wasm;
 pub mod x86_64;
 

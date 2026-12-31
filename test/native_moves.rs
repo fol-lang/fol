@@ -143,6 +143,27 @@ fn values_that_only_move_are_never_copied() {
     assert!(!has(b"__fol_clone_ty_"), "a value is copied");
 }
 
+/// Reading a payload of a borrowed entry takes no copy of it.
+#[test]
+fn arms_read_borrowed_payloads_in_place() {
+    let printed = run_every_way("peeks.fol").join(" ");
+    assert_eq!(printed, "3 2 102 0 4 -2 15 6 20 15 -1 -2 15 -3");
+    let (_fixture, program) = build("peeks.fol", &["--release"]);
+    let bytes = std::fs::read(program).expect("read the program");
+    let has = |name: &[u8]| bytes.windows(name.len()).any(|part| part == name);
+    assert!(has(b"__fol_drop_ty_"), "the program names its helpers");
+    assert!(!has(b"__fol_clone_ty_"), "a payload is copied");
+}
+
+#[test]
+fn arms_that_keep_a_borrowed_payload_have_their_own() {
+    let printed = run_every_way("keeps.fol").join(" ");
+    assert_eq!(
+        printed,
+        "a1,b2,new, a1,b2,new, text3, text3, 2 5 2 a1 other x9, gone"
+    );
+}
+
 #[test]
 fn queued_and_selected_messages_are_finalized_once() {
     assert_eq!(

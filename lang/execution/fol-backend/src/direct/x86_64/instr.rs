@@ -4172,7 +4172,13 @@ fn emit_switch_terminator(
             {
                 let next_lbl = em.b.fresh_label("sw_next");
                 em.b.jcc_label("jne", next_lbl.clone());
-                if pl.size > 0 {
+                let is_view = ctx.is_borrowed_type(em.local_type(*bind_local)?)?
+                    && !ctx.is_borrowed_type(pay_ty)?;
+                if is_view {
+                    let bind_off = em.local_off(*bind_local)?;
+                    em.b.lea_base(R11, RBX, v.payload_offset as i64);
+                    em.b.store_gpr_to_mem(RBP, bind_off, R11, 8);
+                } else if pl.size > 0 {
                     // Save scrutinee address across potential drop of previous bind_local.
                     em.b.emit_sub_rsp(16);
                     em.b.emit2(

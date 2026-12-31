@@ -61,6 +61,7 @@ pub fn optimize_direct_workspace(
     plan: &mut DirectEligibilityPlan,
     profile: BackendBuildProfile,
 ) -> DirectOptHints {
+    super::views::view_payloads(workspace);
     let type_info = TypeInfo::from_workspace(workspace);
     let pointer_width = workspace.pointer_width();
 
