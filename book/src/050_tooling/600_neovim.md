@@ -11,7 +11,7 @@ Generate a ready-to-drop configuration for Neovim, Helix, Zed, or VSCode:
 
 ```console
 $ fol tool editor-setup nvim --out ~/.config/nvim/after/plugin
-$ fol tool editor-setup helix
+$ fol tool editor-setup helix --out ~/.config/helix
 $ fol tool editor-setup zed --out ./fol-zed-extension
 $ fol tool editor-setup vscode --out .
 ```

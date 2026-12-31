@@ -108,12 +108,12 @@ const TREE_SITTER_CONFIG: &str = include_str!("../tree-sitter/tree-sitter.json")
 const HIGHLIGHTS_QUERY_BASE: &str = include_str!("../queries/fol/highlights.base.scm");
 #[cfg(test)]
 const CHECKED_IN_HIGHLIGHTS_QUERY: &str = include_str!("../queries/fol/highlights.scm");
-const LOCALS_QUERY: &str = include_str!("../queries/fol/locals.scm");
+pub(crate) const LOCALS_QUERY: &str = include_str!("../queries/fol/locals.scm");
 const SYMBOLS_QUERY: &str = include_str!("../queries/fol/symbols.scm");
 const FOLDS_QUERY: &str = include_str!("../queries/fol/folds.scm");
-const INDENTS_QUERY: &str = include_str!("../queries/fol/indents.scm");
-const TEXTOBJECTS_QUERY: &str = include_str!("../queries/fol/textobjects.scm");
-const INJECTIONS_QUERY: &str = include_str!("../queries/fol/injections.scm");
+pub(crate) const INDENTS_QUERY: &str = include_str!("../queries/fol/indents.scm");
+pub(crate) const TEXTOBJECTS_QUERY: &str = include_str!("../queries/fol/textobjects.scm");
+pub(crate) const INJECTIONS_QUERY: &str = include_str!("../queries/fol/injections.scm");
 const TAGS_QUERY: &str = include_str!("../queries/fol/tags.scm");
 const CORPUS_DECLARATIONS: &str = include_str!("../tree-sitter/test/corpus/declarations.txt");
 const CORPUS_EXPRESSIONS: &str = include_str!("../tree-sitter/test/corpus/expressions.txt");
