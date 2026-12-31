@@ -319,16 +319,11 @@ impl EditorLspServer {
             }],
             unreadable: Vec::new(),
         };
+        if target.is_local {
+            return Ok(packages);
+        }
         let mut seen = vec![mapping.clone()];
-        let folders: Vec<String> = target
-            .files()
-            .filter_map(|file| {
-                let root = find_package(Path::new(file))?;
-                Some(root.file_name()?.to_str()?.to_string())
-            })
-            .collect();
-        for path in self.workspace_files(&mapping) {
-            let uri = EditorDocumentUri::from_file_path(path.clone())?;
+        for (uri, path) in self.dependents(&mapping, target)? {
             let candidate = match self.session.documents.get(&uri) {
                 Some(opened) => opened.clone(),
                 None => match std::fs::read_to_string(&path) {
@@ -336,9 +331,6 @@ impl EditorLspServer {
                     Err(_) => continue,
                 },
             };
-            if !names(&candidate.text, &target.name) || path.ends_with("build.fol") {
-                continue;
-            }
             let theirs = self.document_mapping(&candidate, &uri)?;
             if seen.iter().any(|known| is_same_package(known, &theirs)) {
                 continue;
@@ -346,25 +338,74 @@ impl EditorLspServer {
             let snapshot = self.semantic_snapshot(&uri, &candidate)?;
             seen.push(theirs.clone());
             if snapshot.resolved_workspace.is_none() {
-                if folders
-                    .iter()
-                    .any(|folder| imports(&candidate, &theirs, folder))
-                {
-                    let root = theirs.package_root.unwrap_or(path);
-                    packages.unreadable.push(root.display().to_string());
-                }
+                let root = theirs.package_root.unwrap_or(path);
+                packages.unreadable.push(root.display().to_string());
                 continue;
             }
             let occurrences = snapshot.occurrences(target);
-            if !occurrences.is_empty() {
-                packages.found.push(PackageUses {
-                    document: candidate,
-                    snapshot,
-                    occurrences,
-                });
-            }
+            // One without occurrences can still depend on the name.
+            packages.found.push(PackageUses {
+                document: candidate,
+                snapshot,
+                occurrences,
+            });
         }
         Ok(packages)
+    }
+
+    /// The files of the workspace that have the name of `target` and belong
+    /// to its package or to one that depends on it, directly or not.
+    fn dependents(
+        &self,
+        mapping: &EditorWorkspaceMapping,
+        target: &Target,
+    ) -> EditorResult<Vec<(EditorDocumentUri, PathBuf)>> {
+        #[derive(Default)]
+        struct Package {
+            imports: String,
+            naming: Vec<(EditorDocumentUri, PathBuf)>,
+        }
+        let mut packages: BTreeMap<PathBuf, Package> = BTreeMap::new();
+        for path in self.workspace_files(mapping) {
+            let uri = EditorDocumentUri::from_file_path(path.clone())?;
+            let text = match self.session.documents.get(&uri) {
+                Some(opened) => opened.text.clone(),
+                None => std::fs::read_to_string(&path).unwrap_or_default(),
+            };
+            let Some(root) = find_package(&path) else {
+                continue;
+            };
+            let package = packages.entry(root.to_path_buf()).or_default();
+            for line in text.lines() {
+                if line.trim_start().starts_with("use") || line.contains("add_dep") {
+                    package.imports.push_str(line);
+                }
+            }
+            if names(&text, &target.name) && !path.ends_with("build.fol") {
+                package.naming.push((uri, path));
+            }
+        }
+        let mut reached: BTreeSet<PathBuf> = target
+            .files()
+            .filter_map(|file| Some(find_package(Path::new(file))?.to_path_buf()))
+            .collect();
+        loop {
+            let folders: Vec<String> = reached
+                .iter()
+                .filter_map(|root| Some(root.file_name()?.to_str()?.to_string()))
+                .collect();
+            let before = reached.len();
+            for (root, package) in &packages {
+                if folders.iter().any(|name| package.imports.contains(name)) {
+                    reached.insert(root.clone());
+                }
+            }
+            if reached.len() == before {
+                break;
+            }
+        }
+        packages.retain(|root, _| reached.contains(root));
+        Ok(packages.into_values().flat_map(|p| p.naming).collect())
     }
 
     /// The source files of the workspace around `mapping`.
@@ -401,17 +442,6 @@ fn find_package(file: &Path) -> Option<&Path> {
 fn names(text: &str, name: &str) -> bool {
     text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
         .any(|word| fol_types::canonical_identifier_key(word) == name)
-}
-
-/// Whether the package of `document` seems to import the folder `folder`.
-fn imports(document: &EditorDocument, mapping: &EditorWorkspaceMapping, folder: &str) -> bool {
-    let build = mapping.package_root.as_ref().map(|r| r.join("build.fol"));
-    let build = build.and_then(|path| std::fs::read_to_string(path).ok());
-    let build = build.unwrap_or_default();
-    let mut lines = document.text.lines().chain(build.lines());
-    lines.any(|line| {
-        line.contains(folder) && (line.trim_start().starts_with("use") || line.contains("add_dep"))
-    })
 }
 
 /// The name at `position` and what it stands for, when it can be renamed.

@@ -460,6 +460,16 @@ fn a_rename_reaches_the_other_packages_of_the_workspace() {
         }
     }
 
+    // A mounted folder is part of the paths that other packages write.
+    let mount = root.join("core/src/lib.fol");
+    let mounts = std::fs::read_to_string(&mount).unwrap();
+    let mut editor = Editor::start(&root);
+    editor.edit(&mount, &mounts);
+    let at = mounts.find("use vocab").unwrap() + 4;
+    if let Ok(edit) = editor.at("rename", &mount, at, json!({ "newName": "words" })) {
+        assert_eq!(check(&root, &editor.applied(&edit)), Ok(()), "{edit}");
+    }
+
     // A consumer that cannot be read stops the rename instead of breaking.
     let mut editor = Editor::start(&root);
     editor.edit(&app, &format!("{app_text}\nfun broken( = {{\n"));

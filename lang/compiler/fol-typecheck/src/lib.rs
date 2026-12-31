@@ -219,7 +219,9 @@ mod tests {
         let program = typed.entry_program();
         let fine = program.resolved().all_symbols().find(|s| s.name == "fine");
         let known = program.typed_symbol(fine.unwrap().id).unwrap();
-        let ty = program.type_table().render_type(known.declared_type.unwrap());
+        let ty = program
+            .type_table()
+            .render_type(known.declared_type.unwrap());
         assert_eq!(ty, "fun(int): int");
     }
 

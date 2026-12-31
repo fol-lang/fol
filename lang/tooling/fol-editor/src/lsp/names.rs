@@ -115,6 +115,8 @@ pub(super) struct Target {
     member: Option<String>,
     /// The canonical name.
     pub(super) name: String,
+    /// Whether no other package can name it.
+    pub(super) is_local: bool,
 }
 
 impl Target {
@@ -706,10 +708,22 @@ impl SemanticSnapshot {
                 let declared = linked
                     .into_iter()
                     .filter_map(|id| Some(site_of(id).ok()?.0));
+                let scope = program.scope(symbol.scope).map(|scope| &scope.kind);
+                let is_inside = !matches!(
+                    scope,
+                    Some(
+                        fol_resolver::ScopeKind::ProgramRoot { .. }
+                            | fol_resolver::ScopeKind::NamespaceRoot { .. }
+                            | fol_resolver::ScopeKind::SourceUnitRoot { .. }
+                            | fol_resolver::ScopeKind::StandardDeclaration
+                    )
+                );
                 Ok(Target {
                     declared: declared.collect(),
                     member: None,
                     name: symbol.canonical_name.clone(),
+                    // Calls from other packages can name parameters.
+                    is_local: is_inside && symbol.kind != SymbolKind::Parameter,
                 })
             }
             Meaning::Parameter(site) => {
@@ -723,12 +737,14 @@ impl SemanticSnapshot {
                     declared: BTreeSet::from([self.in_source(site.clone())]),
                     member: None,
                     name: name.ok_or_else(gone)?,
+                    is_local: false,
                 })
             }
             Meaning::Member { owner, name } => Ok(Target {
                 declared: BTreeSet::from([site_of(*owner)?.0]),
                 member: Some(name.clone()),
                 name: name.clone(),
+                is_local: false,
             }),
             Meaning::Namespace(path) => Err(format!("`{path}` is a folder, not a declaration")),
         }
