@@ -489,7 +489,7 @@ impl SemanticSnapshot {
                 DeclKind::Thm(thm) => tactic_at(&thm.proof.as_ref()?.tactics, offset),
                 _ => None,
             })?;
-        let goals = self.proof_goals_at(position)?;
+        let (goals, closes_arm) = self.proof_step_at(position)?;
         if goals.goals_before.is_empty() && goals.goals_after.is_empty() {
             return None;
         }
@@ -520,7 +520,9 @@ impl SemanticSnapshot {
                 .join("\n");
             sections.push(format!("**Before:**\n```fol\n{before}\n```"));
         }
-        if goals.goals_after.is_empty() && goals.status == "proved" {
+        if closes_arm {
+            sections.push("**After:** `✓` (this case is closed)".to_string());
+        } else if goals.goals_after.is_empty() && goals.status == "proved" {
             sections.push("**After:** `✓ QED` (all goals discharged)".to_string());
         } else if !goals.goals_after.is_empty() {
             let after = goals
@@ -554,6 +556,12 @@ impl SemanticSnapshot {
     /// character column), or `None` outside every theorem of the analyzed
     /// document and while the proof worker still looks for them.
     pub(super) fn proof_goals_at(&self, position: LspPosition) -> Option<LspProofGoals> {
+        self.proof_step_at(position).map(|(goals, _)| goals)
+    }
+
+    /// The goals around the tactic at `position`, and whether it closes the
+    /// `cas` arm that it stands in.
+    fn proof_step_at(&self, position: LspPosition) -> Option<(LspProofGoals, bool)> {
         let input = self.proof_input.as_ref()?;
         let path = self.analyzed_path.as_ref()?.to_string_lossy().to_string();
         let source = input.sources.get(&path)?;
@@ -564,11 +572,25 @@ impl SemanticSnapshot {
         })?;
         let record = self.proof_record(decl);
         let outcome = self.proof_outcome()?;
-        let (before, after) = match &record {
-            Some(record) => record.goals_before_and_after(offset).unwrap_or_default(),
-            None if self.proofs_are_deferred => return None,
-            None => Default::default(),
-        };
+        if record.is_none() && self.proofs_are_deferred {
+            return None;
+        }
+        let (mut before, mut after, mut closes_arm) = (Vec::new(), Vec::new(), false);
+        if let Some((record, step)) = record
+            .as_ref()
+            .and_then(|record| Some((record, record.step_at(offset)?)))
+        {
+            before = record.trace[step].goals.clone();
+            if !record.trace[step].tactic.is_empty() {
+                let blocks = Blocks::of(&source.text);
+                match super::proof_flow::after(&record.trace, step, &blocks) {
+                    After::Goals(goals) => after = goals.into_iter().cloned().collect(),
+                    After::ArmClosed => closes_arm = true,
+                    // A refused proof can stop in the middle of an arm.
+                    After::End { in_arm } => closes_arm = in_arm && record.accepted,
+                }
+            }
+        }
         let status = match outcome.theorems().find(|v| v.path == decl.path) {
             Some(v) if v.accepted && v.assumed => "assumed",
             Some(v) if v.accepted && v.axioms.iter().any(|a| a.contains("admit")) => "admitted",
@@ -579,14 +601,15 @@ impl SemanticSnapshot {
         .to_string();
         let goals_before = convert_goals(&before);
         let goals_after = convert_goals(&after);
-        Some(LspProofGoals {
+        let goals = LspProofGoals {
             theorem: decl.path.clone(),
             rendered: fol_proof::tactic::render_goals(&before),
             goals: goals_before.clone(),
             goals_before,
             goals_after,
             status,
-        })
+        };
+        Some((goals, closes_arm))
     }
 
     /// Live end-of-line proof goal inlay hints on tactic lines inside `prf { ... }`.

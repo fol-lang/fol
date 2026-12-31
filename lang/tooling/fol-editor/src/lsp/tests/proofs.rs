@@ -669,3 +669,39 @@ fn an_admitted_arm_and_an_open_proof_keep_their_own_hints() {
     assert!(hints.contains(&(3, "⚠ admitted".to_string())), "{hints:?}");
     assert!(hints.contains(&(4, "✓".to_string())), "{hints:?}");
 }
+
+#[test]
+fn goals_after_a_tactic_stay_inside_its_cas_arm() {
+    let text = concat!(
+        "fun[] main(): int = { return 0; };\n",
+        "thm split(b: bol): b == true or b == false = prf {\n",
+        "    cas b {\n",
+        "        is true -> { lft; rfl; };\n",
+        "        is false -> {\n",
+        "            rgt;\n",
+        "            rfl;\n",
+        "        };\n",
+        "    };\n",
+        "};\n",
+    );
+    let (root, uri) = sample_package_root("goals_after_cas");
+    fs::write(root.join("src/main.fol"), text).unwrap();
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    open_document(&mut server, uri.clone(), text);
+    let uri = crate::EditorDocumentUri::parse(&uri).unwrap();
+    let at = |line, character| LspPosition { line, character };
+    let mut after = |position| {
+        let goals = server.proof_goals(&uri, position).unwrap().unwrap();
+        let targets = goals.goals_after.into_iter().map(|goal| goal.target);
+        targets.collect::<Vec<_>>()
+    };
+    assert_eq!(after(at(2, 4)).len(), 2);
+    assert_eq!(after(at(3, 21)), ["true == true"]);
+    assert_eq!(after(at(3, 26)), Vec::<String>::new());
+    assert_eq!(after(at(5, 12)), ["false == false"]);
+    assert_eq!(after(at(6, 12)), Vec::<String>::new());
+
+    let hover = server.hover(&uri, at(3, 26)).unwrap().unwrap();
+    assert!(hover.contents.contains("this case is closed"), "{hover:?}");
+    fs::remove_dir_all(root).ok();
+}

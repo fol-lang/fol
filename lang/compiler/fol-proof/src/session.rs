@@ -44,8 +44,9 @@ impl DeclRecord {
         self.cached && self.trace.is_empty()
     }
 
-    /// The goals before and immediately after the tactic at byte `offset`.
-    pub fn goals_before_and_after(&self, offset: u32) -> Option<(Vec<GoalView>, Vec<GoalView>)> {
+    /// The entry of the trace for the tactic at byte `offset`, or the next one
+    /// when none stands there.
+    pub fn step_at(&self, offset: u32) -> Option<usize> {
         let mut best: Option<usize> = None;
         for (idx, e) in self.trace.iter().enumerate() {
             if e.span.contains(offset) {
@@ -55,14 +56,8 @@ impl DeclRecord {
                 }
             }
         }
-        let idx = best
-            .or_else(|| self.trace.iter().position(|e| e.span.start >= offset))
-            .or_else(|| self.trace.len().checked_sub(1))?;
-        let after = self.trace.get(idx + 1);
-        Some((
-            self.trace[idx].goals.clone(),
-            after.map(|e| e.goals.clone()).unwrap_or_default(),
-        ))
+        best.or_else(|| self.trace.iter().position(|e| e.span.start >= offset))
+            .or_else(|| self.trace.len().checked_sub(1))
     }
 
     /// The record of the same text, standing `shift` bytes further on.
@@ -530,16 +525,8 @@ impl Session {
 
     /// The goals before the tactic at byte `offset` inside `theorem`'s proof.
     pub fn goals_at(&self, theorem: &str, offset: u32) -> Option<Vec<GoalView>> {
-        self.goals_before_and_after(theorem, offset).map(|(b, _)| b)
-    }
-
-    /// The goals before and immediately after the tactic at byte `offset`.
-    pub fn goals_before_and_after(
-        &self,
-        theorem: &str,
-        offset: u32,
-    ) -> Option<(Vec<GoalView>, Vec<GoalView>)> {
-        self.records.get(theorem)?.goals_before_and_after(offset)
+        let record = self.records.get(theorem)?;
+        Some(record.trace[record.step_at(offset)?].goals.clone())
     }
 
     /// Every axiom `theorem` depends on, transitively, by kernel name.
