@@ -1106,6 +1106,32 @@ pub(super) fn completion_namespace_item(label: String) -> EditorCompletionItem {
     }
 }
 
+/// `text` with the statement on the line of `position` blanked out, from the
+/// last `{`, `}`, or `;` before the cursor to the next `;` or `}` after it.
+/// `None` when there is nothing to blank.
+pub(super) fn without_statement_at(text: &str, position: LspPosition) -> Option<String> {
+    let masked = crate::source_scan::mask_non_code(text);
+    let at = position_to_offset(text, position)?;
+    let line = text[..at].rfind('\n').map_or(0, |found| found + 1);
+    let end = text[at..].find('\n').map_or(text.len(), |found| at + found);
+    let start = masked[line..at]
+        .rfind(['{', '}', ';'])
+        .map_or(line, |found| line + found + 1);
+    let rest = &masked[at..end];
+    let end = match rest.find([';', '}']) {
+        Some(found) if rest[found..].starts_with(';') => at + found + 1,
+        Some(found) => at + found,
+        None => end,
+    };
+    let statement = text[start..end].trim_end_matches('\r');
+    if statement.trim().is_empty() {
+        return None;
+    }
+    let blank = " ".repeat(statement.chars().count());
+    let end = start + statement.len();
+    Some(format!("{}{blank}{}", &text[..start], &text[end..]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

@@ -967,6 +967,7 @@ pub(crate) fn type_loop(
             type_hint,
             iterable,
             condition,
+            ..
         } => {
             let item_type = if let AstNode::ChannelAccess {
                 channel,

@@ -439,6 +439,7 @@ impl AstParser {
                 Ok(Generic {
                     name: param.name,
                     constraints,
+                    syntax_id: param.syntax_id,
                 })
             })
             .collect()
@@ -518,6 +519,7 @@ impl AstParser {
                     format!("Duplicate generic name '{}'", name),
                 ));
             }
+            let syntax_id = self.record_syntax_origin(&token);
             let _ = tokens.bump();
 
             self.skip_ignorable(tokens)?;
@@ -530,7 +532,11 @@ impl AstParser {
                 }
             }
 
-            generics.push(Generic { name, constraints });
+            generics.push(Generic {
+                name,
+                constraints,
+                syntax_id,
+            });
 
             self.skip_ignorable(tokens)?;
             let sep = tokens.curr(false)?;

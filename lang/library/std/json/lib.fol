@@ -1019,7 +1019,6 @@ fun write_value(root[bor]: Value, indent: int): str = {
     return .str_from_bytes(out);
 };
 
-
 fun[exp] stringify(value[bor]: Value): str = {
     return write_value(value, 0);
 };

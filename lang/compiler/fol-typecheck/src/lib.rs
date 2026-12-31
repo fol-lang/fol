@@ -116,22 +116,30 @@ impl Typechecker {
         &mut self,
         resolved: fol_resolver::ResolvedProgram,
     ) -> TypecheckResult<TypedProgram> {
-        session::TypecheckSession::with_config(self.config)
-            .with_c_imports(self.c_imports.clone())
-            .with_target_board(self.target_board)
-            .with_pointer_width(self.pointer_width)
-            .check_resolved_program(resolved)
+        self.session().check_resolved_program(resolved)
     }
 
     pub fn check_resolved_workspace(
         &mut self,
         resolved: fol_resolver::ResolvedWorkspace,
     ) -> TypecheckResult<TypedWorkspace> {
+        self.session().check_resolved_workspace(resolved)
+    }
+
+    /// Checks `resolved` for tooling: everything that could be typed, and the
+    /// errors that were found on the way.
+    pub fn check_resolved_workspace_partially(
+        &mut self,
+        resolved: fol_resolver::ResolvedWorkspace,
+    ) -> (TypedWorkspace, Vec<TypecheckError>) {
+        self.session().check_resolved_workspace_partially(resolved)
+    }
+
+    fn session(&self) -> session::TypecheckSession {
         session::TypecheckSession::with_config(self.config)
             .with_c_imports(self.c_imports.clone())
             .with_target_board(self.target_board)
             .with_pointer_width(self.pointer_width)
-            .check_resolved_workspace(resolved)
     }
 }
 
@@ -188,6 +196,33 @@ mod tests {
         Typechecker::new()
             .check_resolved_program(resolved)
             .expect("fixture should typecheck");
+    }
+
+    #[test]
+    fn a_partial_check_keeps_the_types_beside_the_errors() {
+        let path = write_typecheck_fixture(
+            "fun[] fine(a: int): int = { return a; };\n\
+             fun[] main(): int = {\n\
+                 var bad: int = \"text\";\n\
+                 return fine(1);\n\
+             };\n",
+        );
+        let mut stream = FileStream::from_file(path.to_str().unwrap()).unwrap();
+        let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+        let syntax = AstParser::new().parse_package(&mut lexer).unwrap();
+        let resolved = fol_resolver::resolve_package_workspace(syntax).unwrap();
+        let strict = Typechecker::new()
+            .check_resolved_workspace(resolved.clone())
+            .unwrap_err();
+        let (typed, errors) = Typechecker::new().check_resolved_workspace_partially(resolved);
+        assert_eq!(errors, strict);
+        let program = typed.entry_program();
+        let fine = program.resolved().all_symbols().find(|s| s.name == "fine");
+        let known = program.typed_symbol(fine.unwrap().id).unwrap();
+        let ty = program
+            .type_table()
+            .render_type(known.declared_type.unwrap());
+        assert_eq!(ty, "fun(int): int");
     }
 
     #[test]

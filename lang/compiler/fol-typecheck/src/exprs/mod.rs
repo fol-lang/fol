@@ -831,10 +831,13 @@ fn type_node_with_expectation_inner(
             literals::expected_shell_payload(typed, expected_type),
         ),
         AstNode::RecordInit {
-            syntax_id: _,
+            syntax_id,
             fields,
         } => {
             let expected_type = literals::expected_shell_payload(typed, expected_type);
+            if let (Some(syntax_id), Some(expected_type)) = (*syntax_id, expected_type) {
+                typed.record_node_type(syntax_id, context.source_unit_id, expected_type)?;
+            }
             bindings::type_record_init(typed, resolved, context, fields, expected_type)
         }
         AstNode::Identifier { name, syntax_id } => {
