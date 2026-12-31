@@ -80,7 +80,8 @@ pub struct TypecheckError {
     custom_code: [u8; 7],
     message: String,
     origin: Option<SyntaxOrigin>,
-    related_origins: Vec<(SyntaxOrigin, String)>,
+    /// Notes, and labels at other places where there is an origin.
+    details: Vec<(Option<SyntaxOrigin>, String)>,
 }
 
 impl TypecheckError {
@@ -90,7 +91,7 @@ impl TypecheckError {
             custom_code: [0; 7],
             message: message.into(),
             origin: None,
-            related_origins: Vec::new(),
+            details: Vec::new(),
         }
     }
 
@@ -104,7 +105,7 @@ impl TypecheckError {
             custom_code: [0; 7],
             message: message.into(),
             origin: Some(origin),
-            related_origins: Vec::new(),
+            details: Vec::new(),
         }
     }
 
@@ -117,8 +118,8 @@ impl TypecheckError {
     }
 
     /// Adds an ending to the message.
-    pub(crate) fn with_note(mut self, note: &str) -> Self {
-        self.message = format!("{}{note}", self.message);
+    pub(crate) fn with_ending(mut self, ending: &str) -> Self {
+        self.message = format!("{}{ending}", self.message);
         self
     }
 
@@ -172,7 +173,13 @@ impl TypecheckError {
     }
 
     pub fn with_related_origin(mut self, origin: SyntaxOrigin, message: impl Into<String>) -> Self {
-        self.related_origins.push((origin, message.into()));
+        self.details.push((Some(origin), message.into()));
+        self
+    }
+
+    /// Adds a note, which is shown apart from the message.
+    pub fn with_note(mut self, note: impl Into<String>) -> Self {
+        self.details.push((None, note.into()));
         self
     }
 }
@@ -215,7 +222,11 @@ impl ToDiagnostic for TypecheckError {
         if let Some(location) = self.diagnostic_location() {
             diagnostic = diagnostic.with_primary_label(location);
         }
-        for (origin, message) in &self.related_origins {
+        for (origin, message) in &self.details {
+            let Some(origin) = origin else {
+                diagnostic = diagnostic.with_note(message.clone());
+                continue;
+            };
             diagnostic = diagnostic.with_secondary_label(
                 DiagnosticLocation {
                     file: origin.file.as_deref().map(str::to_string),

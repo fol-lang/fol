@@ -2742,7 +2742,7 @@ pub(crate) fn check_call_arguments(
                                 }
                                 _ => "int".to_string(),
                             };
-                            error.with_note(&format!(
+                            error.with_ending(&format!(
                                 "; name the element type as in '{callee}::[{element}](...)', or bind the literal to a typed name first"
                             ))
                         }
@@ -2760,7 +2760,7 @@ pub(crate) fn check_call_arguments(
                     .map_err(|error| {
                         match signature.param_names.get(param_index) {
                             Some(name) if !name.is_empty() => {
-                                error.with_note(&format!(" (parameter '{name}')"))
+                                error.with_ending(&format!(" (parameter '{name}')"))
                             }
                             _ => error,
                         }

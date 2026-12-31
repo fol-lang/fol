@@ -1003,19 +1003,23 @@ fn diamond_incompatible_versions_warn_on_fetch_and_emit_typecheck_split_diagnost
 
     let error = check_workspace(&workspace)
         .expect_err("split diamond passing libzzz::Value across libyyy::take must fail typecheck");
-    let diag_messages: Vec<&str> = error
+    let diag_notes: Vec<&str> = error
         .diagnostics()
         .iter()
-        .map(|d| d.message.as_str())
+        .flat_map(|d| d.notes.iter().map(String::as_str))
         .collect();
+    assert!(error
+        .diagnostics()
+        .iter()
+        .all(|d| !d.message.contains("note:")));
     assert!(
-        diag_messages.iter().any(|msg| {
+        diag_notes.iter().any(|msg| {
             msg.contains("both types are 'libzzz::Value'")
                 && msg.contains("two different package roots")
                 && msg.contains("follows")
                 && msg.contains("override_dep")
         }),
-        "typecheck diagnostic should explain diamond version split, got: {diag_messages:?}"
+        "typecheck diagnostic should explain diamond version split, got: {diag_notes:?}"
     );
 
     fs::remove_dir_all(root).ok();
@@ -1498,22 +1502,22 @@ fn diamond_typecheck_split_diagnostic_covers_wrapped_and_aliased_types() {
     fetch_workspace(&workspace).expect("split diamond fetch should succeed");
     let error = check_workspace(&workspace)
         .expect_err("split diamond through alias + opt[T] promotion must fail typecheck");
-    let diag_messages: Vec<&str> = error
+    let diag_notes: Vec<&str> = error
         .diagnostics()
         .iter()
-        .map(|d| d.message.as_str())
+        .flat_map(|d| d.notes.iter().map(String::as_str))
         .collect();
     assert!(
-        diag_messages.iter().any(|msg| {
+        diag_notes.iter().any(|msg| {
             msg.contains("both types are 'libzzz::Value'")
                 && msg.contains("two different package roots")
         }),
-        "wrapped/aliased split diagnostic should fire, got: {diag_messages:?}"
+        "wrapped/aliased split diagnostic should fire, got: {diag_notes:?}"
     );
     let split_diag = error
         .diagnostics()
         .iter()
-        .find(|d| d.message.contains("both types are 'libzzz::Value'"))
+        .find(|d| d.notes.concat().contains("both types are 'libzzz::Value'"))
         .expect("split diagnostic should exist");
     assert!(
         split_diag.labels.len() >= 3,
