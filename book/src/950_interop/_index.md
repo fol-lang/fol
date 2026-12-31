@@ -178,6 +178,13 @@ library has no heap, so callbacks live in fixed storage: up to four at a time fo
 each place in the program that passes one, each with at most 32 bytes of captures.
 One too many raises a CPU fault, and captures that do not fit are a build error.
 
+An executable, a test, a static library and a shared library can all import C. A
+static library carries the objects and archives it was built with. A shared
+provider stays outside: a FOL artifact that takes the library with
+`artifact.link` gets it as well, and a C program has to name it when it links the
+archive. An import of a library must list its `routines`; the one call that an
+import without them makes belongs to the start of a program.
+
 Other Linux architectures, Apple targets, Windows targets, frameworks, and
 import libraries remain uncertified. Multiple `add_c_import` attachments on one
 artifact are supported and verified by `test/v4_c_multi_import.rs`.

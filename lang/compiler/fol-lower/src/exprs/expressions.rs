@@ -801,6 +801,24 @@ fn lower_expression_observed_inner(
                 operand,
             )
         }
+        // A borrowed literal is built as the type that the borrow looks at.
+        AstNode::OwnershipOp { options, operand, .. }
+            if options.contains(&fol_parser::ast::OwnershipOption::Borrow)
+                && is_literal_value(operand) =>
+        {
+            lower_expression_observed_inner(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                expected_type.map(|expected| lent_type(type_table, expected)),
+                operand,
+            )
+        }
         AstNode::OwnershipOp { operand, .. } => lower_expression_observed_inner(
             typed_package,
             type_table,
@@ -2310,6 +2328,16 @@ fn borrow_operand(node: &AstNode) -> &AstNode {
             options, operand, ..
         } if options.contains(&fol_parser::ast::OwnershipOption::Borrow) => borrow_operand(operand),
         other => other,
+    }
+}
+
+fn is_literal_value(node: &AstNode) -> bool {
+    match node {
+        AstNode::Commented { node, .. } => is_literal_value(node),
+        AstNode::UnaryOp { operand, .. } => is_literal_value(operand),
+        AstNode::BinaryOp { left, right, .. } => is_literal_value(left) && is_literal_value(right),
+        AstNode::Literal(_) | AstNode::ContainerLiteral { .. } | AstNode::RecordInit { .. } => true,
+        _ => false,
     }
 }
 

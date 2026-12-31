@@ -261,12 +261,11 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
         .artifact(request.artifact)
         .ok_or(H7InteropError::UnknownArtifact(request.artifact))?;
     let cortex_m = is_cortex_m_static_import_artifact(artifact);
-    if !cortex_m
-        && !matches!(
-            artifact.kind,
-            BuildArtifactKind::Executable | BuildArtifactKind::Test
-        )
-    {
+    let is_library = matches!(
+        artifact.kind,
+        BuildArtifactKind::StaticLibrary | BuildArtifactKind::SharedLibrary
+    );
+    if artifact.kind == BuildArtifactKind::Object {
         return Err(H7InteropError::UnsupportedArtifactKind(artifact.kind));
     }
     let certified_triple = if cortex_m {
@@ -291,6 +290,13 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
     let c_imports: Vec<_> = request.graph.c_imports_for(request.artifact).collect();
     if c_imports.is_empty() {
         return Err(H7InteropError::MissingCImport);
+    }
+    if is_library && !cortex_m {
+        if let Some(c_import) = c_imports.iter().find(|c_import| c_import.overlay.is_none()) {
+            return Err(H7InteropError::LibraryImportWithoutContract(
+                c_import.alias.clone(),
+            ));
+        }
     }
     let is_multi = c_imports.len() > 1;
     let mut seen_aliases = BTreeSet::new();
@@ -820,6 +826,9 @@ fn normalized_absolute(path: &Path) -> bool {
 pub enum H7InteropError {
     UnknownArtifact(BuildArtifactId),
     UnsupportedArtifactKind(BuildArtifactKind),
+    /// An import that names no routines is only linked and called once at the
+    /// start of a program, which a library does not have.
+    LibraryImportWithoutContract(String),
     UnsupportedTarget(String),
     UnsupportedOptimize(BuildOptimizeMode),
     InvalidGraph(usize),
@@ -869,8 +878,12 @@ impl std::fmt::Display for H7InteropError {
         match self {
             Self::UnknownArtifact(artifact) => write!(formatter, "unknown interop {artifact}"),
             Self::UnsupportedArtifactKind(kind) => {
-                write!(formatter, "C interop requires a hosted executable or a Cortex-M core static archive, not {kind:?}")
+                write!(formatter, "C interop needs an executable, a test, a static library or a shared library, not an artifact of kind {}", kind.label())
             }
+            Self::LibraryImportWithoutContract(alias) => write!(
+                formatter,
+                "the C import '{alias}' of a library names no routines to call; list them in its 'routines'"
+            ),
             Self::CortexMProviderPolicy => formatter.write_str(
                 "Cortex-M imports require one annotated static archive, without shared dependencies, library search paths, a declared sysroot, or host headers",
             ),

@@ -523,3 +523,160 @@ fn grouped_direct_json_preserves_type_code_and_location() {
 
     fs::remove_dir_all(root).ok();
 }
+
+/// A package whose build program is `body` over a library and a program.
+fn two_product_package(label: &str, body: &str) -> fol_testkit::TempFixture {
+    let root = temp_root(label);
+    fs::create_dir_all(root.join("src")).unwrap();
+    let build = format!(
+        "pro[] build(): non = {{\n\
+         \x20   var build = .build();\n\
+         \x20   build.meta({{ name = \"same\", version = \"0.1.0\" }});\n\
+         \x20   var graph = build.graph();\n\
+         {body}\
+         \x20   return;\n\
+         }};\n"
+    );
+    fs::write(root.join("build.fol"), build).unwrap();
+    fs::write(
+        root.join("src/lib.fol"),
+        "fun[exp] add(a: int, b: int): int = { return a + b; };\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/main.fol"),
+        "fun[] main(): int = { return 0; };\n",
+    )
+    .unwrap();
+    root
+}
+
+const SAME_LIB: &str =
+    "    var lib = graph.add_static_lib({ name = \"same\", root = \"src/lib.fol\" });\n";
+const SAME_EXE: &str =
+    "    var app = graph.add_exe({ name = \"same\", root = \"src/main.fol\" });\n";
+
+fn installed_files(result: &fol_frontend::FrontendCommandResult, root: &Path) -> Vec<String> {
+    let prefix = root.join(".fol/install");
+    result
+        .artifacts
+        .iter()
+        .filter(|artifact| artifact.kind == FrontendArtifactKind::Installed)
+        .map(|artifact| {
+            let path = artifact.path.as_ref().expect("installed path");
+            assert!(path.is_file(), "{} was not written", path.display());
+            path.strip_prefix(&prefix).unwrap().display().to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn a_library_and_a_program_of_one_name_are_both_built_and_installed() {
+    let install = "    graph.install(lib);\n    graph.install(app);\n    graph.add_run(app);\n";
+    for (order, (first, second)) in [(SAME_LIB, SAME_EXE), (SAME_EXE, SAME_LIB)]
+        .into_iter()
+        .enumerate()
+    {
+        for step in [None, Some("install")] {
+            let root = two_product_package(
+                &format!("same_name_{order}_{}", step.unwrap_or("build")),
+                &format!("{first}{second}{install}"),
+            );
+            let mut args = vec!["fol", "code", "build"];
+            args.extend(step.into_iter().flat_map(|step| ["--step", step]));
+            let (_, built) = run_command_from_args_in_dir(args, &root).expect("both should build");
+            let mut installed = installed_files(&built, &root);
+            installed.sort();
+            assert_eq!(installed, ["bin/same", "lib/libsame.a"]);
+
+            run_command_from_args_in_dir(["fol", "code", "run"], &root)
+                .expect("the program should run, not the library");
+        }
+    }
+}
+
+#[test]
+fn two_artifacts_installed_as_one_file_are_refused() {
+    let root = two_product_package(
+        "same_file",
+        &format!(
+            "{SAME_EXE}    var tests = graph.add_test({{ name = \"same\", root = \"src/main.fol\" }});\n\
+             \x20   graph.install(app);\n    graph.install(tests);\n"
+        ),
+    );
+    let error = run_command_from_args_in_dir(["fol", "code", "build"], &root)
+        .expect_err("one file cannot hold both")
+        .to_string();
+    assert!(
+        error.contains("executable 'same' and test 'same' are both installed as")
+            && error.contains("give one another name"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_bare_name_that_two_artifacts_have_is_refused() {
+    let root = two_product_package(
+        "bare_name",
+        &format!("{SAME_LIB}{SAME_EXE}    graph.install(\"same\");\n"),
+    );
+    let error = run_command_from_args_in_dir(["fol", "code", "build"], &root)
+        .expect_err("the name means two artifacts")
+        .to_string();
+    assert!(
+        error.contains("'same' names a static library and an executable"),
+        "{error}"
+    );
+}
+
+#[test]
+fn lowered_snapshots_of_one_name_do_not_overwrite_each_other() {
+    let root = two_product_package(
+        "same_snapshot",
+        &format!("{SAME_LIB}{SAME_EXE}    graph.install(lib);\n"),
+    );
+    let (_, emitted) =
+        run_command_from_args_in_dir(["fol", "code", "emit", "lowered"], &root).expect("emit");
+    let snapshots = emitted
+        .artifacts
+        .iter()
+        .filter(|artifact| artifact.kind == FrontendArtifactKind::LoweredSnapshot)
+        .filter_map(|artifact| artifact.path.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(snapshots.len(), 2, "{snapshots:?}");
+}
+
+#[test]
+fn a_static_and_a_shared_library_share_a_name_only_with_one_interface() {
+    let export = |library: &str, major: u32| {
+        format!(
+            "    {library}.set_abi_version({{ major = {major}, minor = 0 }});\n    \
+             {library}.add_abi_export({{ routine = \"add\", symbol = \"same_add\" }});\n    \
+             graph.install({library});\n"
+        )
+    };
+    let shared = SAME_LIB
+        .replace("var lib", "var dyn")
+        .replace("add_static_lib", "add_shared_lib");
+    let package = |label: &str, major: u32| {
+        let (first, second) = (export("lib", 1), export("dyn", major));
+        two_product_package(label, &format!("{SAME_LIB}{shared}{first}{second}"))
+    };
+
+    let root = package("one_interface", 1);
+    let (_, built) =
+        run_command_from_args_in_dir(["fol", "code", "build"], &root).expect("one interface");
+    assert_eq!(
+        installed_files(&built, &root),
+        ["lib/libsame.a", "lib/libsame.so"]
+    );
+
+    let root = package("two_interfaces", 2);
+    let error = run_command_from_args_in_dir(["fol", "code", "build"], &root)
+        .expect_err("one header cannot describe both")
+        .to_string();
+    assert!(
+        error.contains("two libraries named 'same' both write"),
+        "{error}"
+    );
+}

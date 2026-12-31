@@ -10,6 +10,7 @@ use crate::eval::{
     BuildEvaluationOperation, BuildEvaluationOperationKind, BuildEvaluationRunRequest,
     BuildEvaluationStepRequest,
 };
+use crate::graph::BuildArtifactKind;
 use crate::native::{NativeLinkMode, SystemLibraryRequest};
 use crate::runtime::{BuildRuntimeGeneratedFile, BuildRuntimeGeneratedFileKind};
 use fol_parser::ast::AstNode;
@@ -190,7 +191,7 @@ impl BuildBodyExecutor {
             }
 
             "add_run" => {
-                let (step_name, artifact_name) = match args {
+                let (step_name, artifact) = match args {
                     [artifact_arg] => {
                         let artifact = self
                             .resolve_artifact_ref(artifact_arg)
@@ -198,10 +199,10 @@ impl BuildBodyExecutor {
                         let step_name = if self.next_run_index == 0 {
                             "run".to_string()
                         } else {
-                            format!("run-{}", artifact.name)
+                            self.artifact_step_name("run", &artifact)
                         };
                         self.next_run_index += 1;
-                        (step_name, artifact.name.clone())
+                        (step_name, artifact.reference())
                     }
                     [name_arg, artifact_arg, ..] => {
                         let step_name = self
@@ -210,18 +211,18 @@ impl BuildBodyExecutor {
                         let artifact = self
                             .resolve_artifact_ref(artifact_arg)
                             .ok_or_else(|| self.unsupported(method))?;
-                        (step_name, artifact.name.clone())
+                        (step_name, artifact.reference())
                     }
                     _ => return Err(self.unsupported(method)),
                 };
                 self.output
                     .run_steps
-                    .insert(step_name.clone(), artifact_name.clone());
+                    .insert(step_name.clone(), artifact.clone());
                 self.output.operations.push(BuildEvaluationOperation {
                     origin,
                     kind: BuildEvaluationOperationKind::AddRun(BuildEvaluationRunRequest {
                         name: step_name.clone(),
-                        artifact: artifact_name,
+                        artifact,
                         depends_on: Vec::new(),
                     }),
                 });
@@ -229,7 +230,7 @@ impl BuildBodyExecutor {
             }
 
             "install" => {
-                let (step_name, artifact_name) = match args {
+                let (step_name, artifact) = match args {
                     [artifact_arg] => {
                         let artifact = self
                             .resolve_artifact_ref(artifact_arg)
@@ -237,10 +238,10 @@ impl BuildBodyExecutor {
                         let step_name = if self.next_install_index == 0 {
                             "install".to_string()
                         } else {
-                            format!("install-{}", artifact.name)
+                            self.artifact_step_name("install", &artifact)
                         };
                         self.next_install_index += 1;
-                        (step_name, artifact.name.clone())
+                        (step_name, artifact.reference())
                     }
                     [name_arg, artifact_arg] => {
                         let step_name = self
@@ -249,7 +250,7 @@ impl BuildBodyExecutor {
                         let artifact = self
                             .resolve_artifact_ref(artifact_arg)
                             .ok_or_else(|| self.unsupported(method))?;
-                        (step_name, artifact.name.clone())
+                        (step_name, artifact.reference())
                     }
                     _ => return Err(self.unsupported(method)),
                 };
@@ -258,7 +259,7 @@ impl BuildBodyExecutor {
                     kind: BuildEvaluationOperationKind::InstallArtifact(
                         BuildEvaluationInstallArtifactRequest {
                             name: step_name.clone(),
-                            artifact: artifact_name,
+                            artifact,
                             depends_on: Vec::new(),
                         },
                     ),
@@ -881,6 +882,26 @@ impl BuildBodyExecutor {
         Ok(())
     }
 
+    /// `run-<name>` or `install-<name>`, with the kind added where another
+    /// artifact of that name already has the step.
+    fn artifact_step_name(&self, action: &str, artifact: &ExecArtifact) -> String {
+        let name = format!("{action}-{}", artifact.name);
+        let taken = self.output.operations.iter().any(|operation| {
+            let (step, other) = match &operation.kind {
+                BuildEvaluationOperationKind::AddRun(run) => (&run.name, &run.artifact),
+                BuildEvaluationOperationKind::InstallArtifact(install) => {
+                    (&install.name, &install.artifact)
+                }
+                _ => return false,
+            };
+            *step == name && *other != artifact.reference()
+        });
+        match artifact.kind.filter(|_| taken) {
+            Some(kind) => format!("{name}-{}", kind.label().replace(' ', "-")),
+            None => name,
+        }
+    }
+
     pub(super) fn eval_artifact_method(
         &mut self,
         method: &str,
@@ -1002,7 +1023,14 @@ impl BuildBodyExecutor {
             _ => return Err(self.unsupported(method)),
         };
 
+        let kind = match method {
+            "add_static_lib" => BuildArtifactKind::StaticLibrary,
+            "add_shared_lib" => BuildArtifactKind::SharedLibrary,
+            "add_test" => BuildArtifactKind::Test,
+            _ => BuildArtifactKind::Executable,
+        };
         let artifact = ExecArtifact {
+            kind: Some(kind),
             name: name.clone(),
             root_module: root_module.clone(),
             fol_model,

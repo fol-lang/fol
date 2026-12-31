@@ -6,7 +6,7 @@ use crate::api::{
     UserOptionRequest, WriteFileRequest,
 };
 use crate::codegen::{CodegenRequest, SystemToolRequest};
-use crate::graph::BuildGraph;
+use crate::graph::{BuildArtifactRef, BuildGraph};
 use crate::option::{
     BuildOptimizeMode, BuildOptionDeclarationSet, ResolvedBuildOptionSet, ResolvedTarget,
 };
@@ -192,36 +192,36 @@ pub enum BuildEvaluationOperationKind {
     Dependency(DependencyRequest),
     DependencyOverride(DependencyOverrideRequest),
     ArtifactLink {
-        artifact: String,
-        linked: String,
+        artifact: BuildArtifactRef,
+        linked: BuildArtifactRef,
     },
     ArtifactLinkSystemLibrary {
-        artifact: String,
+        artifact: BuildArtifactRef,
         request: crate::native::SystemLibraryRequest,
     },
     ArtifactImport {
-        artifact: String,
+        artifact: BuildArtifactRef,
         module_name: String,
     },
     ArtifactAddAsm {
-        artifact: String,
+        artifact: BuildArtifactRef,
         relative_path: String,
     },
     ArtifactAddGenerated {
-        artifact: String,
+        artifact: BuildArtifactRef,
         generated_name: String,
     },
     ArtifactAddCImport {
-        artifact: String,
+        artifact: BuildArtifactRef,
         request: BuildCImportRequest,
     },
     ArtifactSetAbiVersion {
-        artifact: String,
+        artifact: BuildArtifactRef,
         major: u32,
         minor: u32,
     },
     ArtifactAddAbiExport {
-        artifact: String,
+        artifact: BuildArtifactRef,
         routine: String,
         symbol: String,
         handle: Option<String>,
@@ -268,14 +268,14 @@ pub struct BuildEvaluationStepRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildEvaluationRunRequest {
     pub name: String,
-    pub artifact: String,
+    pub artifact: BuildArtifactRef,
     pub depends_on: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildEvaluationInstallArtifactRequest {
     pub name: String,
-    pub artifact: String,
+    pub artifact: BuildArtifactRef,
     pub depends_on: Vec<String>,
 }
 
@@ -331,4 +331,12 @@ pub struct EvaluatedBuildProgram {
     pub step_bindings: Vec<BuildRuntimeStepBinding>,
     pub loaded_build_files: Vec<String>,
     pub result: BuildEvaluationResult,
+}
+
+impl EvaluatedBuildProgram {
+    pub fn artifact(&self, wanted: &BuildArtifactRef) -> Option<&BuildRuntimeArtifact> {
+        self.artifacts
+            .iter()
+            .find(|artifact| wanted.matches(artifact.kind.declared(), &artifact.name))
+    }
 }

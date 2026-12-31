@@ -67,7 +67,7 @@ pub use eval::{
 pub use graph::{
     pkg_config_header_reference, pkg_config_library_reference, BuildArtifact,
     BuildArtifactDependency, BuildArtifactId, BuildArtifactInput, BuildArtifactKind,
-    BuildCImportAttachment, BuildCImportAttachmentError, BuildCImportDeclaration,
+    BuildArtifactRef, BuildCImportAttachment, BuildCImportAttachmentError, BuildCImportDeclaration,
     BuildCImportProviderKind, BuildGeneratedFile, BuildGeneratedFileId, BuildGeneratedFileKind,
     BuildGraph, BuildGraphValidationError, BuildGraphValidationErrorKind, BuildInstall,
     BuildInstallId, BuildInstallKind, BuildInstallTarget, BuildModule, BuildModuleId,

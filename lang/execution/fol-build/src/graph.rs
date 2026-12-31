@@ -63,6 +63,42 @@ impl BuildArtifactKind {
     }
 }
 
+/// How a build program names an artifact. Two kinds may share one name, so an
+/// artifact handle carries its kind; a bare name has none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildArtifactRef {
+    pub name: String,
+    pub kind: Option<BuildArtifactKind>,
+}
+
+impl BuildArtifactRef {
+    pub fn new(name: impl Into<String>, kind: BuildArtifactKind) -> Self {
+        Self {
+            name: name.into(),
+            kind: Some(kind),
+        }
+    }
+
+    pub fn matches(&self, kind: BuildArtifactKind, name: &str) -> bool {
+        self.name == name && self.kind.is_none_or(|wanted| wanted == kind)
+    }
+}
+
+impl From<&str> for BuildArtifactRef {
+    fn from(name: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            kind: None,
+        }
+    }
+}
+
+impl std::fmt::Display for BuildArtifactRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
 /// How a C provider is linked. `import_library` and `framework` stay
 /// unspelled until their lane is certified, per section 4.5.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -217,6 +253,12 @@ pub struct BuildArtifact {
     pub abi_version: Option<(u32, u32)>,
     /// The export allowlist, in declaration order.
     pub abi_exports: Vec<BuildAbiExport>,
+}
+
+impl BuildArtifact {
+    pub fn reference(&self) -> BuildArtifactRef {
+        BuildArtifactRef::new(self.name.clone(), self.kind)
+    }
 }
 
 /// One checked C import attached to one artifact.

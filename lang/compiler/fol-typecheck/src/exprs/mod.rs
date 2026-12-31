@@ -131,7 +131,7 @@ impl TypedExpr {
     ) -> Result<CheckedTypeId, TypecheckError> {
         self.value_type.ok_or_else(|| {
             TypecheckError::new(TypecheckErrorKind::InvalidInput, message)
-                .with_note("; it gives no value, as a call of a routine without a result")
+                .with_ending("; it gives no value, as a call of a routine without a result")
         })
     }
 }

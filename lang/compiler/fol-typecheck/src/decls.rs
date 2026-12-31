@@ -1964,7 +1964,7 @@ fn lower_named_routine_signature(
             if !error.message().starts_with(unknown) {
                 return error;
             }
-            error.with_note(&format!(
+            error.with_ending(&format!(
                 "; a type parameter of the receiver is declared after the routine name, as in '{name}(T)()'"
             ))
         })?;

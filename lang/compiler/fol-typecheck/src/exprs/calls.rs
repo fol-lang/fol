@@ -2541,10 +2541,20 @@ fn generic_symbol(typed: &TypedProgram, type_id: CheckedTypeId) -> Option<Symbol
     }
 }
 
+/// The value that an argument is, or lends to its call.
+fn lent_value(arg: &AstNode) -> &AstNode {
+    match strip_comments(arg) {
+        AstNode::OwnershipOp {
+            options, operand, ..
+        } if options.contains(&fol_parser::ast::OwnershipOption::Borrow) => strip_comments(operand),
+        arg => arg,
+    }
+}
+
 /// How freely the type of an argument follows the others: not at all for
 /// anything but a literal, and most of all for a single letter.
 fn literal_openness(arg: &AstNode) -> u8 {
-    match strip_comments(arg) {
+    match lent_value(arg) {
         AstNode::Literal(fol_parser::ast::Literal::Character(_)) => 3,
         arg if is_shapeless_literal(arg) => 2,
         arg if super::helpers::is_constant_operand(arg) => 1,
@@ -2555,7 +2565,7 @@ fn literal_openness(arg: &AstNode) -> u8 {
 /// Whether a literal has no type before something expects one.
 fn is_shapeless_literal(arg: &AstNode) -> bool {
     matches!(
-        strip_comments(arg),
+        lent_value(arg),
         AstNode::ContainerLiteral { .. }
             | AstNode::RecordInit { .. }
             | AstNode::Literal(fol_parser::ast::Literal::Nil)
@@ -2565,6 +2575,10 @@ fn is_shapeless_literal(arg: &AstNode) -> bool {
 /// Whether a literal takes its type from a parameter that mentions type
 /// parameters. An array literal has a type of its own.
 fn literal_follows_parameter(typed: &TypedProgram, expected: CheckedTypeId, arg: &AstNode) -> bool {
+    let expected = match typed.type_table().get(expected) {
+        Some(CheckedType::Borrowed { inner, .. }) => *inner,
+        _ => expected,
+    };
     literal_openness(arg) > 0 && generic_symbol(typed, expected).is_some()
         || is_shapeless_literal(arg)
             && !matches!(
@@ -2734,7 +2748,7 @@ pub(crate) fn check_call_arguments(
                         format!("call to '{callee}'"),
                         arg_origin.clone(),
                     )
-                    .map_err(|error| match strip_comments(arg) {
+                    .map_err(|error| match lent_value(arg) {
                         AstNode::ContainerLiteral { .. } => {
                             let element = match typed.type_table().get(actual) {
                                 Some(CheckedType::Array { element_type, .. }) => {
@@ -2742,7 +2756,7 @@ pub(crate) fn check_call_arguments(
                                 }
                                 _ => "int".to_string(),
                             };
-                            error.with_note(&format!(
+                            error.with_ending(&format!(
                                 "; name the element type as in '{callee}::[{element}](...)', or bind the literal to a typed name first"
                             ))
                         }
@@ -2760,7 +2774,7 @@ pub(crate) fn check_call_arguments(
                     .map_err(|error| {
                         match signature.param_names.get(param_index) {
                             Some(name) if !name.is_empty() => {
-                                error.with_note(&format!(" (parameter '{name}')"))
+                                error.with_ending(&format!(" (parameter '{name}')"))
                             }
                             _ => error,
                         }

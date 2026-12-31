@@ -491,3 +491,190 @@ fn a_dependency_role_path_must_stay_inside_its_package() {
         );
     }
 }
+
+const LIBRARY_EXPORT: &str = "    lib.set_abi_version({ major = 1, minor = 0 });\n    \
+     lib.add_abi_export({ routine = \"triple\", symbol = \"fol_triple\" });\n";
+
+/// The import package as a library of `kind` over `provider`, a file name in
+/// `native/`.
+fn write_library_package(root: &Path, kind: &str, provider: &str, provider_kind: &str) {
+    write_import_package(root, BARE_PROGRAM);
+    std::fs::remove_file(root.join("src/main.fol")).expect("no program");
+    std::fs::write(
+        root.join("src/lib.fol"),
+        "use prov: pkg = {\"prov\"};\n\n\
+         pro[exp] triple(v: int[32]): int[32] = {\n    return prov::prov_triple(v);\n};\n",
+    )
+    .expect("library source");
+    let build = import_build(
+        "v4_clib",
+        None,
+        &format!("graph.file_from_root(\"native/{provider}\")"),
+        OVERLAID,
+    )
+    .replace(
+        "var app = graph.add_exe",
+        &format!("var lib = graph.{kind}"),
+    )
+    .replace("src/main.fol", "src/lib.fol")
+    .replace("app", "lib")
+    .replace(
+        "provider_kind = \"static\"",
+        &format!("provider_kind = \"{provider_kind}\""),
+    )
+    .replace(
+        "    graph.install(lib);\n",
+        &format!("{LIBRARY_EXPORT}    graph.install(lib);\n"),
+    );
+    std::fs::write(root.join("build.fol"), build).expect("build.fol");
+}
+
+/// `prov_triple` in `root/native` as an object, an archive, and a shared
+/// library that the loader finds by its path.
+fn every_provider(root: &Path, compiler: &str, ar: &str) {
+    host_archive(root, compiler, ar, "native/libprov.a");
+    let native = root.join("native");
+    let shared = native.join("libprov.so");
+    let soname = format!("-Wl,-soname,{}", shared.display());
+    run_in(
+        &native,
+        compiler,
+        &["-shared", "-fPIC", &soname, "-o", "libprov.so", "prov.c"],
+    );
+}
+
+/// A static library carries the objects and archives it was built with and
+/// leaves a shared library to the program that links it. A shared library is
+/// complete either way.
+#[test]
+fn a_fol_library_that_calls_c_serves_a_c_program() {
+    let Some((compiler, ar, temp)) = toolchain() else {
+        fol_testkit::skip("no C toolchain for the library import lane");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_library_import");
+    for kind in ["add_static_lib", "add_shared_lib"] {
+        for (provider, provider_kind) in [
+            ("prov.o", "object"),
+            ("libprov.a", "static"),
+            ("libprov.so", "shared"),
+        ] {
+            let case = format!("{kind} over {provider}");
+            let root = fixture.path().join(format!("{kind}_{provider_kind}"));
+            write_library_package(&root, kind, provider, provider_kind);
+            every_provider(&root, &compiler, &ar);
+            let (ok, output) = run_folc(&root, &compiler, &temp, &["code", "build"]);
+            assert!(ok, "{case} should build:\n{output}");
+
+            std::fs::write(
+                root.join("consumer.c"),
+                "#include \"v4_clib.h\"\n\
+                 int main(void){ int32_t out = 0; return fol_triple(14, &out) == 0 && out == 42 ? 0 : 1; }\n",
+            )
+            .expect("consumer");
+            let library = match kind {
+                "add_static_lib" => ".fol/install/lib/libv4_clib.a",
+                _ => ".fol/install/lib/libv4_clib.so",
+            };
+            let library = root.join(library).display().to_string();
+            let mut args = vec!["-I.fol/install/include", "-o", "consumer", "consumer.c"];
+            args.push(&library);
+            if (kind, provider_kind) == ("add_static_lib", "shared") {
+                args.push("native/libprov.so");
+            }
+            args.extend(["-lpthread", "-ldl", "-lm"]);
+            let rpath = format!("-Wl,-rpath,{}", root.join(".fol/install/lib").display());
+            args.push(&rpath);
+            run_in(&root, &compiler, &args);
+            run_in(&root, &root.join("consumer").display().to_string(), &[]);
+        }
+    }
+}
+
+/// A program that links a static library also gets the shared libraries that
+/// one was built with.
+#[test]
+fn a_program_gets_the_shared_providers_of_a_library_it_links() {
+    let Some((compiler, ar, temp)) = toolchain() else {
+        fol_testkit::skip("no C toolchain for the library import lane");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_library_providers");
+    let root = fixture.path().join("v4_library_providers");
+    write_library_package(&root, "add_static_lib", "libprov.so", "shared");
+    every_provider(&root, &compiler, &ar);
+    let native = root.join("native");
+    std::fs::write(
+        native.join("glue.h"),
+        "#include <stdint.h>\nint32_t glue(int32_t v);\n",
+    )
+    .expect("glue header");
+    std::fs::write(
+        native.join("glue.c"),
+        "#include \"glue.h\"\nint32_t fol_triple(int32_t v, int32_t *out);\n\
+         int32_t glue(int32_t v){ int32_t out = 0; return fol_triple(v, &out) == 0 ? out : -1; }\n",
+    )
+    .expect("glue source");
+    run_in(
+        &native,
+        &compiler,
+        &["-c", "-fPIC", "-o", "glue.o", "glue.c"],
+    );
+    std::fs::rename(root.join("src"), root.join("lib")).expect("library root");
+    std::fs::create_dir_all(root.join("app")).expect("program root");
+    std::fs::write(
+        root.join("app/main.fol"),
+        "use glue: pkg = {\"glue\"};\n\n\
+         pro[] main(): int = {\n    .echo(glue::glue(14));\n    return 0;\n};\n",
+    )
+    .expect("program");
+    let build = root.join("build.fol");
+    let text = std::fs::read_to_string(&build).expect("build.fol");
+    let program = "    var app = graph.add_exe({ name = \"v4_clib\", root = \"app/main.fol\", fol_model = \"memo\" });\n\
+         \x20   var glue = graph.file_from_root(\"native/glue.h\");\n\
+         \x20   var object = graph.file_from_root(\"native/glue.o\");\n\
+         \x20   app.add_c_import({ alias = \"glue\", header = glue, provider = object, provider_kind = \"object\", system_headers = \"host\", default_error = \"infallible\", routines = { glue = {} } });\n\
+         \x20   app.link(lib);\n\
+         \x20   graph.add_run(app);\n    return;\n";
+    std::fs::write(
+        &build,
+        text.replace("src/lib.fol", "lib/lib.fol")
+            .replace("    return;\n", program),
+    )
+    .expect("build.fol");
+
+    let (ok, output) = run_folc(&root, &compiler, &temp, &["code", "run"]);
+    assert!(ok, "the program should link and run:\n{output}");
+    assert!(
+        output.lines().any(|line| line.trim() == "42"),
+        "14 * 3 should come back through both libraries:\n{output}"
+    );
+}
+
+/// A library has no start at which an import without routines would be called.
+#[test]
+fn a_library_import_must_name_its_routines() {
+    let Some((compiler, ar, temp)) = toolchain() else {
+        fol_testkit::skip("no C toolchain for the library import lane");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_library_bare");
+    let root = fixture.path().join("v4_library_bare");
+    write_library_package(&root, "add_static_lib", "libprov.a", "static");
+    every_provider(&root, &compiler, &ar);
+    std::fs::write(
+        root.join("src/lib.fol"),
+        "fun[exp] triple(v: int[32]): int[32] = {\n    return v;\n};\n",
+    )
+    .expect("library source");
+    let build = root.join("build.fol");
+    let text = std::fs::read_to_string(&build).expect("build.fol");
+    std::fs::write(&build, text.replace(OVERLAID, "")).expect("build.fol");
+
+    let (ok, output) = run_folc(&root, &compiler, &temp, &["code", "build"]);
+    assert!(!ok, "an import that nothing can call must be refused");
+    assert!(
+        output.contains("names no routines to call; list them in its 'routines'"),
+        "{output}"
+    );
+}

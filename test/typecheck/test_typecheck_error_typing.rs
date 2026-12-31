@@ -1249,3 +1249,44 @@ fn entry_declaration_accepts_payload_free_and_valued_variants() {
         )))
     );
 }
+
+/// `{}` is no value of a type without an empty literal, and an array that has
+/// elements has no empty one.
+#[test]
+fn an_empty_fallback_needs_a_type_that_can_be_empty() {
+    for (given, value, expected) in [
+        ("int", "1", "right side of '||' must produce a value or early-exit"),
+        ("str", "\"a\"", "right side of '||' must produce a value or early-exit"),
+        (
+            "arr[int, 2]",
+            "{ 1, 2 }",
+            "array literal has 0 element(s) but the expected array size is 2",
+        ),
+    ] {
+        let source = format!(
+            "fun[] read(n: int): {given} / int = {{ if (n < 0) {{ report n; }}; return {value}; }};\n\
+             fun[] main(): int = {{\n    var got: {given} = read(1) || {{}};\n    return 0;\n}};\n"
+        );
+        let errors = typecheck_fixture_folder_errors(&[("main.fol", &source)]);
+        assert!(
+            errors.iter().any(|error| {
+                error.message() == expected && error.origin().is_some_and(|origin| origin.line == 3)
+            }),
+            "{given}: {errors:#?}"
+        );
+    }
+}
+
+/// A value that nobody takes stays refused after a call that gives nothing.
+#[test]
+fn an_empty_fallback_after_a_call_without_a_value_stays_a_block() {
+    let source = |fallback: &str| {
+        format!(
+            "fun[] step(n: int): non / int = {{ if (n < 0) {{ report n; }}; return; }};\n\
+             fun[] main(): int = {{\n    step(1) || {fallback};\n    return 0;\n}};\n"
+        )
+    };
+    typecheck_fixture_folder(&[("main.fol", &source("{}"))]);
+    let errors = typecheck_fixture_folder_errors(&[("main.fol", &source("({})"))]);
+    assert!(!errors.is_empty());
+}

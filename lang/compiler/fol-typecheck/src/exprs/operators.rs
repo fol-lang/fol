@@ -732,6 +732,20 @@ pub(crate) fn type_pipe_or(
     }
 
     let fallback = match stripped_right {
+        // After a call that gives a container or a record, `{}` is the empty one.
+        block if block.is_empty_block() && takes_empty_literal(typed, success_type) => {
+            type_node_with_expectation(
+                typed,
+                resolved,
+                context,
+                &AstNode::empty_literal(),
+                success_type,
+            )
+            .map_err(|error| match node_origin(resolved, right) {
+                Some(origin) => error.with_fallback_origin(origin),
+                None => error,
+            })
+        }
         AstNode::Block { statements, .. } => super::type_inline_body(
             typed,
             resolved,
@@ -801,6 +815,24 @@ pub(crate) fn type_pipe_or(
     Ok(result)
 }
 
+fn takes_empty_literal(typed: &TypedProgram, type_id: Option<crate::CheckedTypeId>) -> bool {
+    super::literals::expected_shell_payload(typed, type_id)
+        .and_then(|type_id| apparent_type_id(typed, type_id).ok())
+        .and_then(|type_id| typed.type_table().get(type_id))
+        .is_some_and(|shape| {
+            matches!(
+                shape,
+                CheckedType::Vector { .. }
+                    | CheckedType::Sequence { .. }
+                    | CheckedType::Array { .. }
+                    | CheckedType::Set { .. }
+                    | CheckedType::Map { .. }
+                    | CheckedType::Relation { .. }
+                    | CheckedType::Record { .. }
+            )
+        })
+}
+
 /// Refuses a fallback block that ends in a value nobody takes.
 fn reject_fallback_value(
     resolved: &ResolvedProgram,
@@ -846,6 +878,18 @@ fn mark_awaited_eventual_binding(
         typed.mark_eventual_awaited(symbol, origin);
     }
     Ok(())
+}
+
+/// What a borrow in the place of `expected` expects of the value it lends.
+fn lent_expectation(
+    typed: &TypedProgram,
+    expected: Option<crate::CheckedTypeId>,
+) -> Option<crate::CheckedTypeId> {
+    let expected = super::helpers::peel_declared_alias(typed, expected?);
+    match typed.type_table().get(expected) {
+        Some(CheckedType::Borrowed { inner, .. }) => Some(*inner),
+        _ => None,
+    }
 }
 
 /// Type the prefix ownership operation `[opt, ...]operand` — the only spelling
@@ -1031,7 +1075,9 @@ pub(crate) fn type_ownership_op(
             // valid for the enclosing expression only, with no owner to lock. It
             // cannot be stored (rejected at the binding site) or returned
             // (rejected at the return site) because it would dangle.
-            let operand_raw = type_node(typed, resolved, context, operand)?;
+            let lent_type = lent_expectation(typed, expected_type);
+            let operand_raw =
+                super::type_node_with_expectation(typed, resolved, context, operand, lent_type)?;
             let operand_expr = plain_value_expr(
                 typed,
                 context,

@@ -15,6 +15,6 @@ pub struct ExecutionOutput {
     pub dependency_queries: Vec<BuildRuntimeDependencyQuery>,
     pub exported_c_imports: Vec<BuildRuntimeExportedCImport>,
     pub artifact_dependency_c_imports: Vec<BuildRuntimeArtifactDependencyCImport>,
-    pub run_steps: BTreeMap<String, String>,
+    pub run_steps: BTreeMap<String, crate::graph::BuildArtifactRef>,
     pub loaded_build_files: Vec<String>,
 }

@@ -1,5 +1,6 @@
 use crate::api::{BuildArtifactConfigValue, PathHandle, PathHandleClass, PathHandleProvenance};
 use crate::artifact::BuildArtifactFolModel;
+use crate::graph::{BuildArtifactKind, BuildArtifactRef};
 use crate::runtime::BuildRuntimeGeneratedFileKind;
 
 // ---- Extraction output types (public so eval.rs can build EvaluatedBuildProgram) ---
@@ -7,10 +8,21 @@ use crate::runtime::BuildRuntimeGeneratedFileKind;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecArtifact {
     pub name: String,
+    /// Unknown for an artifact written as a plain name.
+    pub kind: Option<BuildArtifactKind>,
     pub root_module: BuildArtifactConfigValue,
     pub fol_model: BuildArtifactFolModel,
     pub target: Option<BuildArtifactConfigValue>,
     pub optimize: Option<BuildArtifactConfigValue>,
+}
+
+impl ExecArtifact {
+    pub fn reference(&self) -> BuildArtifactRef {
+        BuildArtifactRef {
+            name: self.name.clone(),
+            kind: self.kind,
+        }
+    }
 }
 
 // ---- Internal value type for the execution scope ---
