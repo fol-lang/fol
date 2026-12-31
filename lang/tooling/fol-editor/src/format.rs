@@ -494,10 +494,14 @@ pub fn on_type_newline_edits(
                 return Vec::new();
             }
             let trimmed = raw_line.trim();
-            let base_depth = indent_depth_for_line(&stack, if trimmed.is_empty() { "" } else { masked_line });
+            let base_depth =
+                indent_depth_for_line(&stack, if trimmed.is_empty() { "" } else { masked_line });
             let extra_cont = if !trimmed.is_empty() && line_starts_with_closing_brace(masked_line) {
                 0
-            } else if cont_depth == 0 && !trimmed.is_empty() && line_starts_with_continuation_op(masked_line) {
+            } else if cont_depth == 0
+                && !trimmed.is_empty()
+                && line_starts_with_continuation_op(masked_line)
+            {
                 1
             } else {
                 cont_depth + usize::from(rhs_cont)

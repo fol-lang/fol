@@ -1267,8 +1267,8 @@ fn find_keyword_byte(masked_line: &str, keyword: &str) -> Option<usize> {
     let bytes = masked_line.as_bytes();
     let klen = keyword.len();
     for (idx, _) in masked_line.match_indices(keyword) {
-        let before_ok = idx == 0
-            || !(bytes[idx - 1].is_ascii_alphanumeric() || bytes[idx - 1] == b'_');
+        let before_ok =
+            idx == 0 || !(bytes[idx - 1].is_ascii_alphanumeric() || bytes[idx - 1] == b'_');
         let after_idx = idx + klen;
         let after_ok = after_idx >= bytes.len()
             || !(bytes[after_idx].is_ascii_alphanumeric() || bytes[after_idx] == b'_');

@@ -145,8 +145,10 @@ pub fn resolve_repo_mvs_buckets(
     repo_id: &str,
     reqs: &[SemverReq],
     tags: &[String],
-) -> Result<std::collections::BTreeMap<SemverCompatBucket, (String, SemverVersion)>, crate::PackageError>
-{
+) -> Result<
+    std::collections::BTreeMap<SemverCompatBucket, (String, SemverVersion)>,
+    crate::PackageError,
+> {
     let mut bounded: std::collections::BTreeMap<
         SemverCompatBucket,
         std::collections::BTreeSet<SemverReq>,
@@ -158,7 +160,10 @@ pub fn resolve_repo_mvs_buckets(
                 gtes.insert(req);
             }
             other => {
-                bounded.entry(other.compat_bucket()).or_default().insert(other);
+                bounded
+                    .entry(other.compat_bucket())
+                    .or_default()
+                    .insert(other);
             }
         }
     }
@@ -197,9 +202,7 @@ pub fn resolve_repo_mvs_buckets(
         let Some(chosen) = select_mvs_tag(&unfolded_gtes, tags) else {
             return Err(crate::PackageError::new(
                 crate::PackageErrorKind::InvalidInput,
-                format!(
-                    "no tag in '{repo_id}' satisfies semver constraints {unfolded_gtes:?}"
-                ),
+                format!("no tag in '{repo_id}' satisfies semver constraints {unfolded_gtes:?}"),
             ));
         };
         let bucket = chosen.1.compat_bucket();
@@ -229,7 +232,9 @@ pub fn select_mvs_for_req(
             .filter(|((id, _), (_, ver))| id == repo_id && req.matches(*ver))
             .map(|(_, val)| val.clone())
             .min_by_key(|(_, ver)| *ver),
-        other => selected.get(&(repo_id.to_string(), other.compat_bucket())).cloned(),
+        other => selected
+            .get(&(repo_id.to_string(), other.compat_bucket()))
+            .cloned(),
     }
 }
 
@@ -262,11 +267,7 @@ where
     ) -> Result<(), crate::PackageError> {
         let state = (node.to_string(), version);
         if self.stack.iter().any(|active| active == &state) {
-            let mut cycle: Vec<String> = self
-                .stack
-                .iter()
-                .map(|(name, _)| name.clone())
-                .collect();
+            let mut cycle: Vec<String> = self.stack.iter().map(|(name, _)| name.clone()).collect();
             cycle.push(node.to_string());
             return Err(crate::PackageError::new(
                 crate::PackageErrorKind::ImportCycle,
@@ -651,8 +652,8 @@ mod tests {
             "foo".to_string(),
             vec!["v1.0.0".to_string(), "v2.0.0".to_string()],
         )]);
-        let resolved =
-            resolve_mvs_graph(&["root".to_string()], &tags, |node, ver| match (node, ver) {
+        let resolved = resolve_mvs_graph(&["root".to_string()], &tags, |node, ver| {
+            match (node, ver) {
                 ("root", None) => vec![MvsGraphEdge {
                     repo_id: "foo".to_string(),
                     requirement: SemverReq::parse("^2.0.0").unwrap(),
@@ -669,8 +670,9 @@ mod tests {
                     requirement: SemverReq::parse("^1.0.0").unwrap(),
                 }],
                 _ => Vec::new(),
-            })
-            .expect("foo@v2 -> foo@v1 should not be treated as a cycle");
+            }
+        })
+        .expect("foo@v2 -> foo@v1 should not be treated as a cycle");
         assert_eq!(resolved.len(), 2);
     }
 }

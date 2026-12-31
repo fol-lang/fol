@@ -999,7 +999,7 @@ impl SemanticSnapshot {
             if close_line.is_some() {
                 if idx == when_line_idx {
                     if let (Some(open_b), Some(close_b)) = (line.find('{'), close_byte_on_line) {
-                        if open_b + 1 <= close_b {
+                        if open_b < close_b {
                             body_text.push_str(&line[open_b + 1..close_b]);
                         }
                     }

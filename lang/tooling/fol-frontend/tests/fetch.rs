@@ -1555,7 +1555,11 @@ fn remote_git_package_cannot_escape_root_via_lazy_loc_dependency() {
     let host_secret = root.join("host_secret");
     fs::create_dir_all(host_secret.join("src")).unwrap();
     fs::write(host_secret.join("build.fol"), semantic_lib_build("secret")).unwrap();
-    fs::write(host_secret.join("src/lib.fol"), "var[exp] leaked: int = 1;\n").unwrap();
+    fs::write(
+        host_secret.join("src/lib.fol"),
+        "var[exp] leaked: int = 1;\n",
+    )
+    .unwrap();
 
     let evil_repo = root.join("evil_repo");
     fs::create_dir_all(evil_repo.join("src")).unwrap();
@@ -1626,7 +1630,11 @@ fn locked_fetch_succeeds_without_remote_when_materialized_and_rev_repo_survives_
     let rev_repo = root.join("rev_tools");
     fs::create_dir_all(rev_repo.join("src")).unwrap();
     fs::write(rev_repo.join("build.fol"), semantic_lib_build("rev_tools")).unwrap();
-    fs::write(rev_repo.join("src/lib.fol"), "fun[exp] val(): int = { return 7; };\n").unwrap();
+    fs::write(
+        rev_repo.join("src/lib.fol"),
+        "fun[exp] val(): int = { return 7; };\n",
+    )
+    .unwrap();
     git(&rev_repo, &["init", "-b", "main"]);
     git(&rev_repo, &["config", "user.name", "FOL"]);
     git(&rev_repo, &["config", "user.email", "fol@example.com"]);
@@ -1686,7 +1694,11 @@ fn workspace_local_override_beats_base_yaml_during_actual_fetch_with_yaml_commen
         fs::create_dir_all(dir.join("src")).unwrap();
     }
     fs::write(base_pkg.join("build.fol"), semantic_lib_build("colr")).unwrap();
-    fs::write(base_pkg.join("src/lib.fol"), "fun[exp] from_base(): int = { return 1; };\n").unwrap();
+    fs::write(
+        base_pkg.join("src/lib.fol"),
+        "fun[exp] from_base(): int = { return 1; };\n",
+    )
+    .unwrap();
     fs::write(local_pkg.join("build.fol"), semantic_lib_build("colr")).unwrap();
     fs::write(
         local_pkg.join("src/lib.fol"),

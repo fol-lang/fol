@@ -4443,9 +4443,7 @@ impl<'a> EligibilityChecker<'a> {
                     self.workspace
                         .type_table()
                         .get(self.resolve_type_id(*element_type)?),
-                    Some(LoweredType::Builtin(LoweredBuiltinType::Int(
-                        IntWidth::U8
-                    )))
+                    Some(LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::U8)))
                 ),
                 _ => false,
             },
@@ -4463,9 +4461,7 @@ impl<'a> EligibilityChecker<'a> {
                         self.workspace
                             .type_table()
                             .get(self.resolve_type_id(*element_type)?),
-                        Some(LoweredType::Builtin(LoweredBuiltinType::Int(
-                            IntWidth::U8
-                        )))
+                        Some(LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::U8)))
                     ),
                     _ => false,
                 },

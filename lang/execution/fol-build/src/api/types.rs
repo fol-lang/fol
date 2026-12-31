@@ -28,7 +28,7 @@ fn is_valid_semver_requirement(raw: &str) -> bool {
     };
     [major, minor, patch].iter().all(|part| {
         !part.is_empty()
-            && !(part.len() > 1 && part.starts_with('0'))
+            && (part.len() == 1 || !part.starts_with('0'))
             && part.chars().all(|ch| ch.is_ascii_digit())
             && part.parse::<u64>().is_ok()
     })

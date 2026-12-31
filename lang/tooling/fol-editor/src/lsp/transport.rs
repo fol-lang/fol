@@ -129,19 +129,20 @@ pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write + Send>(
                     let proof_input = job.proof_input;
                     let typed_workspace = job.typed_workspace;
                     let cache_path = job.cache_path;
-                    let proof_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        job.proof_outcome.get_or_init(|| {
-                            let lowered = typed_workspace.and_then(|typed| {
-                                fol_lower::Lowerer::new().lower_typed_workspace(typed).ok()
-                            });
-                            let opts = fol_proof::front::ProofOptions {
-                                cache_path,
-                                record_trace: true,
-                                ..fol_proof::front::ProofOptions::default()
-                            };
-                            fol_proof::front::check(&proof_input, lowered.as_ref(), &opts)
-                        })
-                    }));
+                    let proof_result =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            job.proof_outcome.get_or_init(|| {
+                                let lowered = typed_workspace.and_then(|typed| {
+                                    fol_lower::Lowerer::new().lower_typed_workspace(typed).ok()
+                                });
+                                let opts = fol_proof::front::ProofOptions {
+                                    cache_path,
+                                    record_trace: true,
+                                    ..fol_proof::front::ProofOptions::default()
+                                };
+                                fol_proof::front::check(&proof_input, lowered.as_ref(), &opts)
+                            })
+                        }));
                     let outcome = match proof_result {
                         Ok(outcome) => outcome,
                         Err(_) => {

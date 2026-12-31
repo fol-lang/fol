@@ -375,22 +375,43 @@ pub(crate) fn sync_local_dependencies_with_config(
             return Ok(());
         }
     }
+    struct LocalSyncQueueItem {
+        root: PathBuf,
+        origin_root: PathBuf,
+        is_root: bool,
+        confined: bool,
+        active_follows: BTreeMap<String, String>,
+    }
+
     let store_root = select_package_store_root(config, workspace);
     let root_overrides = collect_root_resolution_overrides(workspace, config)?;
-    let mut queued: Vec<(PathBuf, PathBuf, bool, bool, BTreeMap<String, String>)> = workspace
+    let mut queued: Vec<LocalSyncQueueItem> = workspace
         .members
         .iter()
         .map(|member| {
             let canonical =
                 std::fs::canonicalize(&member.root).unwrap_or_else(|_| member.root.clone());
-            (canonical.clone(), canonical, true, false, BTreeMap::new())
+            LocalSyncQueueItem {
+                root: canonical.clone(),
+                origin_root: canonical,
+                is_root: true,
+                confined: false,
+                active_follows: BTreeMap::new(),
+            }
         })
         .collect();
     let mut seen = BTreeSet::new();
     let mut alias_owners: BTreeMap<String, AliasOwner> = BTreeMap::new();
     let mut internal_std_aliases: Vec<(String, String)> = Vec::new();
 
-    while let Some((root, origin_root, is_root, confined, active_follows)) = queued.pop() {
+    while let Some(LocalSyncQueueItem {
+        root,
+        origin_root,
+        is_root,
+        confined,
+        active_follows,
+    }) = queued.pop()
+    {
         let canonical = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
         let key = (
             canonical.to_string_lossy().to_string(),
@@ -444,13 +465,13 @@ pub(crate) fn sync_local_dependencies_with_config(
                             &label,
                             ProjectionMode::Link,
                         )?;
-                        queued.push((
-                            dep_root,
-                            origin_root.clone(),
-                            false,
-                            confined && !redirected_by_root,
-                            child_follows,
-                        ));
+                        queued.push(LocalSyncQueueItem {
+                            root: dep_root,
+                            origin_root: origin_root.clone(),
+                            is_root: false,
+                            confined: confined && !redirected_by_root,
+                            active_follows: child_follows,
+                        });
                     } else if was_overridden {
                         return Err(FrontendError::new(
                             crate::FrontendErrorKind::InvalidInput,
@@ -500,13 +521,13 @@ pub(crate) fn sync_local_dependencies_with_config(
                                 }
                             }
                         }
-                        queued.push((
-                            dep_root,
-                            origin_root.clone(),
-                            false,
-                            true,
-                            child_follows,
-                        ));
+                        queued.push(LocalSyncQueueItem {
+                            root: dep_root,
+                            origin_root: origin_root.clone(),
+                            is_root: false,
+                            confined: true,
+                            active_follows: child_follows,
+                        });
                     }
                 }
                 PackageDependencySourceKind::Internal if effective.target == "standard" => {
@@ -1764,18 +1785,18 @@ impl ProjectionPass<'_> {
                         let repo_id = locator
                             .normalized_git_identity()
                             .unwrap_or_else(|| locator.raw.clone());
-                        let (tag, sha) = self
-                            .mvs_graph
-                            .select_for_req(&repo_id, req)
-                            .ok_or_else(|| {
-                                FrontendError::new(
-                                    crate::FrontendErrorKind::InvalidInput,
-                                    format!(
+                        let (tag, sha) =
+                            self.mvs_graph
+                                .select_for_req(&repo_id, req)
+                                .ok_or_else(|| {
+                                    FrontendError::new(
+                                        crate::FrontendErrorKind::InvalidInput,
+                                        format!(
                                         "git dependency '{}' ({}) has no MVS selection for '{}'",
                                         effective.alias, repo_id, req_raw
                                     ),
-                                )
-                            })?;
+                                    )
+                                })?;
                         let offline = fol_package::PackageGitFetchOptions {
                             offline: true,
                             refresh: false,
