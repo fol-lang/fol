@@ -358,6 +358,7 @@ impl<'a> BuildApi<'a> {
         validate_build_name(&request.name).map_err(super::types::BuildApiError::InvalidName)?;
         let destination =
             self.project_artifact_install_destination(request.artifact.artifact_id)?;
+        self.reject_shared_destination(request.artifact.artifact_id, &destination)?;
         let step_id = self.graph.add_step(
             crate::graph::BuildStepKind::Install,
             request.name.clone(),
@@ -379,6 +380,32 @@ impl<'a> BuildApi<'a> {
             step_id,
             name: request.name,
         })
+    }
+
+    /// Two artifacts installed as one file would leave only the last of them.
+    fn reject_shared_destination(
+        &self,
+        artifact_id: crate::graph::BuildArtifactId,
+        destination: &str,
+    ) -> Result<(), BuildApiError> {
+        let other = self.graph.installs().iter().find_map(|install| {
+            let Some(crate::graph::BuildInstallTarget::Artifact(other)) = install.target else {
+                return None;
+            };
+            (other != artifact_id && install.projected_destination == destination)
+                .then(|| self.graph.artifact(other))
+                .flatten()
+        });
+        let (Some(other), Some(artifact)) = (other, self.graph.artifact(artifact_id)) else {
+            return Ok(());
+        };
+        Err(BuildApiError::InvalidArtifactConfig(format!(
+            "{} '{}' and {} '{}' are both installed as '{destination}'; give one another name",
+            other.kind.label(),
+            other.name,
+            artifact.kind.label(),
+            artifact.name
+        )))
     }
 
     fn reject_board_artifact_action(

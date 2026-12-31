@@ -73,7 +73,7 @@ fn build_plan_rejects_c_imports_for_unknown_artifact_names() {
         operations: vec![BuildEvaluationOperation {
             origin: None,
             kind: BuildEvaluationOperationKind::ArtifactAddCImport {
-                artifact: "missing".to_string(),
+                artifact: "missing".into(),
                 request: BuildCImportRequest {
                     alias: "widget".to_string(),
                     header: SourceFileHandle {

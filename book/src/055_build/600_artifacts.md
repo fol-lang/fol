@@ -101,6 +101,16 @@ graph.install(app);
 graph.install(core);
 ```
 
+`fol code build` builds every executable of the package and every library that is
+marked this way. `fol code build --step install` builds the marked artifacts
+only.
+
+A library and an executable may share a name, because `lib/libcore.a` and
+`bin/core` are different files. Refer to such an artifact by its handle: the bare
+name in `graph.install("core")` could mean either and is refused. Two artifacts
+that would be installed as one file, such as an executable and a test with one
+name, are refused too.
+
 Files and directories can also be installed directly:
 
 ```fol
@@ -244,7 +254,7 @@ artifact to hosted `std`. `fol code run` and `fol code test` accept std-free
 ### Selecting Steps at the Command Line
 
 ```text
-fol code build              # run the install steps
+fol code build              # build and install what the package makes
 fol code build --step docs  # run the "docs" step
 fol code run                # run the default run step
 fol code run --step serve   # run the "serve" step

@@ -231,6 +231,8 @@ impl std::error::Error for LinkPlanError {}
 pub struct NativeLinkPlan {
     /// The artifact this plan links.
     pub artifact: String,
+    /// What the artifact is, when the plan comes from a build graph.
+    pub product: Option<crate::graph::BuildArtifactKind>,
     pub target: fol_types::ResolvedTarget,
     /// Ordered: dependents precede the providers they need, and declaration
     /// order is preserved among siblings.
@@ -249,6 +251,7 @@ impl NativeLinkPlan {
     pub fn new(artifact: impl Into<String>, target: fol_types::ResolvedTarget) -> Self {
         Self {
             artifact: artifact.into(),
+            product: None,
             target,
             atoms: Vec::new(),
             search_paths: Vec::new(),
@@ -283,6 +286,10 @@ impl NativeLinkPlan {
     fn validate_no_self_link(&self) -> Vec<LinkPlanError> {
         self.atoms
             .iter()
+            .filter(|atom| {
+                self.product
+                    .is_none_or(|product| native_kind(product) == atom.kind)
+            })
             .filter(|atom| {
                 matches!(
                     &atom.origin,
@@ -1471,6 +1478,17 @@ fn validate_search_path(
     None
 }
 
+/// The link input that an artifact of the graph is to others. A program is
+/// none, which `Header` stands for.
+pub fn native_kind(kind: crate::graph::BuildArtifactKind) -> NativeArtifactKind {
+    match kind {
+        crate::graph::BuildArtifactKind::StaticLibrary => NativeArtifactKind::StaticLibrary,
+        crate::graph::BuildArtifactKind::SharedLibrary => NativeArtifactKind::SharedLibrary,
+        crate::graph::BuildArtifactKind::Object => NativeArtifactKind::Object,
+        _ => NativeArtifactKind::Header,
+    }
+}
+
 /// Build the ordered link plan for one graph artifact.
 ///
 /// Resolves every handle kind section 4.5 names: locally produced artifacts,
@@ -1489,6 +1507,7 @@ pub fn resolve_link_plan(
         ));
     };
     let mut plan = NativeLinkPlan::new(artifact.name.clone(), artifact.target.clone());
+    plan.product = Some(artifact.kind);
     if matches!(
         artifact.kind,
         crate::graph::BuildArtifactKind::SharedLibrary
@@ -1512,12 +1531,7 @@ pub fn resolve_link_plan(
         let Some(provider) = graph.artifacts().get(provider_id.index()) else {
             continue;
         };
-        let kind = match provider.kind {
-            crate::graph::BuildArtifactKind::StaticLibrary => NativeArtifactKind::StaticLibrary,
-            crate::graph::BuildArtifactKind::SharedLibrary => NativeArtifactKind::SharedLibrary,
-            crate::graph::BuildArtifactKind::Object => NativeArtifactKind::Object,
-            _ => NativeArtifactKind::Header,
-        };
+        let kind = native_kind(provider.kind);
         let file_name = match kind {
             NativeArtifactKind::StaticLibrary => provider.target.archive_file_name(&provider.name),
             NativeArtifactKind::SharedLibrary => {
@@ -1628,6 +1642,18 @@ mod resolve_tests {
         assert!(plan.validate().is_empty());
         assert_eq!(plan.atoms.len(), 1);
         assert_eq!(plan.atoms[0].path.as_deref(), Some("libcore.a"));
+    }
+
+    #[test]
+    fn an_executable_links_the_library_that_has_its_name() {
+        let mut graph = BuildGraph::new();
+        let lib = configured(&mut graph, BuildArtifactKind::StaticLibrary, "same");
+        let app = configured(&mut graph, BuildArtifactKind::Executable, "same");
+        graph.add_artifact_link(app, lib);
+
+        let plan = resolve_link_plan(&graph, app, &[]).expect("the plan should resolve");
+        assert_eq!(plan.validate(), Vec::new());
+        assert_eq!(plan.atoms[0].path.as_deref(), Some("libsame.a"));
     }
 
     /// A multi-level closure keeps dependents before providers.

@@ -102,7 +102,7 @@ fn build_evaluator_replays_graph_building_operations_into_a_validated_graph() {
                 origin: None,
                 kind: BuildEvaluationOperationKind::AddRun(BuildEvaluationRunRequest {
                     name: "run".to_string(),
-                    artifact: "app".to_string(),
+                    artifact: "app".into(),
                     depends_on: vec!["build".to_string()],
                 }),
             },
@@ -111,7 +111,7 @@ fn build_evaluator_replays_graph_building_operations_into_a_validated_graph() {
                 kind: BuildEvaluationOperationKind::InstallArtifact(
                     BuildEvaluationInstallArtifactRequest {
                         name: "install-app".to_string(),
-                        artifact: "app".to_string(),
+                        artifact: "app".into(),
                         depends_on: vec!["build".to_string()],
                     },
                 ),

@@ -32,6 +32,19 @@ pub enum BuildRuntimeArtifactKind {
     Object,
 }
 
+impl BuildRuntimeArtifactKind {
+    /// The kind the graph declares it as.
+    pub fn declared(self) -> crate::graph::BuildArtifactKind {
+        match self {
+            Self::Executable => crate::graph::BuildArtifactKind::Executable,
+            Self::StaticLibrary => crate::graph::BuildArtifactKind::StaticLibrary,
+            Self::SharedLibrary => crate::graph::BuildArtifactKind::SharedLibrary,
+            Self::Test => crate::graph::BuildArtifactKind::Test,
+            Self::Object => crate::graph::BuildArtifactKind::Object,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuildRuntimeGeneratedFileKind {
     Write,
@@ -135,19 +148,19 @@ pub enum BuildRuntimeStepBindingKind {
 pub struct BuildRuntimeStepBinding {
     pub step_name: String,
     pub kind: BuildRuntimeStepBindingKind,
-    pub artifact_name: Option<String>,
+    pub artifact: Option<crate::graph::BuildArtifactRef>,
 }
 
 impl BuildRuntimeStepBinding {
     pub fn new(
         step_name: impl Into<String>,
         kind: BuildRuntimeStepBindingKind,
-        artifact_name: Option<impl Into<String>>,
+        artifact: Option<impl Into<crate::graph::BuildArtifactRef>>,
     ) -> Self {
         Self {
             step_name: step_name.into(),
             kind,
-            artifact_name: artifact_name.map(|name| name.into()),
+            artifact: artifact.map(Into::into),
         }
     }
 }
@@ -178,6 +191,8 @@ pub struct BuildRuntimeDependencyExport {
     pub name: String,
     pub target_name: String,
     pub kind: BuildRuntimeDependencyExportKind,
+    /// The kind of an exported artifact, which its name alone does not tell.
+    pub artifact: Option<crate::graph::BuildArtifactKind>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,7 +215,7 @@ pub struct BuildRuntimeExportedCImport {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildRuntimeArtifactDependencyCImport {
-    pub artifact: String,
+    pub artifact: crate::graph::BuildArtifactRef,
     pub dependency_alias: String,
     pub export_name: String,
     pub alias_override: Option<String>,
@@ -510,7 +525,7 @@ mod tests {
         );
 
         assert_eq!(run.kind, BuildRuntimeStepBindingKind::DefaultRun);
-        assert_eq!(run.artifact_name.as_deref(), Some("app"));
+        assert_eq!(run.artifact, Some("app".into()));
         assert_eq!(named.step_name, "serve");
         assert_eq!(named.kind, BuildRuntimeStepBindingKind::NamedRun);
     }

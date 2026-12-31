@@ -342,6 +342,16 @@ pub(crate) fn plan_member_execution_from_graph(
     let mut steps = fol_package::project_graph_steps(graph)
         .into_iter()
         .map(|step| {
+            if step.name == "build"
+                && step.default_kind == Some(fol_package::BuildDefaultStepKind::Build)
+            {
+                if let Some(build) = default_build_step(member, graph, evaluated) {
+                    return FrontendMemberPlannedStep {
+                        description: step.description.or(build.description),
+                        ..build
+                    };
+                }
+            }
             let selection =
                 selection_for_step(member, graph, evaluated, &step.name, step.default_kind);
             // A step whose artifact binding already resolved (explicit
@@ -433,11 +443,9 @@ fn selection_for_step(
         .iter()
         .find(|binding| binding.step_name == step_name)
     {
-        if let Some(artifact_name) = &binding.artifact_name {
+        if let Some(artifact) = &binding.artifact {
             return evaluated
-                .artifacts
-                .iter()
-                .find(|artifact| artifact.name == *artifact_name)
+                .artifact(artifact)
                 .map(|artifact| artifact_selection(member, graph, evaluated, artifact));
         }
     }
@@ -476,6 +484,7 @@ fn synthesized_default_steps(
     evaluated: &fol_package::build_eval::EvaluatedBuildProgram,
 ) -> Vec<FrontendMemberPlannedStep> {
     let mut steps = Vec::new();
+    steps.extend(default_build_step(member, graph, evaluated));
 
     let executable_count = artifact_count(
         evaluated,
@@ -488,31 +497,6 @@ fn synthesized_default_steps(
             evaluated,
             fol_package::build_runtime::BuildRuntimeArtifactKind::Executable,
         );
-        // Several executables: the default `build` step fans out over all
-        // of them instead of demanding a named step.
-        let fan_out_selections = if executable_count > 1 {
-            all_selections(
-                member,
-                graph,
-                evaluated,
-                fol_package::build_runtime::BuildRuntimeArtifactKind::Executable,
-            )
-        } else {
-            Vec::new()
-        };
-        steps.push(FrontendMemberPlannedStep {
-            fan_out_selections,
-            name: "build".to_string(),
-            description: Some("Build default executable artifacts".to_string()),
-            default_kind: Some(fol_package::BuildDefaultStepKind::Build),
-            execution: Some(FrontendStepExecutionKind::Build),
-            selection: selection.clone(),
-            ambiguous_selection: executable_count > 1,
-            available_models: artifact_models(
-                evaluated,
-                fol_package::build_runtime::BuildRuntimeArtifactKind::Executable,
-            ),
-        });
         steps.push(FrontendMemberPlannedStep {
             fan_out_selections: Vec::new(),
             name: "run".to_string(),
@@ -553,37 +537,94 @@ fn synthesized_default_steps(
         });
     }
 
-    // A library is buildable, so a library-only graph gets a `build` step.
-    // Added last and only when nothing else claimed `build`: where a package
-    // also declares an executable, the default `build` stays the executable
-    // one it has always been. A package mixing library models would otherwise
-    // fan out across them and trip the package-wide capability-model check.
-    if !steps
-        .iter()
-        .any(|step| step.default_kind == Some(fol_package::BuildDefaultStepKind::Build))
-    {
-        for kind in [
-            fol_package::build_runtime::BuildRuntimeArtifactKind::StaticLibrary,
-            fol_package::build_runtime::BuildRuntimeArtifactKind::SharedLibrary,
-        ] {
-            let count = artifact_count(evaluated, kind);
-            if count == 0 {
-                continue;
-            }
-            steps.push(FrontendMemberPlannedStep {
-                fan_out_selections: Vec::new(),
-                name: "build".to_string(),
-                description: Some("Build default library artifacts".to_string()),
-                default_kind: Some(fol_package::BuildDefaultStepKind::Build),
-                execution: Some(FrontendStepExecutionKind::Build),
-                selection: single_selection(member, graph, evaluated, kind),
-                ambiguous_selection: count > 1,
-                available_models: artifact_models(evaluated, kind),
-            });
-            break;
-        }
-    }
     steps
+}
+
+/// The artifacts that `fol code build` makes, in declaration order: every
+/// executable, and every library that is marked for installation. A package
+/// without an executable also builds its only static library, or its only
+/// shared library if it has no static one.
+fn default_build_artifacts<'a>(
+    graph: &fol_package::BuildGraph,
+    evaluated: &'a fol_package::build_eval::EvaluatedBuildProgram,
+) -> Vec<&'a fol_package::build_runtime::BuildRuntimeArtifact> {
+    use fol_package::build_runtime::BuildRuntimeArtifactKind as Kind;
+
+    let installed = |artifact: &fol_package::build_runtime::BuildRuntimeArtifact| {
+        graph.installs().iter().any(|install| {
+            install.target
+                == Some(fol_package::BuildInstallTarget::Artifact(
+                    artifact.artifact_id,
+                ))
+        })
+    };
+    let only_library = library_kind_without_executable(evaluated)
+        .filter(|kind| artifact_count(evaluated, *kind) == 1);
+    evaluated
+        .artifacts
+        .iter()
+        .filter(|artifact| match artifact.kind {
+            Kind::Executable => true,
+            Kind::StaticLibrary | Kind::SharedLibrary => {
+                only_library == Some(artifact.kind) || installed(artifact)
+            }
+            Kind::Test | Kind::Object => false,
+        })
+        .collect()
+}
+
+fn library_kind_without_executable(
+    evaluated: &fol_package::build_eval::EvaluatedBuildProgram,
+) -> Option<fol_package::build_runtime::BuildRuntimeArtifactKind> {
+    use fol_package::build_runtime::BuildRuntimeArtifactKind as Kind;
+
+    if artifact_count(evaluated, Kind::Executable) > 0 {
+        return None;
+    }
+    [Kind::StaticLibrary, Kind::SharedLibrary]
+        .into_iter()
+        .find(|kind| artifact_count(evaluated, *kind) > 0)
+}
+
+/// The `build` step over `default_build_artifacts`. It is ambiguous when a
+/// package has only libraries, several of one kind, and installs none.
+fn default_build_step(
+    member: &FrontendMemberBuildRoute,
+    graph: &fol_package::BuildGraph,
+    evaluated: &fol_package::build_eval::EvaluatedBuildProgram,
+) -> Option<FrontendMemberPlannedStep> {
+    let artifacts = default_build_artifacts(graph, evaluated);
+    let library_kind = library_kind_without_executable(evaluated);
+    if artifacts.is_empty() && library_kind.is_none() {
+        return None;
+    }
+    let mut selections = artifacts
+        .iter()
+        .map(|artifact| artifact_selection(member, graph, evaluated, artifact))
+        .collect::<Vec<_>>();
+    let (selection, fan_out_selections) = match selections.len() {
+        1 => (selections.pop(), Vec::new()),
+        _ => (None, selections),
+    };
+    Some(FrontendMemberPlannedStep {
+        name: "build".to_string(),
+        description: Some(
+            match library_kind {
+                Some(_) => "Build default library artifacts",
+                None => "Build default executable artifacts",
+            }
+            .to_string(),
+        ),
+        default_kind: Some(fol_package::BuildDefaultStepKind::Build),
+        execution: Some(FrontendStepExecutionKind::Build),
+        ambiguous_selection: selection.is_none(),
+        selection,
+        fan_out_selections,
+        available_models: match library_kind {
+            Some(kind) if artifacts.is_empty() => artifact_models(evaluated, kind),
+            _ => distinct_models(artifacts),
+        },
+    })
 }
 
 fn step_has_ambiguous_default_selection(
@@ -627,10 +668,19 @@ fn artifact_models(
     evaluated: &fol_package::build_eval::EvaluatedBuildProgram,
     kind: fol_package::build_runtime::BuildRuntimeArtifactKind,
 ) -> Vec<fol_backend::BackendFolModel> {
-    let mut models = evaluated
-        .artifacts
-        .iter()
-        .filter(|artifact| artifact.kind == kind)
+    distinct_models(
+        evaluated
+            .artifacts
+            .iter()
+            .filter(|artifact| artifact.kind == kind),
+    )
+}
+
+fn distinct_models<'a>(
+    artifacts: impl IntoIterator<Item = &'a fol_package::build_runtime::BuildRuntimeArtifact>,
+) -> Vec<fol_backend::BackendFolModel> {
+    let mut models = artifacts
+        .into_iter()
         .map(|artifact| backend_fol_model(artifact.fol_model))
         .collect::<Vec<_>>();
     models.sort_by_key(|model| match model {
@@ -653,11 +703,9 @@ fn models_for_step(
         .iter()
         .find(|binding| binding.step_name == step_name)
     {
-        if let Some(artifact_name) = &binding.artifact_name {
+        if let Some(artifact) = &binding.artifact {
             return evaluated
-                .artifacts
-                .iter()
-                .find(|artifact| artifact.name == *artifact_name)
+                .artifact(artifact)
                 .map(|artifact| vec![backend_fol_model(artifact.fol_model)])
                 .unwrap_or_default();
         }

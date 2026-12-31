@@ -34,6 +34,13 @@ impl FrontendArtifactExecutionSelection {
         Some((self.package_root.clone(), binding.artifact_id))
     }
 
+    /// What this artifact is to one that links it.
+    fn native_kind(&self) -> Option<fol_package::NativeArtifactKind> {
+        let binding = self.graph_binding.as_ref()?;
+        let artifact = binding.graph.artifact(binding.artifact_id)?;
+        Some(fol_build::link_plan::native_kind(artifact.kind))
+    }
+
     /// Whether this selection produces something with a `main`.
     ///
     /// A library or object has none, and looking for one turns a correct
@@ -948,6 +955,7 @@ fn build_selected_artifacts_inner(
     crate::progress::with_active_progress(progress.handle(), || -> FrontendResult<()> {
         let mut materialized_generated_installs = std::collections::BTreeSet::new();
         let mut produced = std::collections::BTreeMap::new();
+        let mut interfaces = std::collections::BTreeMap::new();
         for selection in with_linked_artifacts(selections) {
             let (lowered, summary) = compile_member_workspace_targeted_with_proofs(
                 workspace,
@@ -1028,7 +1036,9 @@ fn build_selected_artifacts_inner(
                     let built = selection
                         .linked
                         .iter()
-                        .find(|linked| linked.label == *artifact)
+                        .find(|linked| {
+                            linked.label == *artifact && linked.native_kind() == Some(atom.kind)
+                        })
                         .and_then(|linked| produced.get(&linked.artifact_key()?));
                     if let Some(path) = built {
                         atom.path = Some(String::clone(path));
@@ -1248,6 +1258,19 @@ fn build_selected_artifacts_inner(
                     ),
                 ] {
                     let destination = install_prefix.join(&relative);
+                    let written = (selection.label.clone(), contents.clone());
+                    if let Some(other) = interfaces.insert(destination.clone(), written) {
+                        if other.1 != contents {
+                            return Err(FrontendError::new(
+                                FrontendErrorKind::InvalidInput,
+                                format!(
+                                    "two libraries named '{}' both write '{}', each with other contents; give one another name",
+                                    other.0,
+                                    destination.display()
+                                ),
+                            ));
+                        }
+                    }
                     if let Some(parent) = destination.parent() {
                         std::fs::create_dir_all(parent).map_err(|error| {
                             FrontendError::new(
@@ -1732,6 +1755,7 @@ pub fn emit_lowered_with_config(
     );
     crate::progress::with_active_progress(progress.handle(), || -> FrontendResult<()> {
         if !selections.is_empty() {
+            let mut snapshots = std::collections::BTreeMap::new();
             for selection in &selections {
                 let lowered = compile_member_workspace_targeted(workspace, config, selection)?;
                 crate::progress::report_stage(
@@ -1741,7 +1765,13 @@ pub fn emit_lowered_with_config(
                     true,
                 );
                 let rendered = fol_lower::render_lowered_workspace(&lowered);
-                let snapshot_path = output_root.join(format!("{}.lowered.txt", selection.label));
+                let count = snapshots.entry(selection.label.as_str()).or_insert(0usize);
+                *count += 1;
+                let file = match *count {
+                    1 => format!("{}.lowered.txt", selection.label),
+                    count => format!("{}-{count}.lowered.txt", selection.label),
+                };
+                let snapshot_path = output_root.join(file);
                 fs::write(&snapshot_path, rendered).map_err(|error| {
                     FrontendError::new(
                         FrontendErrorKind::CommandFailed,
@@ -2649,7 +2679,7 @@ fn resolve_artifact_dependency_c_imports_inner(
             .graph
             .artifacts()
             .iter()
-            .find(|artifact| artifact.name == req.artifact)
+            .find(|artifact| req.artifact.matches(artifact.kind, &artifact.name))
             .map(|artifact| artifact.id)
             .ok_or_else(|| {
                 FrontendError::new(

@@ -176,9 +176,10 @@ the package does not make `corelib` a hosted artifact.
 
 Adds a static library artifact to the graph.
 
-`fol code build` produces `lib<name>.a` and installs it under the package's
-install prefix (`.fol/install/lib/`). A graph containing only libraries builds
-the same way; it has nothing to run, so `fol code run` has no step to take.
+`fol code build` builds a static library that is marked with `graph.install` and
+puts it under the package's install prefix, as `.fol/install/lib/lib<name>.a`.
+A package without an executable also builds its only library when nothing marks
+it. It has nothing to run, so `fol code run` has no step to take there.
 
 ```fol
 var core = graph.add_static_lib({ name = "core", root = "src/core/lib.fol" });
@@ -205,8 +206,8 @@ Library and test artifact config records follow the same optional fields:
 
 Adds a shared (dynamic) library artifact to the graph.
 
-`fol code build` produces `lib<name>.so` and installs it under the package's
-install prefix (`.fol/install/lib/`) alongside any generated C headers and ABI
+`fol code build` treats it like a static library. The file is
+`.fol/install/lib/lib<name>.so`, next to any generated C headers and ABI
 manifests.
 
 ```fol

@@ -75,13 +75,13 @@ pub(super) fn build_evaluated_program(
     let mut step_bindings = exec_output
         .run_steps
         .iter()
-        .map(|(step_name, artifact_name)| {
+        .map(|(step_name, artifact)| {
             let kind = if step_name == "run" {
                 BuildRuntimeStepBindingKind::DefaultRun
             } else {
                 BuildRuntimeStepBindingKind::NamedRun
             };
-            BuildRuntimeStepBinding::new(step_name.clone(), kind, Some(artifact_name.clone()))
+            BuildRuntimeStepBinding::new(step_name.clone(), kind, Some(artifact.clone()))
         })
         .collect::<Vec<_>>();
     let executable_artifacts = result
@@ -104,7 +104,7 @@ pub(super) fn build_evaluated_program(
         step_bindings.push(BuildRuntimeStepBinding::new(
             "build",
             BuildRuntimeStepBindingKind::DefaultBuild,
-            Some(executable_artifacts[0].name.clone()),
+            Some(executable_artifacts[0].reference()),
         ));
     }
     if test_artifacts.len() == 1
@@ -115,7 +115,7 @@ pub(super) fn build_evaluated_program(
         step_bindings.push(BuildRuntimeStepBinding::new(
             "test",
             BuildRuntimeStepBindingKind::DefaultTest,
-            Some(test_artifacts[0].name.clone()),
+            Some(test_artifacts[0].reference()),
         ));
     }
     let artifacts = result

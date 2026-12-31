@@ -126,6 +126,7 @@ impl BuildBodyExecutor {
         match node {
             AstNode::Literal(Literal::Character(c)) => Some(ExecArtifact {
                 name: c.to_string(),
+                kind: None,
                 root_module: BuildArtifactConfigValue::Literal(String::new()),
                 fol_model: BuildArtifactFolModel::Memo,
                 target: None,
@@ -133,6 +134,7 @@ impl BuildBodyExecutor {
             }),
             AstNode::Literal(Literal::String(s)) => Some(ExecArtifact {
                 name: s.clone(),
+                kind: None,
                 root_module: BuildArtifactConfigValue::Literal(String::new()),
                 fol_model: BuildArtifactFolModel::Memo,
                 target: None,

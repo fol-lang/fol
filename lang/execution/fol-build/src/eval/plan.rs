@@ -8,12 +8,62 @@ use super::types::{
     BuildEvaluationRunArgKind,
 };
 use crate::api::BuildApi;
-use crate::api::BuildArtifactConfigValue;
+use crate::api::{BuildArtifactConfigValue, BuildArtifactHandle};
+use crate::graph::{BuildArtifactKind, BuildArtifactRef};
 use crate::option::{
     BuildOptimizeMode, BuildOptionDeclaration, BuildOptionDeclarationSet, ResolvedBuildOptionSet,
     StandardOptimizeDeclaration, StandardTargetDeclaration, UserOptionDeclaration,
 };
 use std::collections::BTreeMap;
+
+/// The artifacts declared so far. Two kinds may share a name.
+#[derive(Default)]
+struct DeclaredArtifacts(Vec<(BuildArtifactKind, String, BuildArtifactHandle)>);
+
+impl DeclaredArtifacts {
+    fn add(&mut self, kind: BuildArtifactKind, name: &str, handle: BuildArtifactHandle) {
+        self.0.push((kind, name.to_string(), handle));
+    }
+
+    /// The one artifact that `wanted` means. `unknown` and `place` word the
+    /// error for a name nothing declares.
+    fn find(
+        &self,
+        wanted: &BuildArtifactRef,
+        unknown: &str,
+        place: &str,
+        origin: &Option<fol_parser::ast::SyntaxOrigin>,
+    ) -> Result<BuildArtifactHandle, BuildEvaluationError> {
+        let found = self
+            .0
+            .iter()
+            .filter(|(kind, name, _)| wanted.matches(*kind, name))
+            .collect::<Vec<_>>();
+        match found.as_slice() {
+            [(_, _, handle)] => Ok(handle.clone()),
+            [] => Err(evaluation_invalid_input(
+                format!("{unknown} '{wanted}'{place}"),
+                origin.clone(),
+            )),
+            several => {
+                let kinds = several
+                    .iter()
+                    .map(|(kind, _, _)| match kind {
+                        BuildArtifactKind::Executable | BuildArtifactKind::Object => {
+                            format!("an {}", kind.label())
+                        }
+                        _ => format!("a {}", kind.label()),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" and ");
+                Err(evaluation_invalid_input(
+                    format!("'{wanted}' names {kinds}{place}; pass the artifact itself instead of its name"),
+                    origin.clone(),
+                ))
+            }
+        }
+    }
+}
 
 fn parse_dependency_module_identity(name: &str) -> Option<(&str, &str)> {
     let rest = name.strip_prefix("dep::")?;
@@ -326,7 +376,7 @@ pub fn evaluate_build_plan(
     request: &BuildEvaluationRequest,
 ) -> Result<BuildEvaluationResult, BuildEvaluationError> {
     let mut step_names = BTreeMap::new();
-    let mut artifact_names = BTreeMap::new();
+    let mut declared = DeclaredArtifacts::default();
     let mut module_names: BTreeMap<String, crate::graph::BuildModuleId> = BTreeMap::new();
     let mut generated_names: BTreeMap<String, crate::graph::BuildGeneratedFileId> = BTreeMap::new();
     let mut dependency_requests = Vec::new();
@@ -365,7 +415,11 @@ pub fn evaluate_build_plan(
                         board: operation_request.board,
                     })
                     .map_err(|error| evaluation_api_error(error, operation.origin.clone()))?;
-                artifact_names.insert(operation_request.name.clone(), handle);
+                declared.add(
+                    BuildArtifactKind::Executable,
+                    &operation_request.name,
+                    handle,
+                );
             }
             BuildEvaluationOperationKind::AddStaticLib(operation_request) => {
                 let (root_module, target, optimize) = resolve_artifact_fields(
@@ -386,7 +440,11 @@ pub fn evaluate_build_plan(
                         optimize: Some(optimize),
                     })
                     .map_err(|error| evaluation_api_error(error, operation.origin.clone()))?;
-                artifact_names.insert(operation_request.name.clone(), handle);
+                declared.add(
+                    BuildArtifactKind::StaticLibrary,
+                    &operation_request.name,
+                    handle,
+                );
             }
             BuildEvaluationOperationKind::AddSharedLib(operation_request) => {
                 let (root_module, target, optimize) = resolve_artifact_fields(
@@ -407,7 +465,11 @@ pub fn evaluate_build_plan(
                         optimize: Some(optimize),
                     })
                     .map_err(|error| evaluation_api_error(error, operation.origin.clone()))?;
-                artifact_names.insert(operation_request.name.clone(), handle);
+                declared.add(
+                    BuildArtifactKind::SharedLibrary,
+                    &operation_request.name,
+                    handle,
+                );
             }
             BuildEvaluationOperationKind::AddTest(operation_request) => {
                 let (root_module, target, optimize) = resolve_artifact_fields(
@@ -428,7 +490,7 @@ pub fn evaluate_build_plan(
                         optimize: Some(optimize),
                     })
                     .map_err(|error| evaluation_api_error(error, operation.origin.clone()))?;
-                artifact_names.insert(operation_request.name.clone(), handle);
+                declared.add(BuildArtifactKind::Test, &operation_request.name, handle);
             }
             BuildEvaluationOperationKind::Step(operation_request) => {
                 let depends_on = operation_request
@@ -453,15 +515,12 @@ pub fn evaluate_build_plan(
                 step_names.insert(operation_request.name.clone(), handle.step_id);
             }
             BuildEvaluationOperationKind::AddRun(operation_request) => {
-                let artifact = artifact_names
-                    .get(&operation_request.artifact)
-                    .cloned()
-                    .ok_or_else(|| {
-                        evaluation_invalid_input(
-                            format!("unknown run artifact '{}'", operation_request.artifact),
-                            operation.origin.clone(),
-                        )
-                    })?;
+                let artifact = declared.find(
+                    &operation_request.artifact,
+                    "unknown run artifact",
+                    "",
+                    &operation.origin,
+                )?;
                 let depends_on = operation_request
                     .depends_on
                     .iter()
@@ -484,15 +543,12 @@ pub fn evaluate_build_plan(
                 step_names.insert(operation_request.name.clone(), handle.step_id);
             }
             BuildEvaluationOperationKind::InstallArtifact(operation_request) => {
-                let artifact = artifact_names
-                    .get(&operation_request.artifact)
-                    .cloned()
-                    .ok_or_else(|| {
-                        evaluation_invalid_input(
-                            format!("unknown install artifact '{}'", operation_request.artifact),
-                            operation.origin.clone(),
-                        )
-                    })?;
+                let artifact = declared.find(
+                    &operation_request.artifact,
+                    "unknown install artifact",
+                    "",
+                    &operation.origin,
+                )?;
                 let depends_on = operation_request
                     .depends_on
                     .iter()
@@ -653,51 +709,47 @@ pub fn evaluate_build_plan(
                 module_names.insert(handle.name.clone(), handle.module_id);
             }
             BuildEvaluationOperationKind::ArtifactLink { artifact, linked } => {
-                let artifact_id = artifact_names
-                    .get(artifact)
-                    .map(|h: &crate::api::BuildArtifactHandle| h.artifact_id)
-                    .ok_or_else(|| {
-                        evaluation_invalid_input(
-                            format!("unknown artifact '{artifact}' in artifact.link"),
-                            operation.origin.clone(),
-                        )
-                    })?;
-                let linked_id = artifact_names
-                    .get(linked)
-                    .map(|h: &crate::api::BuildArtifactHandle| h.artifact_id)
-                    .ok_or_else(|| {
-                        evaluation_invalid_input(
-                            format!("unknown artifact '{linked}' in artifact.link"),
-                            operation.origin.clone(),
-                        )
-                    })?;
+                let artifact_id = declared
+                    .find(
+                        artifact,
+                        "unknown artifact",
+                        " in artifact.link",
+                        &operation.origin,
+                    )?
+                    .artifact_id;
+                let linked_id = declared
+                    .find(
+                        linked,
+                        "unknown artifact",
+                        " in artifact.link",
+                        &operation.origin,
+                    )?
+                    .artifact_id;
                 api.artifact_link(artifact_id, linked_id);
             }
             BuildEvaluationOperationKind::ArtifactLinkSystemLibrary { artifact, request } => {
-                let artifact_id = artifact_names
-                    .get(artifact)
-                    .map(|h: &crate::api::BuildArtifactHandle| h.artifact_id)
-                    .ok_or_else(|| {
-                        evaluation_invalid_input(
-                            format!("unknown artifact '{artifact}' in artifact.link"),
-                            operation.origin.clone(),
-                        )
-                    })?;
+                let artifact_id = declared
+                    .find(
+                        artifact,
+                        "unknown artifact",
+                        " in artifact.link",
+                        &operation.origin,
+                    )?
+                    .artifact_id;
                 api.artifact_link_system_library(artifact_id, request.clone());
             }
             BuildEvaluationOperationKind::ArtifactImport {
                 artifact,
                 module_name,
             } => {
-                let artifact_id = artifact_names
-                    .get(artifact)
-                    .map(|h: &crate::api::BuildArtifactHandle| h.artifact_id)
-                    .ok_or_else(|| {
-                        evaluation_invalid_input(
-                            format!("unknown artifact '{artifact}' in artifact.import"),
-                            operation.origin.clone(),
-                        )
-                    })?;
+                let artifact_id = declared
+                    .find(
+                        artifact,
+                        "unknown artifact",
+                        " in artifact.import",
+                        &operation.origin,
+                    )?
+                    .artifact_id;
                 let module_id = if let Some(module_id) = module_names.get(module_name).copied() {
                     module_id
                 } else if let Some((alias, query_name)) =
@@ -721,30 +773,28 @@ pub fn evaluate_build_plan(
                 artifact,
                 relative_path,
             } => {
-                let artifact_id = artifact_names
-                    .get(artifact)
-                    .map(|h: &crate::api::BuildArtifactHandle| h.artifact_id)
-                    .ok_or_else(|| {
-                        BuildEvaluationError::new(
-                            crate::eval::BuildEvaluationErrorKind::InvalidInput,
-                            format!("unknown artifact '{artifact}' in artifact.add_asm"),
-                        )
-                    })?;
+                let artifact_id = declared
+                    .find(
+                        artifact,
+                        "unknown artifact",
+                        " in artifact.add_asm",
+                        &operation.origin,
+                    )?
+                    .artifact_id;
                 api.artifact_add_asm(artifact_id, relative_path.clone());
             }
             BuildEvaluationOperationKind::ArtifactAddGenerated {
                 artifact,
                 generated_name,
             } => {
-                let artifact_id = artifact_names
-                    .get(artifact)
-                    .map(|h: &crate::api::BuildArtifactHandle| h.artifact_id)
-                    .ok_or_else(|| {
-                        evaluation_invalid_input(
-                            format!("unknown artifact '{artifact}' in artifact.add_generated"),
-                            operation.origin.clone(),
-                        )
-                    })?;
+                let artifact_id = declared
+                    .find(
+                        artifact,
+                        "unknown artifact",
+                        " in artifact.add_generated",
+                        &operation.origin,
+                    )?
+                    .artifact_id;
                 let gen_id = generated_names.get(generated_name).copied().ok_or_else(|| {
                     evaluation_invalid_input(
                         format!("unknown generated file '{generated_name}' in artifact.add_generated"),
@@ -757,15 +807,14 @@ pub fn evaluate_build_plan(
                 artifact,
                 request: c_import,
             } => {
-                let artifact_id = artifact_names
-                    .get(artifact)
-                    .map(|handle: &crate::api::BuildArtifactHandle| handle.artifact_id)
-                    .ok_or_else(|| {
-                        evaluation_invalid_input(
-                            format!("unknown artifact '{artifact}' in artifact.add_c_import"),
-                            operation.origin.clone(),
-                        )
-                    })?;
+                let artifact_id = declared
+                    .find(
+                        artifact,
+                        "unknown artifact",
+                        " in artifact.add_c_import",
+                        &operation.origin,
+                    )?
+                    .artifact_id;
                 let mut c_import = c_import.clone();
                 c_import.target = c_import
                     .target
@@ -788,15 +837,14 @@ pub fn evaluate_build_plan(
                 major,
                 minor,
             } => {
-                let artifact_id = artifact_names
-                    .get(artifact)
-                    .map(|handle: &crate::api::BuildArtifactHandle| handle.artifact_id)
-                    .ok_or_else(|| {
-                        evaluation_invalid_input(
-                            format!("unknown artifact '{artifact}' in artifact.set_abi_version"),
-                            operation.origin.clone(),
-                        )
-                    })?;
+                let artifact_id = declared
+                    .find(
+                        artifact,
+                        "unknown artifact",
+                        " in artifact.set_abi_version",
+                        &operation.origin,
+                    )?
+                    .artifact_id;
                 api.graph_mut()
                     .set_artifact_abi_version(artifact_id, *major, *minor);
             }
@@ -808,15 +856,14 @@ pub fn evaluate_build_plan(
                 handle_role,
                 destroy,
             } => {
-                let artifact_id = artifact_names
-                    .get(artifact)
-                    .map(|handle: &crate::api::BuildArtifactHandle| handle.artifact_id)
-                    .ok_or_else(|| {
-                        evaluation_invalid_input(
-                            format!("unknown artifact '{artifact}' in artifact.add_abi_export"),
-                            operation.origin.clone(),
-                        )
-                    })?;
+                let artifact_id = declared
+                    .find(
+                        artifact,
+                        "unknown artifact",
+                        " in artifact.add_abi_export",
+                        &operation.origin,
+                    )?
+                    .artifact_id;
                 api.graph_mut().add_artifact_abi_export(
                     artifact_id,
                     crate::graph::BuildAbiExport {
