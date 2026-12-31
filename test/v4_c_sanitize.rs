@@ -367,6 +367,7 @@ fn the_surfaces_added_after_m5_are_clean_under_sanitizers() {
         ("v4_c_export_module", "all module checks passed"),
         ("v4_c_export_buffers", "all buffer checks passed"),
         ("v4_c_export_values", "all value checks passed"),
+        ("v4_c_export_direct", "all direct checks passed"),
     ] {
         let prefix = build_example(fixture.path(), example);
         let (ok, output) = run_sanitized(

@@ -1380,6 +1380,7 @@ const BASELINED_EXPORTS: &[&str] = &[
     "v4_c_export_module",
     "v4_c_export_buffers",
     "v4_c_export_values",
+    "v4_c_export_direct",
     "v4_c_record",
     "v4_c_string_view",
     "v4_c_differential",

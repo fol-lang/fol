@@ -220,6 +220,12 @@ const SHAPES: &[Shape] = &[
             "importing named aggregates",
         ],
     },
+    Shape {
+        example: "v4_c_roundtrip_values",
+        kind: Kind::Crossing,
+        documented_as: &["a struct the provider fills through a pointer"],
+        retired: &[],
+    },
     // M11: handles and callbacks outbound. The exclusion it retired outlived
     // it in the README until the M16 audit.
     Shape {
@@ -242,6 +248,14 @@ const SHAPES: &[Shape] = &[
         example: "v4_c_export_values",
         kind: Kind::Crossing,
         documented_as: &["a borrowed value, by address"],
+        retired: &[],
+    },
+    Shape {
+        example: "v4_c_export_direct",
+        kind: Kind::Crossing,
+        documented_as: &[
+            "a C function that returns its result, for a host that fixed the signature",
+        ],
         retired: &[],
     },
     Shape {

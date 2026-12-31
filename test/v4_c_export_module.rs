@@ -214,6 +214,79 @@ fn check_refuses_constants_and_c_strings_that_do_not_exist() {
     }
 }
 
+#[test]
+fn a_plugin_has_the_signatures_that_its_host_fixed() {
+    run_example("v4_c_export_direct", "all direct checks passed");
+    let fixture = TempFixture::new("fol_v4_direct");
+    let root = fixture.path().join("plugin");
+    copy_tree(&repo_root().join("examples/v4_c_export_direct"), &root);
+    let (ok, text) = folc(&root, "build");
+    assert!(ok, "{text}");
+    let header = installed(&root, "include/v4_c_export_direct.h");
+    for signature in [
+        "\nint32_t plugin_init(const fol_config_t *config);",
+        "\nfol_voice_t *plugin_voice_open(const char *name);",
+        "\nvoid plugin_nudge(fol_point_t *point);",
+        "\nfol_opt_i32_t plugin_half(int32_t value);",
+    ] {
+        assert!(header.contains(signature), "{signature}\n{header}");
+    }
+    let manifest = "share/fol/abi/v4_c_export_direct.folabi.json";
+    let direct = root.join("direct.json");
+    std::fs::write(&direct, installed(&root, manifest)).unwrap();
+    change(
+        &root.join("build.fol"),
+        "prefix = \"plugin_\", style = \"direct\"",
+        "prefix = \"plugin_\"",
+    );
+    let (ok, text) = folc(&root, "build");
+    assert!(ok, "{text}");
+    let output = Command::new(env!("CARGO_BIN_EXE_folc"))
+        .args(["tool", "abi", "check", "--baseline"])
+        .arg(&direct)
+        .arg("--candidate")
+        .arg(root.join(".fol/install").join(manifest))
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "another style is another ABI");
+}
+
+#[test]
+fn check_refuses_what_a_direct_export_cannot_say() {
+    let cases = [
+        (
+            "style = \"direct\", c_string",
+            "style = \"plain\", c_string",
+            "a style is status or direct, not 'plain'",
+        ),
+        (
+            "routine = \"voice_open\"",
+            "routine = \"tuned\"",
+            "has no place for what the routine reports",
+        ),
+        (
+            "style = \"direct\", c_string",
+            "style = \"direct\", buffer_mode = \"caller\", c_string",
+            "needs the status that style",
+        ),
+    ];
+    let more = "fun[exp] tuned(name: str): i32 / str = {\n    if (.len(name) == 0) { report name; }\n    return 1;\n};\n";
+    let fixture = TempFixture::new("fol_v4_direct_refused");
+    for (index, (from, to, expected)) in cases.into_iter().enumerate() {
+        let root = fixture.path().join(index.to_string());
+        copy_tree(&repo_root().join("examples/v4_c_export_direct"), &root);
+        append(&root.join("abi/lib.fol"), more);
+        change(
+            &root.join("build.fol"),
+            "prefix = \"plugin_\",",
+            "prefix = \"plugin_\", exclude = { \"tuned\" },",
+        );
+        change(&root.join("build.fol"), from, to);
+        let (ok, text) = folc(&root, "check");
+        assert!(!ok && text.contains(expected), "{to}\n{text}");
+    }
+}
+
 /// Lists that have no C form are refused with the reason.
 #[test]
 fn check_refuses_lists_that_c_cannot_read() {

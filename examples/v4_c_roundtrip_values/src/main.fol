@@ -1,0 +1,29 @@
+// A FOL program that lends its records to a FOL library through C, and gets
+// values back that may be missing.
+use std: pkg = {"std"};
+use values: pkg = {"values"};
+
+fun[] shown(value: i32): str = {
+    var wide: int = .widen(value);
+    return .int_to_str(wide);
+};
+
+pro[] main(): non = {
+    var here: values::fol_body_t = { x = 0.0, y = 0.0, alive = 1, hits = { 0, 0, 0 } };
+    var[mut] there: values::fol_body_t = { x = 3.0, y = 4.0, alive = 1, hits = { 1, 2, 3 } };
+    var far: f64 = values::distance([bor]here, [bor]there) || 0.0;
+    std::io::echo_str("distance " + .float_to_str(far, 1));
+
+    var moved: i32 = values::advance([mut, bor]there, 2.0);
+    std::io::echo_str("status " + shown(moved) + ", x " + .float_to_str(there.x, 1));
+
+    var given: values::fol_opt_i32_t = { has_value = 1, value = 4 };
+    var missing: values::fol_opt_i32_t = { has_value = 0, value = 4 };
+    std::io::echo_str("given " + shown(values::or_else(given, 7) || 0));
+    std::io::echo_str("missing " + shown(values::or_else(missing, 7) || 0));
+
+    var[mut] found: values::fol_opt_body_t = { has_value = 0, value = here };
+    var asked: i32 = values::body_at(1, [mut, bor]found);
+    std::io::echo_str("status " + shown(asked) + ", y " + .float_to_str(found.value.y, 1));
+    return;
+};
