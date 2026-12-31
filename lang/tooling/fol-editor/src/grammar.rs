@@ -120,6 +120,11 @@ fn lhs_expr() -> Rule {
     choice([sym("expr_atom"), sym("unary_expr"), sym("ownership_op")])
 }
 
+/// A declaration word that is an ordinary name where a value is read.
+fn contextual_name() -> Rule {
+    alias(sym("contextual_name"), "identifier")
+}
+
 struct GrammarSpec {
     rules: Vec<(&'static str, Rule)>,
     extras: Vec<Rule>,
@@ -350,6 +355,7 @@ fn add_shared_helpers(g: &mut GrammarSpec) {
         "_container_receiver",
         choice([
             sym("identifier"),
+            contextual_name(),
             sym("qualified_path"),
             sym("field_access"),
             sym("channel_access"),
@@ -455,10 +461,7 @@ fn add_declaration_rules(g: &mut GrammarSpec) {
             s("]"),
         ]),
     );
-    g.rule(
-        "_use_names",
-        sep1(field("name", sym("_ident_or_quoted")), s(",")),
-    );
+    g.rule("_use_names", sep1(field("name", sym("_any_name")), s(",")));
     g.rule(
         "_use_targets",
         prec_right(
@@ -734,7 +737,7 @@ fn add_declaration_rules(g: &mut GrammarSpec) {
             seq([
                 s("def"),
                 opt(field("modifiers", sym("decl_modifiers"))),
-                field("name", sym("_ident_or_quoted")),
+                field("name", sym("_any_name")),
                 opt(sym("params")),
                 s(":"),
                 field("def_type", sym("type_expr")),
@@ -749,7 +752,7 @@ fn add_declaration_rules(g: &mut GrammarSpec) {
             seq([
                 s("seg"),
                 opt(field("modifiers", sym("decl_modifiers"))),
-                field("name", sym("_ident_or_quoted")),
+                field("name", sym("_any_name")),
                 s(":"),
                 field("seg_type", sym("type_expr")),
                 opt(seq([s("="), sym("module_scope")])),
@@ -931,7 +934,7 @@ fn add_declaration_rules(g: &mut GrammarSpec) {
     g.rule("params", seq([s("("), opt(sym("_param_list")), s(")")]));
     g.rule(
         "_param_names",
-        sep1(field("name", sym("_ident_or_quoted")), s(",")),
+        sep1(field("name", sym("_any_name")), s(",")),
     );
     g.rule(
         "_param_default",
@@ -1690,6 +1693,7 @@ fn add_statement_rules(g: &mut GrammarSpec) {
                 choice([
                     sym("channel_access"),
                     sym("identifier"),
+                    contextual_name(),
                     sym("qualified_path"),
                 ]),
             ),
@@ -2071,7 +2075,7 @@ fn add_expression_rules(g: &mut GrammarSpec) {
             sym("nil_literal"),
             sym("get_expr"),
             sym("do_expr"),
-            alias(sym("log_value"), "identifier"),
+            contextual_name(),
             sym("template_expr"),
             sym("immediate_invoke_expr"),
             sym("while_stmt"),
@@ -2132,7 +2136,7 @@ fn add_expression_rules(g: &mut GrammarSpec) {
     g.rule(
         "routine_capture",
         seq([
-            field("binding", sym("identifier")),
+            field("binding", choice([sym("identifier"), contextual_name()])),
             opt(seq([
                 s("["),
                 opt(seq([field("mutability", s("mut")), s(",")])),
@@ -2201,7 +2205,7 @@ fn add_expression_rules(g: &mut GrammarSpec) {
     g.rule(
         "named_call_arg",
         seq([
-            field("name", sym("identifier")),
+            field("name", choice([sym("identifier"), contextual_name()])),
             s("="),
             field("value", sym("expr")),
         ]),
@@ -2238,6 +2242,7 @@ fn add_expression_rules(g: &mut GrammarSpec) {
                     "receiver",
                     choice([
                         sym("identifier"),
+                        contextual_name(),
                         sym("qualified_path"),
                         sym("field_access"),
                         sym("self_expr"),
@@ -2249,7 +2254,7 @@ fn add_expression_rules(g: &mut GrammarSpec) {
                     ]),
                 ),
                 s("."),
-                field("field", sym("_ident_or_quoted")),
+                field("field", sym("_any_name")),
             ]),
         ),
     );
@@ -2262,6 +2267,7 @@ fn add_expression_rules(g: &mut GrammarSpec) {
                     "channel",
                     choice([
                         sym("identifier"),
+                        contextual_name(),
                         sym("qualified_path"),
                         sym("field_access"),
                     ]),
@@ -2322,7 +2328,7 @@ fn add_expression_rules(g: &mut GrammarSpec) {
     g.rule(
         "field_init",
         seq([
-            field("name", sym("identifier")),
+            field("name", choice([sym("identifier"), contextual_name()])),
             s("="),
             field("value", sym("expr")),
         ]),
@@ -2454,6 +2460,7 @@ fn add_expression_rules(g: &mut GrammarSpec) {
                     "receiver",
                     choice([
                         sym("identifier"),
+                        contextual_name(),
                         sym("qualified_path"),
                         sym("field_access"),
                         sym("index_access"),
@@ -2495,7 +2502,11 @@ fn add_token_rules(g: &mut GrammarSpec) {
     g.rule("await_expr", s("await"));
     g.rule("get_expr", s("get"));
     g.rule("do_expr", s("do"));
-    g.rule("log_value", s("log"));
+    // At the start of a statement these words always open a declaration.
+    g.rule(
+        "contextual_name",
+        prec(-1, choice([s("seg"), s("def"), s("log"), s("use")])),
+    );
     g.rule(
         "keyword_name",
         choice([s("get"), s("do"), s("use"), s("seg"), s("def"), s("log")]),
@@ -2544,7 +2555,6 @@ fn add_conflicts(g: &mut GrammarSpec) {
         &["stmt", "_expr_list"],
         &["get_expr", "keyword_name"],
         &["do_expr", "keyword_name"],
-        &["log_value", "keyword_name"],
         &["stmt", "inquiry_body"],
         &["generic_params", "params"],
         &["_var_entry"],

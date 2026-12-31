@@ -31,7 +31,7 @@
 (binder_group name: (identifier) @local.definition)
 (typ_decl name: [(identifier) (string_literal) (raw_string_literal) (char_literal)] @local.definition.type)
 (ali_decl name: [(identifier) (string_literal) (raw_string_literal) (char_literal)] @local.definition.type)
-(param name: [(identifier) (string_literal) (raw_string_literal) (char_literal)] @local.definition)
+(param name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @local.definition)
 (var_decl (typed_binding name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @local.definition))
 (con_decl (typed_binding name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @local.definition))
 (lab_decl (typed_binding name: [(identifier) (string_literal) (raw_string_literal) (keyword_name) (char_literal)] @local.definition))
