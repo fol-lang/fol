@@ -2030,7 +2030,10 @@ fn add_expression_rules(g: &mut GrammarSpec) {
                     sym("_comma_or_semi"),
                 ),
                 s("]"),
-                field("operand", choice([sym("expr_atom"), sym("ownership_op")])),
+                field(
+                    "operand",
+                    choice([sym("expr_atom"), sym("unary_expr"), sym("ownership_op")]),
+                ),
             ]),
         ),
     );

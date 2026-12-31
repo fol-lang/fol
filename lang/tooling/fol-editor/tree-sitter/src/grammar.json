@@ -7465,6 +7465,10 @@
                 },
                 {
                   "type": "SYMBOL",
+                  "name": "unary_expr"
+                },
+                {
+                  "type": "SYMBOL",
                   "name": "ownership_op"
                 }
               ]
