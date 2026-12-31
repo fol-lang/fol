@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.9.5] - 2026-12-31
+## [0.10.0] - 2026-12-31
 
 ### <!-- 0 -->⛰️  Features
 
@@ -56,6 +56,7 @@
 
 ### <!-- 3 -->📚 Documentation
 
+- [**breaking**] List what 0.10 breaks and renames
 - Say what a contained panic finalizes
 - Correct the editor chapters
 - Explain package versions and the lock
@@ -85,7 +86,7 @@
 
 ### <!-- 7 -->⚙️ Miscellaneous Tasks
 
-- Sync docs and grammar for v0.9.5
+- Sync docs and grammar for v0.10.0
 - Merge std and runtime leftovers
 - Merge compiler and build fixes
 - Merge language server fixes
