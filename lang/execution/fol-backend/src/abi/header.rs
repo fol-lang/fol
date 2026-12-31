@@ -5,7 +5,8 @@
 //! checked against `examples/v4_contract_header/demo.h`.
 
 use fol_abi::{
-    AbiErrorContract, AbiResultPlace, AbiType, AbiTypeId, AbiTypeTable, ResolvedAbiSurface,
+    AbiErrorContract, AbiResultPlace, AbiScalar, AbiType, AbiTypeId, AbiTypeTable,
+    ResolvedAbiSurface,
 };
 
 /// The include guard for an artifact, per section 4.16.
@@ -42,6 +43,7 @@ fn c_type(table: &AbiTypeTable, id: AbiTypeId) -> String {
         // it back, and cannot read through it. The domain *is* the identity,
         // so two domains are two C types and the compiler keeps them apart.
         Some(AbiType::OpaqueHandle { name }) => format!("{} *", c_handle_name(name)),
+        Some(AbiType::CString { .. }) => "const char *".to_string(),
         Some(AbiType::Optional { value }) => match table.get(*value) {
             Some(AbiType::OpaqueHandle { .. }) => c_type(table, *value),
             _ => table.c_span_name(id).unwrap_or_default(),
@@ -193,6 +195,67 @@ fn render_releases(surface: &ResolvedAbiSurface) -> String {
             c_type(table, release.type_id)
         ));
     }
+    out
+}
+
+/// The constants, behind everything that a macro could change.
+fn render_constants(surface: &ResolvedAbiSurface) -> String {
+    let table = &surface.interface.types;
+    let mut constants: Vec<_> = surface.interface.constants.iter().collect();
+    constants.sort_by(|left, right| left.name.cmp(&right.name));
+    let mut out = String::new();
+    for constant in constants {
+        let value = c_literal(table.get(constant.type_id), &constant.value);
+        out.push_str(&format!("#define {} {value}\n", constant.name));
+    }
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out
+}
+
+/// A value as C writes it, with the type that the constant has.
+fn c_literal(ty: Option<&AbiType>, value: &str) -> String {
+    let scalar = match ty {
+        Some(AbiType::Scalar(scalar)) => *scalar,
+        _ => return c_text_literal(value),
+    };
+    let signed = |literal: String, is_negative: bool| match is_negative {
+        true => format!("(-{literal})"),
+        false => literal,
+    };
+    let digits = value.trim_start_matches('-');
+    let is_negative = value.starts_with('-');
+    match scalar {
+        AbiScalar::Bool => if value == "true" { "1" } else { "0" }.to_string(),
+        AbiScalar::Char => format!("UINT32_C({value})"),
+        AbiScalar::Float(fol_types::FloatWidth::F32) => signed(format!("{digits}f"), is_negative),
+        AbiScalar::Float(_) => signed(digits.to_string(), is_negative),
+        // C has no literal for the lowest number: its digits alone are too big.
+        AbiScalar::Int(_) if value == i64::MIN.to_string() => {
+            format!("(-INT64_C({}) - 1)", i64::MAX)
+        }
+        AbiScalar::Int(width) => {
+            let bits = width.bits().unwrap_or(64);
+            let sign = if width.is_signed() { "" } else { "U" };
+            signed(format!("{sign}INT{bits}_C({digits})"), is_negative)
+        }
+    }
+}
+
+/// Text in quotes. Every byte that is not a plain character is three octal
+/// digits, which cannot run into the next one.
+fn c_text_literal(text: &str) -> String {
+    let mut out = String::from("\"");
+    for byte in text.bytes() {
+        match byte {
+            b'"' | b'\\' => out.extend(['\\', char::from(byte)]),
+            b'?' => out.push_str("\\?"),
+            b' '..=b'~' => out.push(char::from(byte)),
+            _ => out.push_str(&format!("\\{byte:03o}")),
+        }
+    }
+    out.push('"');
     out
 }
 
@@ -509,6 +572,14 @@ pub fn render_header(surface: &ResolvedAbiSurface) -> String {
             );
         }
         for parameter in &routine.parameters {
+            if let Some(AbiType::CString { .. }) = table.get(parameter.type_id) {
+                let name = escape_c_ident(&parameter.name);
+                out.push_str(&format!(
+                    "/* `{name}` is UTF-8 with a zero at its end. */\n"
+                ));
+            }
+        }
+        for parameter in &routine.parameters {
             if let Some(AbiType::Pointer {
                 mutability: fol_abi::AbiMutability::Mutable,
                 ..
@@ -592,6 +663,7 @@ pub fn render_header(surface: &ResolvedAbiSurface) -> String {
     }
 
     out.push_str(&render_releases(surface));
+    out.push_str(&render_constants(surface));
     out.push_str(&format!("#endif /* {guard} */\n"));
     out
 }

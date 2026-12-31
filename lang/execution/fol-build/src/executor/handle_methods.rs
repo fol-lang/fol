@@ -2051,7 +2051,11 @@ impl BuildBodyExecutor {
             ExecValue::Artifact(artifact)
                 if matches!(
                     method,
-                    "set_abi_version" | "add_abi_export" | "add_abi_handles" | "export_abi_module"
+                    "set_abi_version"
+                        | "add_abi_export"
+                        | "add_abi_const"
+                        | "add_abi_handles"
+                        | "export_abi_module"
                 ) =>
             {
                 let [config] = args else {

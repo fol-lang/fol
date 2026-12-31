@@ -2398,7 +2398,9 @@ fn build_source_evaluator_keeps_the_module_and_handles_offered_to_c() {
     };
     let found = evaluate(
         "lib.add_abi_handles({ Hasher = { type = \"Hasher\", destroy = \"hasher_free\" } });\n    \
-         lib.export_abi_module({ prefix = \"h_\", module = \"sha\", exclude = { \"probe\" } });",
+         lib.export_abi_module({ prefix = \"h_\", module = \"sha\", exclude = { \"probe\" } });\n    \
+         lib.add_abi_const({ constant = \"LIMIT\", symbol = \"H_LIMIT\" });\n    \
+         lib.add_abi_export({ routine = \"f\", symbol = \"f\", c_string = { \"a\" } });",
     )
     .expect("the build program should evaluate")
     .expect("a build program is there");
@@ -2410,6 +2412,9 @@ fn build_source_evaluator_keeps_the_module_and_handles_offered_to_c() {
     assert_eq!(offered.modules[0].prefix, "h_");
     assert_eq!(offered.modules[0].module.as_deref(), Some("sha"));
     assert_eq!(offered.modules[0].exclude, ["probe"]);
+    assert_eq!(offered.constants[0].constant, "LIMIT");
+    assert_eq!(offered.constants[0].symbol, "H_LIMIT");
+    assert_eq!(offered.exports[0].c_strings, ["a"]);
 
     for (more, expected) in [
         (
@@ -2424,7 +2429,11 @@ fn build_source_evaluator_keeps_the_module_and_handles_offered_to_c() {
             "lib.add_abi_handles({ H = { type = \"H\" } });",
             "handle 'H' needs a string 'destroy'",
         ),
-        ("lib.add_abi_handles(\"H\");", "must be a record"),
+        ("lib.add_abi_handles(\"H\");", "expected one config record"),
+        (
+            "lib.add_abi_const({ constant = \"LIMIT\" });",
+            "missing string field 'symbol'",
+        ),
     ] {
         let error = evaluate(more).expect_err(more).to_string();
         assert!(error.contains(expected), "{more}: {error}");

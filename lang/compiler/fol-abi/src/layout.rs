@@ -87,9 +87,10 @@ fn size_and_align_inner(
             let bytes = scalar_bytes(*scalar);
             Ok((bytes, bytes))
         }
-        AbiType::Pointer { .. } | AbiType::OpaqueHandle { .. } | AbiType::Callback { .. } => {
-            Ok((8, 8))
-        }
+        AbiType::Pointer { .. }
+        | AbiType::OpaqueHandle { .. }
+        | AbiType::CString { .. }
+        | AbiType::Callback { .. } => Ok((8, 8)),
         // Each is a pointer and a length.
         AbiType::BorrowedString
         | AbiType::BorrowedSlice { .. }

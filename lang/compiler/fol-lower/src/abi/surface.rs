@@ -34,29 +34,32 @@ pub(super) fn c_name_part(raw: &str) -> String {
     raw.replace(|ch: char| !ch.is_ascii_alphanumeric(), "_")
 }
 
-/// Finds a routine by its name or path. One of the program's own package comes
-/// before one of a package it uses, and a name that several share finds none.
-pub fn find_exported_routine<'a>(
+/// Finds a declaration by its name or path. One of the program's own package
+/// comes before one of a package it uses, and a name that several share finds
+/// none.
+pub(super) fn find_by_path<'a, T>(
     workspace: &'a LoweredWorkspace,
     path: &str,
-) -> Option<(&'a LoweredPackage, &'a LoweredRoutine)> {
+    declared: impl Fn(&'a LoweredPackage) -> Vec<(&'a str, Option<fol_resolver::SourceUnitId>, &'a T)>,
+) -> Option<(&'a LoweredPackage, &'a T)> {
     let name = path.rsplit("::").next().unwrap_or(path);
     let named = |package: &'a LoweredPackage| {
-        let routines = package.routine_decls.values();
-        routines
-            .filter(move |routine| routine.name == name)
-            .map(move |routine| (package, routine))
+        let mut found = declared(package);
+        found.retain(|(own, ..)| *own == name);
+        found
+            .into_iter()
+            .map(move |(_, unit, one)| (package, unit, one))
     };
-    let has_path = |(package, routine): &(&LoweredPackage, &LoweredRoutine)| {
+    let has_path = |(package, unit, _): &(&LoweredPackage, Option<_>, &T)| {
         let mut units = package.source_units.iter();
-        let unit = units.find(|unit| Some(unit.source_unit_id) == routine.source_unit_id);
+        let unit = units.find(|source| Some(source.source_unit_id) == *unit);
         let namespace = unit.map_or("", |unit| unit.namespace.as_str());
         let full = format!("{namespace}::{name}");
         let own = full.strip_prefix(&format!("{}::", package.identity.display_name));
         path == full || own == Some(path)
     };
     let only = |found: Vec<_>| match found[..] {
-        [one] => Some(one),
+        [(package, _, one)] => Some((package, one)),
         _ => None,
     };
     let own = || named(workspace.entry_package());
@@ -65,6 +68,19 @@ pub fn find_exported_routine<'a>(
         .or_else(|| only(all().filter(has_path).collect()))
         .or_else(|| only(own().collect()))
         .or_else(|| only(all().collect()))
+}
+
+/// Finds a routine by its name or path.
+pub fn find_exported_routine<'a>(
+    workspace: &'a LoweredWorkspace,
+    path: &str,
+) -> Option<(&'a LoweredPackage, &'a LoweredRoutine)> {
+    find_by_path(workspace, path, |package| {
+        let routines = package.routine_decls.values();
+        routines
+            .map(|routine| (routine.name.as_str(), routine.source_unit_id, routine))
+            .collect()
+    })
 }
 
 /// The names that the header gives a routine's parameters: those of the source,
@@ -221,7 +237,7 @@ pub fn project_surface(
     set: &ExportSet,
 ) -> Result<fol_abi::ForeignInterfaceTemplate, Vec<AbiProblem>> {
     let records = record_declarations(workspace);
-    let projection = project_exports(
+    let mut projection = project_exports(
         workspace.type_table(),
         &records,
         &set.exports,
@@ -230,7 +246,12 @@ pub fn project_surface(
         |path| resolve_signature(workspace, path),
     );
     if projection.is_clean() {
-        return Ok(projection.template);
+        let problems =
+            super::constants::add_constants(workspace, &set.constants, &mut projection.template);
+        return match problems.is_empty() {
+            true => Ok(projection.template),
+            false => Err(problems),
+        };
     }
     let problem_of = |found: &fol_abi::AbiClassification| {
         // The path starts with the routine and goes on with the position in it.

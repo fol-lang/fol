@@ -1677,6 +1677,10 @@ fn validate_direct_abi_type(
             fol_abi::AbiScalar::Float(_) | fol_abi::AbiScalar::Bool | fol_abi::AbiScalar::Char,
         )) => Ok(()),
         Some(fol_abi::AbiType::Void) if allow_void => Ok(()),
+        Some(fol_abi::AbiType::CString { .. }) if crossing == Crossing::In && top_level => {
+            *needs_runtime = true;
+            Ok(())
+        }
         Some(fol_abi::AbiType::BorrowedString) if crossing != Crossing::Out => {
             *needs_runtime = true;
             Ok(())

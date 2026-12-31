@@ -438,7 +438,12 @@ pub(super) fn classify_abi_type_eightbytes(
             classes[idx] = merge_eightbyte(classes[idx], EightbyteClass::Sse);
             Ok(())
         }
-        Some(AbiType::Scalar(_) | AbiType::OpaqueHandle { .. } | AbiType::Pointer { .. }) => {
+        Some(
+            AbiType::Scalar(_)
+            | AbiType::OpaqueHandle { .. }
+            | AbiType::Pointer { .. }
+            | AbiType::CString { .. },
+        ) => {
             let idx = (base_off / 8) as usize;
             classes[idx] = merge_eightbyte(classes[idx], EightbyteClass::Integer);
             Ok(())
@@ -869,7 +874,10 @@ fn emit_export_wrapper_pair(
                 ..
             }) => WriteBack::Value(*target),
             Some(
-                AbiType::BorrowedSlice { .. } | AbiType::BorrowedString | AbiType::Pointer { .. },
+                AbiType::BorrowedSlice { .. }
+                | AbiType::BorrowedString
+                | AbiType::CString { .. }
+                | AbiType::Pointer { .. },
             ) => WriteBack::Nothing,
             _ => continue,
         };
@@ -2087,18 +2095,9 @@ pub(super) fn emit_inbound_validate(
             b.jcc_label("je", invalid_lbl);
             Ok(())
         }
-        Some(AbiType::BorrowedString) => {
+        Some(ty @ (AbiType::BorrowedString | AbiType::CString { .. })) => {
             let ok_lbl = b.fresh_label("str_val_ok");
-            b.emit2(
-                "mov",
-                Operand::Reg(reg64(RDI)),
-                Operand::Mem(mem_base(RBX, 0, Some(64))),
-            );
-            b.emit2(
-                "mov",
-                Operand::Reg(reg64(RSI)),
-                Operand::Mem(mem_base(RBX, 8, Some(64))),
-            );
+            emit_load_text(b, ty, Some(invalid_lbl));
             b.emit2("test", Operand::Reg(reg64(RSI)), Operand::Reg(reg64(RSI)));
             b.jcc_label("jz", ok_lbl.clone());
             b.jcc_label("js", invalid_lbl);
@@ -2200,6 +2199,35 @@ pub(super) fn emit_inbound_validate(
     }
 }
 
+/// Loads the text at `RBX` as an address in `RDI` and a length in `RSI`. A C
+/// string is counted up to its zero, and one with a null address is `invalid`.
+fn emit_load_text(b: &mut FnBuilder, ty: &AbiType, invalid: Option<&str>) {
+    let address = Operand::Mem(mem_base(RBX, 0, Some(64)));
+    b.emit2("mov", Operand::Reg(reg64(RDI)), address);
+    if !matches!(ty, AbiType::CString { .. }) {
+        let length = Operand::Mem(mem_base(RBX, 8, Some(64)));
+        b.emit2("mov", Operand::Reg(reg64(RSI)), length);
+        return;
+    }
+    if let Some(invalid) = invalid {
+        b.emit2("test", Operand::Reg(reg64(RDI)), Operand::Reg(reg64(RDI)));
+        b.jcc_label("jz", invalid);
+    }
+    let (next, end) = (b.fresh_label("cstr_next"), b.fresh_label("cstr_end"));
+    b.mov_rr(RSI, RDI);
+    b.label(next.clone());
+    b.emit2(
+        "cmp",
+        Operand::Mem(mem_base(RSI, 0, Some(8))),
+        Operand::Imm(0),
+    );
+    b.jcc_label("je", end.clone());
+    b.emit2("add", Operand::Reg(reg64(RSI)), Operand::Imm(1));
+    b.jmp_label(next);
+    b.label(end);
+    b.emit2("sub", Operand::Reg(reg64(RSI)), Operand::Reg(reg64(RDI)));
+}
+
 /// The type of the value that an optional may hold.
 fn optional_value_type(ctx: &ModuleContext<'_>, id: LoweredTypeId) -> BackendResult<LoweredTypeId> {
     let resolved = ctx.layout.resolve_type_id(id)?;
@@ -2245,19 +2273,10 @@ fn emit_inbound_convert(
             b.emit_copy_bytes(R12, RBX, 4);
             Ok(())
         }
-        Some(AbiType::BorrowedString) => {
+        Some(ty @ (AbiType::BorrowedString | AbiType::CString { .. })) => {
             let empty_lbl = b.fresh_label("str_empty");
             let done_lbl = b.fresh_label("str_done");
-            b.emit2(
-                "mov",
-                Operand::Reg(reg64(RDI)),
-                Operand::Mem(mem_base(RBX, 0, Some(64))),
-            );
-            b.emit2(
-                "mov",
-                Operand::Reg(reg64(RSI)),
-                Operand::Mem(mem_base(RBX, 8, Some(64))),
-            );
+            emit_load_text(b, ty, None);
             b.emit2("test", Operand::Reg(reg64(RSI)), Operand::Reg(reg64(RSI)));
             b.jcc_label("jz", empty_lbl.clone());
             b.mov_ri(RDX, 0);

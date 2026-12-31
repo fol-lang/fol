@@ -4,7 +4,9 @@
 use super::surface::find_exported_routine;
 use super::AbiHandleDomain;
 use crate::{LoweredPackage, LoweredRoutine, LoweredTypeId, LoweredWorkspace};
-use fol_abi::{ExportRequest, HandleDeclaration, ModuleDeclaration, SurfaceDeclaration};
+use fol_abi::{
+    ConstantDeclaration, ExportRequest, HandleDeclaration, ModuleDeclaration, SurfaceDeclaration,
+};
 use fol_diagnostics::{Diagnostic, DiagnosticLocation, ToDiagnostic};
 use fol_parser::ast::SyntaxOrigin;
 
@@ -15,6 +17,7 @@ pub struct ExportSet {
     pub minor: u32,
     pub exports: Vec<ExportRequest>,
     pub handles: Vec<AbiHandleDomain>,
+    pub constants: Vec<ConstantDeclaration>,
     /// What the names of generated routines start with.
     pub prefix: String,
 }
@@ -28,7 +31,7 @@ pub struct AbiProblem {
 }
 
 impl AbiProblem {
-    fn new(message: String) -> Self {
+    pub(super) fn new(message: String) -> Self {
         Self {
             code: "A1001",
             message,
@@ -262,6 +265,7 @@ pub fn expand_exports(
         minor,
         exports,
         handles,
+        constants: declared.constants.clone(),
         prefix,
     })
 }

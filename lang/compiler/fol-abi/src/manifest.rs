@@ -302,9 +302,27 @@ pub fn canonical_interface_json(surface: &ResolvedAbiSurface) -> String {
         true => String::new(),
         false => format!("\"releases\":[{}],", releases.join(",")),
     };
+    let mut constants: Vec<&crate::interface::AbiConstant> =
+        surface.interface.constants.iter().collect();
+    constants.sort_by(|left, right| left.name.cmp(&right.name));
+    let constants: Vec<String> = constants
+        .into_iter()
+        .map(|one| {
+            format!(
+                "{{\"name\":{},\"type\":{},\"value\":{}}}",
+                quoted(&one.name),
+                one.type_id.0,
+                quoted(&one.value)
+            )
+        })
+        .collect();
+    let constants = match constants.is_empty() {
+        true => String::new(),
+        false => format!("\"constants\":[{}],", constants.join(",")),
+    };
 
     format!(
-        "{{\"abi\":{{\"major\":{},\"minor\":{}}},\"artifact\":{},{releases}\"routines\":[{routines}],\
+        "{{\"abi\":{{\"major\":{},\"minor\":{}}},\"artifact\":{},{constants}{releases}\"routines\":[{routines}],\
          \"schema\":{},\"schema_version\":{MANIFEST_SCHEMA_VERSION},\"target\":{},\
          \"types\":[{types}]}}",
         surface.major,
@@ -632,6 +650,19 @@ fn read_surface(value: &JsonValue) -> Result<ResolvedAbiSurface, ManifestError> 
             releases.push(crate::interface::AbiRelease { symbol, type_id });
         }
     }
+    let mut constants = Vec::new();
+    if value.field("constants").is_ok() {
+        for entry in value.array_field("constants")? {
+            let name = entry.string_field("name")?.to_string();
+            let type_id = read_referenced_type(entry.integer_field("type")?, &types, &name)?;
+            let value = entry.string_field("value")?.to_string();
+            constants.push(crate::interface::AbiConstant {
+                name,
+                type_id,
+                value,
+            });
+        }
+    }
     let abi = value.field("abi")?;
     let major = u32::try_from(abi.integer_field("major")?).map_err(|_| {
         ManifestError::Json(JsonError::WrongType {
@@ -654,6 +685,7 @@ fn read_surface(value: &JsonValue) -> Result<ResolvedAbiSurface, ManifestError> 
             types,
             routines,
             releases,
+            constants,
         },
     })
 }
@@ -1066,6 +1098,19 @@ pub fn compare_surfaces(
             return AbiCompatibility::Breaking;
         }
     }
+    // A new value is a minor change, as a version number has one each time.
+    for existing in &baseline.interface.constants {
+        let mut now = candidate.interface.constants.iter();
+        let kept = now
+            .find(|one| one.name == existing.name)
+            .is_some_and(|one| {
+                expand_type(one.type_id, &candidate.interface.types)
+                    == expand_type(existing.type_id, &baseline.interface.types)
+            });
+        if !kept {
+            return AbiCompatibility::Breaking;
+        }
+    }
     AbiCompatibility::MinorCompatible
 }
 
@@ -1266,6 +1311,7 @@ mod tests {
             minor: 2,
             interface: ForeignInterface {
                 releases: Vec::new(),
+                constants: Vec::new(),
                 target: fol_types::ResolvedTarget::resolve("x86_64-linux-gnu").expect("target"),
                 types,
                 routines: vec![ForeignRoutine {

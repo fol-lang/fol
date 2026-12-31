@@ -70,6 +70,10 @@ pub fn abi_inspect_command(
         ));
     }
 
+    for constant in &surface.interface.constants {
+        let ty = c_type(&surface.interface.types, constant.type_id);
+        lines.push(format!("{} = {:?} [{ty}]", constant.name, constant.value));
+    }
     lines.push(format!(
         "interface-fingerprint {}",
         manifest.interface_fingerprint()
@@ -115,7 +119,7 @@ pub fn abi_check_command(
         }
         fol_abi::AbiCompatibility::Identical => "the public surface is unchanged".to_string(),
         fol_abi::AbiCompatibility::MinorCompatible => {
-            "compatible: existing symbols are unchanged and the candidate only adds".to_string()
+            "compatible: what C uses stays as it was".to_string()
         }
         fol_abi::AbiCompatibility::TargetMismatch => format!(
             "target mismatch: the baseline describes {} and the candidate {}",
@@ -212,6 +216,29 @@ fn describe_differences(
         if before != after {
             lines.push(format!("changed {}: {before} -> {after}", routine.symbol));
         }
+    }
+    let constants = |manifest: &fol_abi::AbiManifest| {
+        let interface = &manifest.surface.interface;
+        let named = interface.constants.iter().map(|one| {
+            let written = format!(
+                "{:?} [{}]",
+                one.value,
+                c_type(&interface.types, one.type_id)
+            );
+            (one.name.clone(), written)
+        });
+        named.collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let (before, after) = (constants(baseline), constants(candidate));
+    for (name, value) in &before {
+        match after.get(name) {
+            Some(now) if now == value => {}
+            Some(now) => lines.push(format!("changed {name}: {value} -> {now}")),
+            None => lines.push(format!("removed {name}")),
+        }
+    }
+    for name in after.keys().filter(|name| !before.contains_key(*name)) {
+        lines.push(format!("added {name}"));
     }
     lines
 }

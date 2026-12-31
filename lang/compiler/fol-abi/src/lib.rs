@@ -31,8 +31,8 @@ pub use compat::{
     AbiClassification, AbiRejection,
 };
 pub use declare::{
-    BufferMode, ExportHandle, ExportRequest, HandleDeclaration, ModuleDeclaration,
-    SurfaceDeclaration,
+    BufferMode, ConstantDeclaration, ExportHandle, ExportRequest, HandleDeclaration,
+    ModuleDeclaration, SurfaceDeclaration,
 };
 pub use import::{
     scalar_for_measured_float, scalar_for_measured_integer, verify_effects, verify_status_mapping,
@@ -45,8 +45,8 @@ pub use import_manifest::{
     IMPORT_MANIFEST_SCHEMA, IMPORT_MANIFEST_SCHEMA_VERSION,
 };
 pub use interface::{
-    AbiCallingConvention, AbiDirection, AbiEffects, AbiErrorContract, AbiFacing, AbiParameter,
-    AbiRelease, AbiResultPlace, AbiSourceOrigin, ExportSelection, ForeignInterface,
+    AbiCallingConvention, AbiConstant, AbiDirection, AbiEffects, AbiErrorContract, AbiFacing,
+    AbiParameter, AbiRelease, AbiResultPlace, AbiSourceOrigin, ExportSelection, ForeignInterface,
     ForeignInterfaceTemplate, ForeignRoutine, ResolvedAbiSurface,
 };
 pub use json::{JsonError, JsonValue};

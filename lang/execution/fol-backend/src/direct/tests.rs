@@ -16053,7 +16053,7 @@ int main(void) {
                         role: fol_abi::HandleRole::Produces,
                         destroy: Some("fol_session_close".to_string()),
                     }),
-                    buffer: Default::default(),
+                    ..ExportRequest::default()
                 },
                 ExportRequest {
                     routine: "close".to_string(),
@@ -16063,7 +16063,7 @@ int main(void) {
                         role: fol_abi::HandleRole::Consumes,
                         destroy: None,
                     }),
-                    buffer: Default::default(),
+                    ..ExportRequest::default()
                 },
             ],
         );

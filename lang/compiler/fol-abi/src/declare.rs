@@ -11,6 +11,7 @@ pub struct SurfaceDeclaration {
     pub exports: Vec<ExportRequest>,
     pub handles: Vec<HandleDeclaration>,
     pub modules: Vec<ModuleDeclaration>,
+    pub constants: Vec<ConstantDeclaration>,
 }
 
 impl SurfaceDeclaration {
@@ -25,6 +26,7 @@ impl SurfaceDeclaration {
         self.exports.extend(more.exports);
         self.handles.extend(more.handles);
         self.modules.extend(more.modules);
+        self.constants.extend(more.constants);
     }
 }
 
@@ -41,6 +43,8 @@ pub struct ExportRequest {
     /// The handle domain this routine makes, borrows or releases.
     pub handle: Option<ExportHandle>,
     pub buffer: BufferMode,
+    /// The text parameters that are a `const char *` in C.
+    pub c_strings: Vec<String>,
 }
 
 /// Whose memory a returned text or list is in.
@@ -91,4 +95,13 @@ pub struct ModuleDeclaration {
     /// A folder below the artifact's root module, or the root module itself.
     pub module: Option<String>,
     pub exclude: Vec<String>,
+}
+
+/// A constant that the header defines for C.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConstantDeclaration {
+    /// The FOL constant, by name or path.
+    pub constant: String,
+    /// The name of the C macro.
+    pub symbol: String,
 }

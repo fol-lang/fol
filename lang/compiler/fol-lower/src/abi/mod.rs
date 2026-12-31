@@ -5,6 +5,7 @@
 //! projected is reported here, with the path to the offending piece, so the
 //! backend never has to decide whether a shape is legal.
 
+mod constants;
 mod expand;
 mod surface;
 
@@ -778,6 +779,33 @@ pub fn project_exports(
             clean &= found.is_empty();
             rejections.extend(found);
         }
+        let is_c_string = |name: &str| {
+            let mut wanted = request.c_strings.iter();
+            wanted.any(|one| one.eq_ignore_ascii_case(name))
+        };
+        for wanted in &request.c_strings {
+            let named = |(name, _): &&(String, LoweredTypeId)| name.eq_ignore_ascii_case(wanted);
+            let ty = params
+                .iter()
+                .find(named)
+                .map(|(_, id)| match table.get(*id) {
+                    Some(LoweredType::Borrowed {
+                        inner,
+                        mutable: false,
+                    }) => *inner,
+                    _ => *id,
+                });
+            let text = LoweredType::Builtin(LoweredBuiltinType::Str);
+            if ty.and_then(|id| table.get(id)) != Some(&text) {
+                clean = false;
+                rejections.push(AbiClassification::new(
+                    vec![request.routine.clone()],
+                    AbiRejection::UnsupportedLayout {
+                        detail: format!("c_string names '{wanted}', which is no text parameter"),
+                    },
+                ));
+            }
+        }
         if !clean {
             continue;
         }
@@ -807,6 +835,15 @@ pub fn project_exports(
                         }
                         _ => AbiDirection::In,
                     },
+                });
+                continue;
+            }
+            if is_c_string(name) {
+                let mutability = fol_abi::AbiMutability::Const;
+                parameters.push(AbiParameter {
+                    name: name.clone(),
+                    type_id: template.types.intern(AbiType::CString { mutability }),
+                    direction: AbiDirection::In,
                 });
                 continue;
             }

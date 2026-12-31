@@ -509,6 +509,10 @@ pub fn canonical_handle_method_signatures() -> Vec<BuildSemanticMethodSignature>
         .with_param(BuildSemanticMethodParameter::record("config"))
         .returning(BuildSemanticTypeFamily::ArtifactHandle)
         .chainable(),
+        BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::ArtifactHandle, "add_abi_const")
+            .with_param(BuildSemanticMethodParameter::record("config"))
+            .returning(BuildSemanticTypeFamily::ArtifactHandle)
+            .chainable(),
         BuildSemanticMethodSignature::new(
             BuildSemanticTypeFamily::ArtifactHandle,
             "add_abi_handles",
@@ -667,6 +671,14 @@ pub fn canonical_artifact_config_shapes() -> Vec<BuildSemanticRecordShape> {
                 BuildSemanticRecordField::optional("handle_role"),
                 BuildSemanticRecordField::optional("destroy"),
                 BuildSemanticRecordField::optional("buffer_mode"),
+                BuildSemanticRecordField::optional("c_string"),
+            ],
+        ),
+        BuildSemanticRecordShape::artifact(
+            "AbiConstConfig",
+            [
+                BuildSemanticRecordField::required("constant"),
+                BuildSemanticRecordField::required("symbol"),
             ],
         ),
         BuildSemanticRecordShape::artifact(
@@ -1368,12 +1380,16 @@ mod tests {
 
         for shape in shapes
             .into_iter()
-            // The attachment configs -- C import and the two ABI records --
+            // The attachment configs -- C import and the ABI records --
             // are not artifact constructors and share none of the base fields.
             .filter(|shape| {
                 !matches!(
                     shape.name.as_str(),
-                    "CImportConfig" | "AbiVersionConfig" | "AbiExportConfig" | "AbiModuleConfig"
+                    "CImportConfig"
+                        | "AbiVersionConfig"
+                        | "AbiExportConfig"
+                        | "AbiConstConfig"
+                        | "AbiModuleConfig"
                 )
             })
         {
@@ -1416,12 +1432,16 @@ mod tests {
 
         for shape in shapes
             .into_iter()
-            // The attachment configs -- C import and the two ABI records --
+            // The attachment configs -- C import and the ABI records --
             // are not artifact constructors and share none of the base fields.
             .filter(|shape| {
                 !matches!(
                     shape.name.as_str(),
-                    "CImportConfig" | "AbiVersionConfig" | "AbiExportConfig" | "AbiModuleConfig"
+                    "CImportConfig"
+                        | "AbiVersionConfig"
+                        | "AbiExportConfig"
+                        | "AbiConstConfig"
+                        | "AbiModuleConfig"
                 )
             })
         {
@@ -1500,6 +1520,7 @@ pub fn config_shape_for_method(method: &str) -> Option<BuildSemanticRecordShape>
         "add_c_import" => "CImportConfig",
         "set_abi_version" => "AbiVersionConfig",
         "add_abi_export" => "AbiExportConfig",
+        "add_abi_const" => "AbiConstConfig",
         "export_abi_module" => "AbiModuleConfig",
         "add_dep" => "BuildDependencyConfig",
         "override_dep" => "BuildOverrideDepConfig",
@@ -1621,6 +1642,7 @@ mod config_shape_tests {
         for name in [
             "set_abi_version",
             "add_abi_export",
+            "add_abi_const",
             "add_abi_handles",
             "export_abi_module",
         ] {

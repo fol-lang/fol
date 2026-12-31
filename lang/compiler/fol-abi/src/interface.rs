@@ -100,6 +100,16 @@ pub struct AbiRelease {
     pub type_id: AbiTypeId,
 }
 
+/// A constant that the header defines as a macro.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AbiConstant {
+    pub name: String,
+    /// A scalar, or a C string for text.
+    pub type_id: AbiTypeId,
+    /// The value as text: digits, `true`, a code point, or the text itself.
+    pub value: String,
+}
+
 /// Which direction a declaration faces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum AbiFacing {
@@ -153,6 +163,8 @@ pub struct ForeignInterfaceTemplate {
     pub routines: Vec<ForeignRoutine>,
     /// How C gives back what the routines allocate for it.
     pub releases: Vec<AbiRelease>,
+    /// What the header defines for C.
+    pub constants: Vec<AbiConstant>,
 }
 
 impl ForeignInterfaceTemplate {
@@ -174,6 +186,7 @@ impl ForeignInterfaceTemplate {
             types: self.types,
             routines: self.routines,
             releases: self.releases,
+            constants: self.constants,
         }
     }
 }
@@ -186,6 +199,8 @@ pub struct ForeignInterface {
     pub routines: Vec<ForeignRoutine>,
     /// How C gives back what the routines allocate for it.
     pub releases: Vec<AbiRelease>,
+    /// What the header defines for C.
+    pub constants: Vec<AbiConstant>,
 }
 
 impl ForeignInterface {

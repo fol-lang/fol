@@ -3,8 +3,8 @@
 use super::BuildBodyExecutor;
 use crate::eval::BuildEvaluationError;
 use fol_abi::{
-    BufferMode, ExportHandle, ExportRequest, HandleDeclaration, HandleRole, ModuleDeclaration,
-    SurfaceDeclaration,
+    BufferMode, ConstantDeclaration, ExportHandle, ExportRequest, HandleDeclaration, HandleRole,
+    ModuleDeclaration, SurfaceDeclaration,
 };
 use fol_parser::ast::{AstNode, RecordInitField};
 
@@ -27,6 +27,10 @@ impl BuildBodyExecutor {
                 let minor = self.resolve_field_u32(method, fields, "minor")?;
                 part.version = Some((major, minor));
             }
+            "add_abi_const" => part.constants.push(ConstantDeclaration {
+                constant: self.required_text(method, fields, "constant")?,
+                symbol: self.required_text(method, fields, "symbol")?,
+            }),
             "add_abi_export" => part.exports.push(self.resolve_export(method, fields)?),
             "add_abi_handles" => {
                 for entry in fields {
@@ -82,6 +86,7 @@ impl BuildBodyExecutor {
             symbol: self.required_text(method, fields, "symbol")?,
             handle,
             buffer,
+            c_strings: self.resolve_field_string_list(fields, "c_string")?,
         })
     }
 

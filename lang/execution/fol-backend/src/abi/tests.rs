@@ -55,6 +55,7 @@ fn surface(routines: Vec<ForeignRoutine>, types: AbiTypeTable) -> ResolvedAbiSur
             types,
             routines,
             releases: Vec::new(),
+            constants: Vec::new(),
         }
         .resolve(target()),
     }
@@ -392,6 +393,7 @@ mod compiles {
                 types: table,
                 routines,
                 releases: Vec::new(),
+                constants: Vec::new(),
             }
             .resolve(target()),
         }
