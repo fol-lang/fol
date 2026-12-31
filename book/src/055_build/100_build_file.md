@@ -210,6 +210,7 @@ Typical fields belong here:
 - `hash`
 - `mode`
 - `args`
+- `follows`
 
 For example:
 
@@ -239,9 +240,14 @@ build.add_dep({
 For git dependencies:
 
 - `target` is only the repository locator
-- `version` chooses `branch:<name>`, `tag:<name>`, or `commit:<sha>`
+- `version` is a requirement such as `^0.1.2`, or one place: `tag:<name>`,
+  `branch:<name>`, or `commit:<sha>`
 - `hash` is optional commit-prefix verification
 - selector query params in `target` are not supported
+- `follows` redirects the dependencies below this one
+
+[Packages and Versions](./150_packages.md) explains how a version is chosen,
+`follows`, `build.override_dep`, local overrides, and `fol.lock`.
 
 See `examples/build_git_dep_versions`
 for a standalone package that shows branch, tag, commit, and hash-pinned git
@@ -316,7 +322,7 @@ build.export_artifact({ name = "runtime", artifact = lib });
 build.export_step({ name = "check", step = docs });
 ```
 
-Ordinary source imports still resolve by dependency alias under `.fol/pkg`.
+Ordinary source imports still resolve by the dependency alias.
 Build-handle queries stay separate from source imports.
 
 ### `build.graph()`

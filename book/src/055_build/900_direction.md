@@ -105,7 +105,7 @@ var logtiny_gen = logtiny.generated("bindings");
 
 The current dependency import model stays explicit:
 
-- ordinary source imports still resolve by alias projection under `.fol/pkg/<alias>`
+- ordinary source imports still resolve by the alias that `build.fol` declares
 - dependency handles query the build-facing surface of that package
 - dependency handles only see explicit exports from the dependency package
 

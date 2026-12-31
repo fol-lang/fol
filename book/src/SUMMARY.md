@@ -19,6 +19,7 @@
   - [Editor Sync Contract](./050_tooling/700_editor_sync.md)
 - [Build System](./055_build/_index.md)
   - [build.fol](./055_build/100_build_file.md)
+  - [Packages and Versions](./055_build/150_packages.md)
   - [Graph API](./055_build/200_graph_api.md)
   - [Handle API](./055_build/300_handle_api.md)
   - [Build Options](./055_build/400_options.md)

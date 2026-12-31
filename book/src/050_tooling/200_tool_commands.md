@@ -56,13 +56,16 @@ fol pack fetch --locked
 fol pack fetch --offline
 fol pack fetch --refresh
 fol pack update
+fol pack update logtiny
 ```
 
 Use `pack` for:
 
 - materializing dependencies
 - writing or honoring `fol.lock`
-- refreshing pinned git dependencies
+- moving pinned git dependencies to newer versions
+
+[Packages and Versions](../055_build/150_packages.md) has the details.
 
 ## Code
 
