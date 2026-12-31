@@ -108,11 +108,13 @@ macro_rules! programs {
 
 programs! {
     arithmetic: 0,
+    calendar: 0,
     characters: 101,
     clocks: 0,
     closures: 0,
     counters: 0,
     csv: 0,
+    csv_tables: 0,
     decoding: 0,
     descriptors: 0,
     digests: 0,
@@ -127,18 +129,57 @@ programs! {
     json_flat: 0,
     json_text: 0,
     json_tree: 0,
+    json_values: 0,
     leaks: 0,
     maps: 0,
     names: 0,
+    numbers: 0,
     paths: 0,
     processes: 0,
+    queues: 0,
     random: 0,
     rationals: 0,
     report: 0,
     sets: 0,
     sockets: 0,
     text_building: 0,
+    text_edges: 0,
     text_parsing: 0,
     text_search: 0,
     vectors: 0,
+}
+
+/// Only the routines of the library make a set, so its order always holds.
+#[test]
+fn a_set_cannot_be_made_from_unsorted_parts() {
+    for (value, reason) in [
+        ("{ items = {9, 1, 2, 1} }", "expects 'Sorted[int]'"),
+        (
+            "{ items = std::sets::Sorted::Held({9, 1, 2, 1}) }",
+            "could not resolve",
+        ),
+    ] {
+        let fixture = TempFixture::new("std_library_set");
+        std::fs::create_dir_all(fixture.path().join("src")).expect("package");
+        std::fs::write(fixture.path().join("build.fol"), BUILD).expect("build file");
+        let source = format!(
+            "use std: pkg = {{\"std\"}};\n\
+             pro[] main(): int = {{\n\
+                 var set: std::sets::Set[int] = {value};\n\
+                 return std::sets::len([bor]set);\n\
+             }};\n"
+        );
+        std::fs::write(fixture.path().join("src/main.fol"), source).expect("program");
+        let output = Command::new(env!("CARGO_BIN_EXE_folc"))
+            .args(["code", "check", "--std-root"])
+            .arg(repository().join("lang/library"))
+            .current_dir(fixture.path())
+            .env("NO_COLOR", "1")
+            .env("FOL_CACHE_DIR", fixture.path().join("cache"))
+            .output()
+            .expect("run folc");
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "accepted: {value}");
+        assert!(message.contains(reason), "{value}: {message}");
+    }
 }

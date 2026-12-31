@@ -1,0 +1,84 @@
+use std: pkg = {"std"};
+
+pro[] say(name: str, value: str): non = { std::io::write(name + "=" + value + "\n"); return; };
+fun[] listed(values: vec[int]): str = {
+    var[mut] out: str = "";
+    each (v in values) { out = out + .int_to_str(v) + ","; };
+    return out;
+};
+fun[] shown(value: opt[int]): str = {
+    when(value) { on(v) { return .int_to_str(v); } * { return "nil"; } }
+};
+fun[] lower(a: int, b: int): int = { return a - b; };
+
+pro[] queue(): non = {
+    var[mut] q: std::heap::Queue[int] = std::heap::queue_new::[int]();
+    say("empty", std::fmt::bol_to_str(std::heap::queue_is_empty([bor]q)) + shown(std::heap::queue_peek_front([bor]q)) + listed(std::heap::queue_to_vec([bor]q)));
+    // The queue holds up to 12 of the 30 values, so its ring wraps and grows.
+    var[mut] out: str = "";
+    var[mut] i: int = 0;
+    loop (i < 30) {
+        q = std::heap::queue_push_back([mov]q, i);
+        if (i % 5 > 1) {
+            var got: std::heap::QueuePop[int] = std::heap::queue_pop_front([mov]q);
+            out = out + shown(got.value) + ",";
+            q = [mov]got.queue;
+        } else {};
+        i = i + 1;
+    };
+    say("popped", out);
+    say("front", shown(std::heap::queue_peek_front([bor]q)) + " of " + .int_to_str(std::heap::queue_len([bor]q)));
+    say("rest", listed(std::heap::queue_to_vec([bor]q)));
+    say("is empty", std::fmt::bol_to_str(std::heap::queue_is_empty([bor]q)));
+    return;
+};
+
+pro[] deque(): non = {
+    var[mut] d: std::heap::Deque[int] = std::heap::deque_new::[int]();
+    say("empty", std::fmt::bol_to_str(std::heap::deque_is_empty([bor]d)) + shown(std::heap::deque_peek_front([bor]d)) + shown(std::heap::deque_peek_back([bor]d)));
+    var none: std::heap::DequePop[int] = std::heap::deque_pop_front([mov]d);
+    say("pop of none", shown(none.value));
+    d = [mov]none.deque;
+    var[mut] i: int = 0;
+    loop (i < 20) {
+        if (i % 3 == 0) { d = std::heap::deque_push_front([mov]d, i); } else { d = std::heap::deque_push_back([mov]d, i); };
+        i = i + 1;
+    };
+    say("all", listed(std::heap::deque_to_vec([bor]d)));
+    say("ends", shown(std::heap::deque_peek_front([bor]d)) + " " + shown(std::heap::deque_peek_back([bor]d)));
+    var[mut] out: str = "";
+    loop (std::heap::deque_len([bor]d) > 1) {
+        var got: std::heap::DequePop[int] = std::heap::deque_pop_front([mov]d);
+        var last: std::heap::DequePop[int] = std::heap::deque_pop_back([mov]got.deque);
+        out = out + shown(got.value) + "/" + shown(last.value) + " ";
+        d = [mov]last.deque;
+    };
+    say("both ends", out);
+    say("is empty", std::fmt::bol_to_str(std::heap::deque_is_empty([bor]d)));
+    return;
+};
+
+pro[] priority(): non = {
+    var[mut] pq: std::heap::PriorityQueue[int] = std::heap::pq_new::[int]();
+    say("empty", std::fmt::bol_to_str(std::heap::pq_is_empty([bor]pq)) + shown(std::heap::pq_peek([bor]pq)));
+    each (v in {5, 3, 9, 3, 1, 7}) {
+        pq = std::heap::pq_push([mov]pq, v, lower);
+        say("least", shown(std::heap::pq_peek([bor]pq)));
+    };
+    say("is empty", std::fmt::bol_to_str(std::heap::pq_is_empty([bor]pq)));
+    var[mut] out: str = "";
+    loop (std::heap::pq_is_empty([bor]pq) == false) {
+        var got: std::heap::PqPop[int] = std::heap::pq_pop([mov]pq, lower);
+        out = out + shown(got.value) + ",";
+        pq = [mov]got.queue;
+    };
+    say("in order", out);
+    return;
+};
+
+pro[] main(): int = {
+    queue();
+    deque();
+    priority();
+    return 0;
+};
