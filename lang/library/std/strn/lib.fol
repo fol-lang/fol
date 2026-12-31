@@ -524,6 +524,57 @@ fun[exp] eq_ignore_case(left: str, right: str): bol = {
 };
 
 // Greedy word wrap targeting `width` display columns per line.
+// The parts of `word`, each at most `width` columns wide unless a single
+// character is wider.
+fun word_pieces(word: str, width: int): vec[str] = {
+    var[mut] out: vec[str] = {};
+    var chars: vec[chr] = .str_chars(word);
+    var[mut] piece: vec[chr] = {};
+    var[mut] piece_w: int = 0;
+    each (c in chars) {
+        var cw: int = .chr_width(c);
+        if (piece_w + cw > width and .len(piece) > 0) {
+            out.push(.str_from_chars(piece));
+            piece = {};
+            piece_w = 0;
+        } else {
+        };
+        piece.push(c);
+        piece_w = piece_w + cw;
+    };
+    out.push(.str_from_chars(piece));
+    return out;
+};
+
+fun wrap_line(text: str, width: int): vec[str] = {
+    var[mut] out: vec[str] = {};
+    var[mut] line: str = "";
+    var[mut] line_w: int = 0;
+    var tokens: vec[str] = words(text);
+    each (w in tokens) {
+        var ww: int = .str_width(w);
+        if (.len(line) > 0 and line_w + 1 + ww <= width) {
+            line = line + " " + w;
+            line_w = line_w + 1 + ww;
+        } else {
+            if (.len(line) > 0) {
+                out.push(line);
+            } else {
+            };
+            var[mut] pieces: vec[str] = word_pieces(w, width);
+            line = pieces.pop()[];
+            line_w = .str_width(line);
+            each (piece in pieces) {
+                out.push(piece);
+            };
+        };
+    };
+    out.push(line);
+    return out;
+};
+
+// Fills lines of at most `width` columns with the words of `text`. Its line
+// breaks stay, and a word wider than a line is cut.
 fun[exp] wrap(text: str, width: int): vec[str] = {
     var[mut] out: vec[str] = {};
     if (width <= 0) {
@@ -531,28 +582,16 @@ fun[exp] wrap(text: str, width: int): vec[str] = {
         return out;
     } else {
     };
-    var tokens: vec[str] = words(text);
-    var n: int = .len(tokens);
-    if (n == 0) {
-        return out;
+    var[mut] paragraphs: vec[str] = lines(text);
+    if (.len(paragraphs[.len(paragraphs) - 1]) == 0) {
+        paragraphs.pop();
     } else {
     };
-    var[mut] line: str = tokens[0];
-    var[mut] line_w: int = .str_width(line);
-    var[mut] i: int = 1;
-    loop (i < n) {
-        var w: str = tokens[i];
-        var ww: int = .str_width(w);
-        if (line_w + 1 + ww <= width) {
-            line = line + " " + w;
-            line_w = line_w + 1 + ww;
-        } else {
+    each (paragraph in paragraphs) {
+        var filled: vec[str] = wrap_line(paragraph, width);
+        each (line in filled) {
             out.push(line);
-            line = w;
-            line_w = ww;
         };
-        i = i + 1;
     };
-    out.push(line);
     return out;
 };

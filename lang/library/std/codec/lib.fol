@@ -229,6 +229,10 @@ fun[exp] base64_decode_bytes(text: str): vec[u8] / Error = {
             report os::make_error(os::ERR_PARSE, "invalid base64 padding");
         } else {
         };
+        if ((have == 2 and .bit_and(packed, 65535) != 0) or (have == 3 and .bit_and(packed, 255) != 0)) {
+            report os::make_error(os::ERR_PARSE, "base64 text has unused bits that are not zero");
+        } else {
+        };
         var b0: u8 = .narrow(.bit_and(.shr(packed, 16), 255)) || 0;
         out.push(b0);
         if (have > 2) {

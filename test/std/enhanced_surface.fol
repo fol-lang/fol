@@ -286,9 +286,9 @@ pro[] test_collections_text_data(): non = {
     check_ok("strn_extra", .len(std::strn::split_n("a:b:c:d", ":", 2)) == 2 and .len(std::strn::words("  one   two ")) == 2 and std::strn::eq_ignore_case("FoL", "fol") and .len(std::strn::wrap("hello world fol", 10)) >= 2);
     check_ok("chars_width", std::chars::display_width('A') == 1);
     check_ok("fmt_align", std::fmt::align_left("x", 3, ".") == "x.." and std::fmt::align_right("x", 3, ".") == "..x" and std::fmt::align_center("x", 3, ".") == ".x." and std::fmt::format_flt(3.14159, 2, 6) == "  3.14");
-    check_ok("path_sep_rel", std::path::SEP == "/" and std::path::relative_to("/a/b/c.fol", "/a/d") == "../b/c.fol");
+    check_ok("path_sep_rel", std::path::SEP == "/" and (std::path::relative_to("/a/b/c.fol", "/a/d") || "") == "../b/c.fol");
 
-    var rows: vec[vec[str]] = std::csv::parse("\"a\nb\",c\n1,2\n");
+    var rows: vec[vec[str]] = std::csv::parse("\"a\nb\",c\n1,2\n") || panic "malformed";
     check_ok("csv_rfc4180_newline", .len(rows) == 2 and rows[0][0] == "a\nb" and rows[0][1] == "c" and rows[1][0] == "1");
 
     var raw_b: vec[u8] = { 1, 2, 255 };
@@ -321,7 +321,7 @@ pro[] test_hardening(): non = {
 
     check_ok("math_round_to_large", std::math::round_to(10000000000.0, 10) == 10000000000.0);
 
-    var sep_rows: vec[vec[str]] = std::csv::parse_sep("a§b\nc§\"d§e\"\n", '§');
+    var sep_rows: vec[vec[str]] = std::csv::parse_sep("a§b\nc§\"d§e\"\n", '§') || panic "malformed";
     check_ok("csv_non_ascii_sep", .len(sep_rows) == 2 and sep_rows[0][0] == "a" and sep_rows[0][1] == "b" and sep_rows[1][1] == "d§e");
 
     var big_in: str = std::strn::repeat("0123456789abcdef", 4608);

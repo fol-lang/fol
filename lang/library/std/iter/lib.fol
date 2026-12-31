@@ -42,7 +42,7 @@ fun[exp] fold(T: clone, A: clone)(
     var[mut] carried: A = [cln]start;
     var[mut] i: int = 0;
     loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
-        carried = step([cln]carried, [cln]values[i]);
+        carried = step([mov]carried, [cln]values[i]);
         i = i + 1;
     };
     return carried;
@@ -238,18 +238,27 @@ fun[exp] group_by(T: clone, K: ord + clone)(
     values[bor]: vec[T],
     key_fn: {fun (value: T): K},
 ): map[K, vec[T]] = {
-    var[mut] groups: map[K, vec[T]] = {};
+    var[mut] places: map[K, int] = {};
+    var[mut] names: vec[K] = {};
+    var[mut] buckets: vec[vec[T]] = {};
     var[mut] i: int = 0;
     loop (i < .len(values)) {
         var k: K = key_fn([cln]values[i]);
-        var[mut] bucket: vec[T] = {};
-        when(groups.get([cln]k)) {
-            on(existing) { bucket = existing; }
-            * { }
+        var[mut] place: int = .len(buckets);
+        when(places.get([cln]k)) {
+            on(known) { place = known; }
+            * {
+                places.insert([cln]k, place);
+                names.push([mov]k);
+                buckets.push({});
+            }
         }
-        bucket.push([cln]values[i]);
-        groups.insert(k, [mov]bucket);
+        buckets[place].push([cln]values[i]);
         i = i + 1;
+    };
+    var[mut] groups: map[K, vec[T]] = {};
+    loop (.len(names) > 0) {
+        groups.insert(names.pop()[], buckets.pop()[]);
     };
     return groups;
 };

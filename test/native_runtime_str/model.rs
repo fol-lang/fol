@@ -367,7 +367,7 @@ pub extern "C" fn fol_rt_fast_base64_encode(text: Bytes, len: u64, out: OutStr) 
     put(coded, out);
 }
 
-/// Bits left over in the last digit are ignored.
+/// Bits left over in the last digit have to be zero.
 pub extern "C" fn fol_rt_fast_base64_decode(text: Bytes, len: u64, out: OutStr) {
     let text = bytes(text, len);
     let padding = text.iter().rev().take(2).take_while(|&&byte| byte == b'=');
@@ -385,7 +385,8 @@ pub extern "C" fn fol_rt_fast_base64_decode(text: Bytes, len: u64, out: OutStr) 
             decoded.push((bits >> count) as u8);
         }
     }
-    put_decoded((text.len() % 4 == 0).then_some(decoded), out);
+    let is_whole = text.len() % 4 == 0 && bits & ((1 << count) - 1) == 0;
+    put_decoded(is_whole.then_some(decoded), out);
 }
 
 fn print(stream: usize, text: &[u8], end: &str) {

@@ -1,0 +1,78 @@
+use std: pkg = {"std"};
+
+pro[] say(name: str, value: str): non = { std::io::write(name + "=" + value + "\n"); return; };
+pro[] b(name: str, value: bol): non = { say(name, std::fmt::bol_to_str(value)); return; };
+fun[] shown(bytes[bor]: vec[u8]): str = { return std::codec::hex_encode_bytes(bytes); };
+fun[] decoded(text: str): str = {
+    var bytes: vec[u8] = std::codec::base64_decode_bytes(text) || on(err) { return "error " + err.message; };
+    return shown([bor]bytes);
+};
+fun[] from_hex(text: str): vec[u8] = { return std::codec::hex_decode_bytes(text) || panic "hex"; };
+fun[] way(target: str, base: str): str = {
+    return std::path::relative_to(target, base) || on(err) { return "error " + err.message; };
+};
+
+pro[] wrapped(text: str, width: int): non = {
+    var lines: vec[str] = std::strn::wrap(text, width);
+    say("wrap " + .int_to_str(width), "[" + std::strn::join([bor]lines, "][") + "]" + .int_to_str(.len(lines)));
+    return;
+};
+
+pro[] main(): int = {
+    var word: vec[u8] = std::strn::to_bytes("h\u{e9}");
+    say("to_bytes", shown([bor]word));
+    say("from_bytes", std::strn::from_bytes([bor]word));
+    var broken: vec[u8] = from_hex("61ff62");
+    b("valid", std::strn::bytes_valid_utf8([bor]word));
+    b("broken", std::strn::bytes_valid_utf8([bor]broken));
+    var refused: vec[u8] = std::strn::to_bytes(std::strn::from_bytes([bor]broken));
+    say("from broken", shown([bor]refused));
+
+    var check_text: vec[u8] = std::strn::to_bytes("123456789");
+    say("crc32", std::fmt::to_hex(std::codec::crc32_bytes([bor]check_text)));
+    say("crc32 raw", std::fmt::to_hex(std::codec::crc32_bytes([bor]broken)));
+    each (t in {"QQ==", "QR==", "QUI=", "QUJ=", "QUJD", "/w==", "", "Q===", "QQ=", "QQ==QQ==", "Q Q="}) {
+        say("base64 " + t, decoded(t) + " \"" + std::codec::base64_decode(t) + "\"");
+    };
+
+    wrapped("one two three four", 9);
+    wrapped("first line\nsecond line of text\n\nlast", 12);
+    wrapped("a\r\nb\n", 10);
+    wrapped("extraordinarily long", 6);
+    wrapped("ab abcdefgh cd", 4);
+    wrapped("\u{65e5}\u{672c}\u{8a9e}\u{6587} x", 5);
+    wrapped("\u{65e5}\u{672c}", 1);
+    wrapped("e\u{301}e\u{301}e\u{301}", 2);
+    wrapped("", 5);
+    wrapped("  \n", 5);
+    wrapped("as is", 0);
+
+    say("up", way("/a/b/c", "/a/d"));
+    say("same", way("a/b", "a/./b/"));
+    say("down", way("a/b/c", "a"));
+    say("out of base", way("../x", "y"));
+    say("both out", way("../../x", ".."));
+    say("unknown", way("a", "../b"));
+    say("unknown deeper", way("../a", "../../b"));
+    say("folded", way("a", "b/../../c"));
+    say("mixed", way("/a", "b"));
+    say("mixed back", way("a", "/b"));
+    say("above root", way("/a", "/../b"));
+
+    var[mut] inside: bol = true;
+    var[mut] i: int = 0;
+    loop (i < 1000) {
+        var drawn: int = std::rand::os_int(-3, 4);
+        if (drawn < -3 or drawn > 4) { inside = false; } else {};
+        i = i + 1;
+    };
+    b("os_int", inside and std::rand::os_int(5, 5) == 5);
+
+    var steps: vec[int] = {1, 2, 3, 4, 5, 6, 7};
+    var groups: map[int, vec[int]] = std::iter::group_by([bor]steps, fun(v: int): int = { return v % 3; });
+    each (key in groups.keys()) { say("group " + .int_to_str(key), .int_to_str(std::vecs::sum_int([bor]groups[key]))); };
+    var many: vec[int] = std::vecs::range_int(0, 200000);
+    var single: map[int, vec[int]] = std::iter::group_by([bor]many, fun(v: int): int = { return 0; });
+    say("one group", .int_to_str(.len(single[0])) + " " + .int_to_str(single[0][199999]));
+    return 0;
+};
