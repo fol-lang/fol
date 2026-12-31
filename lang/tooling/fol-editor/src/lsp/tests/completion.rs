@@ -1401,8 +1401,8 @@ fn lsp_server_completes_v3_parameter_and_type_contexts() {
         (
             "parameter",
             "fun[] inspect(item[<|>",
-            &["bor", "mux"][..],
-            &["var", "tx", "rx"][..],
+            &["bor", "mut"][..],
+            &["mux", "var", "tx", "rx"][..],
         ),
         (
             "pointer",
@@ -2112,8 +2112,10 @@ fn lsp_server_completes_chained_calls_indexed_entries_containers_records_and_sni
     );
     let container_labels = completion_labels_at_marker(&root, &uri, container_src);
     assert!(
-        container_labels.iter().any(|l| l == "len") && container_labels.iter().any(|l| l == "push"),
-        "vec dot completion should offer len/push, got: {container_labels:?}"
+        container_labels.iter().any(|l| l == "push")
+            && container_labels.iter().any(|l| l == "pop")
+            && !container_labels.iter().any(|l| l == "len"),
+        "vec dot completion should offer real push/pop and not nonexistent len, got: {container_labels:?}"
     );
 
     // 4. Record-literal `{ x = 1, <|> }` field completion
@@ -2154,6 +2156,298 @@ fn lsp_server_completes_chained_calls_indexed_entries_containers_records_and_sni
         .find(|i| i.kind == 15 && i.label.starts_with("fun"))
         .expect("fun snippet item");
     assert_eq!(fun_snip.filter_text.as_deref(), Some("fun"));
+    assert!(fun_snip.sort_text.is_some());
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn phase3_completion_and_signature_help_acceptance() {
+    let (root, uri) = hosted_sample_package_root("phase3_acceptance");
+    // 1. Entry variant `Color::` completion
+    let ent_src = concat!(
+        "typ Color: ent = {\n",
+        "    con Red: int = 1;\n",
+        "    con Green: int = 2;\n",
+        "};\n",
+        "fun[] main(): int = {\n",
+        "    var c = Color::<|>\n",
+        "    return 0;\n",
+        "};\n",
+    );
+    let ent_labels = completion_labels_at_marker(&root, &uri, ent_src);
+    assert!(
+        ent_labels.iter().any(|l| l == "Red") && ent_labels.iter().any(|l| l == "Green"),
+        "Color:: must complete entry variants: {ent_labels:?}"
+    );
+
+    // 2. Partial dot-root intrinsic `.l` / `.ec`
+    let dot_src = "fun[] main(): int = {\n    return .l<|>\n};\n";
+    let dot_labels = completion_labels_at_marker(&root, &uri, dot_src);
+    assert!(
+        dot_labels.iter().any(|l| l == "len"),
+        ".l must stay DotTrigger and offer len: {dot_labels:?}"
+    );
+
+    // 3. Earlier `::` on same line must NOT hijack later completion
+    let no_hijack_src = "fun[] main(): int = {\n    var x: int = Color::Red; var y: <|>\n};\n";
+    let no_hijack = completion_labels_at_marker(&root, &uri, no_hijack_src);
+    assert!(
+        no_hijack.iter().any(|l| l == "int"),
+        "earlier :: must not hijack TypePosition: {no_hijack:?}"
+    );
+
+    // 4. Nonexistent methods removed on str/arr/seq, real map.contains & rel.add present
+    let str_labels = completion_labels_at_marker(
+        &root,
+        &uri,
+        "fun[] main(s: str): int = {\n    return s.<|>\n};\n",
+    );
+    assert!(
+        str_labels.is_empty(),
+        "str has no built-in dot methods, got: {str_labels:?}"
+    );
+    let map_labels = completion_labels_at_marker(
+        &root,
+        &uri,
+        "fun[] main(m: map[str, int]): int = {\n    return m.<|>\n};\n",
+    );
+    assert!(
+        map_labels.iter().any(|l| l == "contains")
+            && map_labels.iter().any(|l| l == "insert")
+            && !map_labels.iter().any(|l| l == "has")
+            && !map_labels.iter().any(|l| l == "len"),
+        "map dot methods must match compiler truth: {map_labels:?}"
+    );
+
+    // 5. Real completionItem/resolve + sortText + mid-typing signatureHelp
+    let sig_src = concat!(
+        "`[doc] Adds two numbers.`\n",
+        "fun[] add(a: int, b: int): int = {\n",
+        "    return a + b;\n",
+        "};\n",
+        "fun[] main(): int = {\n",
+        "    return add(1, 2);\n",
+        "};\n",
+    );
+    fs::write(root.join("src/main.fol"), sig_src).unwrap();
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    open_document(&mut server, uri.clone(), sig_src);
+    let parsed_uri = crate::EditorDocumentUri::parse(&uri).unwrap();
+    let resolved_item = server.resolve_completion_item(crate::LspCompletionItem {
+        label: "add".to_string(),
+        kind: 3,
+        detail: Some("routine".to_string()),
+        documentation: None,
+        sort_text: None,
+        filter_text: None,
+        insert_text: None,
+        insert_text_format: None,
+        additional_text_edits: Vec::new(),
+    });
+    assert!(
+        resolved_item
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("int")),
+        "resolve should populate typed detail: {resolved_item:?}"
+    );
+    assert!(
+        resolved_item
+            .documentation
+            .as_deref()
+            .is_some_and(|d| d.contains("Adds two numbers")),
+        "resolve should include [doc] comment: {resolved_item:?}"
+    );
+
+    // Incomplete mid-typing call `add(1, |`
+    let typing_src = sig_src.replace("return add(1, 2);", "return add(1, ");
+    server
+        .handle_notification(crate::JsonRpcNotification {
+            jsonrpc: "2.0".to_string(),
+            method: "textDocument/didChange".to_string(),
+            params: Some(
+                fol_json::to_value(crate::LspDidChangeTextDocumentParams {
+                    text_document: crate::LspVersionedTextDocumentIdentifier {
+                        uri: uri.clone(),
+                        version: 2,
+                    },
+                    content_changes: vec![crate::LspTextDocumentContentChangeEvent {
+                        range: None,
+                        range_length: None,
+                        text: typing_src,
+                    }],
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap();
+    let sig = server
+        .signature_help(
+            &parsed_uri,
+            LspPosition {
+                line: 5,
+                character: 18,
+            },
+        )
+        .unwrap()
+        .expect("mid-typing add(1, | should return signatureHelp");
+    assert_eq!(sig.active_parameter, Some(1));
+    assert!(sig.signatures[0].label.contains("add("));
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn phase7_ci_gate_builtin_dot_methods_and_code_actions_compile_cleanly() {
+    let root = super::helpers::temp_root("phase7_ci_compile_gate");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(
+        root.join("build.fol"),
+        "pro[] build(): non = {\n    var build = .build();\n    build.meta({ name = \"gate\", version = \"0.1.0\" });\n    var graph = build.graph();\n    graph.add_exe({ name = \"gate\", root = \"src/main.fol\", fol_model = \"memo\" });\n    return;\n};\n",
+    )
+    .unwrap();
+    let main_path = root.join("src/main.fol");
+    let uri = crate::EditorDocumentUri::from_file_path(main_path.clone())
+        .unwrap()
+        .as_str()
+        .to_string();
+
+    // Verify every compiler-advertised built-in dot method on vec, map, and rel compiles cleanly.
+    let vec_methods: Vec<&str> =
+        fol_typecheck::editor_container_builtin_methods(fol_typecheck::EditorTypeFamily::Vector)
+            .iter()
+            .map(|m| m.name)
+            .collect();
+    let map_methods: Vec<&str> =
+        fol_typecheck::editor_container_builtin_methods(fol_typecheck::EditorTypeFamily::Map)
+            .iter()
+            .map(|m| m.name)
+            .collect();
+    let rel_methods: Vec<&str> =
+        fol_typecheck::editor_container_builtin_methods(fol_typecheck::EditorTypeFamily::Relation)
+            .iter()
+            .map(|m| m.name)
+            .collect();
+    assert!(vec_methods.contains(&"push") && vec_methods.contains(&"pop"));
+    assert!(map_methods.contains(&"insert") && map_methods.contains(&"contains"));
+    assert!(rel_methods.contains(&"add") && rel_methods.contains(&"has"));
+
+    let dot_src = concat!(
+        "fun[] main(): int = {\n",
+        "    var[mut] v: vec[int] = {1, 2};\n",
+        "    v.push(3);\n",
+        "    v.reserve(8);\n",
+        "    v.sort();\n",
+        "    v.insert_at(0, 4);\n",
+        "    v.swap(0, 1);\n",
+        "    var popped = v.pop();\n",
+        "    var removed = v.remove_at(0);\n",
+        "    v.truncate(1);\n",
+        "    v.clear();\n",
+        "    var[mut] m: map[str, int] = {};\n",
+        "    m.insert(\"a\", 1);\n",
+        "    var got = m.get(\"a\");\n",
+        "    var has_key = m.contains(\"a\");\n",
+        "    var all_keys = m.keys();\n",
+        "    var all_vals = m.values();\n",
+        "    var rm_val = m.remove(\"a\");\n",
+        "    m.clear();\n",
+        "    var[mut] r: rel[int, int] = {};\n",
+        "    r.add(1, 2);\n",
+        "    var rel_has = r.has(1, 2);\n",
+        "    var rel_len = r.len();\n",
+        "    r.remove(1, 2);\n",
+        "    return 0;\n",
+        "};\n",
+    );
+    for method in &vec_methods {
+        assert!(
+            dot_src.contains(&format!("v.{method}(")),
+            "CI gate dot_src must exercise vec.{method}()"
+        );
+    }
+    for method in &map_methods {
+        assert!(
+            dot_src.contains(&format!("m.{method}(")),
+            "CI gate dot_src must exercise map.{method}()"
+        );
+    }
+    for method in &rel_methods {
+        assert!(
+            dot_src.contains(&format!("r.{method}(")),
+            "CI gate dot_src must exercise rel.{method}()"
+        );
+    }
+    fs::write(&main_path, dot_src).unwrap();
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    let pubs = open_document(&mut server, uri.clone(), dot_src);
+    let errors: Vec<_> = pubs
+        .iter()
+        .flat_map(|p| p.diagnostics.iter())
+        .filter(|d| d.severity == crate::LspDiagnosticSeverity::Error)
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "every advertised vec/map/rel method must compile cleanly: {errors:?}"
+    );
+
+    // Verify `when` codeAction produces valid, compiling FOL syntax.
+    let when_src = concat!(
+        "typ Color: ent = {\n",
+        "    con Red: int = 1;\n",
+        "    con Green: int = 2;\n",
+        "};\n",
+        "fun[] pick(c: Color): int = {\n",
+        "    when (c) {\n",
+        "        is (Color::Red) { return 1; }\n",
+        "    };\n",
+        "    return 0;\n",
+        "};\n",
+    );
+    fs::write(&main_path, when_src).unwrap();
+    let mut server2 = EditorLspServer::new(EditorConfig::default());
+    let _ = open_document(&mut server2, uri.clone(), when_src);
+    let parsed_uri = crate::EditorDocumentUri::parse(&uri).unwrap();
+    let actions = server2
+        .code_actions(
+            &parsed_uri,
+            crate::LspRange {
+                start: LspPosition {
+                    line: 5,
+                    character: 4,
+                },
+                end: LspPosition {
+                    line: 7,
+                    character: 5,
+                },
+            },
+            &[],
+        )
+        .unwrap();
+    let when_action = actions
+        .iter()
+        .find(|a| a.title.contains("when"))
+        .expect("should offer missing when arm codeAction");
+    let edits = when_action.edit.changes.get(&uri).unwrap();
+    let mut patched = when_src.to_string();
+    for edit in edits.iter().rev() {
+        let start = crate::positions::utf16_position_to_offset(&patched, edit.range.start).unwrap();
+        let end = crate::positions::utf16_position_to_offset(&patched, edit.range.end).unwrap();
+        patched.replace_range(start..end, &edit.new_text);
+    }
+    fs::write(&main_path, &patched).unwrap();
+    let mut server3 = EditorLspServer::new(EditorConfig::default());
+    let patched_pubs = open_document(&mut server3, uri, &patched);
+    let patched_errors: Vec<_> = patched_pubs
+        .iter()
+        .flat_map(|p| p.diagnostics.iter())
+        .filter(|d| d.severity == crate::LspDiagnosticSeverity::Error)
+        .collect();
+    assert!(
+        patched_errors.is_empty(),
+        "when codeAction output must compile cleanly:\n{patched}\nerrors: {patched_errors:?}"
+    );
 
     fs::remove_dir_all(root).ok();
 }

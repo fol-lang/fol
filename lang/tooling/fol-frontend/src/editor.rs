@@ -20,7 +20,11 @@ fn editor_summary_to_result(summary: fol_editor::EditorCommandSummary) -> Fronte
     } else {
         format!("{} ({})", summary.summary, details.join(", "))
     };
-    FrontendCommandResult::new(summary.command, rendered)
+    let mut result = FrontendCommandResult::new(summary.command, rendered);
+    if let Some(json_payload) = summary.json_payload {
+        result = result.with_json_payload(json_payload);
+    }
+    result
 }
 
 pub fn editor_lsp_command(config: &FrontendConfig) -> FrontendResult<FrontendCommandResult> {
@@ -71,11 +75,22 @@ pub fn editor_format_command_with_options(
                 format!("failed to read stdin: {e}"),
             )
         })?;
+        if path.is_some_and(|p| Path::new(p).extension().and_then(|e| e.to_str()) == Some("asm")) {
+            return Ok(
+                FrontendCommandResult::new("format", "unchanged asm stdin").with_payload(input)
+            );
+        }
         let formatted = fol_editor::format_document(&input);
         if check && formatted != input {
+            let message = if diff {
+                let d = fol_editor::format_unified_diff(Path::new("<stdin>"), &input, &formatted);
+                format!("stdin is not formatted\n{d}")
+            } else {
+                "stdin is not formatted".to_string()
+            };
             return Err(FrontendError::new(
                 FrontendErrorKind::CommandFailed,
-                "stdin is not formatted",
+                message,
             ));
         }
         if check {
@@ -133,6 +148,10 @@ pub fn editor_format_command_with_options(
                 FrontendErrorKind::CommandFailed,
                 format!("{} is not formatted", result.canonical_path.display()),
             ));
+        }
+        if diff {
+            return Ok(FrontendCommandResult::new("format", "already formatted")
+                .with_payload(String::new()));
         }
         return Ok(FrontendCommandResult::new(
             "format",
@@ -204,6 +223,7 @@ fn editor_format_directory_with_options(
                     root.display()
                 ),
             )
+            .with_payload(String::new())
         } else {
             FrontendCommandResult::new("format", "formatted directory diff")
                 .with_payload(combined_diff)
@@ -366,10 +386,21 @@ pub fn editor_rename_command(
     character: u32,
     new_name: &str,
 ) -> FrontendResult<FrontendCommandResult> {
-    fol_editor::editor_rename_file(
+    editor_rename_command_with_options(path, line, character, new_name, false)
+}
+
+pub fn editor_rename_command_with_options(
+    path: &str,
+    line: u32,
+    character: u32,
+    new_name: &str,
+    apply: bool,
+) -> FrontendResult<FrontendCommandResult> {
+    fol_editor::editor_rename_file_with_options(
         Path::new(path),
         fol_editor::LspPosition { line, character },
         new_name,
+        apply,
     )
     .map(editor_summary_to_result)
     .map_err(lower_editor_error)
@@ -391,8 +422,17 @@ pub fn editor_setup_command(
     editor: &str,
     out_dir: Option<&str>,
 ) -> FrontendResult<FrontendCommandResult> {
-    let summary = fol_editor::editor_setup_command(editor, out_dir.map(Path::new))
-        .map_err(lower_editor_error)?;
+    editor_setup_command_with_options(editor, out_dir, false)
+}
+
+pub fn editor_setup_command_with_options(
+    editor: &str,
+    out_dir: Option<&str>,
+    force: bool,
+) -> FrontendResult<FrontendCommandResult> {
+    let summary =
+        fol_editor::editor_setup_command_with_options(editor, out_dir.map(Path::new), force)
+            .map_err(lower_editor_error)?;
     if out_dir.is_none() {
         return Ok(FrontendCommandResult::new(
             "editor-setup",

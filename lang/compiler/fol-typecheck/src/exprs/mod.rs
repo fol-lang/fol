@@ -1045,7 +1045,7 @@ fn type_node_with_expectation_inner(
             {
                 typed.record_node_type(*syntax_id, context.source_unit_id, type_id)?;
             }
-            Ok(body_type)
+            Ok(TypedExpr::none())
         }
         AstNode::AsmDecl {
             syntax_id,

@@ -3127,4 +3127,102 @@ mod tests {
             );
         }
     }
+
+    #[cfg(feature = "tree-sitter")]
+    #[test]
+    fn phase6_grammar_fixes_and_all_eight_queries_compile_and_execute() {
+        let source = concat!(
+            "`[doc] Sample documentation`\n",
+            "`[doc]`\n",
+            "use io: mod = {\"std/io\"};\n",
+            "std Proto: pro = {\n",
+            "    var count: int;\n",
+            "    fun helper(): int = {\n",
+            "        return 1;\n",
+            "    }\n",
+            "};\n",
+            "typ Empty(T): rec = { var x: Box[]; };\n",
+            "fun[] demo(): int = {\n",
+            "    var b = .build();\n",
+            "    var f = |x: int|: int / err[str] x;\n",
+            "    var ok: bol = true and false;\n",
+            "    loop() {\n",
+            "        break;\n",
+            "    };\n",
+            "    return std::io::print(b);\n",
+            "};\n",
+            "thm demo_thm(n: nat): all x: nat, x == x -> true and true = prf {\n",
+            "    cas n {\n",
+            "        is zero -> { trv; };\n",
+            "        is succ(k) -> { trv; };\n",
+            "    };\n",
+            "};\n",
+            "log reach(a, b: int) = {\n",
+            "    base => a == b;\n",
+            "};\n",
+            "asm[] raw_fn(x: int[64]): int[64] = {\n",
+            "    x86_64 = {\n",
+            "        mov $ret, $x\n",
+            "        ret\n",
+            "    };\n",
+            "};\n",
+        );
+
+        let parse = execute_fol_tree_sitter_parse(source).expect("parse should run");
+        assert!(
+            !parse.has_error(),
+            "phase6 grammar fixtures should parse with zero errors/missing:\nerrors={:?}\nmissing={:?}",
+            parse.errors,
+            parse.missing
+        );
+
+        for snapshot in fol_tree_sitter_query_snapshots() {
+            let result =
+                execute_fol_tree_sitter_query(source, snapshot.query).unwrap_or_else(|err| {
+                    panic!("query '{}' failed to compile/execute: {err}", snapshot.name)
+                });
+            assert!(
+                !result.captures.is_empty(),
+                "query '{}' produced zero captures on representative source",
+                snapshot.name
+            );
+        }
+
+        let highlights = execute_fol_tree_sitter_query(source, fol_tree_sitter_highlights_query())
+            .expect("highlights should run");
+        assert!(
+            highlights
+                .captures
+                .iter()
+                .any(|c| c.name == "function.builtin" && c.text == "build"),
+            "missing @function.builtin for .build(): {:#?}",
+            highlights.captures
+        );
+        assert!(
+            highlights
+                .captures
+                .iter()
+                .any(|c| c.name == "function.call" && c.text == "print"),
+            "missing @function.call for std::io::print: {:#?}",
+            highlights.captures
+        );
+        assert!(
+            !highlights
+                .captures
+                .iter()
+                .any(|c| c.name == "function.call" && c.text == "io"),
+            "intermediate segment 'io' in std::io::print must not capture @function.call"
+        );
+        let runtime_and_line = source
+            .lines()
+            .position(|l| l.contains("true and false"))
+            .unwrap();
+        assert!(
+            !highlights
+                .captures
+                .iter()
+                .any(|c| c.name == "conceal" && c.start_row == runtime_and_line),
+            "runtime 'and' must not be concealed"
+        );
+    }
 }

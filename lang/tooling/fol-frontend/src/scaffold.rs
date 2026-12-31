@@ -126,6 +126,7 @@ pub fn new_project_with_mode(
         summary: format!("created project '{}'", name),
         artifacts: result.artifacts,
         payload: None,
+        json_payload: None,
         timing: None,
         diagnostics: Vec::new(),
     })

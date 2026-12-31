@@ -54,10 +54,10 @@ impl EditorDocument {
         Some((start, trimmed))
     }
 
-    pub(crate) fn utf16_position_to_offset(&self, position: LspPosition) -> Option<usize> {
+    pub(crate) fn utf16_position_to_offset_clamped(&self, position: LspPosition) -> Option<usize> {
         let (line_start, line_text) = self.line_slice(position.line)?;
         let byte_in_line =
-            crate::positions::utf16_character_to_byte(line_text, position.character)?;
+            crate::positions::utf16_character_to_byte_clamped(line_text, position.character)?;
         Some(line_start + byte_in_line)
     }
 
@@ -104,7 +104,7 @@ impl EditorDocumentStore {
             )
         })?;
         let start = document
-            .utf16_position_to_offset(range.start)
+            .utf16_position_to_offset_clamped(range.start)
             .ok_or_else(|| {
                 EditorError::new(
                     EditorErrorKind::InvalidInput,
@@ -117,7 +117,7 @@ impl EditorDocumentStore {
                 )
             })?;
         let end = document
-            .utf16_position_to_offset(range.end)
+            .utf16_position_to_offset_clamped(range.end)
             .ok_or_else(|| {
                 EditorError::new(
                     EditorErrorKind::InvalidInput,

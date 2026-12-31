@@ -104,11 +104,12 @@ pub(super) fn analyze_document_semantics_with_options<'a>(
         .document_path
         .file_name()
         .is_some_and(|name| name == "build.fol");
-    let has_errors = snapshot
-        .compiler_diagnostics
+    let has_build_errors = snapshot
+        .diagnostics
         .iter()
-        .any(|diagnostic| diagnostic.severity == fol_diagnostics::Severity::Error);
-    if let (true, false, Some(root)) = (is_build_document, has_errors, &mapping.package_root) {
+        .any(|diagnostic| diagnostic.severity == crate::LspDiagnosticSeverity::Error);
+    if let (true, false, Some(root)) = (is_build_document, has_build_errors, &mapping.package_root)
+    {
         if let Err(error) = crate::workspace::evaluate_build_text(root, &document.text) {
             let diagnostic = error.to_diagnostic();
             snapshot.diagnostics.push(diagnostic_to_lsp(&diagnostic));
@@ -164,35 +165,40 @@ fn analyze_sources<'a>(
         });
     }
 
+    if mapping.package_root.is_none() {
+        let mut virtual_overlay = fol_stream::SourceOverlay::new();
+        let shared: Arc<str> = Arc::from(document.text.as_str());
+        virtual_overlay.insert(mapping.document_path.clone(), Arc::clone(&shared));
+        if let Ok(canon) = std::fs::canonicalize(&mapping.document_path) {
+            virtual_overlay.insert(canon, shared);
+        }
+        return fol_stream::with_source_overlay(&virtual_overlay, || {
+            analyze_document_in_roots(
+                document,
+                mapping,
+                &mapping.analysis_root,
+                None,
+                None,
+                &mapping.document_path,
+                defer_proofs,
+            )
+        });
+    }
+
     #[cfg(test)]
     MATERIALIZE_ANALYSIS_OVERLAY_CALLS.with(|cell| cell.set(cell.get() + 1));
 
     let open_docs: Vec<&EditorDocument> = open_documents.into_iter().collect();
-    let has_unsaved_build_fol = is_build_document
-        || open_docs.iter().any(|doc| {
-            doc.path
-                .as_path()
-                .file_name()
-                .and_then(|name| name.to_str())
-                == Some("build.fol")
-                && std::fs::read_to_string(doc.path.as_path()).ok().as_deref()
-                    != Some(doc.text.as_str())
-        });
     let doc_parent_exists =
         |path: &Path| path.exists() || path.parent().is_some_and(|parent| parent.is_dir());
     let all_open_docs_overlayable = open_docs.iter().all(|doc| {
         crate::workspace::overlay_source_path(doc.path.as_path(), &mapping.analysis_root).is_none()
             || doc_parent_exists(doc.path.as_path())
     });
-    let can_use_virtual_overlay = mapping.package_root.as_deref().is_some_and(|pkg_root| {
-        !has_unsaved_build_fol
-            && mapping
-                .active_internal_standard_aliases
-                .iter()
-                .all(|alias| pkg_root.join(".fol/pkg").join(alias).exists())
-            && doc_parent_exists(&mapping.document_path)
-            && all_open_docs_overlayable
-    });
+    let can_use_virtual_overlay = mapping
+        .package_root
+        .as_deref()
+        .is_some_and(|_| doc_parent_exists(&mapping.document_path) && all_open_docs_overlayable);
 
     if can_use_virtual_overlay {
         let mut virtual_overlay = fol_stream::SourceOverlay::new();
@@ -385,19 +391,97 @@ fn analyze_document_in_roots(
             },
         };
 
-        let package_store_root = package_root.join(".fol/pkg");
+        let mut prepared = prepared;
+        let build_path = package_root.join("build.fol");
+        let mut has_non_internal_deps = false;
+        if build_path.is_file() {
+            if let Ok(mut meta) = fol_package::parse_package_metadata_from_build(&build_path) {
+                has_non_internal_deps = meta.dependencies.iter().any(|dep| {
+                    !(dep.source_kind == fol_package::PackageDependencySourceKind::Internal
+                        && dep.target == "standard")
+                });
+                meta.dependencies.retain(|dep| {
+                    if dep.source_kind == fol_package::PackageDependencySourceKind::Internal
+                        && dep.target == "standard"
+                    {
+                        mapping
+                            .active_internal_standard_aliases
+                            .iter()
+                            .any(|alias| alias == &dep.alias)
+                    } else {
+                        true
+                    }
+                });
+                prepared.metadata = Some(meta);
+            }
+        }
+
+        let (declared_std, declared_store) =
+            read_workspace_root_overrides(mapping.workspace_root.as_deref());
+        let project_root = mapping
+            .workspace_root
+            .as_deref()
+            .unwrap_or(formal_package_root);
+        let overlay_store = package_root.join(".fol/pkg");
+        let package_store_root = if overlay_store.is_dir() && package_root != formal_package_root {
+            Some(overlay_store)
+        } else {
+            let env_store = std::env::var_os("FOL_PACKAGE_STORE_ROOT")
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from);
+            let local_store = env_store
+                .or_else(|| declared_store.clone())
+                .or_else(|| {
+                    let ws_store = project_root.join(".fol/pkg");
+                    ws_store.is_dir().then_some(ws_store)
+                })
+                .or_else(|| {
+                    let pkg_local = formal_package_root.join(".fol/pkg");
+                    pkg_local.is_dir().then_some(pkg_local)
+                });
+            local_store.or_else(|| {
+                has_non_internal_deps
+                    .then(|| {
+                        fol_package::effective_package_store_root(fol_package::StoreRootLayers {
+                            explicit: None,
+                            declared: declared_store.as_deref(),
+                            project_root: Some(project_root),
+                        })
+                        .filter(|p| p.is_dir())
+                    })
+                    .flatten()
+            })
+        };
+        let effective_std_root = fol_package::effective_std_root_path(fol_package::StdRootLayers {
+            explicit: None,
+            declared: declared_std.as_deref(),
+        });
+        let allow_std_resolution =
+            !mapping.active_internal_standard_aliases.is_empty() || has_non_internal_deps;
+        let std_root = allow_std_resolution
+            .then(|| {
+                effective_std_root
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().to_string())
+            })
+            .flatten();
+        let allowed_std_submodules = if std::env::var_os("FOL_FULL_STD").is_none() {
+            effective_std_root.as_deref().and_then(|std_dir| {
+                fol_package::compute_needed_std_submodules(package_root, &prepared, std_dir)
+            })
+        } else {
+            None
+        };
         let mut resolver = Resolver::new();
         #[cfg(test)]
         RESOLVE_WORKSPACE_CALLS.with(|cell| cell.set(cell.get() + 1));
         let resolved = match resolver.resolve_prepared_workspace_with_config(
             prepared,
             ResolverConfig {
-                std_root: None,
-                package_store_root: package_store_root
-                    .is_dir()
-                    .then(|| package_store_root.to_string_lossy().to_string()),
+                std_root,
+                package_store_root: package_store_root.map(|p| p.to_string_lossy().to_string()),
                 c_imports: c_imports.clone(),
-                allowed_std_submodules: None,
+                allowed_std_submodules,
             },
         ) {
             Ok(resolved) => resolved,
@@ -658,6 +742,53 @@ fn checked_c_imports(
     (interfaces, warnings)
 }
 
+fn read_workspace_root_overrides(
+    workspace_root: Option<&Path>,
+) -> (Option<std::path::PathBuf>, Option<std::path::PathBuf>) {
+    let Some(root) = workspace_root else {
+        return (None, None);
+    };
+    let config_path = root.join("fol.work.yaml");
+    let Ok(text) = std::fs::read_to_string(&config_path) else {
+        return (None, None);
+    };
+    let mut std_root = None;
+    let mut store_root = None;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, raw_val)) = line.split_once(':') else {
+            continue;
+        };
+        let val = raw_val
+            .split('#')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_matches('"')
+            .trim_matches('\'');
+        if val.is_empty() {
+            continue;
+        }
+        let resolved = {
+            let p = Path::new(val);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                root.join(p)
+            }
+        };
+        match key.trim() {
+            "std_root" => std_root = Some(resolved),
+            "package_store_root" | "pkg_store_root" => store_root = Some(resolved),
+            _ => {}
+        }
+    }
+    (std_root, store_root)
+}
+
 fn prepare_analysis_entry_package(
     source_scope: &Path,
     formal_package_root: &Path,
@@ -860,6 +991,8 @@ struct SpanEntry {
 struct ScopeEntry {
     line: u32,
     col: u32,
+    end_line: u32,
+    end_col: u32,
     scope_id: fol_resolver::ScopeId,
 }
 
@@ -912,14 +1045,79 @@ impl SyntaxSpanIndex {
                     .push(ScopeEntry {
                         line,
                         col: start_character,
+                        end_line: u32::MAX,
+                        end_col: u32::MAX,
                         scope_id,
                     });
+            }
+            if let Some(body_scopes) = program.body_scopes().get(&syntax_id) {
+                for &scope_id in body_scopes {
+                    scopes_by_file
+                        .entry(file.to_string())
+                        .or_default()
+                        .push(ScopeEntry {
+                            line,
+                            col: start_character,
+                            end_line: u32::MAX,
+                            end_col: u32::MAX,
+                            scope_id,
+                        });
+                }
             }
         }
         for spans in spans_by_file.values_mut() {
             spans.sort_by_key(|e| (e.line, e.start_character));
         }
-        for scopes in scopes_by_file.values_mut() {
+        for (file, scopes) in scopes_by_file.iter_mut() {
+            if let Ok(text) = fol_stream::read_source_text(Path::new(file)) {
+                let mut pairs: Vec<((u32, u32), (u32, u32))> = Vec::new();
+                let mut stack: Vec<(u32, u32)> = Vec::new();
+                for event in crate::source_scan::brace_events(&text) {
+                    let pos = (event.position.line, event.position.character);
+                    match event.kind {
+                        crate::source_scan::BraceKind::Open => stack.push(pos),
+                        crate::source_scan::BraceKind::Close => {
+                            if let Some(open) = stack.pop() {
+                                pairs.push((open, pos));
+                            }
+                        }
+                    }
+                }
+                for entry in scopes.iter_mut() {
+                    let is_root = matches!(
+                        program.scope(entry.scope_id).map(|s| &s.kind),
+                        Some(
+                            fol_resolver::ScopeKind::ProgramRoot { .. }
+                                | fol_resolver::ScopeKind::NamespaceRoot { .. }
+                                | fol_resolver::ScopeKind::SourceUnitRoot { .. }
+                        )
+                    );
+                    if is_root {
+                        continue;
+                    }
+                    let start = (entry.line, entry.col);
+                    // Prefer the smallest enclosing brace block that contains `start`
+                    // (for `if`/`else`/`when`/`loop` body scopes anchored on their first stmt),
+                    // or if `start` is a routine header before its `{`, the first brace block
+                    // opening after `start` (not nested inside an earlier sibling block).
+                    let enclosing = pairs
+                        .iter()
+                        .filter(|&&(open, close)| open <= start && start <= close)
+                        .min_by_key(|&&(open, close)| (close.0 - open.0, close.1));
+                    let next_open = pairs
+                        .iter()
+                        .filter(|&&(open, _)| open >= start)
+                        .min_by_key(|&&(open, _)| open);
+                    let chosen = match program.scope(entry.scope_id).map(|s| &s.kind) {
+                        Some(fol_resolver::ScopeKind::Routine) => next_open.or(enclosing),
+                        _ => enclosing.or(next_open),
+                    };
+                    if let Some(&(_, close)) = chosen {
+                        entry.end_line = close.0;
+                        entry.end_col = close.1;
+                    }
+                }
+            }
             scopes.sort_by_key(|e| (e.line, e.col));
         }
         Self {
@@ -970,12 +1168,22 @@ impl SyntaxSpanIndex {
         let scopes = self.scopes_by_file.get(path_text.as_ref())?;
         let target = (position.line, position.character);
         let idx = scopes.partition_point(|e| (e.line, e.col) <= target);
-        let mut i = idx.checked_sub(1)?;
-        let max_pos = (scopes[i].line, scopes[i].col);
-        while i > 0 && (scopes[i - 1].line, scopes[i - 1].col) == max_pos {
-            i -= 1;
+        let mut best: Option<&ScopeEntry> = None;
+        for entry in scopes[..idx].iter().rev() {
+            if (entry.end_line, entry.end_col) >= target {
+                match best {
+                    None => best = Some(entry),
+                    Some(prev) => {
+                        let prev_span = (prev.end_line.saturating_sub(prev.line), prev.end_col);
+                        let cur_span = (entry.end_line.saturating_sub(entry.line), entry.end_col);
+                        if cur_span < prev_span {
+                            best = Some(entry);
+                        }
+                    }
+                }
+            }
         }
-        Some(scopes[i].scope_id)
+        best.map(|e| e.scope_id)
     }
 }
 

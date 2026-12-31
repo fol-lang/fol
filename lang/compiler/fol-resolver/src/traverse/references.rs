@@ -381,7 +381,7 @@ pub fn record_qualified_type_reference(
         id: ReferenceId(0),
         kind: ReferenceKind::QualifiedTypeName,
         syntax_id: path.syntax_id(),
-        anchor_syntax_id: None,
+        anchor_syntax_id: path.final_syntax_id(),
         name: path.joined(),
         scope: scope_id,
         source_unit: source_unit_id,

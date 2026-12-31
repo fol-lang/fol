@@ -79,8 +79,9 @@ pub use discovery::{
 pub use editor::{
     editor_completion_command, editor_format_command, editor_format_command_with_options,
     editor_highlight_command, editor_lsp_command, editor_lsp_stdio, editor_parse_command,
-    editor_references_command, editor_rename_command, editor_semantic_tokens_command,
-    editor_setup_command, editor_symbols_command, editor_tree_generate_command,
+    editor_references_command, editor_rename_command, editor_rename_command_with_options,
+    editor_semantic_tokens_command, editor_setup_command, editor_setup_command_with_options,
+    editor_symbols_command, editor_tree_generate_command,
 };
 pub use errors::{FrontendError, FrontendErrorKind, FrontendResult};
 pub use explain::{explain_command, render_explain, ExplainRendering};
@@ -533,7 +534,7 @@ mod tests {
 
     #[test]
     fn subcommand_help_is_not_swallowed_by_root_help() {
-        let _env = EnvironmentGuard::removed(&["FOL_OUTPUT", "FOL_PROFILE"]);
+        let _env = EnvironmentGuard::set(&[("NO_COLOR", "1")]);
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
 

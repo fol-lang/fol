@@ -1338,7 +1338,8 @@ pub fn traverse_block_body(
     routine_context: Option<RoutineContext>,
 ) -> Result<(), ResolverError> {
     let block_scope = program.add_scope(ScopeKind::Block, parent_scope, source_unit_id);
-    program.record_scope_for_syntax(syntax_id, block_scope);
+    let anchor = syntax_id.or_else(|| statements.iter().find_map(AstNode::first_syntax_id));
+    program.record_scope_for_syntax(anchor, block_scope);
     program.record_body_scope(statements, block_scope);
     for statement in statements {
         traverse_node(

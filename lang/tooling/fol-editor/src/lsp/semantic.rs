@@ -6,8 +6,8 @@ use crate::{
 use fol_intrinsics::IntrinsicSurface;
 use fol_parser::ast::{AstNode, ParsedSourceUnitKind, SyntaxNodeId};
 use fol_typecheck::{
-    editor_builtin_type_names, editor_container_type_names, editor_implemented_intrinsics,
-    editor_intrinsic_available_in_model, editor_model_capability,
+    editor_builtin_type_names, editor_container_builtin_methods, editor_container_type_names,
+    editor_implemented_intrinsics, editor_intrinsic_available_for_board, editor_model_capability,
     editor_processor_keyword_available_in_model, editor_processor_keyword_infos,
     editor_shell_type_names, editor_structured_type_infos, editor_type_family_available_in_model,
     EditorProcessorKeywordContext, EditorTypeFamily, TypecheckCapabilityModel,
@@ -51,7 +51,7 @@ const SEMANTIC_TOKEN_MODIFIERS: &[&str] =
     &["mutable", "async", "moved", "borrowed", "foreign", "erased"];
 
 const MOD_MUTABLE: u32 = 1 << 0;
-const MOD_ASYNC: u32 = 1 << 1;
+const MOD_MOVED: u32 = 1 << 2;
 const MOD_BORROWED: u32 = 1 << 3;
 const MOD_FOREIGN: u32 = 1 << 4;
 const MOD_ERASED: u32 = 1 << 5;
@@ -92,6 +92,28 @@ pub(crate) struct SemanticSnapshot {
 impl SemanticSnapshot {
     pub(super) fn map_analyzed_file_to_source(&self, file: &str) -> String {
         let analyzed = Path::new(file);
+        if let Some(analyzed_pkg) = self.analyzed_package_root.as_deref() {
+            if let Ok(rel_in_pkg) = analyzed.strip_prefix(analyzed_pkg.join(".fol/pkg")) {
+                if let Some(first_comp) = rel_in_pkg.components().next() {
+                    let alias = first_comp.as_os_str().to_string_lossy();
+                    let alias_is_bundled_std = self
+                        .active_internal_standard_aliases
+                        .iter()
+                        .any(|a| a == alias.as_ref());
+                    let source_alias_exists = self
+                        .source_package_root
+                        .as_deref()
+                        .is_some_and(|root| root.join(".fol/pkg").join(alias.as_ref()).exists());
+                    if alias_is_bundled_std && !source_alias_exists {
+                        if let Some(std_root) = fol_package::available_bundled_std_root() {
+                            if let Ok(rest) = rel_in_pkg.strip_prefix(alias.as_ref()) {
+                                return std_root.join(rest).to_string_lossy().to_string();
+                            }
+                        }
+                    }
+                }
+            }
+        }
         analyzed
             .strip_prefix(&self.analyzed_analysis_root)
             .ok()
@@ -101,7 +123,7 @@ impl SemanticSnapshot {
             .to_string()
     }
 
-    fn map_analyzed_uri_to_source(&self, uri: &str) -> String {
+    pub(super) fn map_analyzed_uri_to_source(&self, uri: &str) -> String {
         EditorDocumentUri::parse(uri)
             .and_then(|uri| uri.to_file_path())
             .map(|path| self.map_analyzed_file_to_source(&path.to_string_lossy()))
@@ -177,27 +199,55 @@ impl SemanticSnapshot {
         document: &EditorDocument,
         position: LspPosition,
     ) -> Option<LspSignatureHelp> {
-        let typed = self.typed_workspace.as_ref()?;
-        let (package, program) = self.current_resolved_package()?;
-        let typed_package = typed.package(&package.identity)?;
         let cursor_offset = offset_for_position(&document.text, position)?;
-        let call_site = self.call_site_at_position(program, document, cursor_offset)?;
-        let symbol_id = self
-            .span_index(program)
-            .reference_for_syntax(program, call_site.callee_syntax_id)
-            .and_then(|reference| reference.resolved)
-            .or_else(|| {
-                typed_package
-                    .program
-                    .method_call_target(call_site.callee_syntax_id)
-            })?;
+        if let Some(typed) = self.typed_workspace.as_ref() {
+            if let Some((package, program)) = self.current_resolved_package() {
+                if let Some(typed_package) = typed.package(&package.identity) {
+                    if let Some(call_site) =
+                        self.call_site_at_position(program, document, cursor_offset)
+                    {
+                        if let Some(symbol_id) = self
+                            .span_index(program)
+                            .reference_for_syntax(program, call_site.callee_syntax_id)
+                            .and_then(|reference| reference.resolved)
+                            .or_else(|| {
+                                typed_package
+                                    .program
+                                    .method_call_target(call_site.callee_syntax_id)
+                            })
+                        {
+                            if let Some(sig) = self.signature_help_for_symbol(
+                                program,
+                                &typed_package.program,
+                                symbol_id,
+                                &call_site.display_name,
+                                call_site.active_parameter,
+                            ) {
+                                return Some(sig);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.lexical_signature_help(document, position, cursor_offset)
+    }
+
+    fn signature_help_for_symbol(
+        &self,
+        program: &fol_resolver::ResolvedProgram,
+        typed_program: &fol_typecheck::TypedProgram,
+        symbol_id: fol_resolver::SymbolId,
+        fallback_name: &str,
+        active_parameter: usize,
+    ) -> Option<LspSignatureHelp> {
         let callee_name = program
             .symbol(symbol_id)
             .map(|symbol| symbol.name.as_str())
-            .unwrap_or(&call_site.display_name);
-        let table = typed_package.program.type_table();
+            .unwrap_or(fallback_name);
+        let table = typed_program.type_table();
         let (parameters, return_type, error_type) = if let Some(log_sig) =
-            typed_package.program.log_signature(symbol_id)
+            typed_program.log_signature(symbol_id)
         {
             let params = log_sig
                 .params
@@ -210,10 +260,7 @@ impl SemanticSnapshot {
                 None,
             )
         } else {
-            let declared_type = typed_package
-                .program
-                .typed_symbol(symbol_id)?
-                .declared_type?;
+            let declared_type = typed_program.typed_symbol(symbol_id)?.declared_type?;
             match table.get(declared_type) {
                 Some(fol_typecheck::CheckedType::Routine(signature)) => {
                     let params = signature
@@ -255,11 +302,7 @@ impl SemanticSnapshot {
         let active_parameter = if parameters.is_empty() {
             None
         } else {
-            Some(
-                call_site
-                    .active_parameter
-                    .min(parameters.len().saturating_sub(1)) as u32,
-            )
+            Some(active_parameter.min(parameters.len().saturating_sub(1)) as u32)
         };
         Some(LspSignatureHelp {
             signatures: vec![LspSignatureInformation {
@@ -272,6 +315,151 @@ impl SemanticSnapshot {
             active_signature: Some(0),
             active_parameter,
         })
+    }
+
+    fn lexical_signature_help(
+        &self,
+        document: &EditorDocument,
+        position: LspPosition,
+        cursor_offset: usize,
+    ) -> Option<LspSignatureHelp> {
+        let masked = crate::source_scan::mask_non_code(&document.text);
+        let (callee_expr, open_paren) = find_enclosing_call_lexically(&masked, cursor_offset)?;
+        let active_param = active_parameter_index(&masked, open_paren, cursor_offset);
+        let trimmed = callee_expr.trim();
+        if let Some(intrinsic_name) = trimmed.strip_prefix('.') {
+            let intrinsic_name = intrinsic_name.trim();
+            if !intrinsic_name.is_empty()
+                && intrinsic_name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                return dot_intrinsic_signature_help(intrinsic_name, active_param);
+            }
+        }
+        let without_turbofish = trimmed.split("::[").next().unwrap_or(trimmed).trim();
+        let (package, program) = self.current_resolved_package()?;
+        let typed_package = self.typed_workspace.as_ref()?.package(&package.identity)?;
+        let typed_program = &typed_package.program;
+
+        if let Some((receiver_raw, method_raw)) = without_turbofish.rsplit_once('.') {
+            let method_name = method_raw.trim();
+            let receiver = receiver_raw.trim();
+            if !method_name.is_empty() && !receiver.is_empty() {
+                if let Some(items) = self.dot_member_completion_items(document, receiver, position)
+                {
+                    if let Some(item) = items
+                        .into_iter()
+                        .find(|i| i.label == method_name && i.kind == 2)
+                    {
+                        if let Some(sig_detail) = item.detail {
+                            return signature_help_from_detail(
+                                method_name,
+                                &sig_detail,
+                                active_param,
+                            );
+                        }
+                    }
+                }
+                let method_key = fol_types::canonical_identifier_key(method_name);
+                if let Some(tsym) = typed_program.all_typed_symbols().find(|ts| {
+                    ts.receiver_type.is_some()
+                        && program
+                            .symbol(ts.symbol_id)
+                            .is_some_and(|s| s.canonical_name == method_key)
+                }) {
+                    return self.signature_help_for_symbol(
+                        program,
+                        typed_program,
+                        tsym.symbol_id,
+                        method_name,
+                        active_param,
+                    );
+                }
+            }
+        }
+
+        if let Some((qualifier, fn_name)) = without_turbofish.rsplit_once("::") {
+            let qualifier = qualifier.trim();
+            let fn_name = fn_name.trim();
+            let fn_key = fol_types::canonical_identifier_key(fn_name);
+            let full_ns = format!("{}::{qualifier}", program.package_name());
+            let scope_opt = program
+                .namespace_scope(qualifier)
+                .or_else(|| program.namespace_scope(&full_ns));
+            if let Some(scope_id) = scope_opt {
+                if let Some(sym) = program.symbols_in_scope(scope_id).into_iter().find(|s| {
+                    s.canonical_name == fn_key
+                        && matches!(s.kind, fol_resolver::SymbolKind::Routine)
+                }) {
+                    return self.signature_help_for_symbol(
+                        program,
+                        typed_program,
+                        sym.id,
+                        without_turbofish,
+                        active_param,
+                    );
+                }
+            }
+            for unit in program.source_units.iter() {
+                if unit.namespace == qualifier || unit.namespace == full_ns {
+                    if let Some(sym) =
+                        program
+                            .symbols_in_scope(unit.scope_id)
+                            .into_iter()
+                            .find(|s| {
+                                s.canonical_name == fn_key
+                                    && matches!(s.kind, fol_resolver::SymbolKind::Routine)
+                            })
+                    {
+                        return self.signature_help_for_symbol(
+                            program,
+                            typed_program,
+                            sym.id,
+                            without_turbofish,
+                            active_param,
+                        );
+                    }
+                }
+            }
+        }
+
+        let fn_key = fol_types::canonical_identifier_key(without_turbofish);
+        if let Some((_, mut scope_id)) = self.scope_at_position(position) {
+            loop {
+                if let Some(sym) = program
+                    .symbols_named_in_scope(scope_id, &fn_key)
+                    .into_iter()
+                    .find(|s| matches!(s.kind, fol_resolver::SymbolKind::Routine))
+                {
+                    return self.signature_help_for_symbol(
+                        program,
+                        typed_program,
+                        sym.id,
+                        without_turbofish,
+                        active_param,
+                    );
+                }
+                let Some(parent) = program.scope(scope_id).and_then(|s| s.parent) else {
+                    break;
+                };
+                scope_id = parent;
+            }
+        }
+        if let Some(sym) = program.all_symbols().find(|s| {
+            s.canonical_name == fn_key
+                && matches!(s.kind, fol_resolver::SymbolKind::Routine)
+                && completion_symbol_is_root_visible(program, s)
+        }) {
+            return self.signature_help_for_symbol(
+                program,
+                typed_program,
+                sym.id,
+                without_turbofish,
+                active_param,
+            );
+        }
+        None
     }
 
     pub(super) fn code_actions(
@@ -338,7 +526,7 @@ impl SemanticSnapshot {
                 out
             })
             .collect::<Vec<_>>();
-        actions.extend(self.proof_code_actions(uri, range, requested_diagnostics));
+        actions.extend(self.proof_code_actions(document, uri, range, requested_diagnostics));
         actions.extend(self.auto_import_code_actions(document, uri, range, requested_diagnostics));
         actions.extend(self.explicit_type_code_actions(document, uri, range));
         actions.extend(self.missing_standard_stub_code_actions(document, uri, range));
@@ -430,6 +618,72 @@ impl SemanticSnapshot {
         actions
     }
 
+    fn missing_standard_stub_from_resolved(
+        &self,
+        document: &EditorDocument,
+        uri: &str,
+        range: LspRange,
+        program: &fol_resolver::ResolvedProgram,
+        _path_text: &str,
+    ) -> Vec<super::types::LspCodeAction> {
+        let mut actions = Vec::new();
+        for diag in &self.diagnostics {
+            if diag.code != "T1003" || !ranges_overlap(diag.range, range) {
+                continue;
+            }
+            // Match T1003: "type `Rect` is missing required routine `area` from standard `Geo`"
+            let Some(type_name) = extract_backtick_arg(&diag.message, "type ") else {
+                continue;
+            };
+            let Some(std_name) = extract_backtick_arg(&diag.message, "standard ") else {
+                continue;
+            };
+            let missing_methods =
+                collect_missing_std_methods_from_ast(program, &std_name, &type_name);
+            if missing_methods.is_empty() {
+                continue;
+            }
+            let mut stub_text = String::new();
+            for (kw, name, params, ret) in &missing_methods {
+                stub_text.push_str(&format!(
+                    "\n{kw} ({type_name}){name}({params}){ret} = {{\n    \n}};\n"
+                ));
+            }
+            let lines: Vec<&str> = document.text.split('\n').collect();
+            let last_line = lines.len().saturating_sub(1) as u32;
+            let last_col = lines
+                .last()
+                .map(|l| l.strip_suffix('\r').unwrap_or(l).chars().count() as u32)
+                .unwrap_or(0);
+            let insert_pos = LspPosition {
+                line: last_line,
+                character: last_col,
+            };
+            let mut changes = std::collections::BTreeMap::new();
+            changes.insert(
+                uri.to_string(),
+                vec![LspTextEdit {
+                    range: LspRange {
+                        start: insert_pos,
+                        end: insert_pos,
+                    },
+                    new_text: stub_text,
+                }],
+            );
+            actions.push(super::types::LspCodeAction {
+                title: format!(
+                    "Implement {} missing method(s) of `{std_name}` for `{type_name}`",
+                    missing_methods.len()
+                ),
+                kind: "quickfix".to_string(),
+                diagnostics: vec![diag.clone()],
+                is_preferred: Some(true),
+                edit: LspWorkspaceEdit { changes },
+            });
+        }
+        actions
+    }
+
     fn missing_standard_stub_code_actions(
         &self,
         document: &EditorDocument,
@@ -443,13 +697,15 @@ impl SemanticSnapshot {
             return Vec::new();
         };
         let path_text = analyzed_path.to_string_lossy();
-        let Some(typed_package) = self
+        let typed_package = self
             .typed_workspace
             .as_ref()
-            .and_then(|typed| typed.package(&package.identity))
-        else {
-            return Vec::new();
-        };
+            .and_then(|typed| typed.package(&package.identity));
+        if typed_package.is_none() {
+            return self
+                .missing_standard_stub_from_resolved(document, uri, range, program, &path_text);
+        }
+        let typed_package = typed_package.unwrap();
         let typed_program = &typed_package.program;
         let table = typed_program.type_table();
         let mut actions = Vec::new();
@@ -618,12 +874,25 @@ impl SemanticSnapshot {
 
             let mut candidate_use: Option<String> = None;
             if root_ident == "std" {
-                candidate_use = Some("use std: pkg = {\"std\"};".to_string());
+                if self.active_model() != TypecheckCapabilityModel::Core {
+                    candidate_use = Some("use std: pkg = {\"std\"};".to_string());
+                }
             } else if self.c_imports.iter().any(|c| c.alias == root_ident) {
                 candidate_use = Some(format!("use {root_ident}: pkg = {{\"{root_ident}\"}};"));
             } else if let Some(pkg_root) = &self.source_package_root {
                 let sibling = pkg_root.parent().map(|p| p.join(&root_ident));
-                if sibling.as_ref().is_some_and(|p| p.is_dir()) {
+                if sibling.as_ref().is_some_and(|p| {
+                    p.is_dir()
+                        && (p.join("build.fol").is_file()
+                            || std::fs::read_dir(p).ok().is_some_and(|mut rd| {
+                                rd.any(|e| {
+                                    e.ok().is_some_and(|e| {
+                                        e.path().extension().and_then(|ext| ext.to_str())
+                                            == Some("fol")
+                                    })
+                                })
+                            }))
+                }) {
                     candidate_use =
                         Some(format!("use {root_ident}: loc = {{\"../{root_ident}\"}};"));
                 } else if pkg_root.join(".fol/pkg").join(&root_ident).is_dir() {
@@ -679,15 +948,22 @@ impl SemanticSnapshot {
         let Some(when_line_idx) = (0..=target_line.min(lines.len().saturating_sub(1)))
             .rev()
             .take(4)
-            .find(|&i| lines[i].trim_start().starts_with("when("))
+            .find(|&i| {
+                let t = lines[i].trim_start();
+                t.starts_with("when(") || t.starts_with("when (")
+            })
         else {
             return Vec::new();
         };
         let header = lines[when_line_idx];
-        let Some(open_p) = header.find("when(") else {
+        let Some(when_pos) = header.find("when") else {
             return Vec::new();
         };
-        let rest_after_when = &header[open_p + 5..];
+        let after_when = &header[when_pos + 4..];
+        let Some(open_p) = after_when.find('(') else {
+            return Vec::new();
+        };
+        let rest_after_when = &after_when[open_p + 1..];
         let Some(close_p) = rest_after_when.find(')') else {
             return Vec::new();
         };
@@ -696,12 +972,15 @@ impl SemanticSnapshot {
             return Vec::new();
         }
 
-        // Locate closing `}` of this `when(...) { ... }` block.
+        // Locate closing `}` of this `when(...) { ... }` block using comment/string masking.
+        let normalized = document.text.replace("\r\n", "\n").replace('\r', "\n");
+        let scan = crate::source_scan::scan_source(&normalized);
+        let masked_lines: Vec<&str> = scan.masked_code.split('\n').collect();
         let mut depth = 0i32;
         let mut seen_open = false;
         let mut close_line: Option<usize> = None;
         let mut body_text = String::new();
-        for (idx, line) in lines.iter().enumerate().skip(when_line_idx) {
+        for (idx, line) in masked_lines.iter().enumerate().skip(when_line_idx) {
             for ch in line.chars() {
                 if ch == '{' {
                     depth += 1;
@@ -731,9 +1010,14 @@ impl SemanticSnapshot {
         if expected_arms.is_empty() {
             return Vec::new();
         }
+        let compact_body: String = body_text.chars().filter(|c| !c.is_whitespace()).collect();
         let missing: Vec<String> = expected_arms
             .into_iter()
-            .filter(|(needle, _)| !body_text.contains(needle.as_str()))
+            .filter(|(needles, _)| {
+                !needles
+                    .iter()
+                    .any(|needle| compact_body.contains(needle.as_str()))
+            })
             .map(|(_, arm)| arm)
             .collect();
         if missing.is_empty() {
@@ -777,7 +1061,7 @@ impl SemanticSnapshot {
         document: &EditorDocument,
         scrutinee: &str,
         when_line_idx: usize,
-    ) -> Vec<(String, String)> {
+    ) -> Vec<(Vec<String>, String)> {
         let mut arms = Vec::new();
         if let Some((package, program)) = self.current_resolved_package() {
             if let Some(typed_pkg) = self
@@ -817,34 +1101,41 @@ impl SemanticSnapshot {
                         scope_id = parent;
                     }
                     if let Some(ty_id) = found_ty {
+                        let declared_name = declared_type_name(tprog, ty_id);
                         let inner = peel_ownership_type(tprog, ty_id);
                         match table.get(inner) {
                             Some(fol_typecheck::CheckedType::Entry { variants }) => {
+                                let qual = |vname: &str| match &declared_name {
+                                    Some(tn) => format!("{tn}::{vname}"),
+                                    None => vname.to_string(),
+                                };
                                 if let Some(layout) = tprog.entry_layout(inner) {
                                     for v in layout {
+                                        let q = qual(&v.name);
                                         if v.payload.is_some() {
                                             arms.push((
-                                                format!("is({}(", v.name),
-                                                format!("is({}(v)) {{ }}", v.name),
+                                                vec![format!("is({q}("), format!("is({}(", v.name)],
+                                                format!("is ({q}(v)) {{ }}"),
                                             ));
                                         } else {
                                             arms.push((
-                                                format!("is({})", v.name),
-                                                format!("is({}) {{ }}", v.name),
+                                                vec![format!("is({q})"), format!("is({})", v.name)],
+                                                format!("is ({q}) {{ }}"),
                                             ));
                                         }
                                     }
                                 } else {
                                     for (name, payload) in variants {
+                                        let q = qual(name);
                                         if payload.is_some() {
                                             arms.push((
-                                                format!("is({name}("),
-                                                format!("is({name}(v)) {{ }}"),
+                                                vec![format!("is({q}("), format!("is({name}(")],
+                                                format!("is ({q}(v)) {{ }}"),
                                             ));
                                         } else {
                                             arms.push((
-                                                format!("is({name})"),
-                                                format!("is({name}) {{ }}"),
+                                                vec![format!("is({q})"), format!("is({name})")],
+                                                format!("is ({q}) {{ }}"),
                                             ));
                                         }
                                     }
@@ -853,22 +1144,34 @@ impl SemanticSnapshot {
                             }
                             Some(fol_typecheck::CheckedType::Optional { .. }) => {
                                 return vec![
-                                    ("is(som(".to_string(), "is(som(v)) { }".to_string()),
-                                    ("is(non)".to_string(), "is(non) { }".to_string()),
+                                    (vec!["on(".to_string()], "on (v) { }".to_string()),
+                                    (
+                                        vec!["*{".to_string(), "*->".to_string()],
+                                        "* { }".to_string(),
+                                    ),
                                 ];
                             }
                             Some(fol_typecheck::CheckedType::Error { .. }) => {
                                 return vec![
-                                    ("is(ok(".to_string(), "is(ok(v)) { }".to_string()),
-                                    ("is(err(".to_string(), "is(err(e)) { }".to_string()),
+                                    (vec!["on(".to_string()], "on (e) { }".to_string()),
+                                    (
+                                        vec!["*{".to_string(), "*->".to_string()],
+                                        "* { }".to_string(),
+                                    ),
                                 ];
                             }
                             Some(fol_typecheck::CheckedType::Builtin(
                                 fol_typecheck::BuiltinType::Bool,
                             )) => {
                                 return vec![
-                                    ("is(true)".to_string(), "is(true) { }".to_string()),
-                                    ("is(false)".to_string(), "is(false) { }".to_string()),
+                                    (
+                                        vec!["is(true)".to_string(), "case(true)".to_string()],
+                                        "is (true) { }".to_string(),
+                                    ),
+                                    (
+                                        vec!["is(false)".to_string(), "case(false)".to_string()],
+                                        "is (false) { }".to_string(),
+                                    ),
                                 ];
                             }
                             _ => {}
@@ -888,26 +1191,45 @@ impl SemanticSnapshot {
             let trimmed = ty_expr.trim();
             if trimmed == "bol" {
                 return vec![
-                    ("is(true)".to_string(), "is(true) { }".to_string()),
-                    ("is(false)".to_string(), "is(false) { }".to_string()),
+                    (
+                        vec!["is(true)".to_string(), "case(true)".to_string()],
+                        "is (true) { }".to_string(),
+                    ),
+                    (
+                        vec!["is(false)".to_string(), "case(false)".to_string()],
+                        "is (false) { }".to_string(),
+                    ),
                 ];
             } else if trimmed.starts_with("opt[") {
                 return vec![
-                    ("is(som(".to_string(), "is(som(v)) { }".to_string()),
-                    ("is(non)".to_string(), "is(non) { }".to_string()),
+                    (vec!["on(".to_string()], "on (v) { }".to_string()),
+                    (
+                        vec!["*{".to_string(), "*->".to_string()],
+                        "* { }".to_string(),
+                    ),
                 ];
             } else if trimmed.starts_with("err[") {
                 return vec![
-                    ("is(ok(".to_string(), "is(ok(v)) { }".to_string()),
-                    ("is(err(".to_string(), "is(err(e)) { }".to_string()),
+                    (vec!["on(".to_string()], "on (e) { }".to_string()),
+                    (
+                        vec!["*{".to_string(), "*->".to_string()],
+                        "* { }".to_string(),
+                    ),
                 ];
             } else {
                 let clean = strip_fallback_type_wrappers(trimmed);
                 for (name, detail) in fallback_entry_variants_for_type(&document.text, &clean) {
+                    let q = format!("{clean}::{name}");
                     if detail == "variant" {
-                        arms.push((format!("is({name})"), format!("is({name}) {{ }}")));
+                        arms.push((
+                            vec![format!("is({q})"), format!("is({name})")],
+                            format!("is ({q}) {{ }}"),
+                        ));
                     } else {
-                        arms.push((format!("is({name}("), format!("is({name}(v)) {{ }}")));
+                        arms.push((
+                            vec![format!("is({q}("), format!("is({name}(")],
+                            format!("is ({q}(v)) {{ }}"),
+                        ));
                     }
                 }
             }
@@ -921,79 +1243,83 @@ impl SemanticSnapshot {
         uri: &str,
         range: LspRange,
     ) -> Vec<super::types::LspCodeAction> {
-        let line_idx = range.start.line as usize;
-        let Some(raw) = document.text.split('\n').nth(line_idx) else {
-            return Vec::new();
-        };
-        let line = raw.strip_suffix('\r').unwrap_or(raw);
-        let trimmed = line.trim_start();
-        let indent_chars = line.chars().count() - trimmed.chars().count();
+        let masked = crate::source_scan::mask_non_code(&document.text);
+        let masked_lines: Vec<&str> = masked.split('\n').collect();
         let has_mut_diag = self.diagnostics.iter().any(|d| {
             ranges_overlap(d.range, range) && {
                 let m = d.message.to_ascii_lowercase();
                 m.contains("immutable") || m.contains("not mutable") || m.contains("cannot mutate")
             }
         });
-        if let Some(after) = trimmed.strip_prefix("var[mut]") {
-            if after.is_empty() || after.starts_with(char::is_whitespace) {
-                let mut changes = std::collections::BTreeMap::new();
-                changes.insert(
-                    uri.to_string(),
-                    vec![LspTextEdit {
-                        range: LspRange {
-                            start: LspPosition {
-                                line: line_idx as u32,
-                                character: indent_chars as u32,
+        let mut actions = Vec::new();
+        for line_num in range.start.line..=range.end.line {
+            let Some(&raw) = masked_lines.get(line_num as usize) else {
+                continue;
+            };
+            let line = raw.strip_suffix('\r').unwrap_or(raw);
+            let trimmed = line.trim_start();
+            let indent_chars = line.chars().count() - trimmed.chars().count();
+            if let Some(after) = trimmed.strip_prefix("var[mut]") {
+                if after.is_empty() || after.starts_with(char::is_whitespace) {
+                    let mut changes = std::collections::BTreeMap::new();
+                    changes.insert(
+                        uri.to_string(),
+                        vec![LspTextEdit {
+                            range: LspRange {
+                                start: LspPosition {
+                                    line: line_num,
+                                    character: indent_chars as u32,
+                                },
+                                end: LspPosition {
+                                    line: line_num,
+                                    character: (indent_chars + 8) as u32,
+                                },
                             },
-                            end: LspPosition {
-                                line: line_idx as u32,
-                                character: (indent_chars + 8) as u32,
+                            new_text: "var".to_string(),
+                        }],
+                    );
+                    actions.push(super::types::LspCodeAction {
+                        title: "Make binding immutable (`var`)".to_string(),
+                        kind: "refactor.rewrite".to_string(),
+                        diagnostics: Vec::new(),
+                        is_preferred: None,
+                        edit: LspWorkspaceEdit { changes },
+                    });
+                }
+            } else if let Some(after) = trimmed.strip_prefix("var ") {
+                if !after.trim_start().is_empty() {
+                    let mut changes = std::collections::BTreeMap::new();
+                    changes.insert(
+                        uri.to_string(),
+                        vec![LspTextEdit {
+                            range: LspRange {
+                                start: LspPosition {
+                                    line: line_num,
+                                    character: indent_chars as u32,
+                                },
+                                end: LspPosition {
+                                    line: line_num,
+                                    character: (indent_chars + 3) as u32,
+                                },
                             },
+                            new_text: "var[mut]".to_string(),
+                        }],
+                    );
+                    actions.push(super::types::LspCodeAction {
+                        title: "Make binding mutable (`var[mut]`)".to_string(),
+                        kind: if has_mut_diag {
+                            "quickfix".to_string()
+                        } else {
+                            "refactor.rewrite".to_string()
                         },
-                        new_text: "var".to_string(),
-                    }],
-                );
-                return vec![super::types::LspCodeAction {
-                    title: "Make binding immutable (`var`)".to_string(),
-                    kind: "refactor.rewrite".to_string(),
-                    diagnostics: Vec::new(),
-                    is_preferred: None,
-                    edit: LspWorkspaceEdit { changes },
-                }];
-            }
-        } else if let Some(after) = trimmed.strip_prefix("var ") {
-            if !after.trim_start().is_empty() {
-                let mut changes = std::collections::BTreeMap::new();
-                changes.insert(
-                    uri.to_string(),
-                    vec![LspTextEdit {
-                        range: LspRange {
-                            start: LspPosition {
-                                line: line_idx as u32,
-                                character: indent_chars as u32,
-                            },
-                            end: LspPosition {
-                                line: line_idx as u32,
-                                character: (indent_chars + 3) as u32,
-                            },
-                        },
-                        new_text: "var[mut]".to_string(),
-                    }],
-                );
-                return vec![super::types::LspCodeAction {
-                    title: "Make binding mutable (`var[mut]`)".to_string(),
-                    kind: if has_mut_diag {
-                        "quickfix".to_string()
-                    } else {
-                        "refactor.rewrite".to_string()
-                    },
-                    diagnostics: Vec::new(),
-                    is_preferred: has_mut_diag.then_some(true),
-                    edit: LspWorkspaceEdit { changes },
-                }];
+                        diagnostics: Vec::new(),
+                        is_preferred: has_mut_diag.then_some(true),
+                        edit: LspWorkspaceEdit { changes },
+                    });
+                }
             }
         }
-        Vec::new()
+        actions
     }
 
     fn organize_imports_code_action(
@@ -1112,7 +1438,20 @@ impl SemanticSnapshot {
             if length == 0 {
                 continue;
             }
-            let modifiers = semantic_token_modifiers_for_symbol(program, typed_program, symbol);
+            let mut modifiers = semantic_token_modifiers_for_symbol(program, typed_program, symbol);
+            if let Some(tp) = typed_program {
+                if tp
+                    .moved_binding_origin_at(
+                        symbol.id,
+                        path_text.as_ref(),
+                        origin.line,
+                        origin.column,
+                    )
+                    .is_some_and(|mo| (mo.line, mo.column) < (origin.line, origin.column))
+                {
+                    modifiers |= MOD_MOVED;
+                }
+            }
             entries
                 .entry((line, start))
                 .or_insert((length, token_type, modifiers));
@@ -1146,7 +1485,20 @@ impl SemanticSnapshot {
             if length == 0 {
                 continue;
             }
-            let modifiers = semantic_token_modifiers_for_symbol(program, typed_program, symbol);
+            let mut modifiers = semantic_token_modifiers_for_symbol(program, typed_program, symbol);
+            if let Some(tp) = typed_program {
+                if tp
+                    .moved_binding_origin_at(
+                        symbol.id,
+                        path_text.as_ref(),
+                        origin.line,
+                        origin.column,
+                    )
+                    .is_some_and(|mo| (mo.line, mo.column) < (origin.line, origin.column))
+                {
+                    modifiers |= MOD_MOVED;
+                }
+            }
             entries
                 .entry((line, start))
                 .or_insert((length, token_type, modifiers));
@@ -1236,6 +1588,10 @@ impl SemanticSnapshot {
                         | fol_resolver::SymbolKind::Alias
                         | fol_resolver::SymbolKind::Definition
                         | fol_resolver::SymbolKind::ValueBinding
+                        | fol_resolver::SymbolKind::LabelBinding
+                        | fol_resolver::SymbolKind::Standard
+                        | fol_resolver::SymbolKind::Theorem
+                        | fol_resolver::SymbolKind::Segment
                 ) {
                     continue;
                 }
@@ -1358,9 +1714,9 @@ impl SemanticSnapshot {
             }
             CompletionContext::ParameterOption {
                 allow_borrow,
-                allow_mutex,
+                allow_mut,
             } => {
-                return self.parameter_option_completion_items(allow_borrow, allow_mutex);
+                return self.parameter_option_completion_items(allow_borrow, allow_mut);
             }
             CompletionContext::PointerTypePosition { allow_shared } => {
                 let mut items = self.type_surface_completion_items_for_target(true);
@@ -1437,6 +1793,7 @@ impl SemanticSnapshot {
                     {
                         return items;
                     }
+                    return Vec::new();
                 }
                 return self.dot_intrinsic_fallback_completion_items();
             }
@@ -1512,13 +1869,46 @@ impl SemanticSnapshot {
             return Some(items);
         }
 
-        // Method completions after `<receiver>.`.
-        let before_dot = prefix.trim_end().strip_suffix('.')?;
-        let receiver = before_dot
-            .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .next()
-            .filter(|name| !name.is_empty())?;
-        let family = classify_build_receiver(&document.text, receiver)?;
+        let trimmed = prefix.trim_end();
+        if let Some(dot_pos) = trimmed.rfind('.') {
+            let after_dot = &trimmed[dot_pos + 1..];
+            let before = trimmed[..dot_pos].trim_end();
+            if "build".starts_with(after_dot)
+                && (before.is_empty()
+                    || before
+                        .chars()
+                        .next_back()
+                        .is_some_and(|ch| matches!(ch, ';' | '{' | '(' | '=')))
+            {
+                return Some(vec![EditorCompletionItem {
+                    label: "build".to_string(),
+                    kind: 2,
+                    detail: Some("build surface".to_string()),
+                    insert_text: Some("build()".to_string()),
+                }]);
+            }
+        }
+
+        // Method completions after `<receiver>.` or `<receiver>.<partial>`.
+        let before_dot = if let Some(stripped) = trimmed.strip_suffix('.') {
+            stripped
+        } else {
+            let partial_start = trimmed
+                .char_indices()
+                .rev()
+                .find(|(_, ch)| !(ch.is_ascii_alphanumeric() || *ch == '_'))
+                .map_or(0, |(idx, ch)| idx + ch.len_utf8());
+            trimmed[..partial_start].strip_suffix('.')?
+        };
+        let family = if before_dot.trim_end().ends_with(".graph()") {
+            BuildSemanticTypeFamily::Graph
+        } else {
+            let receiver = before_dot
+                .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .next()
+                .filter(|name| !name.is_empty())?;
+            classify_build_receiver(&document.text, receiver)?
+        };
 
         let mut items = Vec::new();
         let push_family = |target: BuildSemanticTypeFamily,
@@ -1555,15 +1945,17 @@ impl SemanticSnapshot {
             _ => None,
         };
         match context {
-            CompletionContext::DotTrigger { receiver } => receiver
-                .as_deref()
-                .and_then(|receiver| {
+            CompletionContext::DotTrigger { receiver } => {
+                if let Some(receiver) = receiver.as_deref() {
                     self.fallback_mutex_completion_items(document, position, receiver)
                         .or_else(|| {
                             self.fallback_dot_member_completion_items(document, receiver, position)
                         })
-                })
-                .unwrap_or_else(|| self.dot_intrinsic_fallback_completion_items()),
+                        .unwrap_or_default()
+                } else {
+                    self.dot_intrinsic_fallback_completion_items()
+                }
+            }
             CompletionContext::QualifiedPath { qualifier } => {
                 self.fallback_qualified_completion_items(&qualifier, Some(document), open_documents)
             }
@@ -1575,8 +1967,8 @@ impl SemanticSnapshot {
             }
             CompletionContext::ParameterOption {
                 allow_borrow,
-                allow_mutex,
-            } => self.parameter_option_completion_items(allow_borrow, allow_mutex),
+                allow_mut,
+            } => self.parameter_option_completion_items(allow_borrow, allow_mut),
             CompletionContext::PointerTypePosition { allow_shared } => {
                 let mut items = self.type_surface_completion_items_for_target(true);
                 items.extend(self.fallback_local_named_type_items(document));
@@ -1671,6 +2063,7 @@ impl SemanticSnapshot {
                     items.extend(self.processor_pipe_stage_completion_items());
                 } else {
                     items.extend(self.keyword_completion_items());
+                    items.extend(fol_snippet_completion_items());
                 }
                 dedupe_completion_items(items)
             }
@@ -1690,14 +2083,14 @@ impl SemanticSnapshot {
     fn parameter_option_completion_items(
         &self,
         allow_borrow: bool,
-        allow_mutex: bool,
+        allow_mut: bool,
     ) -> Vec<EditorCompletionItem> {
         let mut items = Vec::new();
         if allow_borrow {
             items.push(completion_keyword_item("bor"));
         }
-        if allow_mutex && self.active_model().supports_processor() {
-            items.push(completion_keyword_item("mux"));
+        if allow_mut {
+            items.push(completion_keyword_item("mut"));
         }
         items
     }
@@ -1786,35 +2179,64 @@ impl SemanticSnapshot {
         let typed_program = &typed_package.program;
         let table = typed_program.type_table();
 
-        let segments = parse_receiver_segments(receiver);
+        let cleaned_receiver = strip_deref_receiver(receiver);
+        let segments = parse_receiver_segments(cleaned_receiver);
         let root_seg = segments.first()?;
-        let root_key = fol_types::canonical_identifier_key(&root_seg.name);
-        let root_symbol_id = loop {
-            let named = program.symbols_named_in_scope(scope_id, &root_key);
-            let matched = if root_seg.is_call {
-                named
-                    .into_iter()
-                    .find(|s| s.kind == fol_resolver::SymbolKind::Routine)
-            } else {
-                named.into_iter().find(|symbol| {
-                    matches!(
-                        symbol.kind,
-                        fol_resolver::SymbolKind::ValueBinding
-                            | fol_resolver::SymbolKind::LabelBinding
-                            | fol_resolver::SymbolKind::DestructureBinding
-                            | fol_resolver::SymbolKind::Parameter
-                            | fol_resolver::SymbolKind::Capture
-                            | fol_resolver::SymbolKind::LoopBinder
-                            | fol_resolver::SymbolKind::RollingBinder
-                            | fol_resolver::SymbolKind::Type
-                            | fol_resolver::SymbolKind::Alias
-                    )
+        let root_symbol_id = if let Some((qual, fname)) = root_seg.name.rsplit_once("::") {
+            let fn_key = fol_types::canonical_identifier_key(fname);
+            let full_ns = format!("{}::{qual}", program.package_name());
+            program
+                .namespace_scope(qual)
+                .or_else(|| program.namespace_scope(&full_ns))
+                .and_then(|ns_scope| {
+                    program
+                        .symbols_in_scope(ns_scope)
+                        .into_iter()
+                        .find(|s| s.canonical_name == fn_key)
+                        .map(|s| s.id)
                 })
-            };
-            if let Some(symbol) = matched {
-                break symbol.id;
+                .or_else(|| {
+                    program.source_units.iter().find_map(|u| {
+                        if u.namespace == qual || u.namespace == full_ns {
+                            program
+                                .symbols_in_scope(u.scope_id)
+                                .into_iter()
+                                .find(|s| s.canonical_name == fn_key)
+                                .map(|s| s.id)
+                        } else {
+                            None
+                        }
+                    })
+                })?
+        } else {
+            let root_key = fol_types::canonical_identifier_key(&root_seg.name);
+            loop {
+                let named = program.symbols_named_in_scope(scope_id, &root_key);
+                let matched = if root_seg.is_call {
+                    named
+                        .into_iter()
+                        .find(|s| s.kind == fol_resolver::SymbolKind::Routine)
+                } else {
+                    named.into_iter().find(|symbol| {
+                        matches!(
+                            symbol.kind,
+                            fol_resolver::SymbolKind::ValueBinding
+                                | fol_resolver::SymbolKind::LabelBinding
+                                | fol_resolver::SymbolKind::DestructureBinding
+                                | fol_resolver::SymbolKind::Parameter
+                                | fol_resolver::SymbolKind::Capture
+                                | fol_resolver::SymbolKind::LoopBinder
+                                | fol_resolver::SymbolKind::RollingBinder
+                                | fol_resolver::SymbolKind::Type
+                                | fol_resolver::SymbolKind::Alias
+                        )
+                    })
+                };
+                if let Some(symbol) = matched {
+                    break symbol.id;
+                }
+                scope_id = program.scope(scope_id)?.parent?;
             }
-            scope_id = program.scope(scope_id)?.parent?;
         };
 
         let mut current_type = typed_program.typed_symbol(root_symbol_id)?.declared_type?;
@@ -2030,21 +2452,14 @@ impl SemanticSnapshot {
             }
         }
 
-        // 4. Built-in container & string helpers
+        // 4. Built-in container helpers (derived from fol-typecheck's compiler registry)
         let value_ty = peel_ownership_type(typed_program, current_type);
         match table.get(value_ty) {
-            Some(
-                fol_typecheck::CheckedType::Vector { element_type }
-                | fol_typecheck::CheckedType::Sequence { element_type }
-                | fol_typecheck::CheckedType::Array { element_type, .. },
-            ) => {
+            Some(fol_typecheck::CheckedType::Vector { element_type }) => {
                 let elem = render_checked_type(table, *element_type);
-                push_item("len".to_string(), 2, "(): int".to_string());
-                push_item("is_empty".to_string(), 2, "(): bol".to_string());
-                push_item("push".to_string(), 2, format!("({elem}): non"));
-                push_item("pop".to_string(), 2, format!("(): opt[{elem}]"));
-                push_item("clear".to_string(), 2, "(): non".to_string());
-                push_item("contains".to_string(), 2, format!("({elem}): bol"));
+                for spec in editor_container_builtin_methods(EditorTypeFamily::Vector) {
+                    push_item(spec.name.to_string(), 2, spec.signature.replace('T', &elem));
+                }
             }
             Some(fol_typecheck::CheckedType::Map {
                 key_type,
@@ -2052,28 +2467,18 @@ impl SemanticSnapshot {
             }) => {
                 let k = render_checked_type(table, *key_type);
                 let v = render_checked_type(table, *value_type);
-                push_item("len".to_string(), 2, "(): int".to_string());
-                push_item("is_empty".to_string(), 2, "(): bol".to_string());
-                push_item("get".to_string(), 2, format!("({k}): opt[{v}]"));
-                push_item("has".to_string(), 2, format!("({k}): bol"));
-                push_item("insert".to_string(), 2, format!("({k}, {v}): non"));
-                push_item("remove".to_string(), 2, format!("({k}): opt[{v}]"));
-                push_item("keys".to_string(), 2, format!("(): vec[{k}]"));
-                push_item("values".to_string(), 2, format!("(): vec[{v}]"));
-                push_item("clear".to_string(), 2, "(): non".to_string());
+                for spec in editor_container_builtin_methods(EditorTypeFamily::Map) {
+                    push_item(
+                        spec.name.to_string(),
+                        2,
+                        spec.signature.replace('K', &k).replace('V', &v),
+                    );
+                }
             }
             Some(fol_typecheck::CheckedType::Relation { .. }) => {
-                push_item("len".to_string(), 2, "(): int".to_string());
-                push_item("is_empty".to_string(), 2, "(): bol".to_string());
-            }
-            Some(fol_typecheck::CheckedType::Builtin(fol_typecheck::BuiltinType::Str)) => {
-                push_item("len".to_string(), 2, "(): int".to_string());
-                push_item("is_empty".to_string(), 2, "(): bol".to_string());
-                push_item("contains".to_string(), 2, "(str): bol".to_string());
-                push_item("starts_with".to_string(), 2, "(str): bol".to_string());
-                push_item("ends_with".to_string(), 2, "(str): bol".to_string());
-                push_item("trim".to_string(), 2, "(): str".to_string());
-                push_item("split".to_string(), 2, "(str): vec[str]".to_string());
+                for spec in editor_container_builtin_methods(EditorTypeFamily::Relation) {
+                    push_item(spec.name.to_string(), 2, spec.signature.to_string());
+                }
             }
             _ => {}
         }
@@ -2231,63 +2636,22 @@ impl SemanticSnapshot {
             .trim()
             .strip_prefix('@')
             .unwrap_or(type_name.trim());
-        if trimmed_ty.starts_with("vec[")
-            || trimmed_ty.starts_with("seq[")
-            || trimmed_ty.starts_with("arr[")
-        {
-            for (name, sig) in [
-                ("len", "(): int"),
-                ("is_empty", "(): bol"),
-                ("push", "(T): non"),
-                ("pop", "(): opt[T]"),
-                ("clear", "(): non"),
-                ("contains", "(T): bol"),
-            ] {
-                if seen.insert(name.to_string()) {
-                    items.push(EditorCompletionItem {
-                        label: name.to_string(),
-                        kind: 2,
-                        detail: Some(sig.to_string()),
-                        insert_text: None,
-                    });
-                }
-            }
+        let family = if trimmed_ty.starts_with("vec[") {
+            Some(EditorTypeFamily::Vector)
         } else if trimmed_ty.starts_with("map[") {
-            for (name, sig) in [
-                ("len", "(): int"),
-                ("is_empty", "(): bol"),
-                ("get", "(K): opt[V]"),
-                ("has", "(K): bol"),
-                ("insert", "(K, V): non"),
-                ("remove", "(K): opt[V]"),
-                ("keys", "(): vec[K]"),
-                ("values", "(): vec[V]"),
-                ("clear", "(): non"),
-            ] {
-                if seen.insert(name.to_string()) {
+            Some(EditorTypeFamily::Map)
+        } else if trimmed_ty.starts_with("rel[") {
+            Some(EditorTypeFamily::Relation)
+        } else {
+            None
+        };
+        if let Some(family) = family {
+            for spec in editor_container_builtin_methods(family) {
+                if seen.insert(spec.name.to_string()) {
                     items.push(EditorCompletionItem {
-                        label: name.to_string(),
+                        label: spec.name.to_string(),
                         kind: 2,
-                        detail: Some(sig.to_string()),
-                        insert_text: None,
-                    });
-                }
-            }
-        } else if trimmed_ty == "str" {
-            for (name, sig) in [
-                ("len", "(): int"),
-                ("is_empty", "(): bol"),
-                ("contains", "(str): bol"),
-                ("starts_with", "(str): bol"),
-                ("ends_with", "(str): bol"),
-                ("trim", "(): str"),
-                ("split", "(str): vec[str]"),
-            ] {
-                if seen.insert(name.to_string()) {
-                    items.push(EditorCompletionItem {
-                        label: name.to_string(),
-                        kind: 2,
-                        detail: Some(sig.to_string()),
+                        detail: Some(spec.signature.to_string()),
                         insert_text: None,
                     });
                 }
@@ -2365,7 +2729,25 @@ impl SemanticSnapshot {
         if position_is_inside_deferred_block(&document.text, position) {
             return Some(Vec::new());
         }
-        Some(mutex_method_completion_items())
+        let mut items = mutex_method_completion_items();
+        let locked_before = position_to_offset(&document.text, position).is_some_and(|offset| {
+            let masked = crate::source_scan::mask_non_code(&document.text[..offset]);
+            let lock_call = format!("{receiver}.lock(");
+            let unlock_call = format!("{receiver}.unlock(");
+            match (masked.rfind(&lock_call), masked.rfind(&unlock_call)) {
+                (Some(l), Some(u)) => l > u,
+                (Some(_), None) => true,
+                _ => false,
+            }
+        });
+        if locked_before {
+            if let Some(member_items) =
+                self.dot_member_completion_items(document, receiver, position)
+            {
+                items.extend(member_items);
+            }
+        }
+        Some(dedupe_completion_items(items))
     }
 
     fn fallback_mutex_completion_items(
@@ -2385,7 +2767,25 @@ impl SemanticSnapshot {
         if position_is_inside_deferred_block(&document.text, position) {
             return Some(Vec::new());
         }
-        Some(mutex_method_completion_items())
+        let mut items = mutex_method_completion_items();
+        let locked_before = position_to_offset(&document.text, position).is_some_and(|offset| {
+            let masked = crate::source_scan::mask_non_code(&document.text[..offset]);
+            let lock_call = format!("{receiver}.lock(");
+            let unlock_call = format!("{receiver}.unlock(");
+            match (masked.rfind(&lock_call), masked.rfind(&unlock_call)) {
+                (Some(l), Some(u)) => l > u,
+                (Some(_), None) => true,
+                _ => false,
+            }
+        });
+        if locked_before {
+            if let Some(member_items) =
+                self.dot_member_completion_items(document, receiver, position)
+            {
+                items.extend(member_items);
+            }
+        }
+        Some(dedupe_completion_items(items))
     }
 
     fn type_surface_completion_items(&self) -> Vec<EditorCompletionItem> {
@@ -2417,6 +2817,10 @@ impl SemanticSnapshot {
                 .filter(|info| editor_type_family_available_in_model(model, info.family))
                 .map(|info| completion_builtin_type_item(info.name)),
         );
+        items.push(completion_builtin_type_item("non"));
+        if model.supports_processor() {
+            items.push(completion_builtin_type_item("mux"));
+        }
         items
     }
 
@@ -2441,7 +2845,9 @@ impl SemanticSnapshot {
             .filter(|symbol| {
                 matches!(
                     symbol.kind,
-                    fol_resolver::SymbolKind::Type | fol_resolver::SymbolKind::Alias
+                    fol_resolver::SymbolKind::Type
+                        | fol_resolver::SymbolKind::Alias
+                        | fol_resolver::SymbolKind::Standard
                 )
             })
             .filter(|symbol| completion_symbol_is_root_visible(program, symbol))
@@ -2449,10 +2855,10 @@ impl SemanticSnapshot {
             .collect()
     }
 
-    // COMPILER-BACKED: reads from resolver namespace/scope + child namespaces + C imports
+    // COMPILER-BACKED: reads from resolver namespace/scope + child namespaces + C imports + ent variants
     pub(super) fn qualified_completion_items(&self, qualifier: &str) -> Vec<EditorCompletionItem> {
         let mut items = self.c_import_completion_items(qualifier, None);
-        let Some(program) = self.current_program() else {
+        let Some((package, program)) = self.current_resolved_package() else {
             return dedupe_completion_items(items);
         };
         let qualifier_root = qualifier.split("::").next().unwrap_or(qualifier);
@@ -2464,11 +2870,73 @@ impl SemanticSnapshot {
                     && symbol.name == qualifier_root
             });
 
-        if let Some(scope_id) = program.namespace_scope(qualifier) {
+        // Entry (`ent`) variants via `Color::`
+        if let Some(typed_pkg) = self
+            .typed_workspace
+            .as_ref()
+            .and_then(|ws| ws.package(&package.identity))
+        {
+            let tprog = &typed_pkg.program;
+            let table = tprog.type_table();
+            let qual_key = fol_types::canonical_identifier_key(
+                qualifier.rsplit("::").next().unwrap_or(qualifier),
+            );
+            if let Some(sym) = program.all_symbols().find(|s| {
+                matches!(
+                    s.kind,
+                    fol_resolver::SymbolKind::Type | fol_resolver::SymbolKind::Alias
+                ) && s.canonical_name == qual_key
+            }) {
+                if let Some(decl_ty) = tprog.typed_symbol(sym.id).and_then(|s| s.declared_type) {
+                    if let Some(ety) = unwrap_entry_type(tprog, decl_ty) {
+                        if let Some(layout) = tprog.entry_layout(ety) {
+                            for variant in layout {
+                                let detail = variant
+                                    .payload
+                                    .map(|ty| format!("({})", render_checked_type(table, ty)))
+                                    .unwrap_or_else(|| "variant".to_string());
+                                items.push(EditorCompletionItem {
+                                    label: variant.name.clone(),
+                                    kind: 20,
+                                    detail: Some(detail),
+                                    insert_text: None,
+                                });
+                            }
+                        } else if let Some(fol_typecheck::CheckedType::Entry { variants }) =
+                            table.get(ety)
+                        {
+                            for (name, payload) in variants {
+                                let detail = payload
+                                    .map(|ty| format!("({})", render_checked_type(table, ty)))
+                                    .unwrap_or_else(|| "variant".to_string());
+                                items.push(EditorCompletionItem {
+                                    label: name.clone(),
+                                    kind: 20,
+                                    detail: Some(detail),
+                                    insert_text: None,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let full_local_ns = format!("{}::{qualifier}", program.package_name());
+        let resolved_qualifier = if program.namespace_scope(qualifier).is_some() {
+            qualifier
+        } else if !imported_root && program.namespace_scope(&full_local_ns).is_some() {
+            full_local_ns.as_str()
+        } else {
+            qualifier
+        };
+
+        if let Some(scope_id) = program.namespace_scope(resolved_qualifier) {
             items.extend(
                 program
                     .symbols_in_scope(scope_id)
                     .into_iter()
+                    .filter(|symbol| symbol.kind != fol_resolver::SymbolKind::Theorem)
                     .filter(|symbol| {
                         is_c_import_scope
                             || symbol_visibility_matches_namespace_root(symbol, imported_root)
@@ -2478,13 +2946,14 @@ impl SemanticSnapshot {
         }
 
         for source_unit in program.source_units.iter() {
-            if source_unit.namespace != qualifier {
+            if source_unit.namespace != resolved_qualifier {
                 continue;
             }
             items.extend(
                 program
                     .symbols_in_scope(source_unit.scope_id)
                     .into_iter()
+                    .filter(|symbol| symbol.kind != fol_resolver::SymbolKind::Theorem)
                     .filter(|symbol| {
                         is_c_import_scope
                             || symbol_visibility_matches_namespace_root(symbol, imported_root)
@@ -2493,7 +2962,7 @@ impl SemanticSnapshot {
             );
         }
 
-        let prefix = format!("{qualifier}::");
+        let prefix = format!("{resolved_qualifier}::");
         let mut child_namespaces = std::collections::BTreeSet::new();
         for (_, scope) in program.scopes.iter_with_ids() {
             let fol_resolver::ScopeKind::NamespaceRoot { namespace } = &scope.kind else {
@@ -2507,6 +2976,28 @@ impl SemanticSnapshot {
                 child_namespaces.insert(child.to_string());
             }
         }
+        // When pruned std loading omitted unused submodules, surface direct bundled std submodules.
+        if self.active_model() != TypecheckCapabilityModel::Core
+            && self
+                .active_internal_standard_aliases
+                .iter()
+                .any(|alias| alias == qualifier)
+        {
+            if let Some(std_root) = fol_package::available_bundled_std_root() {
+                if let Ok(entries) = std::fs::read_dir(&std_root) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path.is_dir() {
+                            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                                if !name.starts_with('.') && path.join("lib.fol").is_file() {
+                                    child_namespaces.insert(name.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         items.extend(child_namespaces.into_iter().map(completion_namespace_item));
 
         dedupe_completion_items(items)
@@ -2518,27 +3009,26 @@ impl SemanticSnapshot {
         editor_implemented_intrinsics()
             .iter()
             .filter(|entry| entry.surface == IntrinsicSurface::DotRootCall)
-            .filter(|entry| editor_intrinsic_available_in_model(model, **entry))
+            .filter(|entry| editor_intrinsic_available_for_board(model, None, **entry))
             .map(|entry| completion_intrinsic_item(entry.name))
             .collect()
     }
 
     // COMPILER-BACKED: the keyword set comes from the lexer's own keyword
     // tables, so completion stays in sync with what the language actually lexes.
-    // Offered in plain (statement/expression) context, independent of whether
-    // the buffer currently resolves, so keywords are available while typing.
-    // Operator keywords (infix) and receiver-contextual keywords are omitted.
     fn keyword_completion_items(&self) -> Vec<EditorCompletionItem> {
         use fol_lexer::token::buildin::{
             CONTROL_KEYWORDS, DECLARATION_KEYWORDS, DIAGNOSTIC_KEYWORDS, LITERAL_KEYWORDS,
         };
-        // LSP CompletionItemKind::Keyword == 14.
+        const EXTRA_KEYWORDS: &[&str] = &["prf", "all", "exi", "not", "where", "as", "asm"];
         let model = self.active_model();
         DECLARATION_KEYWORDS
             .iter()
             .chain(CONTROL_KEYWORDS.iter())
             .chain(LITERAL_KEYWORDS.iter())
             .chain(DIAGNOSTIC_KEYWORDS.iter())
+            .chain(EXTRA_KEYWORDS.iter())
+            .filter(|keyword| !matches!(**keyword, "seg" | "def"))
             .filter(|keyword| {
                 editor_processor_keyword_infos()
                     .iter()
@@ -2567,6 +3057,10 @@ impl SemanticSnapshot {
         let Some((program, scope_id)) = self.scope_at_position(position) else {
             return Vec::new();
         };
+        let current_file = self
+            .analyzed_path
+            .as_deref()
+            .map(|p| p.to_string_lossy().to_string());
         let mut items = Vec::new();
         let mut cursor = Some(scope_id);
         while let Some(current_scope_id) = cursor {
@@ -2583,6 +3077,23 @@ impl SemanticSnapshot {
                         | fol_resolver::SymbolKind::Capture
                 ) {
                     continue;
+                }
+                if matches!(
+                    symbol.kind,
+                    fol_resolver::SymbolKind::ValueBinding
+                        | fol_resolver::SymbolKind::LabelBinding
+                        | fol_resolver::SymbolKind::DestructureBinding
+                ) {
+                    if let (Some(origin), Some(cur_file)) =
+                        (symbol.origin.as_ref(), current_file.as_deref())
+                    {
+                        if origin.file.as_deref() == Some(cur_file) {
+                            let sym_line = origin.line.saturating_sub(1) as u32;
+                            if sym_line > position.line {
+                                continue;
+                            }
+                        }
+                    }
                 }
                 items.push(completion_item_from_symbol(symbol));
             }
@@ -2810,7 +3321,7 @@ impl SemanticSnapshot {
         mark_fallback_completion_items(items)
     }
 
-    // FALLBACK: combines local namespace + imported package fallbacks
+    // FALLBACK: combines entry variants + local namespace + imported package fallbacks
     fn fallback_qualified_completion_items(
         &self,
         qualifier: &str,
@@ -2820,6 +3331,21 @@ impl SemanticSnapshot {
         let c_items = self.c_import_completion_items(qualifier, document);
         if !c_items.is_empty() {
             return dedupe_completion_items(c_items);
+        }
+        if let Some(doc) = document {
+            let type_name = qualifier.rsplit("::").next().unwrap_or(qualifier);
+            let variants = fallback_entry_variants_for_type(&doc.text, type_name);
+            if !variants.is_empty() {
+                return variants
+                    .into_iter()
+                    .map(|(name, detail)| EditorCompletionItem {
+                        label: name,
+                        kind: 20,
+                        detail: Some(detail),
+                        insert_text: None,
+                    })
+                    .collect();
+            }
         }
         let mut items = self.fallback_local_namespace_items(qualifier, open_documents);
         items.extend(self.fallback_imported_package_items(qualifier, document, open_documents));
@@ -2887,11 +3413,20 @@ impl SemanticSnapshot {
         };
         let import_target = &tail[..end];
         let mut target = if rhs.starts_with("pkg") {
+            let is_active_std = self
+                .active_internal_standard_aliases
+                .iter()
+                .any(|alias| alias == import_target);
+            if is_active_std && self.active_model() == TypecheckCapabilityModel::Core {
+                return Vec::new();
+            }
             let materialized = package_root.join(".fol/pkg").join(import_target);
             if materialized.is_dir() {
                 materialized
+            } else if is_active_std {
+                fol_package::available_bundled_std_root().unwrap_or(materialized)
             } else {
-                declared_bundled_standard_root(package_root, import_target).unwrap_or(materialized)
+                return Vec::new();
             }
         } else {
             self.source_document_path
@@ -3226,9 +3761,15 @@ impl SemanticSnapshot {
                                     .symbol(borrow.binding)
                                     .map(|symbol| symbol.name.as_str())
                                     .unwrap_or("borrow");
-                                format!(
-                                    " (inaccessible while borrow {binding} is active in its lexical scope)"
-                                )
+                                if borrow.mutable {
+                                    format!(
+                                        " (inaccessible while mutable borrow {binding} is active in its lexical scope)"
+                                    )
+                                } else {
+                                    format!(
+                                        " (read-only while shared borrow {binding} is active in its lexical scope)"
+                                    )
+                                }
                             })
                     })
             })
@@ -3236,7 +3777,7 @@ impl SemanticSnapshot {
         let pointer_summary = typed_package
             .and_then(|typed_package| {
                 let type_id = typed_package.program.typed_symbol(symbol_id)?.declared_type?;
-                let (target, shared, borrowed) =
+                let (target, shared, weak, borrowed) =
                     pointer_type_info(&typed_package.program, type_id)?;
                 let target_name =
                     render_checked_type(typed_package.program.type_table(), target);
@@ -3254,14 +3795,18 @@ impl SemanticSnapshot {
                             " (borrowed pointer; read-only dereference clones {target_name})"
                         )
                     }
+                } else if weak {
+                    format!(
+                        " (weak pointer to {target_name}; does not extend lifetime; upgrade to shared pointer before dereferencing)"
+                    )
                 } else if shared {
                     if target_moves {
                         format!(
-                            " (shared refcount pointer; read-only dereference cannot transfer move-only {target_name}; reference cycles leak until weak references exist)"
+                            " (shared refcount pointer; read-only dereference cannot transfer move-only {target_name}; cycles leak, use ptr[weak, {target_name}] to break cycles)"
                         )
                     } else {
                         format!(
-                            " (shared refcount pointer; read-only dereference clones {target_name}; reference cycles leak until weak references exist)"
+                            " (shared refcount pointer; read-only dereference clones {target_name}; cycles leak, use ptr[weak, {target_name}] to break cycles)"
                         )
                     }
                 } else if target_moves {
@@ -3298,19 +3843,22 @@ impl SemanticSnapshot {
             .then(|| self.routine_proof_hover_suffix(symbol))
             .flatten()
             .unwrap_or_default();
+        let doc_suffix = extract_symbol_doc_comment(self, symbol)
+            .map(|doc| format!("\n\n{doc}"))
+            .unwrap_or_default();
+        let header = if matches!(
+            symbol.kind,
+            fol_resolver::SymbolKind::Standard | fol_resolver::SymbolKind::ClauseLabel
+        ) && type_summary == "unknown"
+        {
+            format!("{kind_label} {}", symbol.name)
+        } else {
+            format!("{kind_label} {}: {type_summary}", symbol.name)
+        };
         Some(LspHover {
             contents: theorem.unwrap_or_else(|| {
                 format!(
-                    "{} {}: {}{}{}{}{}{}{}",
-                    kind_label,
-                    symbol.name,
-                    type_summary,
-                    ownership_summary,
-                    borrow_summary,
-                    pointer_summary,
-                    foreign_summary,
-                    logic_summary,
-                    proof_suffix
+                    "{header}{ownership_summary}{borrow_summary}{pointer_summary}{foreign_summary}{logic_summary}{proof_suffix}{doc_suffix}"
                 )
             }),
             range: origin.map(|origin| {
@@ -3489,7 +4037,7 @@ impl SemanticSnapshot {
             .typed_symbol(symbol_id)?
             .declared_type?;
         let table = typed_package.program.type_table();
-        let (target, shared, borrowed) = pointer_type_info(&typed_package.program, type_id)?;
+        let (target, shared, _weak, borrowed) = pointer_type_info(&typed_package.program, type_id)?;
         let target_name = render_checked_type(table, target);
         let target_moves = fol_typecheck::exprs::bindings::ownership_moves_on_transfer(
             &typed_package.program,
@@ -3588,12 +4136,15 @@ impl SemanticSnapshot {
         &self,
         symbol_id: fol_resolver::SymbolId,
     ) -> Option<LspLocation> {
-        let (_, program) = self.current_resolved_package()?;
+        let (package, program) = self.current_resolved_package()?;
         let symbol = program.symbol(symbol_id)?;
         if let Some(origin) = symbol.origin.as_ref() {
             let file = self.map_analyzed_file_to_source(origin.file.as_ref()?);
+            let uri = EditorDocumentUri::from_file_path(PathBuf::from(&file))
+                .map(|u| u.as_str().to_string())
+                .unwrap_or_else(|_| format!("file://{file}"));
             return Some(LspLocation {
-                uri: format!("file://{file}"),
+                uri,
                 range: location_to_range(&fol_diagnostics::DiagnosticLocation {
                     file: Some(file),
                     line: origin.line,
@@ -3602,7 +4153,135 @@ impl SemanticSnapshot {
                 }),
             });
         }
+        if symbol.name == "self" {
+            if let Some(typed_pkg) = self
+                .typed_workspace
+                .as_ref()
+                .and_then(|ws| ws.package(&package.identity))
+            {
+                if let Some(ty_id) = typed_pkg
+                    .program
+                    .typed_symbol(symbol_id)
+                    .and_then(|s| s.declared_type)
+                {
+                    if let Some(type_sym) =
+                        declared_type_symbol(typed_pkg.program.type_table(), ty_id)
+                    {
+                        return self.definition_for_symbol(type_sym);
+                    }
+                }
+            }
+        }
         self.foreign_definition(program, symbol_id)
+    }
+
+    pub(super) fn hover_member_or_intrinsic_at(
+        &self,
+        document: &EditorDocument,
+        position: LspPosition,
+    ) -> Option<LspHover> {
+        let line = document
+            .text
+            .split('\n')
+            .nth(position.line as usize)
+            .map(|l| l.strip_suffix('\r').unwrap_or(l))?;
+        let chars: Vec<char> = line.chars().collect();
+        let cursor = (position.character as usize).min(chars.len());
+        let mut start = cursor;
+        while start > 0 && (chars[start - 1].is_alphanumeric() || chars[start - 1] == '_') {
+            start -= 1;
+        }
+        let mut end = cursor;
+        while end < chars.len() && (chars[end].is_alphanumeric() || chars[end] == '_') {
+            end += 1;
+        }
+        if start == end {
+            return None;
+        }
+        let word: String = chars[start..end].iter().collect();
+        let word_range = LspRange {
+            start: LspPosition {
+                line: position.line,
+                character: start as u32,
+            },
+            end: LspPosition {
+                line: position.line,
+                character: end as u32,
+            },
+        };
+        if start > 0 && chars[start - 1] == '.' {
+            let before_dot: String = chars[..start - 1].iter().collect();
+            let before_trimmed = before_dot.trim_end();
+            if before_trimmed.is_empty()
+                || before_trimmed.chars().next_back().is_some_and(|ch| {
+                    matches!(
+                        ch,
+                        '(' | '['
+                            | '{'
+                            | ','
+                            | ';'
+                            | '='
+                            | ':'
+                            | '+'
+                            | '-'
+                            | '*'
+                            | '/'
+                            | '!'
+                            | '?'
+                            | '|'
+                            | '&'
+                    ) || ch.is_whitespace()
+                })
+            {
+                if word == "build"
+                    && self
+                        .source_document_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        == Some("build.fol")
+                {
+                    return Some(LspHover {
+                        contents: "intrinsic .build(): BuildContext".to_string(),
+                        range: Some(word_range),
+                    });
+                }
+                if let Ok(entry) =
+                    fol_intrinsics::select_intrinsic(IntrinsicSurface::DotRootCall, &word)
+                {
+                    return Some(LspHover {
+                        contents: format!("intrinsic .{} ({:?})", entry.name, entry.category),
+                        range: Some(word_range),
+                    });
+                }
+            } else {
+                let recv: String = before_trimmed
+                    .chars()
+                    .rev()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '.')
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect();
+                if !recv.is_empty() {
+                    if let Some(items) = self.dot_member_completion_items(document, &recv, position)
+                    {
+                        if let Some(item) = items.into_iter().find(|i| i.label == word) {
+                            let kind = match item.kind {
+                                5 => "field",
+                                20 => "variant",
+                                _ => "member",
+                            };
+                            let detail = item.detail.unwrap_or_else(|| "unknown".to_string());
+                            return Some(LspHover {
+                                contents: format!("{kind} {word}: {detail}"),
+                                range: Some(word_range),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 
     pub(super) fn definition_for_reference(
@@ -3646,8 +4325,11 @@ impl SemanticSnapshot {
                     continue;
                 };
                 let source_file = self.map_analyzed_file_to_source(file);
+                let loc_uri = EditorDocumentUri::from_file_path(PathBuf::from(&source_file))
+                    .map(|u| u.as_str().to_string())
+                    .unwrap_or_else(|_| format!("file://{source_file}"));
                 locations.push(LspLocation {
-                    uri: format!("file://{source_file}"),
+                    uri: loc_uri,
                     range: location_to_range(&fol_diagnostics::DiagnosticLocation {
                         file: Some(source_file),
                         line: origin.line,
@@ -3672,8 +4354,11 @@ impl SemanticSnapshot {
                 continue;
             };
             let source_file = self.map_analyzed_file_to_source(file);
+            let loc_uri = EditorDocumentUri::from_file_path(PathBuf::from(&source_file))
+                .map(|u| u.as_str().to_string())
+                .unwrap_or_else(|_| format!("file://{source_file}"));
             locations.push(LspLocation {
-                uri: format!("file://{source_file}"),
+                uri: loc_uri,
                 range: location_to_range(&fol_diagnostics::DiagnosticLocation {
                     file: Some(source_file),
                     line: origin.line,
@@ -3699,8 +4384,11 @@ impl SemanticSnapshot {
                     continue;
                 };
                 let source_file = self.map_analyzed_file_to_source(file);
+                let loc_uri = EditorDocumentUri::from_file_path(PathBuf::from(&source_file))
+                    .map(|u| u.as_str().to_string())
+                    .unwrap_or_else(|_| format!("file://{source_file}"));
                 locations.push(LspLocation {
-                    uri: format!("file://{source_file}"),
+                    uri: loc_uri,
                     range: location_to_range(&fol_diagnostics::DiagnosticLocation {
                         file: Some(source_file),
                         line: origin.line,
@@ -3726,8 +4414,19 @@ impl SemanticSnapshot {
         reference: &fol_resolver::ResolvedReference,
         new_name: &str,
     ) -> EditorResult<(LspWorkspaceEdit, String)> {
+        let symbol_id = reference.resolved.ok_or_else(|| {
+            EditorError::new(EditorErrorKind::InvalidInput, "rename target is unresolved")
+        })?;
+        self.rename_for_symbol_id(symbol_id, new_name)
+    }
+
+    pub(super) fn rename_for_symbol_id(
+        &self,
+        symbol_id: fol_resolver::SymbolId,
+        new_name: &str,
+    ) -> EditorResult<(LspWorkspaceEdit, String)> {
         ensure_renameable_identifier(new_name)?;
-        let (program, symbol) = self.validated_rename_target(reference)?;
+        let (program, symbol) = self.validated_rename_symbol(symbol_id)?;
         let symbol_ids = capture_linked_symbol_ids(program, symbol.id);
 
         let mut edits = Vec::new();
@@ -3860,14 +4559,24 @@ impl SemanticSnapshot {
         &'a fol_resolver::ResolvedProgram,
         &'a fol_resolver::ResolvedSymbol,
     )> {
+        let symbol_id = reference.resolved.ok_or_else(|| {
+            EditorError::new(EditorErrorKind::InvalidInput, "rename target is unresolved")
+        })?;
+        self.validated_rename_symbol(symbol_id)
+    }
+
+    fn validated_rename_symbol(
+        &self,
+        symbol_id: fol_resolver::SymbolId,
+    ) -> EditorResult<(
+        &fol_resolver::ResolvedProgram,
+        &fol_resolver::ResolvedSymbol,
+    )> {
         self.resolved_workspace.as_ref().ok_or_else(|| {
             EditorError::new(
                 EditorErrorKind::InvalidInput,
                 "rename requires a resolved workspace",
             )
-        })?;
-        let symbol_id = reference.resolved.ok_or_else(|| {
-            EditorError::new(EditorErrorKind::InvalidInput, "rename target is unresolved")
         })?;
         let analyzed_path = self.analyzed_path.as_ref().ok_or_else(|| {
             EditorError::new(
@@ -3890,20 +4599,19 @@ impl SemanticSnapshot {
             ));
         };
 
-        // Parameters now carry their own declaration origin (the parameter
-        // NAME span), so renaming one rewrites the parameter declaration and
-        // its uses rather than the routine header. That makes `Parameter`
-        // safe to rename within the same file.
         if !matches!(
             symbol.kind,
             fol_resolver::SymbolKind::ValueBinding
                 | fol_resolver::SymbolKind::LabelBinding
                 | fol_resolver::SymbolKind::DestructureBinding
                 | fol_resolver::SymbolKind::Parameter
+                | fol_resolver::SymbolKind::GenericParameter
                 | fol_resolver::SymbolKind::Routine
                 | fol_resolver::SymbolKind::Theorem
                 | fol_resolver::SymbolKind::Type
                 | fol_resolver::SymbolKind::Alias
+                | fol_resolver::SymbolKind::Standard
+                | fol_resolver::SymbolKind::ImportAlias
                 | fol_resolver::SymbolKind::Definition
                 | fol_resolver::SymbolKind::Capture
                 | fol_resolver::SymbolKind::LoopBinder
@@ -4043,6 +4751,8 @@ impl SemanticSnapshot {
                 .line
                 .cmp(&right.range.start.line)
                 .then(left.range.start.character.cmp(&right.range.start.character))
+                .then(right.range.end.line.cmp(&left.range.end.line))
+                .then(right.range.end.character.cmp(&left.range.end.character))
                 .then(left.name.cmp(&right.name))
         });
         nest_document_symbols(symbols)
@@ -4064,20 +4774,27 @@ impl SemanticSnapshot {
         )
     }
 
-    // COMPILER-BACKED: symbol under the cursor -> its declared type -> that type's decl
+    // COMPILER-BACKED: symbol or expression under cursor -> its type -> that type's decl
     pub(super) fn type_definition_at(&self, position: LspPosition) -> Option<LspLocation> {
-        let symbol_id = self.symbol_at_position(position)?;
-        let (package, _) = self.current_resolved_package()?;
+        let (package, program) = self.current_resolved_package()?;
         let typed_package = self.typed_workspace.as_ref()?.package(&package.identity)?;
-        let type_id = typed_package
-            .program
-            .typed_symbol(symbol_id)?
-            .declared_type?;
+        let type_id = self
+            .symbol_at_position(position)
+            .and_then(|symbol_id| typed_package.program.typed_symbol(symbol_id)?.declared_type)
+            .or_else(|| {
+                let syntax_id = self
+                    .span_index(program)
+                    .syntax_at_position(self.analyzed_path.as_deref()?, position)?;
+                typed_package
+                    .program
+                    .typed_node(syntax_id)
+                    .and_then(|node| node.inferred_type)
+            })?;
         let type_symbol = declared_type_symbol(typed_package.program.type_table(), type_id)?;
         self.definition_for_symbol(type_symbol)
     }
 
-    // COMPILER-BACKED: a protocol standard under the cursor -> its conforming types
+    // COMPILER-BACKED: protocol standard or required method -> its conforming types
     pub(super) fn implementations_at(&self, position: LspPosition) -> Vec<LspLocation> {
         let Some(symbol_id) = self.symbol_at_position(position) else {
             return Vec::new();
@@ -4088,9 +4805,6 @@ impl SemanticSnapshot {
         let Some(symbol) = program.symbol(symbol_id) else {
             return Vec::new();
         };
-        if symbol.kind != fol_resolver::SymbolKind::Standard {
-            return Vec::new();
-        }
         let Some(typed_package) = self
             .typed_workspace
             .as_ref()
@@ -4098,9 +4812,27 @@ impl SemanticSnapshot {
         else {
             return Vec::new();
         };
+        let target_standard_id = if symbol.kind == fol_resolver::SymbolKind::Standard {
+            Some(symbol_id)
+        } else if symbol.kind == fol_resolver::SymbolKind::Routine {
+            typed_package
+                .program
+                .all_typed_standards()
+                .find(|s| {
+                    s.required_routines
+                        .iter()
+                        .any(|req| req.name == symbol.name)
+                })
+                .map(|s| s.symbol_id)
+        } else {
+            None
+        };
+        let Some(standard_id) = target_standard_id else {
+            return Vec::new();
+        };
         let mut locations = Vec::new();
         for conformance in typed_package.program.all_typed_conformances() {
-            if conformance.standard_symbol_ids.contains(&symbol_id) {
+            if conformance.standard_symbol_ids.contains(&standard_id) {
                 if let Some(location) = self.definition_for_symbol(conformance.type_symbol_id) {
                     locations.push(location);
                 }
@@ -4181,11 +4913,32 @@ impl SemanticSnapshot {
         &self,
         position: LspPosition,
     ) -> Option<LspPrepareRenameResult> {
-        let reference = self.reference_at(position)?;
-        let (program, symbol) = self.validated_rename_target(&reference).ok()?;
-        let origin = reference
-            .anchor()
-            .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
+        if let Some(reference) = self.reference_at(position) {
+            let (program, symbol) = self.validated_rename_target(&reference).ok()?;
+            let origin = reference
+                .anchor()
+                .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
+                .or(symbol.origin.as_ref())?;
+            let file = origin.file.as_ref()?;
+            let range = location_to_range(&fol_diagnostics::DiagnosticLocation {
+                file: Some(self.map_analyzed_file_to_source(file)),
+                line: origin.line,
+                column: origin.column,
+                length: Some(origin.length),
+            });
+            return Some(LspPrepareRenameResult {
+                range,
+                placeholder: symbol.name.clone(),
+            });
+        }
+        let symbol_id = self.method_target_symbol_at(position)?;
+        let (program, symbol) = self.validated_rename_symbol(symbol_id).ok()?;
+        let syntax_id = self
+            .analyzed_path
+            .as_deref()
+            .and_then(|path| self.span_index(program).syntax_at_position(path, position));
+        let origin = syntax_id
+            .and_then(|id| program.syntax_index().origin(id))
             .or(symbol.origin.as_ref())?;
         let file = origin.file.as_ref()?;
         let range = location_to_range(&fol_diagnostics::DiagnosticLocation {
@@ -4200,8 +4953,8 @@ impl SemanticSnapshot {
         })
     }
 
-    // Structural folding of multi-line brace blocks, contiguous import groups,
-    // and contiguous comment blocks. Text-driven so it works mid-edit.
+    // Structural folding of multi-line delimiters, block comments, contiguous import
+    // groups, and contiguous line comments. Masks strings/comments first.
     pub(super) fn folding_ranges(&self, document: &EditorDocument) -> Vec<LspFoldingRange> {
         let mut ranges: Vec<LspFoldingRange> = scan_brace_blocks(&document.text)
             .into_iter()
@@ -4214,12 +4967,14 @@ impl SemanticSnapshot {
                 kind: None,
             })
             .collect();
-        ranges.extend(scan_line_group_folds(&document.text, "imports", |line| {
+        ranges.extend(scan_delimited_folds(&document.text, '(', ')'));
+        ranges.extend(scan_delimited_folds(&document.text, '[', ']'));
+        ranges.extend(scan_block_comment_folds(&document.text));
+        let masked = crate::source_scan::mask_non_code(&document.text);
+        ranges.extend(scan_line_group_folds(&masked, "imports", |line| {
             line.starts_with("use ") || line.starts_with("use[")
         }));
-        ranges.extend(scan_line_group_folds(&document.text, "comment", |line| {
-            line.starts_with("//") || line.starts_with('`')
-        }));
+        ranges.extend(scan_masked_comment_line_folds(&document.text, &masked));
         ranges.sort_by(|a, b| {
             a.start_line
                 .cmp(&b.start_line)
@@ -4270,7 +5025,10 @@ impl SemanticSnapshot {
                     .copied()
                     .chain(blocks.iter().map(|(start, end)| LspRange {
                         start: *start,
-                        end: *end,
+                        end: LspPosition {
+                            line: end.line,
+                            character: end.character + 1,
+                        },
                     }))
                     .filter(|range| range_contains_position(range, *position))
                     .collect();
@@ -4332,6 +5090,9 @@ impl SemanticSnapshot {
             }
             let line = origin.line.saturating_sub(1) as u32;
             if line < range.start.line || line > range.end.line {
+                continue;
+            }
+            if !binding_origin_matches_document(&document.text, origin, &symbol.name) {
                 continue;
             }
             // Skip bindings that already carry an explicit `: type` annotation.
@@ -4501,16 +5262,6 @@ impl SemanticSnapshot {
                             }),
                         });
                     }
-                    if symbol.name == "main" {
-                        lenses.push(LspCodeLens {
-                            range,
-                            command: Some(LspCommand {
-                                title: "▶ Run".to_string(),
-                                command: "fol.code.run".to_string(),
-                                arguments: vec![fol_json::Value::String(uri.to_string())],
-                            }),
-                        });
-                    }
                 }
                 fol_resolver::SymbolKind::Standard => {
                     if let Some(typed_pkg) = typed_package {
@@ -4598,17 +5349,53 @@ impl SemanticSnapshot {
             .or_else(|| self.source_document_path.parent())
             .unwrap_or_else(|| Path::new("."));
         let doc_dir = self.source_document_path.parent().unwrap_or(base_dir);
+        let is_build_file = self
+            .source_document_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            == Some("build.fol");
+        let masked = crate::source_scan::mask_comments(&document.text);
         let mut links = Vec::new();
-        for (line_idx, raw_line) in document.text.split('\n').enumerate() {
+        for (line_idx, (raw_line, masked_line)) in document
+            .text
+            .split('\n')
+            .zip(masked.split('\n'))
+            .enumerate()
+        {
             let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+            let code_line = masked_line.strip_suffix('\r').unwrap_or(masked_line);
+            let trimmed_code = code_line.trim_start();
+            let is_use_line = trimmed_code.starts_with("use ") || trimmed_code.starts_with("use[");
+            let is_build_link_line = is_build_file
+                && (trimmed_code.contains("root")
+                    || trimmed_code.contains("header")
+                    || trimmed_code.contains("target")
+                    || trimmed_code.contains("path")
+                    || trimmed_code.contains("provider"));
+            if !is_use_line && !is_build_link_line {
+                continue;
+            }
+            let bytes = code_line.as_bytes();
             let mut offset = 0usize;
-            while let Some(open_rel) = line[offset..].find('"') {
-                let open = offset + open_rel;
-                let rest = &line[open + 1..];
-                let Some(close_rel) = rest.find('"') else {
+            while offset < bytes.len() {
+                let Some(open_rel) = code_line[offset..].find('"') else {
                     break;
                 };
-                let close = open + 1 + close_rel;
+                let open = offset + open_rel;
+                let mut close = open + 1;
+                while close < bytes.len() {
+                    if bytes[close] == b'\\' {
+                        close += 2;
+                        continue;
+                    }
+                    if bytes[close] == b'"' {
+                        break;
+                    }
+                    close += 1;
+                }
+                if close >= bytes.len() {
+                    break;
+                }
                 let literal = &line[open + 1..close];
                 offset = close + 1;
                 if literal.is_empty()
@@ -4618,25 +5405,45 @@ impl SemanticSnapshot {
                 {
                     continue;
                 }
-                let looks_like_path = literal.ends_with(".fol")
-                    || literal.ends_with(".asm")
-                    || literal.ends_with(".h")
-                    || literal.contains('/')
-                    || line[..open].contains("use ")
-                    || line[..open].contains("root")
-                    || line[..open].contains("header");
-                if !looks_like_path {
-                    continue;
+                let is_pkg_import = trimmed_code.starts_with("use") && trimmed_code.contains("pkg");
+                let mut candidates: Vec<PathBuf> = Vec::new();
+                if is_pkg_import {
+                    if let Some(pkg_root) = self.source_package_root.as_deref() {
+                        candidates.push(pkg_root.join(".fol/pkg").join(literal).join("lib.fol"));
+                        candidates.push(pkg_root.join(".fol/pkg").join(literal).join("build.fol"));
+                    }
+                    if let Some(std_root) = fol_package::available_bundled_std_root() {
+                        let first = literal.split('/').next().unwrap_or("");
+                        if self
+                            .active_internal_standard_aliases
+                            .iter()
+                            .any(|a| a == first)
+                        {
+                            let rest = literal
+                                .strip_prefix(first)
+                                .unwrap_or("")
+                                .trim_start_matches('/');
+                            if rest.is_empty() {
+                                candidates.push(std_root.join("lib.fol"));
+                            } else {
+                                candidates.push(std_root.join(rest).join("lib.fol"));
+                                candidates.push(std_root.join(format!("{rest}.fol")));
+                            }
+                        }
+                    }
                 }
-                let candidates = [
+                candidates.extend([
                     doc_dir.join(literal),
                     base_dir.join(literal),
                     doc_dir.join(format!("{literal}.fol")),
                     base_dir.join(format!("{literal}.fol")),
                     doc_dir.join(literal).join("lib.fol"),
                     base_dir.join(literal).join("lib.fol"),
-                ];
-                let resolved = candidates.into_iter().find(|p| p.is_file());
+                ]);
+                let resolved = candidates
+                    .into_iter()
+                    .find(|p| p.is_file())
+                    .map(|p| p.canonicalize().unwrap_or(p));
                 let Some(target_path) = resolved else {
                     continue;
                 };
@@ -4820,7 +5627,9 @@ impl SemanticSnapshot {
         let symbol = program.symbol(symbol_id)?;
         if !matches!(
             symbol.kind,
-            fol_resolver::SymbolKind::Type | fol_resolver::SymbolKind::Standard
+            fol_resolver::SymbolKind::Type
+                | fol_resolver::SymbolKind::Alias
+                | fol_resolver::SymbolKind::Standard
         ) {
             return None;
         }
@@ -5016,21 +5825,6 @@ impl SemanticSnapshot {
         let syntax_unit = program.syntax().source_units.get(resolved_unit.id.0)?;
         Some((program, syntax_unit))
     }
-}
-
-fn declared_bundled_standard_root(package_root: &Path, alias: &str) -> Option<PathBuf> {
-    let metadata =
-        fol_package::parse_package_metadata_from_build(&package_root.join("build.fol")).ok()?;
-    metadata
-        .dependencies
-        .iter()
-        .any(|dependency| {
-            dependency.alias == alias
-                && dependency.source_kind == fol_package::PackageDependencySourceKind::Internal
-                && dependency.target == "standard"
-        })
-        .then(fol_package::available_bundled_std_root)
-        .flatten()
 }
 
 /// Which config record a `method({` prefix is inside, if any.
@@ -5427,6 +6221,7 @@ fn container_type_family(name: &str) -> EditorTypeFamily {
         "seq" => EditorTypeFamily::Sequence,
         "set" => EditorTypeFamily::Set,
         "map" => EditorTypeFamily::Map,
+        "rel" => EditorTypeFamily::Relation,
         _ => EditorTypeFamily::RecordLike,
     }
 }
@@ -5794,7 +6589,7 @@ fn signature_call_site(
         .unwrap_or(text.len());
     let open_paren = find_call_open_paren(masked, callee_end)?;
     let close_paren = find_matching_paren(masked, open_paren).unwrap_or(masked.len());
-    if cursor_offset < callee_start || cursor_offset > close_paren + 1 {
+    if cursor_offset <= open_paren || cursor_offset > close_paren {
         return None;
     }
     Some(SignatureCallSite {
@@ -5836,8 +6631,20 @@ fn collect_parameter_inlay_hints(
     if let Some((callee_id, args, is_method)) = call_info {
         if !args.is_empty() {
             if let Some(origin) = program.syntax_index().origin(callee_id) {
-                let line = origin.line.saturating_sub(1) as u32;
-                if line >= range.start.line && line <= range.end.line {
+                let start_line = origin.line.saturating_sub(1) as u32;
+                let end_line = offset_for_origin(text, origin)
+                    .and_then(|start| {
+                        let callee_end = text[start..]
+                            .char_indices()
+                            .nth(origin.length)
+                            .map(|(off, _)| start + off)
+                            .unwrap_or(text.len());
+                        let open = find_call_open_paren(masked, callee_end)?;
+                        let close = find_matching_paren(masked, open)?;
+                        Some(text[..close].bytes().filter(|&b| b == b'\n').count() as u32)
+                    })
+                    .unwrap_or(start_line);
+                if end_line >= range.start.line && start_line <= range.end.line {
                     let target_id = if is_method {
                         typed_program.method_call_target(callee_id)
                     } else {
@@ -6431,6 +7238,28 @@ fn span_contains(
     line == origin.line && column >= origin.column && column <= end_column
 }
 
+fn binding_origin_matches_document(
+    text: &str,
+    origin: &fol_parser::ast::SyntaxOrigin,
+    symbol_name: &str,
+) -> bool {
+    let Some(line) = text
+        .split('\n')
+        .nth(origin.line.saturating_sub(1))
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+    else {
+        return false;
+    };
+    let start = origin.column.saturating_sub(1);
+    let end = start + origin.length;
+    let chars: Vec<char> = line.chars().collect();
+    if end > chars.len() {
+        return false;
+    }
+    let slice: String = chars[start..end].iter().collect();
+    slice == symbol_name
+}
+
 /// Heuristic: does the binding whose name ends at `origin` carry an explicit
 /// `: type` annotation? Used to suppress redundant inlay type hints.
 fn binding_has_explicit_annotation(text: &str, origin: &fol_parser::ast::SyntaxOrigin) -> bool {
@@ -6441,8 +7270,9 @@ fn binding_has_explicit_annotation(text: &str, origin: &fol_parser::ast::SyntaxO
     else {
         return false;
     };
+    let masked = crate::source_scan::mask_comments(line);
     let after = origin.column.saturating_sub(1) + origin.length;
-    let chars: Vec<char> = line.chars().collect();
+    let chars: Vec<char> = masked.chars().collect();
     if after > chars.len() {
         return false;
     }
@@ -6456,7 +7286,7 @@ fn binding_has_explicit_annotation(text: &str, origin: &fol_parser::ast::SyntaxO
 fn routine_symbol_and_body<'a>(
     program: &'a fol_resolver::ResolvedProgram,
     node: &'a AstNode,
-) -> Option<(&'a fol_resolver::ResolvedSymbol, &'a [AstNode])> {
+) -> Option<(&'a fol_resolver::ResolvedSymbol, Vec<&'a AstNode>)> {
     match node {
         AstNode::Commented { node, .. } => routine_symbol_and_body(program, node),
         AstNode::FunDecl {
@@ -6480,7 +7310,24 @@ fn routine_symbol_and_body<'a>(
                         _ => true,
                     }
             })?;
-            Some((symbol, body.as_slice()))
+            Some((symbol, body.iter().collect()))
+        }
+        AstNode::LogDecl {
+            syntax_id,
+            name,
+            clauses,
+            ..
+        } => {
+            let origin = (*syntax_id).and_then(|id| program.syntax_index().origin(id));
+            let symbol = program.all_symbols().find(|s| {
+                s.kind == fol_resolver::SymbolKind::Routine
+                    && s.name == *name
+                    && match (s.origin.as_ref(), origin) {
+                        (Some(so), Some(no)) => so.file == no.file && so.line == no.line,
+                        _ => true,
+                    }
+            })?;
+            Some((symbol, clauses.iter().map(|c| &c.body).collect()))
         }
         _ => None,
     }
@@ -6491,16 +7338,20 @@ fn call_site_target_and_range(
     program: &fol_resolver::ResolvedProgram,
     typed_program: Option<&fol_typecheck::TypedProgram>,
 ) -> Option<(fol_resolver::SymbolId, LspRange)> {
-    let (callee_id, is_method) = match node {
+    let (callee_id, range_id, is_method) = match node {
         AstNode::FunctionCall {
             syntax_id: Some(id),
             ..
-        } => (*id, false),
-        AstNode::QualifiedFunctionCall { path, .. } => (path.syntax_id()?, false),
+        } => (*id, *id, false),
+        AstNode::QualifiedFunctionCall { path, .. } => {
+            let ref_id = path.syntax_id()?;
+            let final_id = path.final_syntax_id().unwrap_or(ref_id);
+            (ref_id, final_id, false)
+        }
         AstNode::MethodCall {
             syntax_id: Some(id),
             ..
-        } => (*id, true),
+        } => (*id, *id, true),
         _ => return None,
     };
     let target_id = if is_method {
@@ -6508,7 +7359,7 @@ fn call_site_target_and_range(
     } else {
         reference_for_syntax_id(program, callee_id)?.resolved?
     };
-    let origin = program.syntax_index().origin(callee_id)?;
+    let origin = program.syntax_index().origin(range_id)?;
     let range = location_to_range(&fol_diagnostics::DiagnosticLocation {
         file: origin.file.as_deref().map(str::to_string),
         line: origin.line,
@@ -6549,6 +7400,146 @@ fn collect_outgoing_calls(
     }
 }
 
+fn extract_backtick_arg(message: &str, prefix: &str) -> Option<String> {
+    let pos = message.find(prefix)?;
+    let rest = &message[pos + prefix.len()..];
+    let after_open = rest.strip_prefix('`').or_else(|| rest.strip_prefix('\''))?;
+    let end = after_open.find(['`', '\''])?;
+    let ident = after_open[..end].trim();
+    (!ident.is_empty()).then(|| ident.to_string())
+}
+
+fn collect_missing_std_methods_from_ast(
+    program: &fol_resolver::ResolvedProgram,
+    std_name: &str,
+    type_name: &str,
+) -> Vec<(&'static str, String, String, String)> {
+    let mut implemented = std::collections::HashSet::new();
+    for unit in &program.syntax().source_units {
+        for item in &unit.items {
+            let mut node = &item.node;
+            while let AstNode::Commented { node: inner, .. } = node {
+                node = inner;
+            }
+            match node {
+                AstNode::FunDecl {
+                    receiver_type: Some(recv),
+                    name,
+                    ..
+                }
+                | AstNode::ProDecl {
+                    receiver_type: Some(recv),
+                    name,
+                    ..
+                } => {
+                    if format!("{recv:?}").contains(type_name) {
+                        implemented.insert(name.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut missing = Vec::new();
+    for unit in &program.syntax().source_units {
+        for item in &unit.items {
+            let mut node = &item.node;
+            while let AstNode::Commented { node: inner, .. } = node {
+                node = inner;
+            }
+            if let AstNode::StdDecl { name, body, .. } = node {
+                if name != std_name {
+                    continue;
+                }
+                for member in body {
+                    let mut inner = member;
+                    while let AstNode::Commented { node: m, .. } = inner {
+                        inner = m;
+                    }
+                    match inner {
+                        AstNode::FunDecl {
+                            name: mname,
+                            params,
+                            return_type,
+                            body: mbody,
+                            ..
+                        } if mbody.is_empty() && !implemented.contains(mname) => {
+                            let param_list = params
+                                .iter()
+                                .map(|p| {
+                                    format!("{}: {}", p.name, render_ast_fol_type(&p.param_type))
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            let ret = return_type
+                                .as_ref()
+                                .map(|r| format!(": {}", render_ast_fol_type(r)))
+                                .unwrap_or_default();
+                            missing.push(("fun", mname.clone(), param_list, ret));
+                        }
+                        AstNode::ProDecl {
+                            name: mname,
+                            params,
+                            return_type,
+                            body: mbody,
+                            ..
+                        } if mbody.is_empty() && !implemented.contains(mname) => {
+                            let param_list = params
+                                .iter()
+                                .map(|p| {
+                                    format!("{}: {}", p.name, render_ast_fol_type(&p.param_type))
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            let ret = return_type
+                                .as_ref()
+                                .map(|r| format!(": {}", render_ast_fol_type(r)))
+                                .unwrap_or_default();
+                            missing.push(("pro", mname.clone(), param_list, ret));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    missing
+}
+
+fn render_ast_fol_type(ty: &fol_parser::ast::FolType) -> String {
+    use fol_parser::ast::FolType;
+    match ty {
+        FolType::Int { .. } => "int".to_string(),
+        FolType::Float { .. } => "flt".to_string(),
+        FolType::Bool => "bol".to_string(),
+        FolType::Char { .. } => "chr".to_string(),
+        FolType::None => "non".to_string(),
+        FolType::Never => "never".to_string(),
+        FolType::Named { name, .. } => name.clone(),
+        FolType::QualifiedNamed { path } => path.joined(),
+        FolType::Optional { inner } => format!("opt[{}]", render_ast_fol_type(inner)),
+        FolType::Error { inner } => inner
+            .as_deref()
+            .map(|i| format!("err[{}]", render_ast_fol_type(i)))
+            .unwrap_or_else(|| "err[]".to_string()),
+        FolType::Vector { element_type } => format!("vec[{}]", render_ast_fol_type(element_type)),
+        FolType::Sequence { element_type } => format!("seq[{}]", render_ast_fol_type(element_type)),
+        FolType::Array { element_type, size } => match size {
+            Some(n) => format!("arr[{}, {n}]", render_ast_fol_type(element_type)),
+            None => format!("arr[{}]", render_ast_fol_type(element_type)),
+        },
+        FolType::Map {
+            key_type,
+            value_type,
+        } => format!(
+            "map[{}, {}]",
+            render_ast_fol_type(key_type),
+            render_ast_fol_type(value_type)
+        ),
+        _ => "any".to_string(),
+    }
+}
+
 fn highlight_range_is_assignment_target(text: &str, range: LspRange) -> bool {
     if range.start.line != range.end.line {
         return false;
@@ -6560,18 +7551,180 @@ fn highlight_range_is_assignment_target(text: &str, range: LspRange) -> bool {
     else {
         return false;
     };
+    let start_byte = line
+        .char_indices()
+        .nth(range.start.character as usize)
+        .map(|(i, _)| i)
+        .unwrap_or(line.len());
+    let before = line[..start_byte].trim_end();
+    if before.ends_with(':') || before.ends_with(')') || before.ends_with("->") {
+        return false;
+    }
     let end_byte = line
         .char_indices()
         .nth(range.end.character as usize)
         .map(|(i, _)| i)
         .unwrap_or(line.len());
     let rest = line[end_byte..].trim_start();
-    (rest.starts_with('=') && !rest.starts_with("=="))
+    (rest.starts_with('=') && !rest.starts_with("==") && !rest.starts_with("=>"))
         || rest.starts_with("+=")
         || rest.starts_with("-=")
         || rest.starts_with("*=")
         || rest.starts_with("/=")
         || rest.starts_with("%=")
+}
+
+fn scan_delimited_folds(text: &str, open_ch: char, close_ch: char) -> Vec<LspFoldingRange> {
+    let masked = crate::source_scan::mask_non_code(text);
+    let mut stack: Vec<u32> = Vec::new();
+    let mut folds = Vec::new();
+    let mut line = 0u32;
+    for ch in masked.chars() {
+        if ch == '\n' {
+            line += 1;
+        } else if ch == open_ch {
+            stack.push(line);
+        } else if ch == close_ch {
+            if let Some(start_line) = stack.pop() {
+                if line > start_line {
+                    folds.push(LspFoldingRange {
+                        start_line,
+                        start_character: None,
+                        end_line: line,
+                        end_character: None,
+                        kind: None,
+                    });
+                }
+            }
+        }
+    }
+    folds
+}
+
+fn scan_block_comment_folds(text: &str) -> Vec<LspFoldingRange> {
+    let mut folds = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    let mut line = 0u32;
+    while i < bytes.len() {
+        if bytes[i] == b'\n' {
+            line += 1;
+            i += 1;
+        } else if bytes[i] == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'\n' {
+                    line += 1;
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+        } else if bytes[i] == b'\'' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\n' {
+                    line += 1;
+                } else if bytes[i] == b'\'' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+        } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            let start_line = line;
+            i += 2;
+            while i + 1 < bytes.len() {
+                if bytes[i] == b'\n' {
+                    line += 1;
+                } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+            if line > start_line {
+                folds.push(LspFoldingRange {
+                    start_line,
+                    start_character: None,
+                    end_line: line,
+                    end_character: None,
+                    kind: Some("comment".to_string()),
+                });
+            }
+        } else if bytes[i] == b'`' {
+            let start_line = line;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\n' {
+                    line += 1;
+                } else if bytes[i] == b'`' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            if line > start_line {
+                folds.push(LspFoldingRange {
+                    start_line,
+                    start_character: None,
+                    end_line: line,
+                    end_character: None,
+                    kind: Some("comment".to_string()),
+                });
+            }
+        } else {
+            i += 1;
+        }
+    }
+    folds
+}
+
+fn scan_masked_comment_line_folds(raw: &str, masked: &str) -> Vec<LspFoldingRange> {
+    let mut folds = Vec::new();
+    let mut run_start: Option<u32> = None;
+    let mut run_end: u32 = 0;
+    for (idx, (r, m)) in raw.split('\n').zip(masked.split('\n')).enumerate() {
+        let rt = r.trim();
+        let mt = m.trim();
+        let is_comment = mt.is_empty() && (rt.starts_with("//") || rt.starts_with('`'));
+        if is_comment {
+            let line = idx as u32;
+            run_start.get_or_insert(line);
+            run_end = line;
+        } else if let Some(s) = run_start.take() {
+            if run_end > s {
+                folds.push(LspFoldingRange {
+                    start_line: s,
+                    start_character: None,
+                    end_line: run_end,
+                    end_character: None,
+                    kind: Some("comment".to_string()),
+                });
+            }
+        }
+    }
+    if let Some(s) = run_start {
+        if run_end > s {
+            folds.push(LspFoldingRange {
+                start_line: s,
+                start_character: None,
+                end_line: run_end,
+                end_character: None,
+                kind: Some("comment".to_string()),
+            });
+        }
+    }
+    folds
 }
 
 fn scan_line_group_folds(
@@ -6730,6 +7883,26 @@ fn parse_receiver_segments(receiver: &str) -> Vec<ReceiverSegment> {
         });
     }
     segments
+}
+
+fn declared_type_name(
+    typed_program: &fol_typecheck::TypedProgram,
+    mut type_id: fol_typecheck::CheckedTypeId,
+) -> Option<String> {
+    let table = typed_program.type_table();
+    let mut visited = std::collections::HashSet::new();
+    while visited.insert(type_id) {
+        match table.get(type_id) {
+            Some(
+                fol_typecheck::CheckedType::Owned { inner }
+                | fol_typecheck::CheckedType::Borrowed { inner, .. },
+            ) => type_id = *inner,
+            Some(fol_typecheck::CheckedType::Pointer { target, .. }) => type_id = *target,
+            Some(fol_typecheck::CheckedType::Declared { name, .. }) => return Some(name.clone()),
+            _ => return None,
+        }
+    }
+    None
 }
 
 fn peel_ownership_type(
@@ -6918,7 +8091,7 @@ fn fallback_entry_variants_for_type(source: &str, type_name: &str) -> Vec<(Strin
             if entry.is_empty() {
                 continue;
             }
-            let entry = entry.strip_prefix("var").map(str::trim).unwrap_or(entry);
+            let entry = strip_entry_variant_prefix(entry);
             let (vname, detail) = if let Some((lhs, rhs)) = entry.split_once(':') {
                 (lhs.trim(), format!("({})", rhs.trim()))
             } else {
@@ -7301,21 +8474,296 @@ fn fol_snippet_completion_items() -> Vec<EditorCompletionItem> {
     ]
 }
 
-/// Completion-item resolution: enrich keyword, snippet, and symbol items with
-/// category detail and documentation.
-pub(super) fn resolve_completion_item(
+/// Completion-item resolution: enrich keyword, snippet, and user symbol items with
+/// typed signatures and `[doc]` documentation from open workspace snapshots.
+pub(super) fn resolve_completion_item_with_session(
+    session: &crate::EditorSession,
     mut item: super::types::LspCompletionItem,
 ) -> super::types::LspCompletionItem {
     if item.kind == 14 {
         if let Some(category) = keyword_category(&item.label) {
             item.detail = Some(format!("{category} keyword"));
         }
-    } else if item.kind == 15 && item.documentation.is_none() {
+        return item;
+    }
+    if item.kind == 15 && item.documentation.is_none() {
         if let Some(snippet) = item.insert_text.as_deref() {
             item.documentation = Some(format!("```fol\n{snippet}\n```"));
         }
+        return item;
+    }
+    let key = fol_types::canonical_identifier_key(&item.label);
+    let snapshots = session
+        .semantic_snapshots
+        .values()
+        .map(|c| &c.snapshot)
+        .chain(session.last_good_snapshots.values());
+    for snapshot in snapshots {
+        let Some((package, program)) = snapshot.current_resolved_package() else {
+            continue;
+        };
+        let typed_program = snapshot
+            .typed_workspace
+            .as_ref()
+            .and_then(|ws| ws.package(&package.identity))
+            .map(|pkg| &pkg.program);
+        let Some(sym) = program
+            .all_symbols()
+            .find(|s| s.canonical_name == key && s.name == item.label)
+        else {
+            continue;
+        };
+        if let Some(tprog) = typed_program {
+            if let Some(tsym) = tprog.typed_symbol(sym.id) {
+                if let Some(ty_id) = tsym.declared_type {
+                    let rendered = render_checked_type(tprog.type_table(), ty_id);
+                    item.detail = Some(format!("{}: {rendered}", sym.name));
+                }
+            }
+        }
+        if item.documentation.is_none() {
+            let mut docs = Vec::new();
+            if let Some(detail) = item.detail.as_deref() {
+                docs.push(format!("```fol\n{detail}\n```"));
+            }
+            if let Some(doc_comment) = extract_symbol_doc_comment(snapshot, sym) {
+                docs.push(doc_comment);
+            }
+            if !docs.is_empty() {
+                item.documentation = Some(docs.join("\n\n"));
+            }
+        }
+        break;
     }
     item
+}
+
+fn extract_symbol_doc_comment(
+    snapshot: &SemanticSnapshot,
+    symbol: &fol_resolver::ResolvedSymbol,
+) -> Option<String> {
+    let origin = symbol.origin.as_ref()?;
+    let file = origin.file.as_deref()?;
+    let mapped = snapshot.map_analyzed_file_to_source(file);
+    let text = fol_stream::read_source_text(Path::new(&mapped))
+        .or_else(|_| std::fs::read_to_string(file))
+        .ok()?;
+    let target_line = origin.line.saturating_sub(1);
+    let lines: Vec<&str> = text.lines().collect();
+    if target_line == 0 || target_line > lines.len() {
+        return None;
+    }
+    let mut doc_lines = Vec::new();
+    let mut i = target_line;
+    while i > 0 {
+        i -= 1;
+        let trimmed = lines[i].trim();
+        if trimmed.is_empty() && doc_lines.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("`[doc]") {
+            let cleaned = rest.trim_end_matches('`').trim();
+            doc_lines.push(cleaned.to_string());
+        } else if let Some(rest) = trimmed.strip_prefix("///") {
+            doc_lines.push(rest.trim().to_string());
+        } else {
+            break;
+        }
+    }
+    if doc_lines.is_empty() {
+        return None;
+    }
+    doc_lines.reverse();
+    Some(doc_lines.join("\n"))
+}
+
+fn strip_entry_variant_prefix(entry: &str) -> &str {
+    for kw in ["con", "var"] {
+        if let Some(rest) = entry.strip_prefix(kw) {
+            if rest.starts_with('[') {
+                if let Some(close) = rest.find(']') {
+                    return rest[close + 1..].trim();
+                }
+            } else if rest.starts_with(char::is_whitespace) {
+                return rest.trim();
+            }
+        }
+    }
+    entry
+}
+
+fn strip_deref_receiver(receiver: &str) -> &str {
+    let mut cur = receiver.trim();
+    loop {
+        if let Some(inner) = cur.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+            cur = inner.trim();
+            continue;
+        }
+        if let Some(after) = cur.strip_prefix("[drf]") {
+            cur = after.trim();
+            continue;
+        }
+        break;
+    }
+    cur
+}
+
+fn find_enclosing_call_lexically(masked: &str, cursor_offset: usize) -> Option<(String, usize)> {
+    let bytes = masked.as_bytes();
+    let mut i = cursor_offset.min(bytes.len());
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut open_paren = None;
+    while i > 0 {
+        i -= 1;
+        match bytes[i] {
+            b')' => paren_depth += 1,
+            b'(' => {
+                if paren_depth == 0 {
+                    open_paren = Some(i);
+                    break;
+                }
+                paren_depth -= 1;
+            }
+            b']' => bracket_depth += 1,
+            b'[' => bracket_depth = bracket_depth.saturating_sub(1),
+            b';' | b'{' | b'}' if paren_depth == 0 && bracket_depth == 0 => return None,
+            _ => {}
+        }
+    }
+    let open = open_paren?;
+    let before = masked[..open].trim_end();
+    if before.is_empty() {
+        return None;
+    }
+    let mut start = before.len();
+    let mut b_depth = 0usize;
+    let mut p_depth = 0usize;
+    while start > 0 {
+        let ch = before[..start].chars().next_back()?;
+        let len = ch.len_utf8();
+        match ch {
+            ']' => {
+                b_depth += 1;
+                start -= len;
+            }
+            '[' if b_depth > 0 => {
+                b_depth -= 1;
+                start -= len;
+            }
+            ')' => {
+                p_depth += 1;
+                start -= len;
+            }
+            '(' if p_depth > 0 => {
+                p_depth -= 1;
+                start -= len;
+            }
+            _ if b_depth > 0 || p_depth > 0 => start -= len,
+            _ if ch.is_alphanumeric() || matches!(ch, '_' | ':' | '.') => start -= len,
+            _ => break,
+        }
+    }
+    let callee = before[start..].trim();
+    if callee.is_empty()
+        || matches!(
+            callee,
+            "if" | "when"
+                | "loop"
+                | "while"
+                | "for"
+                | "fun"
+                | "pro"
+                | "log"
+                | "thm"
+                | "is"
+                | "on"
+                | "case"
+        )
+    {
+        return None;
+    }
+    let stmt_start = before[..start]
+        .rfind([';', '{', '}', '\n'])
+        .map_or(0, |pos| pos + 1);
+    let head_word = before[stmt_start..start]
+        .trim_start()
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .next()
+        .unwrap_or("");
+    if matches!(
+        head_word,
+        "fun" | "pro" | "log" | "thm" | "typ" | "std" | "asm" | "ali"
+    ) {
+        return None;
+    }
+    Some((callee.to_string(), open))
+}
+
+fn dot_intrinsic_signature_help(name: &str, active_parameter: usize) -> Option<LspSignatureHelp> {
+    let entry = fol_intrinsics::select_intrinsic(IntrinsicSurface::DotRootCall, name).ok()?;
+    let (params, ret): (Vec<String>, &str) = match entry.name {
+        "len" => (vec!["value".to_string()], "int"),
+        "echo" => (vec!["value".to_string()], "non"),
+        "eq" | "nq" | "lt" | "gt" | "le" | "ge" => {
+            (vec!["left".to_string(), "right".to_string()], "bol")
+        }
+        "not" => (vec!["value".to_string()], "bol"),
+        _ => (vec!["args...".to_string()], "any"),
+    };
+    let label = format!(".{}({}): {ret}", entry.name, params.join(", "));
+    let active = if params.is_empty() {
+        None
+    } else {
+        Some(active_parameter.min(params.len().saturating_sub(1)) as u32)
+    };
+    Some(LspSignatureHelp {
+        signatures: vec![LspSignatureInformation {
+            label,
+            parameters: params
+                .into_iter()
+                .map(|label| LspParameterInformation { label })
+                .collect(),
+        }],
+        active_signature: Some(0),
+        active_parameter: active,
+    })
+}
+
+fn signature_help_from_detail(
+    name: &str,
+    detail: &str,
+    active_parameter: usize,
+) -> Option<LspSignatureHelp> {
+    let open = detail.find('(')?;
+    let close = detail[open + 1..].find(')')? + open + 1;
+    let params: Vec<String> = detail[open + 1..close]
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    let label = if detail.starts_with(name) {
+        detail.to_string()
+    } else {
+        format!("{name}{}", &detail[open..])
+    };
+    let active = if params.is_empty() {
+        None
+    } else {
+        Some(active_parameter.min(params.len().saturating_sub(1)) as u32)
+    };
+    Some(LspSignatureHelp {
+        signatures: vec![LspSignatureInformation {
+            label,
+            parameters: params
+                .into_iter()
+                .map(|label| LspParameterInformation { label })
+                .collect(),
+        }],
+        active_signature: Some(0),
+        active_parameter: active,
+    })
 }
 
 fn keyword_category(keyword: &str) -> Option<&'static str> {
@@ -7425,7 +8873,7 @@ fn clause_label_hover_summary(
 fn pointer_type_info(
     program: &fol_typecheck::TypedProgram,
     mut type_id: fol_typecheck::CheckedTypeId,
-) -> Option<(fol_typecheck::CheckedTypeId, bool, bool)> {
+) -> Option<(fol_typecheck::CheckedTypeId, bool, bool, bool)> {
     let mut borrowed = false;
     loop {
         match program.type_table().get(type_id)? {
@@ -7434,8 +8882,13 @@ fn pointer_type_info(
                 borrowed = true;
                 type_id = *inner;
             }
-            fol_typecheck::CheckedType::Pointer { target, shared, .. } => {
-                return Some((*target, *shared, borrowed));
+            fol_typecheck::CheckedType::Pointer {
+                target,
+                shared,
+                weak,
+                ..
+            } => {
+                return Some((*target, *shared, *weak, borrowed));
             }
             _ => return None,
         }
@@ -7443,8 +8896,7 @@ fn pointer_type_info(
 }
 
 /// Resolve a checked type id to the declaring symbol of the named type it
-/// denotes, unwrapping optional/error/container shells (`opt Foo`, `vec[Foo]`).
-/// Returns `None` for anonymous/structural or builtin types.
+/// denotes, unwrapping optional/error/container shells (`opt Foo`, `vec[Foo]`, `map[K, Foo]`).
 fn declared_type_symbol(
     table: &fol_typecheck::TypeTable,
     type_id: fol_typecheck::CheckedTypeId,
@@ -7467,6 +8919,14 @@ fn declared_type_symbol(
         | CheckedType::Array { element_type, .. }
         | CheckedType::Channel { element_type }
         | CheckedType::ChannelSender { element_type } => declared_type_symbol(table, *element_type),
+        CheckedType::Map {
+            key_type,
+            value_type,
+        } => declared_type_symbol(table, *value_type)
+            .or_else(|| declared_type_symbol(table, *key_type)),
+        CheckedType::Set { member_types } => member_types
+            .iter()
+            .find_map(|member| declared_type_symbol(table, *member)),
         CheckedType::Eventual { value_type, .. } => declared_type_symbol(table, *value_type),
         _ => None,
     }
@@ -7549,15 +9009,25 @@ fn word_range_at(text: &str, position: LspPosition) -> Option<LspRange> {
     })
 }
 
-/// Build a selection-range chain from ranges ordered innermost -> outermost.
+/// Build a selection-range chain from ranges ordered innermost -> outermost,
+/// enforcing strict containment (`parent.start <= child.start && child.end <= parent.end`).
 fn build_selection_chain(ranges: &[LspRange]) -> LspSelectionRange {
-    let mut chain: Option<LspSelectionRange> = None;
-    for range in ranges.iter().rev() {
-        if chain.as_ref().map(|current| &current.range) == Some(range) {
-            continue;
+    let mut nested: Vec<LspRange> = Vec::new();
+    for &candidate in ranges {
+        if let Some(&prev) = nested.last() {
+            if prev == candidate {
+                continue;
+            }
+            if !range_contains(&candidate, &prev) {
+                continue;
+            }
         }
+        nested.push(candidate);
+    }
+    let mut chain: Option<LspSelectionRange> = None;
+    for range in nested.into_iter().rev() {
         chain = Some(LspSelectionRange {
-            range: *range,
+            range,
             parent: chain.map(Box::new),
         });
     }
@@ -7597,6 +9067,36 @@ fn find_call_open_paren(text: &str, callee_end: usize) -> Option<usize> {
         match bytes[cursor] {
             b'(' => return Some(cursor),
             b' ' | b'\t' | b'\r' | b'\n' => cursor += 1,
+            b':' if bytes.get(cursor + 1) == Some(&b':') => {
+                cursor += 2;
+                while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+                    cursor += 1;
+                }
+                if bytes.get(cursor) == Some(&b'[') {
+                    let mut depth = 0usize;
+                    while cursor < bytes.len() {
+                        match bytes[cursor] {
+                            b'[' => depth += 1,
+                            b']' => {
+                                depth = depth.saturating_sub(1);
+                                cursor += 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                                continue;
+                            }
+                            _ => {}
+                        }
+                        cursor += 1;
+                    }
+                } else {
+                    while cursor < bytes.len()
+                        && (bytes[cursor].is_ascii_alphanumeric() || bytes[cursor] == b'_')
+                    {
+                        cursor += 1;
+                    }
+                }
+            }
             _ => return None,
         }
     }
@@ -7698,7 +9198,8 @@ fn semantic_token_type_for_symbol_kind(kind: fol_resolver::SymbolKind) -> Option
         fol_resolver::SymbolKind::ImportAlias => Some(0),
         fol_resolver::SymbolKind::Type | fol_resolver::SymbolKind::Alias => Some(1),
         fol_resolver::SymbolKind::Routine | fol_resolver::SymbolKind::Theorem => Some(2),
-        fol_resolver::SymbolKind::Parameter | fol_resolver::SymbolKind::GenericParameter => Some(3),
+        fol_resolver::SymbolKind::Parameter => Some(3),
+        fol_resolver::SymbolKind::GenericParameter => Some(7),
         fol_resolver::SymbolKind::ValueBinding
         | fol_resolver::SymbolKind::LabelBinding
         | fol_resolver::SymbolKind::DestructureBinding
@@ -7734,15 +9235,16 @@ fn semantic_token_modifiers_for_symbol(
                 bits |= MOD_MUTABLE;
             }
             if let Some(ty_id) = tsym.declared_type {
-                match typed.type_table().get(ty_id) {
-                    Some(fol_typecheck::CheckedType::Borrowed { .. }) => bits |= MOD_BORROWED,
-                    Some(fol_typecheck::CheckedType::Routine(sig)) if sig.procedure => {
-                        bits |= MOD_ASYNC;
-                    }
-                    _ => {}
+                if matches!(
+                    typed.type_table().get(ty_id),
+                    Some(fol_typecheck::CheckedType::Borrowed { .. })
+                ) {
+                    bits |= MOD_BORROWED;
                 }
             }
         }
+    } else if symbol.is_mutable {
+        bits |= MOD_MUTABLE;
     }
     bits
 }

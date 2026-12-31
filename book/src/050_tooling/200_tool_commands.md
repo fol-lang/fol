@@ -167,17 +167,22 @@ does not exist.
 Tooling commands:
 
 - `fol tool lsp`
-- `fol tool format <PATH>`
+- `fol tool format [--check] [--diff] [--stdin] <PATH>`
+- `fol tool editor-setup <nvim|helix|zed|vscode> [--out <DIR>] [--force]`
 - `fol tool parse <PATH>`
 - `fol tool highlight <PATH>`
 - `fol tool symbols <PATH>`
 - `fol tool references <PATH> --line <LINE> --character <CHARACTER>`
-- `fol tool rename <PATH> --line <LINE> --character <CHARACTER> <NEW_NAME>`
+- `fol tool rename <PATH> --line <LINE> --character <CHARACTER> <NEW_NAME> [--apply]`
 - `fol tool complete <PATH> --line <LINE> --character <CHARACTER>`
 - `fol tool semantic-tokens <PATH>`
 - `fol tool tree generate <PATH>`
 - `fol tool clean`
 - `fol tool completion <bash|zsh|fish>`
+
+Every `fol tool` inspection subcommand (`parse`, `highlight`, `symbols`,
+`references`, `rename`, `complete`, `semantic-tokens`) accepts `--output json`
+or `--json` and returns structured data in the JSON envelope's `payload` field.
 - `fol tool abi inspect <MANIFEST>`
 - `fol tool abi check --baseline <MANIFEST> --candidate <MANIFEST> [--allow-breaking]`
 - `fol tool abi package --prefix <DIR> --out <ARCHIVE> [--license <PATH>]`

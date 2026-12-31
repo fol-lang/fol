@@ -15,7 +15,11 @@ impl EditorDocumentUri {
                 format!("unsupported document uri scheme in '{input}'"),
             ));
         }
-        let raw_path = &input["file://".len()..];
+        let raw_rest = &input["file://".len()..];
+        let raw_path = raw_rest
+            .strip_prefix("localhost")
+            .filter(|rest| rest.starts_with('/'))
+            .unwrap_or(raw_rest);
         let decoded = percent_decode(raw_path).ok_or_else(|| {
             EditorError::new(
                 EditorErrorKind::InvalidDocumentUri,
@@ -91,9 +95,19 @@ fn percent_encode(input: &str) -> String {
     let mut encoded = String::new();
     for byte in input.bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
-                encoded.push(byte as char)
-            }
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'/'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'~'
+            | b':'
+            | b'@'
+            | b'+'
+            | b'='
+            | b',' => encoded.push(byte as char),
             _ => encoded.push_str(&format!("%{:02X}", byte)),
         }
     }

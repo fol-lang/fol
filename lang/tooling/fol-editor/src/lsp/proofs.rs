@@ -12,7 +12,8 @@ use crate::{diagnostic_to_lsp, EditorCompletionItem, EditorDocument, LspPosition
 #[derive(Default)]
 pub(super) struct ProofOutcomeCache {
     cached: std::sync::OnceLock<ProofOutcome>,
-    traced: std::sync::OnceLock<ProofOutcome>,
+    traced_by_decl:
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<ProofOutcome>>>,
 }
 
 impl std::fmt::Debug for ProofOutcomeCache {
@@ -27,7 +28,7 @@ impl ProofOutcomeCache {
     pub(super) fn new() -> Self {
         Self {
             cached: std::sync::OnceLock::new(),
-            traced: std::sync::OnceLock::new(),
+            traced_by_decl: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -35,8 +36,26 @@ impl ProofOutcomeCache {
         self.cached.get_or_init(init)
     }
 
-    fn get_or_init_traced(&self, init: impl FnOnce() -> ProofOutcome) -> &ProofOutcome {
-        self.traced.get_or_init(init)
+    fn get_or_init_traced_for(
+        &self,
+        decl_path: &str,
+        init: impl FnOnce() -> ProofOutcome,
+    ) -> std::sync::Arc<ProofOutcome> {
+        if let Some(hit) = self
+            .traced_by_decl
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(decl_path)
+            .cloned()
+        {
+            return hit;
+        }
+        let outcome = std::sync::Arc::new(init());
+        self.traced_by_decl
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(decl_path.to_string(), std::sync::Arc::clone(&outcome));
+        outcome
     }
 }
 
@@ -250,6 +269,19 @@ impl SemanticSnapshot {
         &self,
         position: LspPosition,
     ) -> Option<super::types::LspHover> {
+        if let Some(input) = self.proof_input.as_ref() {
+            if let Some(path) = self.analyzed_path.as_ref() {
+                if let Some(source) = input.sources.get(path.to_string_lossy().as_ref()) {
+                    if let Some(line_text) = source.text.split('\n').nth(position.line as usize) {
+                        let first_non_ws =
+                            line_text.chars().take_while(|c| c.is_whitespace()).count() as u32;
+                        if position.character < first_non_ws {
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
         let goals = self.proof_goals_at(position)?;
         if goals.goals_before.is_empty() && goals.goals_after.is_empty() {
             return None;
@@ -288,7 +320,19 @@ impl SemanticSnapshot {
                 .goals_after
                 .iter()
                 .enumerate()
-                .map(|(i, g)| format!("Goal {}:\n  ⊢ {}", i + 1, g.target))
+                .map(|(i, g)| {
+                    let hyps = g
+                        .hypotheses
+                        .iter()
+                        .map(|h| format!("  {}: {}", h.names, h.ty))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if hyps.is_empty() {
+                        format!("Goal {}:\n  ⊢ {}", i + 1, g.target)
+                    } else {
+                        format!("Goal {}:\n{hyps}\n  ⊢ {}", i + 1, g.target)
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join("\n");
             sections.push(format!("**After:**\n```fol\n{after}\n```"));
@@ -314,13 +358,16 @@ impl SemanticSnapshot {
                     })
             })?;
         let outcome = self.proof_outcome(input);
-        let active_outcome = self.traced_proof_outcome(input, outcome, &decl.path);
+        let traced_holder = self.traced_proof_outcome(input, outcome, &decl.path);
+        let active_outcome: &ProofOutcome = traced_holder.as_deref().unwrap_or(outcome);
         let (before, after) = active_outcome
             .session
             .as_ref()?
             .goals_before_and_after(&decl.path, offset)
             .unwrap_or_default();
         let status = match outcome.theorems().find(|v| v.path == decl.path) {
+            Some(v) if v.accepted && v.assumed => "assumed",
+            Some(v) if v.accepted && v.axioms.iter().any(|a| a.contains("admit")) => "admitted",
             Some(v) if v.accepted => "proved",
             _ if first_error(outcome, decl).is_some() => "failed",
             _ => "open",
@@ -338,32 +385,37 @@ impl SemanticSnapshot {
         })
     }
 
-    fn traced_proof_outcome<'a>(
-        &'a self,
+    fn traced_proof_outcome(
+        &self,
         input: &ProofInput,
-        outcome: &'a ProofOutcome,
+        outcome: &ProofOutcome,
         decl_path: &str,
-    ) -> &'a ProofOutcome {
+    ) -> Option<std::sync::Arc<ProofOutcome>> {
         let needs_trace = outcome
             .session
             .as_ref()
             .and_then(|s| s.record(decl_path))
             .is_some_and(|r| r.cached && r.trace.is_empty());
         if needs_trace {
-            self.proof_outcome.get_or_init_traced(|| {
+            let cache_path = self
+                .source_package_root
+                .as_deref()
+                .map(lsp_proof_cache_path);
+            Some(self.proof_outcome.get_or_init_traced_for(decl_path, || {
                 let lowered = self
                     .typed_workspace
                     .clone()
                     .and_then(|typed| fol_lower::Lowerer::new().lower_typed_workspace(typed).ok());
                 let opts = ProofOptions {
-                    cache_path: None,
+                    cache_path,
                     record_trace: true,
+                    trace_target: Some(decl_path.to_string()),
                     ..ProofOptions::default()
                 };
                 fol_proof::front::check(input, lowered.as_ref(), &opts)
-            })
+            }))
         } else {
-            outcome
+            None
         }
     }
 
@@ -402,7 +454,8 @@ impl SemanticSnapshot {
             if end_line < range.start.line || start_line > range.end.line {
                 continue;
             }
-            let active = self.traced_proof_outcome(input, outcome, &decl.path);
+            let traced_holder = self.traced_proof_outcome(input, outcome, &decl.path);
+            let active: &ProofOutcome = traced_holder.as_deref().unwrap_or(outcome);
             let Some(record) = active.session.as_ref().and_then(|s| s.record(&decl.path)) else {
                 continue;
             };
@@ -430,7 +483,16 @@ impl SemanticSnapshot {
                     .get(idx + 1)
                     .map(|next| next.goals.as_slice())
                     .unwrap_or(&[]);
-                let (label, tooltip) = if after.is_empty() && record.accepted {
+                let is_admitted = outcome
+                    .theorems()
+                    .find(|v| v.path == decl.path)
+                    .is_some_and(|v| v.axioms.iter().any(|a| a.contains("admit")));
+                let (label, tooltip) = if after.is_empty() && record.accepted && is_admitted {
+                    (
+                        "⚠ admitted".to_string(),
+                        Some("Proof relies on `admit`".to_string()),
+                    )
+                } else if after.is_empty() && record.accepted {
                     (
                         "✓ QED".to_string(),
                         Some("All proof goals discharged".to_string()),
@@ -466,6 +528,7 @@ impl SemanticSnapshot {
     /// Quick-fix code actions for proof failures (`V1002`, `V1004`, `V1005`) at `range`.
     pub(super) fn proof_code_actions(
         &self,
+        document: &EditorDocument,
         uri: &str,
         range: crate::LspRange,
         requested_diagnostics: &[crate::LspDiagnostic],
@@ -493,6 +556,11 @@ impl SemanticSnapshot {
                 }
             }
         }
+        let lines: Vec<&str> = document
+            .text
+            .split('\n')
+            .map(|l| l.strip_suffix('\r').unwrap_or(l))
+            .collect();
         let mut actions = Vec::new();
         for diag in &proof_diags {
             let overlaps = !(diag.range.end.line < range.start.line
@@ -511,19 +579,91 @@ impl SemanticSnapshot {
             {
                 continue;
             }
-            let insert_pos = diag.range.start;
-            let insert_range = crate::LspRange {
-                start: insert_pos,
-                end: insert_pos,
-            };
-            let push_action =
-                |out: &mut Vec<super::types::LspCodeAction>, title: String, new_text: String| {
+
+            if diag.code == "V1005" {
+                if let Some((edit_range, new_text, new_limit)) =
+                    find_v1005_limit_edit(&lines, diag.range.start.line as usize)
+                {
                     let mut changes = std::collections::BTreeMap::new();
                     changes.insert(
                         uri.to_string(),
                         vec![crate::LspTextEdit {
-                            range: insert_range,
+                            range: edit_range,
                             new_text,
+                        }],
+                    );
+                    actions.push(super::types::LspCodeAction {
+                        title: format!("Raise proof step limit to `lim = {new_limit}`"),
+                        kind: "quickfix".to_string(),
+                        diagnostics: vec![diag.clone()],
+                        is_preferred: Some(true),
+                        edit: super::types::LspWorkspaceEdit { changes },
+                    });
+                }
+                continue;
+            }
+
+            let (edit_range, indent, suffix_newline) = if diag.code == "V1002" {
+                match find_prf_body_insert(&lines, diag.range.start.line as usize) {
+                    Some(found) => found,
+                    None => continue,
+                }
+            } else {
+                let line_idx = diag.range.start.line as usize;
+                let line_text = lines.get(line_idx).copied().unwrap_or("");
+                let indent: String = line_text
+                    .chars()
+                    .take_while(|c| c.is_whitespace())
+                    .collect();
+                let insert_pos = LspPosition {
+                    line: diag.range.start.line,
+                    character: indent.chars().count() as u32,
+                };
+                let replace_end = if line_text.trim().ends_with(';') {
+                    LspPosition {
+                        line: diag.range.start.line,
+                        character: line_text.chars().count() as u32,
+                    }
+                } else {
+                    insert_pos
+                };
+                let needs_nl = replace_end == insert_pos;
+                (
+                    crate::LspRange {
+                        start: insert_pos,
+                        end: replace_end,
+                    },
+                    indent,
+                    needs_nl,
+                )
+            };
+
+            let indent_multiline = |snippet: &str| -> String {
+                let mut out = String::new();
+                for (idx, part) in snippet.split('\n').enumerate() {
+                    if idx > 0 {
+                        out.push('\n');
+                        if !part.is_empty() {
+                            out.push_str(&indent);
+                        }
+                    }
+                    out.push_str(part);
+                }
+                if suffix_newline && !out.ends_with('\n') {
+                    out.push('\n');
+                    out.push_str(&indent);
+                }
+                out
+            };
+
+            let push_action =
+                |out: &mut Vec<super::types::LspCodeAction>, title: String, snippet: String| {
+                    let mut changes = std::collections::BTreeMap::new();
+                    changes.insert(
+                        uri.to_string(),
+                        vec![crate::LspTextEdit {
+                            range: edit_range,
+                            new_text: indent_multiline(&snippet),
                         }],
                     );
                     out.push(super::types::LspCodeAction {
@@ -534,38 +674,70 @@ impl SemanticSnapshot {
                         edit: super::types::LspWorkspaceEdit { changes },
                     });
                 };
-            push_action(
-                &mut actions,
-                "Insert `admit;` placeholder".to_string(),
-                "admit;\n".to_string(),
-            );
-            if let Some(goals) = self.proof_goals_at(insert_pos) {
+
+            let admit_text = if diag.code == "V1002" {
+                format!("\n{indent}admit;")
+            } else {
+                "admit;".to_string()
+            };
+            if diag.code == "V1002" {
+                let mut changes = std::collections::BTreeMap::new();
+                changes.insert(
+                    uri.to_string(),
+                    vec![crate::LspTextEdit {
+                        range: edit_range,
+                        new_text: admit_text,
+                    }],
+                );
+                actions.push(super::types::LspCodeAction {
+                    title: "Insert `admit;` placeholder".to_string(),
+                    kind: "quickfix".to_string(),
+                    diagnostics: vec![diag.clone()],
+                    is_preferred: None,
+                    edit: super::types::LspWorkspaceEdit { changes },
+                });
+            } else {
+                push_action(
+                    &mut actions,
+                    "Insert `admit;` placeholder".to_string(),
+                    "admit;".to_string(),
+                );
+            }
+
+            if let Some(goals) = self.proof_goals_at(diag.range.start) {
                 if let Some(first) = goals.goals_before.first() {
-                    if first.target.contains("==") {
+                    let conclusion = first
+                        .target
+                        .rsplit("->")
+                        .next()
+                        .unwrap_or(&first.target)
+                        .trim();
+                    if conclusion.contains("==") {
                         push_action(
                             &mut actions,
                             "Try closing goal with `rfl;`".to_string(),
-                            "rfl;\n".to_string(),
+                            "rfl;".to_string(),
                         );
                     }
-                    if first.target.contains('+')
-                        || first.target.contains('-')
-                        || first.target.contains("<=")
-                        || first.target.contains(">=")
-                        || first.target.contains('<')
-                        || first.target.contains('>')
+                    let without_arrows = first.target.replace("->", "");
+                    if without_arrows.contains('+')
+                        || without_arrows.contains('-')
+                        || without_arrows.contains("<=")
+                        || without_arrows.contains(">=")
+                        || without_arrows.contains('<')
+                        || without_arrows.contains('>')
                     {
                         push_action(
                             &mut actions,
                             "Try linear arithmetic with `lia;`".to_string(),
-                            "lia;\n".to_string(),
+                            "lia;".to_string(),
                         );
                     }
                     if first.target.contains("->") {
                         push_action(
                             &mut actions,
                             "Introduce hypothesis with `fix h;`".to_string(),
-                            "fix h;\n".to_string(),
+                            "fix h;".to_string(),
                         );
                     }
                     for hyp in &first.hypotheses {
@@ -583,7 +755,7 @@ impl SemanticSnapshot {
                                 &mut actions,
                                 format!("Split `{first_name}` with `cas {first_name}`"),
                                 format!(
-                                    "cas {first_name} {{\n    is true -> {{ admit; }};\n    is false -> {{ admit; }};\n}};\n"
+                                    "cas {first_name} {{\n    is true -> {{ admit; }};\n    is false -> {{ admit; }};\n}};"
                                 ),
                             );
                             break;
@@ -592,7 +764,7 @@ impl SemanticSnapshot {
                                 &mut actions,
                                 format!("Induct on `{first_name}` with `ind {first_name}`"),
                                 format!(
-                                    "ind {first_name} {{\n    is nil -> {{ admit; }};\n    is cons(h, t, ih) -> {{ admit; }};\n}};\n"
+                                    "ind {first_name} {{\n    is nil -> {{ admit; }};\n    is cons(h, t, ih) -> {{ admit; }};\n}};"
                                 ),
                             );
                             break;
@@ -601,7 +773,7 @@ impl SemanticSnapshot {
                                 &mut actions,
                                 format!("Split `{first_name}` with `cas {first_name}`"),
                                 format!(
-                                    "cas {first_name} {{\n    is non -> {{ admit; }};\n    is som(v) -> {{ admit; }};\n}};\n"
+                                    "cas {first_name} {{\n    is non -> {{ admit; }};\n    is som(v) -> {{ admit; }};\n}};"
                                 ),
                             );
                             break;
@@ -609,7 +781,7 @@ impl SemanticSnapshot {
                             push_action(
                                 &mut actions,
                                 format!("Split `{first_name}` with exhaustive `cas`"),
-                                format!("cas {first_name} {{\n{arms}}};\n"),
+                                format!("cas {first_name} {{\n{arms}}};"),
                             );
                             break;
                         }
@@ -627,7 +799,12 @@ impl SemanticSnapshot {
             .as_ref()?
             .package(&package.identity)?
             .program;
-        let base_name = type_name.split('[').next().unwrap_or(type_name).trim();
+        let without_args = type_name.split('[').next().unwrap_or(type_name).trim();
+        let base_name = without_args
+            .rsplit("::")
+            .next()
+            .unwrap_or(without_args)
+            .trim();
         let sym = program
             .all_symbols()
             .find(|s| matches!(s.kind, fol_resolver::SymbolKind::Type) && s.name == base_name)?;
@@ -1049,6 +1226,150 @@ fn format_goal_summary(goals: &[fol_proof::tactic::GoalView]) -> String {
     } else {
         format!("{} goals: ⊢ {target}", goals.len())
     }
+}
+
+fn find_prf_body_insert(
+    lines: &[&str],
+    diag_line: usize,
+) -> Option<(crate::LspRange, String, bool)> {
+    let start = diag_line.min(lines.len().saturating_sub(1));
+    let end = (start + 8).min(lines.len());
+    for (idx, line) in lines.iter().enumerate().take(end).skip(start) {
+        if let Some(prf_idx) = line.find("prf") {
+            let after_prf = &line[prf_idx + 3..];
+            if let Some(brace_rel) = after_prf.find('{') {
+                let brace_byte = prf_idx + 3 + brace_rel;
+                let char_col = line[..brace_byte].chars().count() as u32 + 1;
+                let base_indent: String = line.chars().take_while(|c| c.is_whitespace()).collect();
+                let inner_indent = format!("{base_indent}    ");
+                let pos = LspPosition {
+                    line: idx as u32,
+                    character: char_col,
+                };
+                return Some((
+                    crate::LspRange {
+                        start: pos,
+                        end: pos,
+                    },
+                    inner_indent,
+                    false,
+                ));
+            }
+        }
+        if let Some(brace_byte) = line.find('{') {
+            if idx > start {
+                let char_col = line[..brace_byte].chars().count() as u32 + 1;
+                let base_indent: String = line.chars().take_while(|c| c.is_whitespace()).collect();
+                let inner_indent = format!("{base_indent}    ");
+                let pos = LspPosition {
+                    line: idx as u32,
+                    character: char_col,
+                };
+                return Some((
+                    crate::LspRange {
+                        start: pos,
+                        end: pos,
+                    },
+                    inner_indent,
+                    false,
+                ));
+            }
+        }
+    }
+    None
+}
+
+fn find_v1005_limit_edit(
+    lines: &[&str],
+    diag_line: usize,
+) -> Option<(crate::LspRange, String, u64)> {
+    let start = diag_line.min(lines.len().saturating_sub(1));
+    let lo = start.saturating_sub(6);
+    for idx in (lo..=start).rev() {
+        let line = lines[idx];
+        let Some(thm_byte) = line.find("thm") else {
+            continue;
+        };
+        let rest = &line[thm_byte + 3..];
+        if let Some(open_rel) = rest.find('[') {
+            if let Some(close_rel) = rest[open_rel..].find(']') {
+                let opts = &rest[open_rel + 1..open_rel + close_rel];
+                if let Some(lim_rel) = opts.find("lim") {
+                    let after_lim = &opts[lim_rel + 3..];
+                    if let Some(eq_rel) = after_lim.find('=') {
+                        let num_slice = after_lim[eq_rel + 1..].trim_start();
+                        let digits: String = num_slice
+                            .chars()
+                            .take_while(|c| c.is_ascii_digit())
+                            .collect();
+                        if !digits.is_empty() {
+                            let cur: u64 = digits.parse().unwrap_or(1000);
+                            let next = cur.saturating_mul(10).max(10_000);
+                            let num_offset = thm_byte
+                                + 3
+                                + open_rel
+                                + 1
+                                + lim_rel
+                                + 3
+                                + eq_rel
+                                + 1
+                                + (after_lim[eq_rel + 1..].len() - num_slice.len());
+                            let start_col = line[..num_offset].chars().count() as u32;
+                            let end_col = start_col + digits.chars().count() as u32;
+                            return Some((
+                                crate::LspRange {
+                                    start: LspPosition {
+                                        line: idx as u32,
+                                        character: start_col,
+                                    },
+                                    end: LspPosition {
+                                        line: idx as u32,
+                                        character: end_col,
+                                    },
+                                },
+                                next.to_string(),
+                                next,
+                            ));
+                        }
+                    }
+                }
+                let insert_byte = thm_byte + 3 + open_rel + close_rel;
+                let col = line[..insert_byte].chars().count() as u32;
+                let prefix = if opts.trim().is_empty() { "" } else { ", " };
+                return Some((
+                    crate::LspRange {
+                        start: LspPosition {
+                            line: idx as u32,
+                            character: col,
+                        },
+                        end: LspPosition {
+                            line: idx as u32,
+                            character: col,
+                        },
+                    },
+                    format!("{prefix}lim = 10000"),
+                    10_000,
+                ));
+            }
+        }
+        let insert_byte = thm_byte + 3;
+        let col = line[..insert_byte].chars().count() as u32;
+        return Some((
+            crate::LspRange {
+                start: LspPosition {
+                    line: idx as u32,
+                    character: col,
+                },
+                end: LspPosition {
+                    line: idx as u32,
+                    character: col,
+                },
+            },
+            "[lim = 10000]".to_string(),
+            10_000,
+        ));
+    }
+    None
 }
 
 #[cfg(test)]

@@ -2,8 +2,9 @@ use crate::{EditorDocument, LspCompletionContext, LspPosition};
 
 use super::types::EditorCompletionItem;
 
-pub(super) const FALLBACK_ROUTINE_PREFIXES: &[&str] =
-    &["fun[] ", "fun[", "log[] ", "log[", "pro[] ", "pro["];
+pub(super) const FALLBACK_ROUTINE_PREFIXES: &[&str] = &[
+    "fun[] ", "fun[", "fun ", "log[] ", "log[", "log ", "pro[] ", "pro[", "pro ",
+];
 pub(super) const FALLBACK_TYPE_PREFIXES: &[&str] = &["typ[] ", "typ[", "typ "];
 pub(super) const FALLBACK_ALIAS_PREFIXES: &[&str] = &["ali[] ", "ali[", "ali "];
 
@@ -14,7 +15,7 @@ pub(crate) enum CompletionContext {
     TypePosition,
     ParameterOption {
         allow_borrow: bool,
-        allow_mutex: bool,
+        allow_mut: bool,
     },
     PointerTypePosition {
         allow_shared: bool,
@@ -92,15 +93,24 @@ pub(crate) fn completion_context(
         };
     }
 
-    if let Some((qualifier, _)) = trimmed.rsplit_once("::") {
-        let qualifier = qualifier
-            .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
-            .next()
-            .unwrap_or("")
-            .trim_matches(':')
-            .to_string();
-        if !qualifier.is_empty() {
-            return CompletionContext::QualifiedPath { qualifier };
+    if is_partial_dot_intrinsic(trimmed) {
+        return CompletionContext::DotTrigger { receiver: None };
+    }
+
+    if let Some((qualifier, tail)) = trimmed.rsplit_once("::") {
+        if tail
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        {
+            let qualifier = qualifier
+                .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
+                .next()
+                .unwrap_or("")
+                .trim_matches(':')
+                .to_string();
+            if !qualifier.is_empty() {
+                return CompletionContext::QualifiedPath { qualifier };
+            }
         }
     }
 
@@ -112,12 +122,12 @@ pub(crate) fn completion_context(
             let has_borrow = options
                 .split(|ch: char| !ch.is_ascii_alphanumeric())
                 .any(|option| option == "bor");
-            let has_mutex = options
+            let has_mut = options
                 .split(|ch: char| !ch.is_ascii_alphanumeric())
-                .any(|option| option == "mux");
+                .any(|option| option == "mut");
             return CompletionContext::ParameterOption {
-                allow_borrow: !has_borrow && !has_mutex,
-                allow_mutex: !has_borrow && !has_mutex,
+                allow_borrow: !has_borrow,
+                allow_mut: !has_mut,
             };
         }
         match receiver.as_str() {
@@ -149,13 +159,16 @@ pub(crate) fn completion_context(
         return CompletionContext::ProofTactic { name_position };
     }
 
-    if line_prefix
-        .rsplit_once(':')
-        .map(|(_, tail)| tail.trim())
-        .is_some_and(|tail| {
-            tail.chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':')
-        })
+    if !is_inside_log_clause_body(prefix)
+        && line_prefix
+            .rsplit_once(':')
+            .map(|(head, tail)| (head.trim(), tail.trim()))
+            .is_some_and(|(head, tail)| {
+                !head.ends_with(':')
+                    && tail
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':')
+            })
     {
         return CompletionContext::TypePosition;
     }
@@ -280,6 +293,76 @@ fn partial_dot_member_receiver(line_prefix: &str) -> Option<String> {
         return None;
     }
     trailing_dot_receiver(prefix_before_partial)
+}
+
+fn is_partial_dot_intrinsic(line_prefix: &str) -> bool {
+    let Some(last_char) = line_prefix.chars().next_back() else {
+        return false;
+    };
+    if !(last_char.is_ascii_alphanumeric() || last_char == '_') {
+        return false;
+    }
+    let partial_start = line_prefix
+        .char_indices()
+        .rev()
+        .find(|(_, ch)| !(ch.is_ascii_alphanumeric() || *ch == '_'))
+        .map_or(0, |(index, ch)| index + ch.len_utf8());
+    let Some(before_dot) = line_prefix[..partial_start].strip_suffix('.') else {
+        return false;
+    };
+    before_dot.chars().next_back().is_none_or(|ch| {
+        ch.is_whitespace()
+            || matches!(
+                ch,
+                '(' | '['
+                    | '{'
+                    | ','
+                    | ';'
+                    | '='
+                    | ':'
+                    | '+'
+                    | '-'
+                    | '*'
+                    | '/'
+                    | '!'
+                    | '?'
+                    | '|'
+                    | '&'
+            )
+    })
+}
+
+fn is_inside_log_clause_body(prefix: &str) -> bool {
+    let mut stack: Vec<bool> = Vec::new();
+    let mut last_decl_is_log = false;
+    let mut ident = String::new();
+    for ch in prefix.chars() {
+        if ch.is_alphanumeric() || ch == '_' {
+            ident.push(ch);
+            continue;
+        }
+        if !ident.is_empty() {
+            match ident.as_str() {
+                "log" => last_decl_is_log = true,
+                "fun" | "pro" | "typ" | "ali" | "std" | "seg" | "thm" => last_decl_is_log = false,
+                _ => {}
+            }
+            ident.clear();
+        }
+        match ch {
+            '{' => {
+                let inherited = stack.last().copied().unwrap_or(false);
+                stack.push(inherited || last_decl_is_log);
+                last_decl_is_log = false;
+            }
+            '}' => {
+                stack.pop();
+            }
+            ';' => last_decl_is_log = false,
+            _ => {}
+        }
+    }
+    stack.last().copied().unwrap_or(false)
 }
 
 fn trailing_bracket_receiver(prefix: &str) -> Option<(String, usize, usize, bool)> {
@@ -442,15 +525,20 @@ pub(crate) fn completion_context_with_lsp(
                 .map(|(_, tail)| tail)
                 .unwrap_or(prefix);
             let trimmed = line_prefix.trim_end();
-            if let Some((qualifier, _)) = trimmed.rsplit_once("::") {
-                let qualifier = qualifier
-                    .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
-                    .next()
-                    .unwrap_or("")
-                    .trim_matches(':')
-                    .to_string();
-                if !qualifier.is_empty() {
-                    return CompletionContext::QualifiedPath { qualifier };
+            if let Some((qualifier, tail)) = trimmed.rsplit_once("::") {
+                if tail
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                {
+                    let qualifier = qualifier
+                        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
+                        .next()
+                        .unwrap_or("")
+                        .trim_matches(':')
+                        .to_string();
+                    if !qualifier.is_empty() {
+                        return CompletionContext::QualifiedPath { qualifier };
+                    }
                 }
             }
         }
@@ -666,11 +754,22 @@ pub(super) fn collect_fallback_items_from_dir(
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
+        let Some(name_str) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
         if file_type.is_dir() {
-            collect_fallback_items_from_dir(&path, open_documents, visited, items);
+            if name_str.starts_with('.') || matches!(name_str, "target" | "tests" | "test") {
+                continue;
+            }
+            if dir_contains_fol_file(&path) {
+                items.push(completion_namespace_item(name_str.to_string()));
+            }
             continue;
         }
-        if !file_type.is_file() || path.extension().and_then(|ext| ext.to_str()) != Some("fol") {
+        if !file_type.is_file()
+            || path.extension().and_then(|ext| ext.to_str()) != Some("fol")
+            || name_str == "build.fol"
+        {
             continue;
         }
         let key = path.canonicalize().unwrap_or_else(|_| path.clone());
@@ -693,10 +792,29 @@ pub(super) fn collect_fallback_items_from_dir(
     }
 }
 
+fn dir_contains_fol_file(dir: &std::path::Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.filter_map(Result::ok).any(|entry| {
+        let path = entry.path();
+        path.is_file()
+            && path.extension().and_then(|ext| ext.to_str()) == Some("fol")
+            && path.file_name().and_then(|n| n.to_str()) != Some("build.fol")
+    })
+}
+
 fn collect_fallback_items_from_source(text: &str, items: &mut Vec<EditorCompletionItem>) {
     let masked = crate::source_scan::mask_non_code(text);
     for line in masked.lines() {
         let trimmed = line.trim();
+        let is_exported = trimmed.contains("[exp]")
+            || trimmed.contains("[exp,")
+            || trimmed.contains(", exp]")
+            || trimmed.contains(",exp]");
+        if !is_exported {
+            continue;
+        }
         if let Some(name) = fallback_decl_name(
             trimmed,
             &[
@@ -728,6 +846,27 @@ fn collect_fallback_items_from_source(text: &str, items: &mut Vec<EditorCompleti
                 detail: Some("type alias".to_string()),
                 insert_text: None,
             });
+        } else if let Some(name) = fallback_decl_name(trimmed, &["std[exp] ", "std["]) {
+            items.push(EditorCompletionItem {
+                label: name,
+                kind: 8,
+                detail: Some("standard".to_string()),
+                insert_text: None,
+            });
+        } else if let Some(name) = fallback_decl_name(trimmed, &["con[exp] ", "con["]) {
+            items.push(EditorCompletionItem {
+                label: name,
+                kind: 21,
+                detail: Some("constant".to_string()),
+                insert_text: None,
+            });
+        } else if let Some(name) = fallback_decl_name(trimmed, &["var[exp] ", "var["]) {
+            items.push(EditorCompletionItem {
+                label: name,
+                kind: 6,
+                detail: Some("binding".to_string()),
+                insert_text: None,
+            });
         }
     }
 }
@@ -743,17 +882,17 @@ pub(super) fn symbol_kind_code(kind: fol_resolver::SymbolKind) -> u8 {
         | fol_resolver::SymbolKind::Theorem => 12,
         fol_resolver::SymbolKind::Type | fol_resolver::SymbolKind::Alias => 5,
         fol_resolver::SymbolKind::ImportAlias => 3,
+        fol_resolver::SymbolKind::GenericParameter => 26,
         fol_resolver::SymbolKind::ValueBinding
         | fol_resolver::SymbolKind::LabelBinding
         | fol_resolver::SymbolKind::DestructureBinding
         | fol_resolver::SymbolKind::Parameter
         | fol_resolver::SymbolKind::Capture
-        | fol_resolver::SymbolKind::GenericParameter
         | fol_resolver::SymbolKind::LoopBinder
         | fol_resolver::SymbolKind::RollingBinder => 13,
         fol_resolver::SymbolKind::Segment => 2,
-        fol_resolver::SymbolKind::Standard => 6,
-        fol_resolver::SymbolKind::ClauseLabel => 9,
+        fol_resolver::SymbolKind::Standard => 11,
+        fol_resolver::SymbolKind::ClauseLabel => 8,
     }
 }
 
@@ -828,7 +967,9 @@ fn completion_item_priority(item: &EditorCompletionItem) -> u8 {
 
 fn completion_item_detail_priority(item: &EditorCompletionItem) -> u8 {
     match item.detail.as_deref() {
+        Some("parameter") => 0,
         Some("builtin type") => 0,
+        Some("binding") | Some("capture") => 1,
         Some("type") | Some("type alias") => 1,
         _ => 3,
     }
@@ -920,6 +1061,7 @@ pub(super) fn completion_symbol_is_plain_top_level_candidate(
             fol_resolver::SymbolKind::Routine
                 | fol_resolver::SymbolKind::Type
                 | fol_resolver::SymbolKind::Alias
+                | fol_resolver::SymbolKind::Standard
                 | fol_resolver::SymbolKind::Definition
                 | fol_resolver::SymbolKind::ValueBinding
         )
@@ -929,8 +1071,18 @@ pub(super) fn symbol_visibility_matches_namespace_root(
     symbol: &fol_resolver::ResolvedSymbol,
     imported_root: bool,
 ) -> bool {
+    if matches!(
+        symbol.visibility,
+        Some(fol_parser::ast::ParsedDeclVisibility::Hidden)
+    ) {
+        return false;
+    }
     if imported_root {
         symbol.mounted_from.is_some()
+            && matches!(
+                symbol.visibility,
+                Some(fol_parser::ast::ParsedDeclVisibility::Exported) | None
+            )
     } else {
         symbol.mounted_from.is_none()
     }
@@ -1112,14 +1264,14 @@ mod tests {
                 "fun[] inspect(item[",
                 CompletionContext::ParameterOption {
                     allow_borrow: true,
-                    allow_mutex: true,
+                    allow_mut: true,
                 },
             ),
             (
                 "fun[] inspect(default: int = make(), item[",
                 CompletionContext::ParameterOption {
                     allow_borrow: true,
-                    allow_mutex: true,
+                    allow_mut: true,
                 },
             ),
             (
@@ -1231,7 +1383,7 @@ mod tests {
     fn fallback_prefix_tables_match_current_v1_declaration_surface() {
         assert_eq!(
             FALLBACK_ROUTINE_PREFIXES,
-            &["fun[] ", "fun[", "log[] ", "log[", "pro[] ", "pro["]
+            &["fun[] ", "fun[", "fun ", "log[] ", "log[", "log ", "pro[] ", "pro[", "pro "]
         );
         assert_eq!(FALLBACK_TYPE_PREFIXES, &["typ[] ", "typ[", "typ "]);
         assert_eq!(FALLBACK_ALIAS_PREFIXES, &["ali[] ", "ali[", "ali "]);

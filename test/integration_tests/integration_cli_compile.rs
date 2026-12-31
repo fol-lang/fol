@@ -920,8 +920,8 @@ fn test_docs_and_book_keep_current_v1_editor_contract() {
         "LSP book should keep the current rename boundary, including parameters"
     );
     assert!(
-        lsp_book.contains("`textDocument/rangeFormatting` remains unsupported"),
-        "LSP book should keep the current range-formatting boundary"
+        lsp_book.contains("`textDocument/rangeFormatting`"),
+        "LSP book should document textDocument/rangeFormatting support"
     );
 
     let editor_sync =

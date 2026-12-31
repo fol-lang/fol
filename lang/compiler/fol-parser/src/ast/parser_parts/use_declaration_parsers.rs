@@ -128,7 +128,7 @@ impl AstParser {
     fn build_use_nodes(
         &self,
         options: Vec<UseOption>,
-        names: Vec<String>,
+        names: Vec<(String, Option<SyntaxNodeId>)>,
         path_type: FolType,
         paths: Vec<ParsedUsePath>,
         use_token: &fol_lexer::lexer::stage3::element::Element,
@@ -148,8 +148,8 @@ impl AstParser {
         Ok(names
             .into_iter()
             .zip(assigned_paths)
-            .map(|(name, path)| AstNode::UseDecl {
-                syntax_id: self.record_syntax_origin(use_token),
+            .map(|((name, name_syntax_id), path)| AstNode::UseDecl {
+                syntax_id: name_syntax_id.or_else(|| self.record_syntax_origin(use_token)),
                 options: options.clone(),
                 name,
                 path_type: path_type.clone(),
@@ -162,7 +162,7 @@ impl AstParser {
     fn parse_use_names(
         &self,
         tokens: &mut fol_lexer::lexer::stage3::Elements,
-    ) -> Result<Vec<String>, ParseError> {
+    ) -> Result<Vec<(String, Option<SyntaxNodeId>)>, ParseError> {
         let mut names = Vec::new();
         let mut seen_names = HashSet::new();
 
@@ -176,7 +176,7 @@ impl AstParser {
                 ));
             }
 
-            names.push(name);
+            names.push((name, self.record_syntax_origin(&name_token)));
             let _ = tokens.bump();
             self.skip_ignorable(tokens)?;
 

@@ -112,7 +112,7 @@ fn lsp_server_returns_semantic_tokens_for_source_files() {
     assert!(decoded.contains(&(4, 13, 5, 3, 0)));
     assert!(decoded.contains(&(5, 15, 5, 1, 0)));
     assert!(decoded.contains(&(5, 23, 5, 3, 0)));
-    assert!(decoded.contains(&(6, 11, 5, 4, 0)));
+    assert!(decoded.contains(&(6, 11, 5, 4, 1)));
 }
 
 #[test]
@@ -325,8 +325,8 @@ fn lsp_server_keeps_more_specific_semantic_tokens_for_v2_examples() {
             "fun pick(T)(value: T): T = {\n    return value;\n};\n\nfun[] main(): int = {\n    return pick(7);\n};\n",
             vec![
                 (0, 4, 4, 2, 0),   // pick declaration name
-                (0, 19, 1, 3, 0),  // T tokenized in generic signature position
-                (0, 23, 1, 3, 0),  // T tokenized in generic signature position
+                (0, 19, 1, 7, 0),  // T tokenized in generic signature position
+                (0, 23, 1, 7, 0),  // T tokenized in generic signature position
                 (1, 11, 5, 3, 0),  // value parameter reference
                 (4, 6, 4, 2, 0),   // main declaration name
                 (5, 11, 4, 2, 0),  // pick call

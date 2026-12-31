@@ -92,7 +92,7 @@ impl FrontendOutput {
         &self,
         result: &FrontendCommandResult,
     ) -> Result<String, fol_json::Error> {
-        let payload = match &result.payload {
+        let payload = match result.json_payload.as_ref().or(result.payload.as_ref()) {
             Some(raw) => fol_json::from_str::<fol_json::Value>(raw)
                 .ok()
                 .filter(|value| value.is_object() || value.is_array())

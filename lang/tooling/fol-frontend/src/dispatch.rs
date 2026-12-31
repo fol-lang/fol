@@ -81,9 +81,11 @@ pub fn dispatch_cli(
                 command.diff,
                 command.stdin,
             ),
-            ToolSubcommand::EditorSetup(command) => {
-                crate::editor_setup_command(&command.editor, command.out_dir.as_deref())
-            }
+            ToolSubcommand::EditorSetup(command) => crate::editor_setup_command_with_options(
+                &command.editor,
+                command.out_dir.as_deref(),
+                command.force,
+            ),
             ToolSubcommand::Parse(command) => crate::editor_parse_command(&command.path),
             ToolSubcommand::Highlight(command) => crate::editor_highlight_command(&command.path),
             ToolSubcommand::Symbols(command) => crate::editor_symbols_command(&command.path),
@@ -93,11 +95,12 @@ pub fn dispatch_cli(
                 command.character,
                 !command.exclude_declaration,
             ),
-            ToolSubcommand::Rename(command) => crate::editor_rename_command(
+            ToolSubcommand::Rename(command) => crate::editor_rename_command_with_options(
                 &command.path,
                 command.line,
                 command.character,
                 &command.new_name,
+                command.apply,
             ),
             ToolSubcommand::Complete(command) => {
                 crate::editor_completion_command(&command.path, command.line, command.character)
@@ -649,7 +652,17 @@ where
             }
         }
         Ok(cli) => {
-            let config = crate::frontend_config_from_cli(&cli, None);
+            let mut config = crate::frontend_config_from_cli(&cli, None);
+            let is_format_stdin = matches!(
+                cli.command.as_ref(),
+                Some(FrontendCommand::Tool(command))
+                    if matches!(&command.command, ToolSubcommand::Format(fmt) if fmt.stdin)
+            );
+            if is_format_stdin {
+                // `format --stdin` streams formatted source to editor pipes and must
+                // bypass `FOL_OUTPUT=json` envelope wrapping.
+                config.output.mode = crate::OutputMode::Plain;
+            }
             let output = FrontendOutput::new(config.output);
             match dispatch_cli(&cli, &config) {
                 Ok(result) => match output.render_command_summary(&result) {
@@ -658,6 +671,15 @@ where
                             && !matches!(config.output.mode, crate::OutputMode::Json)
                         {
                             0
+                        } else if is_format_stdin {
+                            let raw = result.payload.as_deref().unwrap_or(&rendered);
+                            match write!(stdout, "{raw}") {
+                                Ok(()) => 0,
+                                Err(error) => {
+                                    let _ = writeln!(stderr, "FrontendInternal: {error}");
+                                    1
+                                }
+                            }
                         } else {
                             match writeln!(stdout, "{rendered}") {
                                 Ok(()) => 0,

@@ -385,7 +385,7 @@ thm[exp] mem_rev_iff(T)(x: T, xs: seq[T]):
         is cons(h, t, ih) -> {
             unf lst::rev, mem;
             hav hcat: mem(x, lst::cat(lst::rev(t), lst::cons(h, lst::nil))) <->
-                      mem(x, lst::rev(t)) or mem(x, lst::cons(h, lst::nil)) =
+                mem(x, lst::rev(t)) or mem(x, lst::cons(h, lst::nil)) =
                 mem_cat_iff(x, lst::rev(t), lst::cons(h, lst::nil));
             cas hcat {
                 is intro(cfwd, cbwd) -> {

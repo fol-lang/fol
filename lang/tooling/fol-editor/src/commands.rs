@@ -25,6 +25,7 @@ pub struct EditorCommandSummary {
     pub command: String,
     pub summary: String,
     pub details: Vec<String>,
+    pub json_payload: Option<String>,
 }
 
 impl EditorCommandSummary {
@@ -33,6 +34,7 @@ impl EditorCommandSummary {
             command: command.into(),
             summary: summary.into(),
             details: Vec::new(),
+            json_payload: None,
         }
     }
 
@@ -40,15 +42,20 @@ impl EditorCommandSummary {
         self.details.push(detail.into());
         self
     }
+
+    pub fn with_json_payload(mut self, value: fol_json::Value) -> Self {
+        self.json_payload = fol_json::to_string(&value).ok();
+        self
+    }
 }
 
 pub fn editor_lsp_entrypoint() -> EditorResult<EditorCommandSummary> {
     Ok(EditorCommandSummary::new(
         "lsp",
-        "ready to serve compiler-backed diagnostics, hover, definition, type definition, implementation, document highlights, references, prepare rename, rename, semantic tokens, document and workspace symbols, completion, signature help, hints, formatting, code actions, folding, and selection through `fol tool lsp`",
+        "ready to serve compiler-backed diagnostics, hover, definition, type definition, implementation, document highlights, references, prepare rename, rename, semantic tokens, document and workspace symbols, completion, signature help, hints, formatting, range formatting, on-type formatting, code actions, code lenses, document links, call and type hierarchy, linked editing, folding, selection, and proof goals through `fol tool lsp`",
     )
     .with_detail("transport=stdio")
-    .with_detail("features=diagnostics,hover,definition,typeDefinition,implementation,documentHighlight,formatting,codeAction,signatureHelp,references,prepareRename,rename,semanticTokens,documentSymbols,workspaceSymbols,completion,inlayHint,foldingRange,selectionRange"))
+    .with_detail("features=diagnostics,hover,definition,typeDefinition,implementation,documentHighlight,formatting,codeAction,signatureHelp,references,prepareRename,rename,semanticTokens,documentSymbols,workspaceSymbols,completion,inlayHint,foldingRange,selectionRange,rangeFormatting,onTypeFormatting,documentLink,codeLens,callHierarchy,typeHierarchy,linkedEditingRange,pullDiagnostics,proofGoals"))
 }
 
 fn source_line_count(source: &str) -> usize {
@@ -108,6 +115,7 @@ fn open_semantic_tool_document(
     let diagnostics = published
         .iter()
         .flat_map(|publication| publication.diagnostics.iter())
+        .filter(|diagnostic| diagnostic.severity == crate::LspDiagnosticSeverity::Error)
         .collect::<Vec<_>>();
     if diagnostics.is_empty() {
         return Ok(());
@@ -211,8 +219,21 @@ pub fn editor_parse_file(path: &Path) -> EditorResult<EditorCommandSummary> {
     .with_detail(format!("path={}", path.display()))
     .with_detail(format!("lines={}", source_line_count(&source)))
     .with_detail(format!("bytes={}", source.len()));
+    let json = fol_json::json!({
+        "path": path.display().to_string(),
+        "lines": source_line_count(&source),
+        "bytes": source.len(),
+        "parse_status": if parse.has_error() { "ERROR" } else { "ok" },
+        "root_kind": parse.root_kind,
+        "node_count": parse.node_count,
+        "named_node_count": parse.named_node_count,
+        "error_count": parse.errors.len(),
+        "missing_count": parse.missing.len(),
+        "syntax_tree": parse.syntax_tree,
+    });
     Ok(with_tree_sitter_parse_details(summary, &parse)
-        .with_detail(format!("syntax_tree={}", parse.syntax_tree)))
+        .with_detail(format!("syntax_tree={}", parse.syntax_tree))
+        .with_json_payload(json))
 }
 
 pub fn editor_format_file(path: &Path) -> EditorResult<EditorCommandSummary> {
@@ -267,6 +288,27 @@ pub fn editor_highlight_file(path: &Path) -> EditorResult<EditorCommandSummary> 
     for capture in &result.captures {
         summary = summary.with_detail(capture_detail("capture", capture));
     }
+    let captures_json = result
+        .captures
+        .iter()
+        .map(|c| {
+            fol_json::json!({
+                "name": c.name,
+                "start_row": c.start_row,
+                "start_column": c.start_column,
+                "end_row": c.end_row,
+                "end_column": c.end_column,
+                "text": c.text,
+            })
+        })
+        .collect::<Vec<_>>();
+    summary = summary.with_json_payload(fol_json::json!({
+        "path": path.display().to_string(),
+        "capture_count": result.captures.len(),
+        "error_count": result.parse.errors.len(),
+        "missing_count": result.parse.missing.len(),
+        "captures": captures_json,
+    }));
     Ok(summary)
 }
 
@@ -307,9 +349,28 @@ pub fn editor_symbols_file(path: &Path) -> EditorResult<EditorCommandSummary> {
         symbol_kinds.into_iter().collect::<Vec<_>>().join(",")
     ));
     summary = with_tree_sitter_parse_details(summary, &result.parse);
+    let symbols_json = symbols
+        .iter()
+        .map(|s| {
+            fol_json::json!({
+                "kind": s.name,
+                "start_row": s.start_row,
+                "start_column": s.start_column,
+                "end_row": s.end_row,
+                "end_column": s.end_column,
+                "text": s.text,
+            })
+        })
+        .collect::<Vec<_>>();
     for symbol in symbols {
         summary = summary.with_detail(capture_detail("symbol", symbol));
     }
+    summary = summary.with_json_payload(fol_json::json!({
+        "path": path.display().to_string(),
+        "symbol_count": symbols_json.len(),
+        "scope_count": scope_count,
+        "symbols": symbols_json,
+    }));
     Ok(summary)
 }
 
@@ -390,8 +451,49 @@ pub fn editor_semantic_tokens_file(path: &Path) -> EditorResult<EditorCommandSum
     })?;
     let encoded_entries = tokens.data.len();
     let token_count = encoded_entries / 5;
+    let legend_names = crate::lsp::semantic_token_type_names();
+    let modifier_names = crate::lsp::semantic_token_modifier_names();
+    let mut decoded_tokens = Vec::with_capacity(token_count);
+    let mut cur_line = 0u32;
+    let mut cur_char = 0u32;
+    for chunk in tokens.data.chunks_exact(5) {
+        let delta_line = chunk[0];
+        let delta_start = chunk[1];
+        let length = chunk[2];
+        let token_type_idx = chunk[3] as usize;
+        let mod_bits = chunk[4];
+        cur_line += delta_line;
+        cur_char = if delta_line == 0 {
+            cur_char + delta_start
+        } else {
+            delta_start
+        };
+        let token_type = legend_names
+            .get(token_type_idx)
+            .copied()
+            .unwrap_or("unknown");
+        let mods = modifier_names
+            .iter()
+            .enumerate()
+            .filter_map(|(bit, name)| ((mod_bits & (1u32 << bit)) != 0).then_some(*name))
+            .collect::<Vec<_>>();
+        decoded_tokens.push((cur_line, cur_char, length, token_type, mods));
+    }
 
-    Ok(EditorCommandSummary::new(
+    let tokens_json = decoded_tokens
+        .iter()
+        .map(|(line, character, length, token_type, mods)| {
+            fol_json::json!({
+                "line": line,
+                "character": character,
+                "length": length,
+                "type": token_type,
+                "modifiers": mods,
+            })
+        })
+        .collect::<Vec<_>>();
+
+    let mut summary = EditorCommandSummary::new(
         "semantic-tokens",
         format!("semantic token snapshot ready with {token_count} tokens"),
     )
@@ -399,7 +501,26 @@ pub fn editor_semantic_tokens_file(path: &Path) -> EditorResult<EditorCommandSum
     .with_detail(format!("lines={}", source_line_count(&source)))
     .with_detail(format!("token_count={token_count}"))
     .with_detail(format!("encoded_entries={encoded_entries}"))
-    .with_detail(format!("legend={}", semantic_token_legend_csv())))
+    .with_detail(format!("legend={}", semantic_token_legend_csv()));
+    for (line, character, length, token_type, mods) in &decoded_tokens {
+        let suffix = if mods.is_empty() {
+            String::new()
+        } else {
+            format!("[{}]", mods.join(","))
+        };
+        summary = summary.with_detail(format!(
+            "token={token_type}{suffix}@{}:{}+{}",
+            line + 1,
+            character + 1,
+            length
+        ));
+    }
+    Ok(summary.with_json_payload(fol_json::json!({
+        "path": canonical.display().to_string(),
+        "token_count": token_count,
+        "legend": legend_names,
+        "tokens": tokens_json,
+    })))
 }
 
 pub fn editor_references_file(
@@ -475,6 +596,7 @@ pub fn editor_references_file(
     .with_detail(format!("include_declaration={include_declaration}"))
     .with_detail(format!("reference_count={}", references.len()))
     .with_detail(format!("cross_file_count={cross_file_count}"));
+    let mut refs_json = Vec::with_capacity(references.len());
     for loc in &references {
         let file = loc.uri.strip_prefix("file://").unwrap_or(&loc.uri);
         summary = summary.with_detail(format!(
@@ -482,14 +604,56 @@ pub fn editor_references_file(
             loc.range.start.line + 1,
             loc.range.start.character + 1
         ));
+        refs_json.push(fol_json::json!({
+            "uri": loc.uri,
+            "path": file,
+            "start": { "line": loc.range.start.line, "character": loc.range.start.character },
+            "end": { "line": loc.range.end.line, "character": loc.range.end.character },
+        }));
     }
-    Ok(summary)
+    Ok(summary.with_json_payload(fol_json::json!({
+        "path": canonical.display().to_string(),
+        "line": position.line,
+        "character": position.character,
+        "include_declaration": include_declaration,
+        "reference_count": references.len(),
+        "cross_file_count": cross_file_count,
+        "references": refs_json,
+    })))
 }
 
 pub fn editor_rename_file(
     path: &Path,
     position: LspPosition,
     new_name: &str,
+) -> EditorResult<EditorCommandSummary> {
+    editor_rename_file_with_options(path, position, new_name, false)
+}
+
+fn apply_lsp_text_edits(source: &str, edits: &[crate::LspTextEdit]) -> String {
+    let mut ranges: Vec<(usize, usize, &str)> = edits
+        .iter()
+        .filter_map(|edit| {
+            let start = crate::positions::utf16_position_to_offset(source, edit.range.start)?;
+            let end = crate::positions::utf16_position_to_offset(source, edit.range.end)?;
+            Some((start, end, edit.new_text.as_str()))
+        })
+        .collect();
+    ranges.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let mut updated = source.to_string();
+    for (start, end, replacement) in ranges {
+        if start <= end && end <= updated.len() {
+            updated.replace_range(start..end, replacement);
+        }
+    }
+    updated
+}
+
+pub fn editor_rename_file_with_options(
+    path: &Path,
+    position: LspPosition,
+    new_name: &str,
+    apply: bool,
 ) -> EditorResult<EditorCommandSummary> {
     let canonical = path.canonicalize().map_err(|error| {
         EditorError::new(
@@ -543,28 +707,72 @@ pub fn editor_rename_file(
     let change_count = edit.changes.values().map(Vec::len).sum::<usize>();
     let touched_files = edit.changes.len();
 
+    if apply {
+        for (file_uri, edits) in &edit.changes {
+            let doc_uri = EditorDocumentUri::parse(file_uri)?;
+            let target_path = doc_uri.to_file_path()?;
+            let current = std::fs::read_to_string(&target_path).map_err(|error| {
+                EditorError::new(
+                    EditorErrorKind::InvalidDocumentPath,
+                    format!("failed to read '{}': {error}", target_path.display()),
+                )
+            })?;
+            let updated = apply_lsp_text_edits(&current, edits);
+            std::fs::write(&target_path, updated).map_err(|error| {
+                EditorError::new(
+                    EditorErrorKind::Internal,
+                    format!("failed to write '{}': {error}", target_path.display()),
+                )
+            })?;
+        }
+    }
+
     let mut summary = EditorCommandSummary::new(
         "rename",
-        format!("prepared {change_count} rename edits for '{new_name}'"),
+        if apply {
+            format!("applied {change_count} rename edits for '{new_name}'")
+        } else {
+            format!("prepared {change_count} rename edits for '{new_name}'")
+        },
     )
     .with_detail(format!("path={}", canonical.display()))
     .with_detail(format!("line={}", position.line))
     .with_detail(format!("character={}", position.character))
     .with_detail(format!("new_name={new_name}"))
     .with_detail(format!("edit_count={change_count}"))
-    .with_detail(format!("touched_files={touched_files}"));
+    .with_detail(format!("touched_files={touched_files}"))
+    .with_detail(format!("applied={apply}"));
+    let mut edits_json = Vec::new();
     for (file_uri, edits) in &edit.changes {
         let file = file_uri.strip_prefix("file://").unwrap_or(file_uri);
         for item in edits {
             summary = summary.with_detail(format!(
-                "edit={file}:{}:{}->{}",
+                "edit={file}:{}:{}-{}:{}->{}",
                 item.range.start.line + 1,
                 item.range.start.character + 1,
+                item.range.end.line + 1,
+                item.range.end.character + 1,
                 item.new_text
             ));
+            edits_json.push(fol_json::json!({
+                "uri": file_uri,
+                "path": file,
+                "start": { "line": item.range.start.line, "character": item.range.start.character },
+                "end": { "line": item.range.end.line, "character": item.range.end.character },
+                "new_text": item.new_text,
+            }));
         }
     }
-    Ok(summary)
+    Ok(summary.with_json_payload(fol_json::json!({
+        "path": canonical.display().to_string(),
+        "line": position.line,
+        "character": position.character,
+        "new_name": new_name,
+        "applied": apply,
+        "edit_count": change_count,
+        "touched_files": touched_files,
+        "edits": edits_json,
+    })))
 }
 
 pub fn editor_completion_file(
@@ -583,6 +791,41 @@ pub fn editor_completion_file(
             format!("failed to read '{}': {error}", canonical.display()),
         )
     })?;
+    let lines: Vec<&str> = source.split('\n').collect();
+    let line_idx = position.line as usize;
+    if line_idx >= lines.len() {
+        return Err(EditorError::new(
+            EditorErrorKind::InvalidInput,
+            format!(
+                "completion position {}:{} is out of bounds ({} lines)",
+                position.line,
+                position.character,
+                lines.len()
+            ),
+        ));
+    }
+    let line_text = lines[line_idx].trim_end_matches('\r');
+    let line_utf16_len = line_text.encode_utf16().count() as u32;
+    if position.character > line_utf16_len {
+        return Err(EditorError::new(
+            EditorErrorKind::InvalidInput,
+            format!(
+                "completion character {} exceeds line {} length ({})",
+                position.character, position.line, line_utf16_len
+            ),
+        ));
+    }
+    let byte_col = crate::positions::utf16_character_to_byte_clamped(line_text, position.character)
+        .unwrap_or(line_text.len());
+    let prefix: String = line_text[..byte_col]
+        .chars()
+        .rev()
+        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+
     let uri = EditorDocumentUri::from_file_path(canonical.clone())?;
     let mut server = EditorLspServer::new(EditorConfig::default());
     server.handle_notification(JsonRpcNotification {
@@ -597,7 +840,12 @@ pub fn editor_completion_file(
                     text: source.clone(),
                 },
             })
-            .expect("didOpen params should serialize"),
+            .map_err(|error| {
+                EditorError::new(
+                    EditorErrorKind::Internal,
+                    format!("failed to serialize didOpen params: {error}"),
+                )
+            })?,
         ),
     })?;
     let response = server
@@ -613,13 +861,40 @@ pub fn editor_completion_file(
                     position,
                     context: None,
                 })
-                .expect("completion params should serialize"),
+                .map_err(|error| {
+                    EditorError::new(
+                        EditorErrorKind::Internal,
+                        format!("failed to serialize completion params: {error}"),
+                    )
+                })?,
             ),
         })?
-        .expect("completion request should return a response");
-    let completions: LspCompletionList =
-        fol_json::from_value(response.result.expect("completion result should exist"))
-            .expect("completions should deserialize");
+        .ok_or_else(|| {
+            EditorError::new(
+                EditorErrorKind::Internal,
+                "completion request produced no response",
+            )
+        })?;
+    let mut completions: LspCompletionList =
+        fol_json::from_value(response.result.ok_or_else(|| {
+            EditorError::new(
+                EditorErrorKind::Internal,
+                "completion response carried no result",
+            )
+        })?)
+        .map_err(|error| {
+            EditorError::new(
+                EditorErrorKind::Internal,
+                format!("completion response was not decodable: {error}"),
+            )
+        })?;
+    if !prefix.is_empty() {
+        let prefix_lower = prefix.to_ascii_lowercase();
+        completions.items.retain(|item| {
+            let text = item.filter_text.as_deref().unwrap_or(&item.label);
+            text.to_ascii_lowercase().starts_with(&prefix_lower)
+        });
+    }
     let labels: Vec<String> = completions
         .items
         .iter()
@@ -628,6 +903,17 @@ pub fn editor_completion_file(
             format!("{}  ({})", item.label, detail)
         })
         .collect();
+    let items_json = completions
+        .items
+        .iter()
+        .map(|item| {
+            fol_json::json!({
+                "label": item.label,
+                "kind": item.kind,
+                "detail": item.detail,
+            })
+        })
+        .collect::<Vec<_>>();
 
     Ok(EditorCommandSummary::new(
         "completion",
@@ -642,7 +928,16 @@ pub fn editor_completion_file(
     .with_detail(format!("line={}", position.line))
     .with_detail(format!("character={}", position.character))
     .with_detail(format!("item_count={}", completions.items.len()))
-    .with_detail(format!("items={}", labels.join(", "))))
+    .with_detail(format!("items={}", labels.join(", ")))
+    .with_json_payload(fol_json::json!({
+        "path": canonical.display().to_string(),
+        "line": position.line,
+        "character": position.character,
+        "prefix": prefix,
+        "is_incomplete": completions.is_incomplete,
+        "item_count": completions.items.len(),
+        "items": items_json,
+    })))
 }
 
 pub fn editor_tree_generate_bundle(path: &Path) -> EditorResult<EditorCommandSummary> {
@@ -1747,11 +2042,9 @@ mod tests {
             .details
             .iter()
             .any(|detail| detail == "transport=stdio"));
-        assert!(summary
-            .details
-            .iter()
-            .any(|detail| detail
-                == "features=diagnostics,hover,definition,typeDefinition,implementation,documentHighlight,formatting,codeAction,signatureHelp,references,prepareRename,rename,semanticTokens,documentSymbols,workspaceSymbols,completion,inlayHint,foldingRange,selectionRange"));
+        assert!(summary.details.iter().any(|detail| detail.starts_with(
+            "features=diagnostics,hover,definition,typeDefinition,implementation,documentHighlight,formatting,codeAction,signatureHelp,references,prepareRename,rename,semanticTokens,documentSymbols,workspaceSymbols,completion,inlayHint,foldingRange,selectionRange"
+        ) && detail.contains("rangeFormatting") && detail.contains("proofGoals")));
     }
 
     #[cfg(feature = "tree-sitter")]

@@ -2701,7 +2701,7 @@ fn lsp_server_returns_safe_empty_results_for_incomplete_calls() {
     assert!(completion
         .items
         .iter()
-        .filter(|item| item.kind != 14)
+        .filter(|item| item.kind != 14 && item.kind != 15)
         .all(|item| item.label == "helper" && item.kind == 3));
 
     fs::remove_dir_all(root).ok();
@@ -3221,6 +3221,268 @@ fn lsp_parse_cascade_yields_no_exact_wire_duplicates() {
         );
         seen.push(d.clone());
     }
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn phase2_transport_overlays_and_pull_diagnostics() {
+    let localhost_uri =
+        crate::EditorDocumentUri::parse("file://localhost/tmp/demo%20file.fol").unwrap();
+    assert_eq!(
+        localhost_uri.to_file_path().unwrap(),
+        std::path::PathBuf::from("/tmp/demo file.fol")
+    );
+
+    let (root, uri) = sample_package_root("phase2_null_ws_folders");
+    let source =
+        "fun[] helper(): int = { return 1; };\nfun[] main(): int = { return helper(); };\n";
+    fs::write(root.join("src/main.fol"), source).unwrap();
+    let root_uri = crate::EditorDocumentUri::from_file_path(root.to_path_buf())
+        .unwrap()
+        .as_str()
+        .to_string();
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    server
+        .handle_request(JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(1),
+            method: "initialize".to_string(),
+            params: Some(fol_json::json!({
+                "rootUri": root_uri,
+                "workspaceFolders": null,
+            })),
+        })
+        .unwrap()
+        .unwrap();
+    let ws_syms = server.workspace_symbols("helper").unwrap();
+    assert!(
+        ws_syms.iter().any(|s| s.name == "helper"),
+        "rootUri must survive workspaceFolders: null: {ws_syms:?}"
+    );
+
+    open_document(&mut server, uri.clone(), source);
+    server
+        .handle_notification(JsonRpcNotification {
+            jsonrpc: "2.0".to_string(),
+            method: "textDocument/didChange".to_string(),
+            params: Some(
+                fol_json::to_value(crate::LspDidChangeTextDocumentParams {
+                    text_document: crate::LspVersionedTextDocumentIdentifier {
+                        uri: uri.clone(),
+                        version: 2,
+                    },
+                    content_changes: vec![crate::LspTextDocumentContentChangeEvent {
+                        range: Some(crate::LspRange {
+                            start: LspPosition {
+                                line: 0,
+                                character: 0,
+                            },
+                            end: LspPosition {
+                                line: 0,
+                                character: 999,
+                            },
+                        }),
+                        range_length: None,
+                        text: "fun[] helper(): int = { return 2; };".to_string(),
+                    }],
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap();
+    let parsed_uri = crate::EditorDocumentUri::parse(&uri).unwrap();
+    assert!(server
+        .session
+        .documents
+        .get(&parsed_uri)
+        .unwrap()
+        .text
+        .contains("return 2;"));
+
+    let emoji_src =
+        "fun[] main(): int = {\n    var s: str = \"😀😀😀\";\n    return missing_sym + 1;\n};\n";
+    let emoji_pubs = server
+        .handle_notification(JsonRpcNotification {
+            jsonrpc: "2.0".to_string(),
+            method: "textDocument/didChange".to_string(),
+            params: Some(
+                fol_json::to_value(crate::LspDidChangeTextDocumentParams {
+                    text_document: crate::LspVersionedTextDocumentIdentifier {
+                        uri: uri.clone(),
+                        version: 3,
+                    },
+                    content_changes: vec![crate::LspTextDocumentContentChangeEvent {
+                        range: None,
+                        range_length: None,
+                        text: emoji_src.to_string(),
+                    }],
+                })
+                .unwrap(),
+            ),
+        })
+        .unwrap();
+    let push_diag = emoji_pubs
+        .iter()
+        .flat_map(|p| p.diagnostics.iter())
+        .find(|d| d.message.contains("missing_sym"))
+        .expect("push diagnostic for missing_sym");
+    let pull_report = server.document_diagnostic(&parsed_uri).unwrap();
+    let pull_diag = pull_report
+        .items
+        .iter()
+        .find(|d| d.message.contains("missing_sym"))
+        .expect("pull diagnostic for missing_sym");
+    assert_eq!(push_diag.range, pull_diag.range);
+    let result_id = pull_report
+        .result_id
+        .clone()
+        .expect("pull diagnostic should emit resultId");
+    let unchanged = server
+        .document_diagnostic_with_previous(&parsed_uri, Some(&result_id))
+        .unwrap();
+    assert_eq!(unchanged.kind, "unchanged");
+
+    let mut wire = Vec::new();
+    let push_msg = |buf: &mut Vec<u8>, body: &str| {
+        buf.extend_from_slice(format!("Content-Length: {}\r\n\r\n{}", body.len(), body).as_bytes());
+    };
+    push_msg(
+        &mut wire,
+        r#"{"jsonrpc":"2.0","id":1,"method":"workspace/symbol","params":{"query":""}}"#,
+    );
+    push_msg(
+        &mut wire,
+        r#"{"jsonrpc":"2.0","id":null,"method":"initialize","params":{}}"#,
+    );
+    push_msg(
+        &mut wire,
+        r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"capabilities":{}}}"#,
+    );
+    push_msg(&mut wire, r#"{"jsonrpc":"2.0","id":3,"method":"shutdown"}"#);
+    push_msg(&mut wire, r#"{"jsonrpc":"2.0","method":"exit"}"#);
+
+    let mut out = Vec::new();
+    crate::lsp::run_lsp_stdio_with_io(
+        std::io::Cursor::new(wire),
+        &mut out,
+        EditorConfig::default(),
+    )
+    .unwrap();
+    let out_str = String::from_utf8(out).unwrap();
+    assert!(
+        out_str.contains("-32002"),
+        "expected -32002 before initialize: {out_str}"
+    );
+    assert!(
+        out_str.contains("-32600"),
+        "expected -32600 for id:null: {out_str}"
+    );
+    assert!(
+        !out_str.contains("$/progress"),
+        "must not emit $/progress without workDoneProgress capability: {out_str}"
+    );
+
+    let solo_path =
+        std::env::temp_dir().join(format!("fol_phase2_solo_{}.fol", std::process::id()));
+    let solo_src = "fun[] main(): int = {\n    return 42;\n};\n";
+    fs::write(&solo_path, solo_src).unwrap();
+    let solo_uri = crate::EditorDocumentUri::from_file_path(solo_path.clone()).unwrap();
+    let mut solo_server = EditorLspServer::new(EditorConfig::default());
+    crate::lsp::analysis::reset_analysis_stage_counts();
+    let solo_pubs = open_document(&mut solo_server, solo_uri.as_str().to_string(), solo_src);
+    assert!(solo_pubs.iter().all(|p| p.diagnostics.is_empty()));
+    assert_eq!(
+        crate::lsp::analysis::analysis_stage_counts().materialize_overlay,
+        0,
+        "standalone file must not materialize overlay"
+    );
+
+    fs::remove_file(&solo_path).ok();
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn phase7_ci_gate_live_stdio_async_proofs_unicode_spaces_and_standalone() {
+    let root = temp_root("phase7 gate spaces");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(
+        root.join("build.fol"),
+        "pro[] build(): non = {\n    var build = .build();\n    build.meta({ name = \"gate\", version = \"0.1.0\" });\n    var graph = build.graph();\n    graph.add_exe({ name = \"gate\", root = \"src/main.fol\", fol_model = \"memo\" });\n    return;\n};\n",
+    )
+    .unwrap();
+    let main_path = root.join("src/main.fol");
+    let source = concat!(
+        "fun[] main(): int = {\n",
+        "    var msg: str = \"🚀\";\n",
+        "    var v: vec[int] = {1, 2};\n",
+        "    v.push(3);\n",
+        "    return 0;\n",
+        "};\n",
+    );
+    fs::write(&main_path, source).unwrap();
+    let uri = crate::EditorDocumentUri::from_file_path(main_path.clone()).unwrap();
+
+    let mut wire = Vec::new();
+    let push_msg = |buf: &mut Vec<u8>, body: &str| {
+        buf.extend_from_slice(format!("Content-Length: {}\r\n\r\n{}", body.len(), body).as_bytes());
+    };
+    push_msg(
+        &mut wire,
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"workspaceFolders":null,"capabilities":{}}}"#,
+    );
+    push_msg(
+        &mut wire,
+        r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#,
+    );
+    push_msg(
+        &mut wire,
+        &fol_json::json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": uri.as_str(),
+                    "languageId": "fol",
+                    "version": 1,
+                    "text": source,
+                }
+            }
+        })
+        .to_string(),
+    );
+    push_msg(
+        &mut wire,
+        &fol_json::json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/diagnostic",
+            "params": { "textDocument": { "uri": uri.as_str() } }
+        })
+        .to_string(),
+    );
+    push_msg(&mut wire, r#"{"jsonrpc":"2.0","id":3,"method":"shutdown"}"#);
+    push_msg(&mut wire, r#"{"jsonrpc":"2.0","method":"exit"}"#);
+
+    let config = EditorConfig {
+        async_proofs: true,
+        ..EditorConfig::default()
+    };
+    let mut out = Vec::new();
+    crate::lsp::run_lsp_stdio_with_io(std::io::Cursor::new(wire), &mut out, config).unwrap();
+    let rendered = String::from_utf8(out).unwrap();
+    assert!(
+        !rendered.contains("/tmp/fol_editor_overlay_"),
+        "wire output leaked overlay URI: {rendered}"
+    );
+    assert!(
+        rendered.contains("\"documentRangeFormattingProvider\":true"),
+        "capabilities must advertise documentRangeFormattingProvider: {rendered}"
+    );
+    assert!(
+        rendered.contains("\"kind\":\"full\""),
+        "pull diagnostics must return full report: {rendered}"
+    );
 
     fs::remove_dir_all(root).ok();
 }

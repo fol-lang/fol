@@ -211,7 +211,7 @@ pub fn traverse_theorem(
             "self",
             SymbolKind::Parameter,
             format!("symbol#{}", fol_types::canonical_identifier_key("self")),
-            header_origin.clone(),
+            None,
         )?;
     }
     declare_generics(session, program, source_unit_id, theorem_scope, generics)?;
@@ -390,14 +390,10 @@ pub fn traverse_named_routine(
             "self",
             SymbolKind::Parameter,
             format!("symbol#{}", fol_types::canonical_identifier_key("self")),
-            header_origin.clone(),
+            None,
         )?;
     }
     for param in params {
-        // A parameter now carries its own NAME syntax id, so its symbol origin
-        // points at the parameter declaration span (not the routine header).
-        // The synthesized `self` receiver above keeps the header origin because
-        // it has no source token of its own.
         let param_origin = param
             .syntax_id
             .and_then(|syntax_id| program.syntax_index().origin(syntax_id))

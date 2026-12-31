@@ -233,7 +233,7 @@ fn test_cli_json_package_errors_keep_structured_fields() {
             .expect("Temporary package fixture path should be valid UTF-8")
     );
     assert_eq!(diagnostic["location"]["line"], 1);
-    assert_eq!(diagnostic["location"]["column"], 1);
+    assert_eq!(diagnostic["location"]["column"], 5);
     assert_eq!(
         diagnostic["labels"].as_array().map(|items| items.len()),
         Some(1)

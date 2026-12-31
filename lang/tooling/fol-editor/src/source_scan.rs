@@ -103,6 +103,11 @@ pub(crate) fn scan_source(text: &str) -> SourceScan {
                 ('/', Some('*')) => {
                     push_masked(&mut masked_code, ch);
                     push_masked(&mut comment_masked_code, ch);
+                    index += 1;
+                    character += 1;
+                    push_masked(&mut masked_code, '*');
+                    push_masked(&mut comment_masked_code, '*');
+                    protected_bytes.push(true);
                     state = ScanState::SlashBlockComment;
                 }
                 ('{', _) => {
@@ -271,7 +276,14 @@ pub(crate) fn position_is_protected(text: &str, position: LspPosition) -> bool {
                 ('\'', _) => state = ScanState::RawQuote,
                 ('`', _) => state = ScanState::BacktickComment,
                 ('/', Some('/')) => state = ScanState::SlashLineComment,
-                ('/', Some('*')) => state = ScanState::SlashBlockComment,
+                ('/', Some('*')) => {
+                    chars.next();
+                    character += 1;
+                    if line == position.line && character == position.character {
+                        return true;
+                    }
+                    state = ScanState::SlashBlockComment;
+                }
                 _ => {}
             },
             ScanState::CookedQuote => {

@@ -279,7 +279,7 @@ fn lsp_server_locks_completion_item_labels_kinds_and_order() {
     let summary = completion
         .items
         .iter()
-        .filter(|item| item.kind != 14)
+        .filter(|item| item.kind != 14 && item.kind != 15)
         .map(|item| {
             format!(
                 "{}:{}:{}",
@@ -348,7 +348,7 @@ fn lsp_server_prefers_authoritative_plain_completion_over_text_fallbacks() {
     assert!(
         items
             .iter()
-            .filter(|item| item.kind != 14)
+            .filter(|item| item.kind != 14 && item.kind != 15)
             .all(|item| item.kind == 3 && item.detail.as_deref() == Some("routine")),
         "completion should stay authoritative, not degrade to text-scan fallbacks: {items:?}"
     );

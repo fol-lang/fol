@@ -480,7 +480,7 @@ impl TypeTable {
                 let returns = routine
                     .return_type
                     .map(|r| self.render_type(r))
-                    .unwrap_or_else(|| "void".to_string());
+                    .unwrap_or_else(|| "non".to_string());
                 let kind = if routine.procedure { "pro" } else { "fun" };
                 match routine.error_type {
                     Some(err) => format!("{kind}({params}): {returns} / {}", self.render_type(err)),
