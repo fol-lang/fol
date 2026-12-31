@@ -107,11 +107,11 @@ fn the_installed_shared_library_records_its_own_soname() {
         dynamic.contains("SONAME"),
         "the installed shared library carries no SONAME:\n{dynamic}"
     );
-    // The SONAME must be the *installed* file name. The build-tree file is
+    // The SONAME must be a name of the *installed* file. The build-tree file is
     // named after the build slice, so a SONAME copied from there would be
     // wrong in exactly the way that is hard to notice.
     assert!(
-        dynamic.contains("[libv4_c_export_scalar.so]"),
+        dynamic.contains("[libv4_c_export_scalar.so.1]"),
         "the SONAME is not the installed file name:\n{dynamic}"
     );
 }
@@ -166,7 +166,7 @@ fn a_consumer_linked_by_absolute_path_records_the_soname() {
         "expected exactly one NEEDED entry for the library:\n{dynamic}"
     );
     assert!(
-        needed[0].contains("[libv4_c_export_scalar.so]"),
+        needed[0].contains("[libv4_c_export_scalar.so.1]"),
         "the consumer recorded a path instead of the SONAME: {}",
         needed[0].trim()
     );
@@ -423,9 +423,16 @@ fn both_linkage_forms_install_only_their_declared_roles() {
         let mut expected = vec![
             library.to_string(),
             "include/v4_c_export_scalar.h".to_string(),
+            "lib/pkgconfig/v4_c_export_scalar.pc".to_string(),
             "share/fol/abi/v4_c_export_scalar.folabi.json".to_string(),
             "share/fol/abi/v4_c_export_scalar.symbols".to_string(),
         ];
+        if kind == "add_shared_lib" {
+            expected.extend([1, 2].map(|part| {
+                let version = &".1.0"[..2 * part];
+                format!("lib/libv4_c_export_scalar.so{version}")
+            }));
+        }
         expected.sort();
 
         assert_eq!(
@@ -924,4 +931,135 @@ fn a_rebuild_reproduces_the_abi_surface_at_any_path() {
             "direct static library archive must be reproducible across paths"
         );
     }
+}
+
+/// Where a name leads, or nothing for a real file.
+fn leads_to(path: &Path) -> Option<String> {
+    let target = std::fs::read_link(path).ok()?;
+    Some(target.to_string_lossy().into_owned())
+}
+
+/// The version is in the file name, and the names of the loader and the linker
+/// lead to it. Another version and no version replace those names.
+#[test]
+fn a_versioned_library_installs_under_three_names() {
+    let fixture = fol_testkit::TempFixture::new("v4-platform-versions");
+    let prefix = build_shared(fixture.path(), "slice");
+    let library = |suffix: &str| prefix.join(format!("lib/libv4_c_export_scalar.so{suffix}"));
+
+    assert!(library(".1.0").is_file() && leads_to(&library(".1.0")).is_none());
+    let file = Some("libv4_c_export_scalar.so.1.0".to_string());
+    assert_eq!(leads_to(&library(".1")), file);
+    let loaded = Some("libv4_c_export_scalar.so.1".to_string());
+    assert_eq!(leads_to(&library("")), loaded);
+
+    let first = std::fs::read(library(".1.0")).unwrap();
+    let root = fixture.path().join("slice");
+    let version = "    lib.set_abi_version({ major = 1, minor = 0 });\n";
+    let rebuild = |with: &str| {
+        let build =
+            std::fs::read_to_string(repo_root().join("examples/v4_c_export_scalar/build.fol"));
+        let build = build.unwrap().replace("add_static_lib", "add_shared_lib");
+        assert!(build.contains(version));
+        std::fs::write(root.join("build.fol"), build.replace(version, with)).unwrap();
+        let built = Command::new(env!("CARGO_BIN_EXE_folc"))
+            .args(["code", "build", "--package-store-root"])
+            .arg(store_root())
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        let errors = String::from_utf8_lossy(&built.stderr);
+        assert!(built.status.success(), "{errors}");
+    };
+    rebuild("    lib.set_abi_version({ major = 2, minor = 3 });\n");
+    let loaded = Some("libv4_c_export_scalar.so.2".to_string());
+    assert_eq!(leads_to(&library("")), loaded);
+    assert!(library(".2.3").is_file());
+    rebuild("");
+    assert!(library("").is_file() && leads_to(&library("")).is_none());
+    assert_eq!(std::fs::read(library(".1.0")).unwrap(), first);
+}
+
+/// `pkg-config` finds the library, also after its directory has moved.
+#[test]
+fn pkg_config_describes_the_installed_library() {
+    let (Some(cc), Some(pkg_config)) = (c_compiler(), tool(&["pkg-config", "pkgconf"])) else {
+        skip("no C compiler or no pkg-config");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("v4-platform-pkg-config");
+    let installed = build_shared(fixture.path(), "slice");
+    let prefix = fixture.path().join("moved");
+    std::fs::rename(installed, &prefix).unwrap();
+    let ask = |options: &[&str]| {
+        let found = Command::new(&pkg_config)
+            .env("PKG_CONFIG_PATH", prefix.join("lib/pkgconfig"))
+            .args(options)
+            .arg("v4_c_export_scalar")
+            .output()
+            .unwrap();
+        let errors = String::from_utf8_lossy(&found.stderr);
+        assert!(found.status.success(), "{errors}");
+        String::from_utf8_lossy(&found.stdout).trim().to_string()
+    };
+    assert_eq!(ask(&["--modversion"]), "0.1.0");
+    assert!(ask(&["--libs", "--static"]).contains("-lpthread"));
+
+    let source = fixture.path().join("consumer.c");
+    let text = "#include \"v4_c_export_scalar.h\"\nint main(void) { int32_t sum = 0; \
+                return fol_slice_add_i32(2, 3, &sum) != FOL_STATUS_OK || sum != 5; }\n";
+    std::fs::write(&source, text).unwrap();
+    let program = fixture.path().join("consumer");
+    let built = Command::new(cc)
+        .arg(&source)
+        .arg("-o")
+        .arg(&program)
+        .args(ask(&["--cflags", "--libs"]).split_whitespace())
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&built.stderr);
+    assert!(built.status.success(), "{errors}");
+    let run = Command::new(&program)
+        .env("LD_LIBRARY_PATH", prefix.join("lib"))
+        .status()
+        .unwrap();
+    assert!(run.success());
+}
+
+/// One C program uses two FOL libraries that share the types of text and lists.
+#[test]
+fn one_c_program_includes_two_fol_headers() {
+    let Some(cc) = c_compiler() else {
+        skip("no C compiler");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("v4-platform-two-headers");
+    std::fs::create_dir_all(fixture.path()).unwrap();
+    let module = build_example_shared(fixture.path(), "v4_c_export_module");
+    let buffers = build_example_shared(fixture.path(), "v4_c_export_buffers");
+    let source = fixture.path().join("consumer.c");
+    let text = "#include \"v4_c_export_module.h\"\n#include \"v4_c_export_buffers.h\"\n\
+                int main(void) {\n    const uint8_t bytes[] = { 1, 2, 3 };\n    uint64_t sum = 0;\n    \
+                return buf_sum((fol_slice_u8_t){ bytes, 3 }, &sum) != FOL_STATUS_OK || sum != 6;\n}\n";
+    std::fs::write(&source, text).unwrap();
+    let program = fixture.path().join("consumer");
+    let built = Command::new(cc)
+        .args(["-std=c11", "-Wall", "-Wextra", "-Werror"])
+        .arg("-I")
+        .arg(module.join("include"))
+        .arg("-I")
+        .arg(buffers.join("include"))
+        .arg(&source)
+        .arg(buffers.join("lib/libv4_c_export_buffers.so"))
+        .arg("-o")
+        .arg(&program)
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&built.stderr);
+    assert!(built.status.success(), "{errors}");
+    let run = Command::new(&program)
+        .env("LD_LIBRARY_PATH", buffers.join("lib"))
+        .status()
+        .unwrap();
+    assert!(run.success());
 }
