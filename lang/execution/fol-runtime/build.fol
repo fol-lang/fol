@@ -22,6 +22,7 @@ pro[] build(): non = {
     lib.add_asm("src/alloc.asm");
     lib.add_asm("src/heap.asm");
     lib.add_asm("src/mem.asm");
+    lib.add_asm("src/wipe.asm");
     lib.add_asm("src/vec.asm");
     lib.add_asm("src/table.asm");
     lib.add_asm("src/setmap.asm");
@@ -57,6 +58,7 @@ pro[] build(): non = {
     lib.add_asm("src/task.asm");
     lib.add_asm("src/chan.asm");
     lib.add_asm("src/posix_err.asm");
+    lib.add_asm("src/posix_peer.asm");
     lib.add_asm("src/posix_fd.asm");
     lib.add_asm("src/posix_fs.asm");
     lib.add_asm("src/posix_map.asm");

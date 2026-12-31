@@ -528,34 +528,22 @@ fn error_field(offset: u64) -> i64 {
     ret
 }
 
-// Returns the peer address from the last udp_try_recv_from on this thread.
-.export fn fol_rt_udp_last_peer(out: ptr) -> void {
-    push rbx; push r12
+// Finds the last UDP peer address of the calling thread as (address, length).
+.export fn __fol_rt_udp_peer() -> ptr {
     sub rsp, 8
-    mov rbx, rdi
-    test rbx, rbx
-    jz .done
     call @error_record
+    xor edx, edx
     test rax, rax
-    jz .empty
-    mov r12, rax
+    jz .done
+    mov rsi, rax
     mov eax, 186
     syscall
-    cmp rax, [r12 + 16]
-    jne .empty
-    mov rdx, [r12 + 40]
-    lea rsi, [r12 + 48]
-    mov rdi, rbx
-    call @__fol_rt_out_text
-    jmp .done
-.empty:
-    mov rdi, rbx
-    xor esi, esi
-    xor edx, edx
-    call @__fol_rt_out_text
+    cmp rax, [rsi + 16]
+    lea rax, [rsi + 48]
+    jne .done
+    mov rdx, [rsi + 40]
 .done:
     add rsp, 8
-    pop r12; pop rbx
     ret
 }
 
