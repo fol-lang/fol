@@ -5,8 +5,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path as FsPath, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use fol_lower::{LoweredInstrId, LoweredWorkspace};
 
@@ -30,9 +30,20 @@ pub struct ProofOptions {
     pub deny_admit: bool,
     /// Record per-tactic goal views for interactive `goals_at` queries.
     pub record_trace: bool,
-    /// When set, bypass the verdict cache only for this theorem path and stop
-    /// once it has been traced, replaying earlier theorems from cache.
-    pub trace_target: Option<String>,
+    /// The paths of theorems to run even though the cache accepts them. When
+    /// there are any, the pass ends with the last of them and leaves out the
+    /// checks after it.
+    pub trace: BTreeSet<String>,
+    /// Set by another thread to end the pass early. What an ended pass
+    /// returns is incomplete and must not be used.
+    pub cancel: Option<Arc<AtomicBool>>,
+}
+
+impl ProofOptions {
+    fn is_cancelled(&self) -> bool {
+        let cancel = self.cancel.as_deref();
+        cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+    }
 }
 
 /// A V-family error with the file position it points at.
@@ -371,9 +382,9 @@ pub fn check(
     flush(&mut session, reflector.as_mut(), &mut out, false);
     let mut axiom_memo = fol_kernel::hash::FxMap::default();
     let jobs = proof_jobs();
-    let mut target_done = false;
+    let mut untraced = opts.trace.clone();
     for wave in partition_decl_waves(&input.decls, &input.conformances) {
-        if target_done {
+        if opts.is_cancelled() || (!opts.trace.is_empty() && untraced.is_empty()) {
             break;
         }
         if wave.len() <= 1 || jobs <= 1 {
@@ -394,6 +405,7 @@ pub fn check(
                 if let Some(err) = logic_refusal(input, &logic, lowered.is_some(), d) {
                     out.diagnostics.push(locate(input, &d.module.file, err));
                     out.verdicts.push(verdict);
+                    untraced.remove(&d.path);
                     continue;
                 }
                 if let Some(err) =
@@ -401,14 +413,15 @@ pub fn check(
                 {
                     out.diagnostics.push(locate(input, &d.module.file, err));
                     out.verdicts.push(verdict);
+                    untraced.remove(&d.path);
                     continue;
                 }
-                let is_trace_target = opts.trace_target.as_deref() == Some(d.path.as_str());
-                let report = if is_trace_target {
-                    session.check_module_cached(&d.module, None)
-                } else {
-                    session.check_module_cached(&d.module, Some(&mut cache))
-                };
+                if opts.is_cancelled() {
+                    break;
+                }
+                let is_traced = untraced.remove(&d.path);
+                let cache_opt = (!is_traced).then_some(&mut cache);
+                let report = session.check_module_cached(&d.module, cache_opt);
                 finish_decl_report(
                     &mut session,
                     reflector.as_mut(),
@@ -420,10 +433,6 @@ pub fn check(
                     &mut axiom_memo,
                     &mut out,
                 );
-                if is_trace_target {
-                    target_done = true;
-                    break;
-                }
             }
         } else {
             enum WaveSlot {
@@ -445,8 +454,7 @@ pub fn check(
                     slots.push(WaveSlot::PreflightErr(err));
                     continue;
                 }
-                let is_trace_target = opts.trace_target.as_deref() == Some(d.path.as_str());
-                if !is_trace_target {
+                if !opts.trace.contains(&d.path) {
                     if let Some(report) = session.try_replay_module_cached(&d.module, &cache) {
                         slots.push(WaveSlot::Cached(report));
                         continue;
@@ -478,7 +486,7 @@ pub fn check(
                                 let mut local = base_session.clone_for_worker();
                                 loop {
                                     let job_idx = next_job.fetch_add(1, Ordering::Relaxed);
-                                    if job_idx >= pending_ref.len() {
+                                    if job_idx >= pending_ref.len() || opts.is_cancelled() {
                                         break;
                                     }
                                     let (slot_idx, decl_idx) = pending_ref[job_idx];
@@ -497,8 +505,12 @@ pub fn check(
                 });
             }
 
+            if opts.is_cancelled() {
+                break;
+            }
             for (slot_idx, (slot, &decl_idx)) in slots.into_iter().zip(wave.iter()).enumerate() {
                 let d = &input.decls[decl_idx];
+                let is_traced = untraced.remove(&d.path);
                 let verdict = Verdict {
                     path: d.path.clone(),
                     package: d.package.clone(),
@@ -527,15 +539,14 @@ pub fn check(
                         );
                     }
                     WaveSlot::Pending => {
-                        let is_trace_target = opts.trace_target.as_deref() == Some(d.path.as_str());
-                        let cache_opt = (!is_trace_target).then_some(&mut cache);
+                        let cache_opt = (!is_traced).then_some(&mut cache);
                         let report = match parallel_results[slot_idx].take() {
                             Some(res) => {
                                 match session.commit_parallel_thm(&d.module, res, cache_opt) {
                                     Ok(report) => report,
                                     Err(()) => session.check_module_cached(
                                         &d.module,
-                                        (!is_trace_target).then_some(&mut cache),
+                                        (!is_traced).then_some(&mut cache),
                                     ),
                                 }
                             }
@@ -552,9 +563,6 @@ pub fn check(
                             &mut axiom_memo,
                             &mut out,
                         );
-                        if is_trace_target {
-                            target_done = true;
-                        }
                     }
                 }
             }
@@ -570,7 +578,7 @@ pub fn check(
         );
         flush(&mut session, reflector.as_mut(), &mut out, false);
     }
-    if opts.trace_target.is_some() {
+    if !opts.trace.is_empty() || opts.is_cancelled() {
         out.session = Some(session);
         return out;
     }
@@ -636,10 +644,6 @@ pub fn check(
                 ));
             }
         }
-    }
-    if opts.trace_target.is_some() {
-        out.session = Some(session);
-        return out;
     }
     if let Some(p) = &opts.cache_path {
         write_cache(p, &cache);

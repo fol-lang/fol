@@ -598,7 +598,8 @@ fn compile_file_with_axioms(
                                         pointer_width: Some(pointer_width),
                                         deny_admit: frontend_config.proof_deny_admit,
                                         record_trace: false,
-                                        trace_target: None,
+                                        trace: Default::default(),
+                                        cancel: None,
                                     };
                                     let mut outcome = fol_proof::front::check(
                                         &proofs,

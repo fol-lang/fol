@@ -89,7 +89,8 @@ fn options(
         pointer_width: Some(pointer_width),
         deny_admit: config.proof_deny_admit,
         record_trace: false,
-        trace_target: None,
+        trace: Default::default(),
+        cancel: None,
     }
 }
 
