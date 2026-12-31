@@ -383,6 +383,10 @@ pub fn canonical_build_context_method_signatures() -> Vec<BuildSemanticMethodSig
         BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::BuildContext, "add_dep")
             .with_param(BuildSemanticMethodParameter::record("config"))
             .returning(BuildSemanticTypeFamily::DependencyHandle),
+        BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::BuildContext, "override_dep")
+            .with_param(BuildSemanticMethodParameter::record("config"))
+            .returning(BuildSemanticTypeFamily::BuildContext)
+            .chainable(),
         BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::BuildContext, "export_module")
             .with_param(BuildSemanticMethodParameter::record("config"))
             .returning(BuildSemanticTypeFamily::BuildContext)
@@ -702,6 +706,17 @@ pub fn canonical_build_context_config_shapes() -> Vec<BuildSemanticRecordShape> 
                 BuildSemanticRecordField::optional("hash"),
                 BuildSemanticRecordField::optional("mode"),
                 BuildSemanticRecordField::optional("args"),
+                BuildSemanticRecordField::optional("follows"),
+            ],
+        ),
+        BuildSemanticRecordShape::build_context(
+            "BuildOverrideDepConfig",
+            [
+                BuildSemanticRecordField::required("match_target"),
+                BuildSemanticRecordField::required("source"),
+                BuildSemanticRecordField::required("target"),
+                BuildSemanticRecordField::optional("version"),
+                BuildSemanticRecordField::optional("hash"),
             ],
         ),
         BuildSemanticRecordShape::build_context(
@@ -997,9 +1012,10 @@ mod tests {
             .map(|signature| signature.name.as_str())
             .collect::<Vec<_>>();
 
-        assert_eq!(signatures.len(), 11);
+        assert_eq!(signatures.len(), 12);
         assert!(names.contains(&"meta"));
         assert!(names.contains(&"add_dep"));
+        assert!(names.contains(&"override_dep"));
         assert!(names.contains(&"export_module"));
         assert!(names.contains(&"export_artifact"));
         assert!(names.contains(&"export_step"));
@@ -1043,9 +1059,10 @@ mod tests {
             .map(|shape| shape.name.as_str())
             .collect::<Vec<_>>();
 
-        assert_eq!(shapes.len(), 9);
+        assert_eq!(shapes.len(), 10);
         assert!(names.contains(&"BuildMetaConfig"));
         assert!(names.contains(&"BuildDependencyConfig"));
+        assert!(names.contains(&"BuildOverrideDepConfig"));
         assert!(names.contains(&"BuildExportModuleConfig"));
         assert!(names.contains(&"BuildExportArtifactConfig"));
         assert!(names.contains(&"BuildExportStepConfig"));

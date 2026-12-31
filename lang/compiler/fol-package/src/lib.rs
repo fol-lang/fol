@@ -36,6 +36,7 @@ pub mod lockfile;
 pub mod metadata;
 pub mod model;
 pub mod paths;
+pub mod semver;
 pub mod session;
 pub mod std_prune;
 
@@ -47,11 +48,12 @@ pub use build::{
 };
 pub use build_api::{
     validate_build_name, BuildApi, BuildApiError, BuildApiNameError, BuildArtifactHandle,
-    BuildCImportRequest, BuildOptionValue, DependencyHandle, DependencyRequest, ExecutableRequest,
-    GitDependencyVersionSelector, InstallArtifactRequest, InstallDirRequest, InstallFileRequest,
-    InstallHandle, RunHandle, RunRequest, SharedLibraryRequest, StandardOptimizeOption,
-    StandardOptimizeRequest, StandardTargetOption, StandardTargetRequest, StaticLibraryRequest,
-    StepHandle, StepRequest, TestArtifactRequest, UserOption, UserOptionRequest,
+    BuildCImportRequest, BuildOptionValue, DependencyHandle, DependencyOverrideRequest,
+    DependencyRequest, ExecutableRequest, GitDependencyVersionSelector, InstallArtifactRequest,
+    InstallDirRequest, InstallFileRequest, InstallHandle, RunHandle, RunRequest,
+    SharedLibraryRequest, StandardOptimizeOption, StandardOptimizeRequest, StandardTargetOption,
+    StandardTargetRequest, StaticLibraryRequest, StepHandle, StepRequest, TestArtifactRequest,
+    UserOption, UserOptionRequest,
 };
 pub use build_artifact::{
     BuildArtifactDefinition, BuildArtifactLinkage, BuildArtifactModelKind,
@@ -158,8 +160,8 @@ pub use git::{
 };
 pub use identity::{PackageIdentity, PackageSourceKind};
 pub use locator::{
-    is_unsafe_path_segment, parse_package_locator, PackageGitLocator, PackageGitSelector,
-    PackageGitTransport, PackageLocator, PackageLocatorKind,
+    is_unsafe_path_segment, normalize_git_repository_identity, parse_package_locator,
+    PackageGitLocator, PackageGitSelector, PackageGitTransport, PackageLocator, PackageLocatorKind,
 };
 pub use lockfile::{
     parse_package_lockfile, read_package_lockfile, render_package_lockfile,
@@ -167,11 +169,15 @@ pub use lockfile::{
 };
 pub use metadata::{
     extract_package_dependencies_from_build, extract_package_metadata_fields_from_build,
-    parse_package_metadata_from_build, PackageDependencyDecl, PackageDependencySourceKind,
-    PackageMetadata,
+    parse_package_metadata_from_build, PackageDependencyDecl, PackageDependencyOverride,
+    PackageDependencySourceKind, PackageMetadata,
 };
 pub use model::{PreparedExportMount, PreparedPackage};
 pub use paths::{git_cache_path, git_store_path};
+pub use semver::{
+    resolve_mvs_graph, select_mvs_tag, MvsGraphEdge, MvsSelectionMap, SemverCompatBucket,
+    SemverReq, SemverVersion,
+};
 pub use session::{
     canonical_directory_root, infer_package_root, parse_directory_package_syntax,
     parse_planned_directory_package_syntax, resolve_directory_path, resolve_directory_target,

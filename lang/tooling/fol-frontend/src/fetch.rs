@@ -38,6 +38,8 @@ struct FetchResolution {
     lockfile_path: PathBuf,
     package_store_root: PathBuf,
     repaired_materializations: usize,
+    collision_warnings: Vec<String>,
+    transitive_warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -332,18 +334,28 @@ pub(crate) fn sync_local_dependencies_with_config(
     {
         return Ok(());
     }
-    let mut queued: Vec<PathBuf> = workspace
+    let store_root = select_package_store_root(config, workspace);
+    let root_overrides = collect_root_resolution_overrides(workspace, config)?;
+    let mut queued: Vec<(PathBuf, PathBuf, bool, BTreeMap<String, String>)> = workspace
         .members
         .iter()
-        .map(|member| member.root.clone())
+        .map(|member| {
+            let canonical =
+                std::fs::canonicalize(&member.root).unwrap_or_else(|_| member.root.clone());
+            (canonical.clone(), canonical, true, BTreeMap::new())
+        })
         .collect();
     let mut seen = BTreeSet::new();
-    let mut local_links: Vec<(String, PathBuf)> = Vec::new();
-    let mut internal_std_aliases: Vec<String> = Vec::new();
+    let mut alias_owners: BTreeMap<String, AliasOwner> = BTreeMap::new();
+    let mut internal_std_aliases: Vec<(String, String)> = Vec::new();
 
-    while let Some(root) = queued.pop() {
+    while let Some((root, origin_root, is_root, active_follows)) = queued.pop() {
         let canonical = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
-        let key = canonical.to_string_lossy().to_string();
+        let key = (
+            canonical.to_string_lossy().to_string(),
+            origin_root.to_string_lossy().to_string(),
+            active_follows.clone(),
+        );
         if !seen.insert(key) {
             continue;
         }
@@ -354,31 +366,72 @@ pub(crate) fn sync_local_dependencies_with_config(
         let Ok(metadata) = fol_package::parse_package_metadata_from_build(&build_path) else {
             continue;
         };
+        let parent_id = metadata.name.clone();
         for dep in metadata.dependencies {
-            match dep.source_kind {
+            let (base_dir, effective, child_follows) = resolve_effective_dependency(
+                &root_overrides,
+                &origin_root,
+                &active_follows,
+                is_root,
+                &canonical,
+                &dep,
+            )?;
+            let was_overridden =
+                dep.source_kind != effective.source_kind || dep.target != effective.target;
+            match effective.source_kind {
                 PackageDependencySourceKind::Local => {
-                    let dep_root = absolute_dependency_root(&canonical, &dep.target);
+                    let dep_root = absolute_dependency_root(&base_dir, &effective.target);
                     if dep_root.join("build.fol").is_file() {
-                        local_links.push((dep.alias, dep_root.clone()));
-                        queued.push(dep_root);
+                        let label = dep_root.display().to_string();
+                        project_scoped_store_alias(
+                            &store_root,
+                            &mut alias_owners,
+                            &parent_id,
+                            &effective.alias,
+                            &dep_root,
+                            &label,
+                            ProjectionMode::Link,
+                        )?;
+                        queued.push((dep_root, origin_root.clone(), false, child_follows));
+                    } else if was_overridden {
+                        return Err(FrontendError::new(
+                            crate::FrontendErrorKind::InvalidInput,
+                            format!(
+                                "overridden local dependency '{}' target '{}' is missing build.fol",
+                                effective.alias,
+                                dep_root.display()
+                            ),
+                        ));
                     }
                 }
-                PackageDependencySourceKind::Internal if dep.target == "standard" => {
-                    internal_std_aliases.push(dep.alias);
+                PackageDependencySourceKind::Git => {
+                    let scoped =
+                        store_root.join(scoped_store_slot_name(&parent_id, &effective.alias));
+                    let dep_slot = if scoped.join("build.fol").is_file() {
+                        Some(scoped)
+                    } else {
+                        let unscoped = store_root.join(&effective.alias);
+                        unscoped.join("build.fol").is_file().then_some(unscoped)
+                    };
+                    if let Some(dep_root) = dep_slot {
+                        queued.push((dep_root, origin_root.clone(), false, child_follows));
+                    }
+                }
+                PackageDependencySourceKind::Internal if effective.target == "standard" => {
+                    internal_std_aliases.push((parent_id.clone(), effective.alias));
                 }
                 _ => {}
             }
         }
     }
 
-    if local_links.is_empty() && internal_std_aliases.is_empty() {
-        return Ok(());
+    for (alias, owner) in &alias_owners {
+        if owner.collided {
+            let unscoped = store_root.join(alias);
+            remove_store_slot_if_safe(&unscoped, &[owner.target.as_path()])?;
+        }
     }
 
-    let store_root = select_package_store_root(config, workspace);
-    for (alias, dep_root) in local_links {
-        link_local_dependency_into_store(&store_root.join(alias), &dep_root)?;
-    }
     if internal_std_aliases.is_empty() {
         return Ok(());
     }
@@ -387,7 +440,7 @@ pub(crate) fn sync_local_dependencies_with_config(
             return Err(missing_std_root(&std_root));
         }
         // A slot that holds a fetched copy stays; a link follows the chosen root.
-        for alias in internal_std_aliases {
+        for (_, alias) in internal_std_aliases {
             let slot = store_root.join(alias);
             if !std::fs::symlink_metadata(&slot).is_ok_and(|slot| slot.is_dir()) {
                 link_local_dependency_into_store(&slot, &std_root)?;
@@ -423,9 +476,176 @@ enum ProjectionMode {
 
 struct AliasOwner {
     parents: Vec<String>,
+    parent_labels: Vec<(String, String)>,
     target: PathBuf,
     mode: ProjectionMode,
     collided: bool,
+}
+
+#[derive(Debug, Clone)]
+struct EffectiveOverride {
+    base_dir: PathBuf,
+    source_kind: PackageDependencySourceKind,
+    target: String,
+    git_version: Option<fol_package::GitDependencyVersionSelector>,
+    git_hash: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct RootResolutionOverrides {
+    by_target: BTreeMap<String, EffectiveOverride>,
+    root_deps_by_member: BTreeMap<(PathBuf, String), (PathBuf, fol_package::PackageDependencyDecl)>,
+    root_deps: BTreeMap<String, (PathBuf, fol_package::PackageDependencyDecl)>,
+}
+
+impl RootResolutionOverrides {
+    fn insert_override(&mut self, match_target: &str, rule: EffectiveOverride) {
+        self.by_target
+            .insert(match_target.to_string(), rule.clone());
+        if let Ok(locator) = fol_package::parse_package_locator(match_target) {
+            if let Some(identity) = locator.normalized_git_identity() {
+                self.by_target.insert(identity, rule.clone());
+            }
+        }
+        let normalized = fol_package::normalize_git_repository_identity(match_target);
+        if !normalized.is_empty() {
+            self.by_target.insert(normalized, rule);
+        }
+    }
+
+    fn match_override(
+        &self,
+        dependency: &fol_package::PackageDependencyDecl,
+    ) -> Option<&EffectiveOverride> {
+        if let Some(found) = self.by_target.get(&dependency.target) {
+            return Some(found);
+        }
+        if dependency.source_kind == PackageDependencySourceKind::Git {
+            if let Ok(locator) = fol_package::parse_package_locator(&dependency.target) {
+                if let Some(identity) = locator.normalized_git_identity() {
+                    if let Some(found) = self.by_target.get(&identity) {
+                        return Some(found);
+                    }
+                }
+            }
+            let normalized = fol_package::normalize_git_repository_identity(&dependency.target);
+            if let Some(found) = self.by_target.get(&normalized) {
+                return Some(found);
+            }
+        }
+        None
+    }
+}
+
+fn collect_root_resolution_overrides(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+) -> FrontendResult<RootResolutionOverrides> {
+    let mut collected = RootResolutionOverrides::default();
+    for member in &workspace.members {
+        let canonical = std::fs::canonicalize(&member.root).unwrap_or_else(|_| member.root.clone());
+        let build_path = canonical.join("build.fol");
+        if !build_path.is_file() {
+            continue;
+        }
+        let Ok(metadata) = fol_package::parse_package_metadata_from_build(&build_path) else {
+            continue;
+        };
+        for dep in metadata.dependencies {
+            collected.root_deps_by_member.insert(
+                (canonical.clone(), dep.alias.clone()),
+                (canonical.clone(), dep.clone()),
+            );
+            collected
+                .root_deps
+                .insert(dep.alias.clone(), (canonical.clone(), dep));
+        }
+        for ov in metadata.overrides {
+            collected.insert_override(
+                &ov.match_target,
+                EffectiveOverride {
+                    base_dir: canonical.clone(),
+                    source_kind: ov.source_kind,
+                    target: ov.target,
+                    git_version: ov.git_version,
+                    git_hash: ov.git_hash,
+                },
+            );
+        }
+    }
+    if !config.locked_fetch {
+        let workspace_overrides = crate::workspace::load_workspace_overrides(workspace)?;
+        for (match_target, local_path) in workspace_overrides {
+            collected.insert_override(
+                &match_target,
+                EffectiveOverride {
+                    base_dir: workspace.root.root.clone(),
+                    source_kind: PackageDependencySourceKind::Local,
+                    target: local_path.to_string_lossy().to_string(),
+                    git_version: None,
+                    git_hash: None,
+                },
+            );
+        }
+    }
+    Ok(collected)
+}
+
+fn resolve_effective_dependency(
+    overrides: &RootResolutionOverrides,
+    origin_root: &Path,
+    active_follows: &BTreeMap<String, String>,
+    is_root: bool,
+    package_root: &Path,
+    dependency: &fol_package::PackageDependencyDecl,
+) -> FrontendResult<(
+    PathBuf,
+    fol_package::PackageDependencyDecl,
+    BTreeMap<String, String>,
+)> {
+    let mut base_dir = package_root.to_path_buf();
+    let mut effective = dependency.clone();
+    let mut child_follows = if is_root {
+        dependency.follows.clone()
+    } else {
+        active_follows.clone()
+    };
+
+    if !is_root {
+        if let Some(root_alias) = active_follows.get(&dependency.alias) {
+            let Some((root_base, root_dep)) = overrides
+                .root_deps_by_member
+                .get(&(origin_root.to_path_buf(), root_alias.clone()))
+                .or_else(|| overrides.root_deps.get(root_alias))
+            else {
+                return Err(FrontendError::new(
+                    crate::FrontendErrorKind::InvalidInput,
+                    format!(
+                        "follows target '{}' for dependency '{}' is not declared in root build.fol",
+                        root_alias, dependency.alias
+                    ),
+                ));
+            };
+            base_dir = root_base.clone();
+            effective.source_kind = root_dep.source_kind;
+            effective.target = root_dep.target.clone();
+            effective.git_version = root_dep.git_version.clone();
+            effective.git_hash = root_dep.git_hash.clone();
+            for (k, v) in &root_dep.follows {
+                child_follows.insert(k.clone(), v.clone());
+            }
+        }
+    }
+
+    if let Some(ov) = overrides.match_override(&effective) {
+        base_dir = ov.base_dir.clone();
+        effective.source_kind = ov.source_kind;
+        effective.target = ov.target.clone();
+        effective.git_version = ov.git_version.clone();
+        effective.git_hash = ov.git_hash.clone();
+    }
+
+    Ok((base_dir, effective, child_follows))
 }
 
 fn materialize_into_store_slot(
@@ -462,6 +682,7 @@ fn project_scoped_store_alias(
     parent_id: &str,
     alias: &str,
     source_root: &Path,
+    revision_label: &str,
     mode: ProjectionMode,
 ) -> FrontendResult<PathBuf> {
     let canonical_source = comparable_path(source_root);
@@ -475,6 +696,7 @@ fn project_scoped_store_alias(
                 alias.to_string(),
                 AliasOwner {
                     parents: vec![parent_id.to_string()],
+                    parent_labels: vec![(parent_id.to_string(), revision_label.to_string())],
                     target: canonical_source,
                     mode,
                     collided: false,
@@ -483,6 +705,15 @@ fn project_scoped_store_alias(
             Ok(slot)
         }
         Some(owner) if owner.target == canonical_source => {
+            if !owner
+                .parent_labels
+                .iter()
+                .any(|(parent, rev)| parent == parent_id && rev == revision_label)
+            {
+                owner
+                    .parent_labels
+                    .push((parent_id.to_string(), revision_label.to_string()));
+            }
             if owner.collided {
                 let scoped = package_store_root.join(scoped_store_slot_name(parent_id, alias));
                 materialize_into_store_slot(&scoped, source_root, mode)?;
@@ -498,6 +729,15 @@ fn project_scoped_store_alias(
             }
         }
         Some(owner) => {
+            if !owner
+                .parent_labels
+                .iter()
+                .any(|(parent, rev)| parent == parent_id && rev == revision_label)
+            {
+                owner
+                    .parent_labels
+                    .push((parent_id.to_string(), revision_label.to_string()));
+            }
             if !owner.collided {
                 for prev_parent in &owner.parents {
                     let prev_scoped =
@@ -533,6 +773,7 @@ fn dependency_git_locator(
                 branch: Some(value.clone()),
                 tag: None,
                 rev: None,
+                semver: None,
                 hash: dependency.git_hash.clone(),
             }
         }
@@ -541,6 +782,7 @@ fn dependency_git_locator(
                 branch: None,
                 tag: Some(value.clone()),
                 rev: None,
+                semver: None,
                 hash: dependency.git_hash.clone(),
             }
         }
@@ -549,6 +791,16 @@ fn dependency_git_locator(
                 branch: None,
                 tag: None,
                 rev: Some(value.clone()),
+                semver: None,
+                hash: dependency.git_hash.clone(),
+            }
+        }
+        Some(fol_package::GitDependencyVersionSelector::Semver(value)) => {
+            fol_package::PackageGitSelector {
+                branch: None,
+                tag: None,
+                rev: None,
+                semver: Some(value.clone()),
                 hash: dependency.git_hash.clone(),
             }
         }
@@ -556,6 +808,7 @@ fn dependency_git_locator(
             branch: None,
             tag: None,
             rev: None,
+            semver: None,
             hash: dependency.git_hash.clone(),
         },
     };
@@ -669,7 +922,7 @@ pub fn fetch_workspace_with_config(
     let mut result = FrontendCommandResult::new(
         "fetch",
         format!(
-            "prepared {} workspace package(s) and resolved {} package root(s) into {}{}{}{}{replaced_lockfile}",
+            "prepared {} workspace package(s) and resolved {} package root(s) into {}{}{}{}{}{}{replaced_lockfile}",
             resolution.preparation.packages.len(),
             resolution.resolved_packages.len(),
             resolution.package_store_root.display(),
@@ -694,7 +947,23 @@ pub fn fetch_workspace_with_config(
                     render_dependency_mode_summary(&resolution.resolved_dependencies)
                         .map(|summary| format!("; {summary}"))
                         .unwrap_or_default()
-                })
+                }),
+            if resolution.collision_warnings.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "; warning: dependency split ({})",
+                    resolution.collision_warnings.join("; ")
+                )
+            },
+            if resolution.transitive_warnings.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "; warning: {}",
+                    resolution.transitive_warnings.join("; ")
+                )
+            }
         ),
     )
     .with_timing(timing);
@@ -777,6 +1046,674 @@ pub fn update_workspace(workspace: &FrontendWorkspace) -> FrontendResult<Fronten
     update_workspace_with_config(workspace, &FrontendConfig::default())
 }
 
+struct MvsResolvedGraph {
+    semver_selections: BTreeMap<(String, fol_package::SemverCompatBucket), (String, String)>,
+    pinned_non_semver: BTreeMap<String, String>,
+}
+
+struct MvsFetchContext<'a> {
+    root_overrides: &'a RootResolutionOverrides,
+    package_store_root: &'a Path,
+    git_session: &'a fol_package::PackageGitSourceSession,
+    package_session: &'a mut fol_package::PackageSession,
+    fetch_options: fol_package::PackageGitFetchOptions,
+    repo_tags_cache: BTreeMap<String, (PathBuf, Vec<String>)>,
+    resolved_non_semver: BTreeMap<String, (String, PathBuf)>,
+    selected: BTreeMap<
+        (String, fol_package::SemverCompatBucket),
+        (String, fol_package::SemverVersion, String),
+    >,
+    iter_constraints:
+        BTreeMap<(String, fol_package::SemverCompatBucket), BTreeSet<fol_package::SemverReq>>,
+    active_stack: Vec<PathBuf>,
+    visited: BTreeSet<(PathBuf, PathBuf, BTreeMap<String, String>)>,
+}
+
+impl MvsFetchContext<'_> {
+    fn offline_options(&self) -> fol_package::PackageGitFetchOptions {
+        fol_package::PackageGitFetchOptions {
+            offline: true,
+            refresh: false,
+        }
+    }
+
+    fn ensure_repo_cache_and_tags(
+        &mut self,
+        repo_id: &str,
+        locator: &fol_package::PackageLocator,
+    ) -> FrontendResult<(PathBuf, Vec<String>)> {
+        if let Some(cached) = self.repo_tags_cache.get(repo_id) {
+            return Ok(cached.clone());
+        }
+        let cache_root = self
+            .git_session
+            .sync_source_cache_with_options(locator, self.fetch_options)
+            .map_err(FrontendError::from)?;
+        let tags = self
+            .git_session
+            .list_tags(locator, &cache_root)
+            .map_err(FrontendError::from)?;
+        self.repo_tags_cache
+            .insert(repo_id.to_string(), (cache_root.clone(), tags.clone()));
+        Ok((cache_root, tags))
+    }
+
+    fn visit(
+        &mut self,
+        root: &Path,
+        origin_root: &Path,
+        is_root: bool,
+        active_follows: &BTreeMap<String, String>,
+    ) -> FrontendResult<()> {
+        let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        if self
+            .active_stack
+            .iter()
+            .any(|active| active == &canonical_root)
+        {
+            let chain = self
+                .active_stack
+                .iter()
+                .chain(std::iter::once(&canonical_root))
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(" -> ");
+            return Err(FrontendError::new(
+                crate::FrontendErrorKind::InvalidInput,
+                format!("dependency cycle detected while resolving packages: {chain}"),
+            ));
+        }
+        if !self.visited.insert((
+            canonical_root.clone(),
+            origin_root.to_path_buf(),
+            active_follows.clone(),
+        )) {
+            return Ok(());
+        }
+        let build_path = canonical_root.join("build.fol");
+        if !build_path.is_file() {
+            return Ok(());
+        }
+        let metadata = fol_package::parse_package_metadata_from_build(&build_path)
+            .map_err(FrontendError::from)?;
+        self.active_stack.push(canonical_root.clone());
+
+        for dependency in metadata.dependencies {
+            let (base_dir, effective, child_follows) = resolve_effective_dependency(
+                self.root_overrides,
+                origin_root,
+                active_follows,
+                is_root,
+                &canonical_root,
+                &dependency,
+            )?;
+            match effective.source_kind {
+                PackageDependencySourceKind::Local => {
+                    let dep_root = absolute_dependency_root(&base_dir, &effective.target);
+                    if dep_root.join("build.fol").is_file() {
+                        self.visit(&dep_root, origin_root, false, &child_follows)?;
+                    }
+                }
+                PackageDependencySourceKind::PackageStore => {
+                    if let Ok(locator) = fol_package::parse_package_locator(&effective.target) {
+                        if let Ok(loaded) = self.package_session.load_package_from_store(
+                            self.package_store_root,
+                            &locator_use_path_segments(&locator),
+                        ) {
+                            let dep_root = PathBuf::from(loaded.identity.canonical_root);
+                            self.visit(&dep_root, origin_root, false, &child_follows)?;
+                        }
+                    }
+                }
+                PackageDependencySourceKind::Git => {
+                    let locator = dependency_git_locator(&effective)?;
+                    let repo_id = locator
+                        .normalized_git_identity()
+                        .unwrap_or_else(|| locator.raw.clone());
+                    if let Some(fol_package::GitDependencyVersionSelector::Semver(req_raw)) =
+                        &effective.git_version
+                    {
+                        let req = fol_package::SemverReq::parse(req_raw).ok_or_else(|| {
+                            FrontendError::new(
+                                crate::FrontendErrorKind::InvalidInput,
+                                format!(
+                                    "git dependency '{}' has invalid semver requirement '{}'",
+                                    effective.alias, req_raw
+                                ),
+                            )
+                        })?;
+                        let bucket = req.compat_bucket();
+                        let key = (repo_id.clone(), bucket);
+                        self.iter_constraints
+                            .entry(key.clone())
+                            .or_default()
+                            .insert(req);
+                        let (cache_root, tags) =
+                            self.ensure_repo_cache_and_tags(&repo_id, &locator)?;
+                        let sha = if let Some((_, _, existing_sha)) = self.selected.get(&key) {
+                            existing_sha.clone()
+                        } else {
+                            let constraints: Vec<fol_package::SemverReq> =
+                                self.iter_constraints[&key].iter().copied().collect();
+                            let Some((tag, _)) = fol_package::select_mvs_tag(&constraints, &tags)
+                            else {
+                                self.active_stack.pop();
+                                return Err(FrontendError::new(
+                                    crate::FrontendErrorKind::InvalidInput,
+                                    format!(
+                                        "git dependency '{}' ({}) has no tag satisfying semver constraints {:?}",
+                                        effective.alias, repo_id, constraints
+                                    ),
+                                ));
+                            };
+                            self.git_session
+                                .resolve_tag_revision(&locator, &cache_root, &tag)
+                                .map_err(FrontendError::from)?
+                        };
+                        let materialization = self
+                            .git_session
+                            .materialize_revision_with_options(
+                                &locator,
+                                &sha,
+                                self.offline_options(),
+                            )
+                            .map_err(FrontendError::from)?;
+                        self.visit(
+                            &materialization.store_root,
+                            origin_root,
+                            false,
+                            &child_follows,
+                        )?;
+                    } else {
+                        let dep_key = effective.git_locator_string();
+                        let store_root = if let Some((_, cached_store)) =
+                            self.resolved_non_semver.get(&dep_key)
+                        {
+                            cached_store.clone()
+                        } else {
+                            let (cache_root, _) =
+                                self.ensure_repo_cache_and_tags(&repo_id, &locator)?;
+                            let sha = self
+                                .git_session
+                                .resolve_revision(&locator, &cache_root)
+                                .map_err(FrontendError::from)?;
+                            let materialization = self
+                                .git_session
+                                .materialize_revision_with_options(
+                                    &locator,
+                                    &sha,
+                                    self.offline_options(),
+                                )
+                                .map_err(FrontendError::from)?;
+                            self.resolved_non_semver
+                                .insert(dep_key, (sha, materialization.store_root.clone()));
+                            materialization.store_root
+                        };
+                        self.visit(&store_root, origin_root, false, &child_follows)?;
+                    }
+                }
+                PackageDependencySourceKind::Internal => {}
+            }
+        }
+
+        self.active_stack.pop();
+        Ok(())
+    }
+}
+
+fn resolve_mvs_selections(
+    preparation: &FrontendPackagePreparation,
+    root_overrides: &RootResolutionOverrides,
+    package_store_root: &Path,
+    git_session: &fol_package::PackageGitSourceSession,
+    package_session: &mut fol_package::PackageSession,
+    fetch_options: fol_package::PackageGitFetchOptions,
+) -> FrontendResult<MvsResolvedGraph> {
+    let mut ctx = MvsFetchContext {
+        root_overrides,
+        package_store_root,
+        git_session,
+        package_session,
+        fetch_options,
+        repo_tags_cache: BTreeMap::new(),
+        resolved_non_semver: BTreeMap::new(),
+        selected: BTreeMap::new(),
+        iter_constraints: BTreeMap::new(),
+        active_stack: Vec::new(),
+        visited: BTreeSet::new(),
+    };
+
+    for _ in 0..64 {
+        ctx.iter_constraints.clear();
+        ctx.active_stack.clear();
+        ctx.visited.clear();
+
+        for package in &preparation.packages {
+            let canonical =
+                std::fs::canonicalize(&package.root).unwrap_or_else(|_| package.root.clone());
+            ctx.visit(&canonical, &canonical, true, &BTreeMap::new())?;
+        }
+
+        let mut next_selected = BTreeMap::new();
+        for (key, req_set) in &ctx.iter_constraints {
+            let constraints: Vec<fol_package::SemverReq> = req_set.iter().copied().collect();
+            let Some((cache_root, tags)) = ctx.repo_tags_cache.get(&key.0) else {
+                continue;
+            };
+            let Some((tag, version)) = fol_package::select_mvs_tag(&constraints, tags) else {
+                return Err(FrontendError::new(
+                    crate::FrontendErrorKind::InvalidInput,
+                    format!(
+                        "git dependency '{}' has no tag satisfying semver constraints {:?}",
+                        key.0, constraints
+                    ),
+                ));
+            };
+            let locator = fol_package::PackageLocator::git(
+                key.0.clone(),
+                fol_package::PackageGitTransport::Git,
+                key.0.clone(),
+                fol_package::PackageGitSelector::default(),
+            );
+            let sha = ctx
+                .git_session
+                .resolve_tag_revision(&locator, cache_root, &tag)
+                .map_err(FrontendError::from)?;
+            next_selected.insert(key.clone(), (tag, version, sha));
+        }
+
+        if next_selected == ctx.selected {
+            let semver_selections = ctx
+                .selected
+                .into_iter()
+                .map(|(key, (tag, _, sha))| (key, (tag, sha)))
+                .collect();
+            let pinned_non_semver = ctx
+                .resolved_non_semver
+                .into_iter()
+                .map(|(key, (sha, _))| (key, sha))
+                .collect();
+            return Ok(MvsResolvedGraph {
+                semver_selections,
+                pinned_non_semver,
+            });
+        }
+        ctx.selected = next_selected;
+    }
+
+    Err(FrontendError::new(
+        crate::FrontendErrorKind::InvalidInput,
+        "MVS dependency resolution did not converge within 64 iterations",
+    ))
+}
+
+struct ProjectionPass<'a> {
+    workspace: &'a FrontendWorkspace,
+    config: &'a FrontendConfig,
+    package_store_root: &'a Path,
+    git_session: &'a fol_package::PackageGitSourceSession,
+    package_session: &'a mut fol_package::PackageSession,
+    root_overrides: &'a RootResolutionOverrides,
+    existing_lockfile: Option<&'a fol_package::PackageLockfile>,
+    mvs_graph: &'a MvsResolvedGraph,
+    fetch_options: fol_package::PackageGitFetchOptions,
+    active_stack: Vec<PathBuf>,
+    seen_visits: BTreeSet<(String, PathBuf, BTreeMap<String, String>)>,
+    seen_resolved_packages: BTreeSet<String>,
+    resolved_packages: Vec<ResolvedDependencyPackage>,
+    resolved_dependencies: Vec<ResolvedDependencyPackage>,
+    raw_git_lock_entries: Vec<(String, String, fol_package::PackageLockEntry)>,
+    seen_lock_keys: BTreeSet<(String, String, String, String)>,
+    alias_owners: BTreeMap<String, AliasOwner>,
+    seen_git_lock_pairs: BTreeSet<(String, String)>,
+    repaired_materializations: usize,
+    transitive_warnings: BTreeSet<String>,
+}
+
+impl ProjectionPass<'_> {
+    fn visit(
+        &mut self,
+        root: &Path,
+        origin_root: &Path,
+        is_root: bool,
+        active_follows: &BTreeMap<String, String>,
+    ) -> FrontendResult<()> {
+        let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        if self
+            .active_stack
+            .iter()
+            .any(|active| active == &canonical_root)
+        {
+            let chain = self
+                .active_stack
+                .iter()
+                .chain(std::iter::once(&canonical_root))
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(" -> ");
+            return Err(FrontendError::new(
+                crate::FrontendErrorKind::InvalidInput,
+                format!("dependency cycle detected while resolving packages: {chain}"),
+            ));
+        }
+        let canonical_key = canonical_root.to_string_lossy().to_string();
+        if !self.seen_visits.insert((
+            canonical_key.clone(),
+            origin_root.to_path_buf(),
+            active_follows.clone(),
+        )) {
+            return Ok(());
+        }
+
+        let build_path = canonical_root.join("build.fol");
+        let metadata = fol_package::parse_package_metadata_from_build(&build_path)
+            .map_err(FrontendError::from)?;
+        fol_package::parse_package_build(&build_path).map_err(FrontendError::from)?;
+        let parent_id = metadata.name.clone();
+
+        if !is_root && !metadata.overrides.is_empty() {
+            self.transitive_warnings.insert(format!(
+                "ignored {} override_dep declaration(s) in transitive dependency '{}'",
+                metadata.overrides.len(),
+                metadata.name
+            ));
+        }
+
+        if self.seen_resolved_packages.insert(canonical_key) {
+            self.resolved_packages.push(ResolvedDependencyPackage {
+                alias: metadata.name.clone(),
+                root: canonical_root.clone(),
+                name: metadata.name.clone(),
+                version: metadata.version.clone(),
+                source_kind: PackageDependencySourceKind::Local,
+                evaluation_mode: DependencyBuildEvaluationMode::Eager,
+            });
+        }
+
+        self.active_stack.push(canonical_root.clone());
+
+        for dependency in metadata.dependencies {
+            if !is_root && !dependency.follows.is_empty() {
+                self.transitive_warnings.insert(format!(
+                    "ignored follows on '{}' in transitive dependency '{}'",
+                    dependency.alias, metadata.name
+                ));
+            }
+            let (base_dir, effective, child_follows) = resolve_effective_dependency(
+                self.root_overrides,
+                origin_root,
+                active_follows,
+                is_root,
+                &canonical_root,
+                &dependency,
+            )?;
+            match effective.source_kind {
+                fol_package::PackageDependencySourceKind::Local => {
+                    let dependency_root = absolute_dependency_root(&base_dir, &effective.target);
+                    let dependency_build = dependency_root.join("build.fol");
+                    fol_package::parse_package_metadata_from_build(&dependency_build)
+                        .map_err(FrontendError::from)?;
+                    fol_package::parse_package_build(&dependency_build)
+                        .map_err(FrontendError::from)?;
+                    let label = dependency_root.display().to_string();
+                    project_scoped_store_alias(
+                        self.package_store_root,
+                        &mut self.alias_owners,
+                        &parent_id,
+                        &effective.alias,
+                        &dependency_root,
+                        &label,
+                        ProjectionMode::Link,
+                    )?;
+                    self.resolved_dependencies.push(ResolvedDependencyPackage {
+                        alias: effective.alias.clone(),
+                        root: dependency_root.clone(),
+                        name: effective.alias.clone(),
+                        version: String::new(),
+                        source_kind: PackageDependencySourceKind::Local,
+                        evaluation_mode: effective.evaluation_mode,
+                    });
+                    self.visit(&dependency_root, origin_root, false, &child_follows)?;
+                }
+                fol_package::PackageDependencySourceKind::PackageStore => {
+                    let locator = fol_package::parse_package_locator(&effective.target)
+                        .map_err(FrontendError::from)?;
+                    let loaded = self
+                        .package_session
+                        .load_package_from_store(
+                            self.package_store_root,
+                            &locator_use_path_segments(&locator),
+                        )
+                        .map_err(FrontendError::from)?;
+                    let dep_root = PathBuf::from(loaded.identity.canonical_root.clone());
+                    self.resolved_dependencies.push(ResolvedDependencyPackage {
+                        alias: effective.alias.clone(),
+                        root: dep_root.clone(),
+                        name: loaded.identity.display_name.clone(),
+                        version: String::new(),
+                        source_kind: PackageDependencySourceKind::PackageStore,
+                        evaluation_mode: effective.evaluation_mode,
+                    });
+                    self.visit(&dep_root, origin_root, false, &child_follows)?;
+                }
+                fol_package::PackageDependencySourceKind::Git => {
+                    let locator = dependency_git_locator(&effective)?;
+                    let scoped_alias = scoped_lock_alias(&parent_id, &effective.alias);
+                    let dep_locator = effective.git_locator_string();
+                    let (materialization, selected_tag) = if let Some(lockfile) =
+                        self.existing_lockfile
+                    {
+                        let entry = lockfile
+                            .entries
+                            .iter()
+                            .find(|entry| entry.alias == scoped_alias)
+                            .or_else(|| {
+                                lockfile
+                                    .entries
+                                    .iter()
+                                    .find(|entry| entry.alias == effective.alias)
+                            })
+                            .ok_or_else(|| {
+                                lock_mismatch_error(format!(
+                                    "missing git dependency '{}' in fol.lock",
+                                    effective.alias
+                                ))
+                            })?;
+                        if entry.locator != dep_locator {
+                            return Err(lock_mismatch_error(format!(
+                                "git dependency '{}' points to '{}' in build.fol metadata but '{}' in fol.lock",
+                                effective.alias, dep_locator, entry.locator
+                            )));
+                        }
+                        self.seen_git_lock_pairs
+                            .insert((entry.alias.clone(), entry.locator.clone()));
+                        let expected_store_root = fol_package::git_store_path(
+                            self.git_session.store_base_root(),
+                            &locator,
+                            &entry.selected_revision,
+                        );
+                        let was_missing = !expected_store_root.is_dir();
+                        let mat = self
+                            .git_session
+                            .materialize_revision_with_options(
+                                &locator,
+                                &entry.selected_revision,
+                                self.fetch_options,
+                            )
+                            .map_err(FrontendError::from)
+                            .inspect(|_| {
+                                if was_missing {
+                                    self.repaired_materializations += 1;
+                                }
+                            })?;
+                        (mat, entry.selected_tag.clone())
+                    } else if let Some(fol_package::GitDependencyVersionSelector::Semver(req_raw)) =
+                        &effective.git_version
+                    {
+                        let req = fol_package::SemverReq::parse(req_raw).ok_or_else(|| {
+                            FrontendError::new(
+                                crate::FrontendErrorKind::InvalidInput,
+                                format!(
+                                    "git dependency '{}' has invalid semver requirement '{}'",
+                                    effective.alias, req_raw
+                                ),
+                            )
+                        })?;
+                        let repo_id = locator
+                            .normalized_git_identity()
+                            .unwrap_or_else(|| locator.raw.clone());
+                        let (tag, sha) = self
+                            .mvs_graph
+                            .semver_selections
+                            .get(&(repo_id.clone(), req.compat_bucket()))
+                            .cloned()
+                            .ok_or_else(|| {
+                                FrontendError::new(
+                                    crate::FrontendErrorKind::InvalidInput,
+                                    format!(
+                                        "git dependency '{}' ({}) has no MVS selection for '{}'",
+                                        effective.alias, repo_id, req_raw
+                                    ),
+                                )
+                            })?;
+                        let offline = fol_package::PackageGitFetchOptions {
+                            offline: true,
+                            refresh: false,
+                        };
+                        let mat = self
+                            .git_session
+                            .materialize_revision_with_options(&locator, &sha, offline)
+                            .map_err(FrontendError::from)?;
+                        (mat, Some(tag))
+                    } else {
+                        let mat = if let Some(pinned_sha) =
+                            self.mvs_graph.pinned_non_semver.get(&dep_locator)
+                        {
+                            let offline = fol_package::PackageGitFetchOptions {
+                                offline: true,
+                                refresh: false,
+                            };
+                            self.git_session
+                                .materialize_revision_with_options(&locator, pinned_sha, offline)
+                                .map_err(FrontendError::from)?
+                        } else {
+                            self.git_session
+                                .materialize_selected_revision_with_options(
+                                    &locator,
+                                    self.fetch_options,
+                                )
+                                .map_err(FrontendError::from)?
+                        };
+                        let tag = match &effective.git_version {
+                            Some(fol_package::GitDependencyVersionSelector::Tag(tag)) => {
+                                Some(tag.clone())
+                            }
+                            _ => None,
+                        };
+                        (mat, tag)
+                    };
+                    let revision_label = selected_tag.clone().unwrap_or_else(|| {
+                        materialization.selected_revision.chars().take(12).collect()
+                    });
+                    project_scoped_store_alias(
+                        self.package_store_root,
+                        &mut self.alias_owners,
+                        &parent_id,
+                        &effective.alias,
+                        &materialization.store_root,
+                        &revision_label,
+                        ProjectionMode::Copy,
+                    )?;
+                    let loaded = self
+                        .package_session
+                        .load_materialized_package(&materialization.store_root)
+                        .map_err(FrontendError::from)?;
+                    let dep_root = PathBuf::from(loaded.identity.canonical_root.clone());
+                    self.resolved_dependencies.push(ResolvedDependencyPackage {
+                        alias: effective.alias.clone(),
+                        root: dep_root.clone(),
+                        name: loaded.identity.display_name.clone(),
+                        version: String::new(),
+                        source_kind: PackageDependencySourceKind::Git,
+                        evaluation_mode: effective.evaluation_mode,
+                    });
+                    self.visit(&dep_root, origin_root, false, &child_follows)?;
+
+                    let lock_key = (
+                        parent_id.clone(),
+                        effective.alias.clone(),
+                        locator
+                            .normalized_git_identity()
+                            .unwrap_or_else(|| locator.raw.clone()),
+                        materialization.selected_revision.clone(),
+                    );
+                    if self.seen_lock_keys.insert(lock_key) {
+                        self.raw_git_lock_entries.push((
+                            parent_id.clone(),
+                            effective.alias.clone(),
+                            fol_package::PackageLockEntry {
+                                alias: effective.alias.clone(),
+                                source_kind: fol_package::PackageDependencySourceKind::Git,
+                                locator: dep_locator,
+                                selected_revision: materialization.selected_revision.clone(),
+                                selected_tag,
+                                materialized_root: String::new(),
+                            },
+                        ));
+                    }
+                }
+                fol_package::PackageDependencySourceKind::Internal => {
+                    if effective.target != "standard" {
+                        return Err(FrontendError::new(
+                            crate::FrontendErrorKind::InvalidInput,
+                            format!(
+                                "internal dependency '{}' must use target 'standard' (got '{}')",
+                                effective.alias, effective.target
+                            ),
+                        ));
+                    }
+                    let std_root =
+                        crate::roots::std_root(self.config, self.workspace).ok_or_else(|| {
+                            FrontendError::new(
+                                crate::FrontendErrorKind::InvalidInput,
+                                format!(
+                                    "internal dependency '{}' requires bundled std or an explicit --std-root <DIR> override",
+                                    effective.alias
+                                ),
+                            )
+                        })?;
+                    let alias_root = project_scoped_store_alias(
+                        self.package_store_root,
+                        &mut self.alias_owners,
+                        &parent_id,
+                        &effective.alias,
+                        &std_root,
+                        "standard",
+                        ProjectionMode::Copy,
+                    )?;
+                    let loaded = self
+                        .package_session
+                        .load_materialized_package(&alias_root)
+                        .map_err(FrontendError::from)?;
+                    let dep_root = PathBuf::from(loaded.identity.canonical_root.clone());
+                    self.resolved_dependencies.push(ResolvedDependencyPackage {
+                        alias: effective.alias.clone(),
+                        root: dep_root.clone(),
+                        name: loaded.identity.display_name.clone(),
+                        version: String::new(),
+                        source_kind: PackageDependencySourceKind::Internal,
+                        evaluation_mode: effective.evaluation_mode,
+                    });
+                    self.visit(&dep_root, origin_root, false, &child_follows)?;
+                }
+            }
+        }
+
+        self.active_stack.pop();
+        Ok(())
+    }
+}
+
 fn resolve_workspace_fetch(
     workspace: &FrontendWorkspace,
     config: &FrontendConfig,
@@ -788,243 +1725,80 @@ fn resolve_workspace_fetch(
         fol_package::PackageGitSourceSession::new(workspace.git_cache_root.clone(), git_store_root);
     let mut package_session =
         fol_package::PackageSession::with_config(preparation.package_config.clone());
-    let mut queued_roots = preparation
-        .packages
-        .iter()
-        .map(|package| package.root.clone())
-        .collect::<Vec<_>>();
-    let mut seen_roots = BTreeSet::new();
-    let mut resolved_packages = Vec::new();
-    let mut resolved_dependencies = Vec::new();
-    let mut raw_git_lock_entries: Vec<(String, String, fol_package::PackageLockEntry)> = Vec::new();
-    let mut seen_lock_keys = BTreeSet::new();
-    let mut alias_owners: BTreeMap<String, AliasOwner> = BTreeMap::new();
+    let root_overrides = collect_root_resolution_overrides(workspace, config)?;
+    let fetch_options = fol_package::PackageGitFetchOptions {
+        offline: config.offline_fetch,
+        refresh: config.refresh_fetch,
+    };
     let existing_lockfile = if config.locked_fetch {
         Some(load_existing_lockfile(workspace)?)
     } else {
         None
     };
-    let mut seen_git_lock_pairs: BTreeSet<(String, String)> = BTreeSet::new();
-    let fetch_options = fol_package::PackageGitFetchOptions {
-        offline: config.offline_fetch,
-        refresh: config.refresh_fetch,
+    let mvs_graph = if existing_lockfile.is_none() {
+        resolve_mvs_selections(
+            &preparation,
+            &root_overrides,
+            &package_store_root,
+            &git_session,
+            &mut package_session,
+            fetch_options,
+        )?
+    } else {
+        MvsResolvedGraph {
+            semver_selections: BTreeMap::new(),
+            pinned_non_semver: BTreeMap::new(),
+        }
     };
-    let mut repaired_materializations = 0usize;
 
-    while let Some(root) = queued_roots.pop() {
-        let canonical_root = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
-        let canonical_key = canonical_root.to_string_lossy().to_string();
-        if !seen_roots.insert(canonical_key) {
-            continue;
-        }
+    let mut pass = ProjectionPass {
+        workspace,
+        config,
+        package_store_root: &package_store_root,
+        git_session: &git_session,
+        package_session: &mut package_session,
+        root_overrides: &root_overrides,
+        existing_lockfile: existing_lockfile.as_ref(),
+        mvs_graph: &mvs_graph,
+        fetch_options,
+        active_stack: Vec::new(),
+        seen_visits: BTreeSet::new(),
+        seen_resolved_packages: BTreeSet::new(),
+        resolved_packages: Vec::new(),
+        resolved_dependencies: Vec::new(),
+        raw_git_lock_entries: Vec::new(),
+        seen_lock_keys: BTreeSet::new(),
+        alias_owners: BTreeMap::new(),
+        seen_git_lock_pairs: BTreeSet::new(),
+        repaired_materializations: 0,
+        transitive_warnings: BTreeSet::new(),
+    };
 
-        let build_path = canonical_root.join("build.fol");
-        let metadata = fol_package::parse_package_metadata_from_build(&build_path)
-            .map_err(FrontendError::from)?;
-        fol_package::parse_package_build(&build_path).map_err(FrontendError::from)?;
-        let parent_id = metadata.name.clone();
-
-        resolved_packages.push(ResolvedDependencyPackage {
-            alias: metadata.name.clone(),
-            root: canonical_root.clone(),
-            name: metadata.name.clone(),
-            version: metadata.version.clone(),
-            source_kind: PackageDependencySourceKind::Local,
-            evaluation_mode: DependencyBuildEvaluationMode::Eager,
-        });
-
-        for dependency in metadata.dependencies {
-            match dependency.source_kind {
-                fol_package::PackageDependencySourceKind::Local => {
-                    let dependency_root =
-                        absolute_dependency_root(&canonical_root, &dependency.target);
-                    let dependency_build = dependency_root.join("build.fol");
-                    fol_package::parse_package_metadata_from_build(&dependency_build)
-                        .map_err(FrontendError::from)?;
-                    fol_package::parse_package_build(&dependency_build)
-                        .map_err(FrontendError::from)?;
-                    project_scoped_store_alias(
-                        &package_store_root,
-                        &mut alias_owners,
-                        &parent_id,
-                        &dependency.alias,
-                        &dependency_root,
-                        ProjectionMode::Link,
-                    )?;
-                    resolved_dependencies.push(ResolvedDependencyPackage {
-                        alias: dependency.alias.clone(),
-                        root: dependency_root.clone(),
-                        name: dependency.alias.clone(),
-                        version: String::new(),
-                        source_kind: PackageDependencySourceKind::Local,
-                        evaluation_mode: dependency.evaluation_mode,
-                    });
-                    queued_roots.push(dependency_root);
-                }
-                fol_package::PackageDependencySourceKind::PackageStore => {
-                    let locator = fol_package::parse_package_locator(&dependency.target)
-                        .map_err(FrontendError::from)?;
-                    let loaded = package_session
-                        .load_package_from_store(
-                            &package_store_root,
-                            &locator_use_path_segments(&locator),
-                        )
-                        .map_err(FrontendError::from)?;
-                    resolved_dependencies.push(ResolvedDependencyPackage {
-                        alias: dependency.alias.clone(),
-                        root: PathBuf::from(loaded.identity.canonical_root.clone()),
-                        name: loaded.identity.display_name.clone(),
-                        version: String::new(),
-                        source_kind: PackageDependencySourceKind::PackageStore,
-                        evaluation_mode: dependency.evaluation_mode,
-                    });
-                    queued_roots.push(PathBuf::from(loaded.identity.canonical_root));
-                }
-                fol_package::PackageDependencySourceKind::Git => {
-                    let locator = dependency_git_locator(&dependency)?;
-                    let scoped_alias = scoped_lock_alias(&parent_id, &dependency.alias);
-                    let dep_locator = dependency.git_locator_string();
-                    let materialization = if let Some(lockfile) = &existing_lockfile {
-                        let entry = lockfile
-                            .entries
-                            .iter()
-                            .find(|entry| entry.alias == scoped_alias)
-                            .or_else(|| {
-                                lockfile
-                                    .entries
-                                    .iter()
-                                    .find(|entry| entry.alias == dependency.alias)
-                            })
-                            .ok_or_else(|| {
-                                lock_mismatch_error(format!(
-                                    "missing git dependency '{}' in fol.lock",
-                                    dependency.alias
-                                ))
-                            })?;
-                        if entry.locator != dep_locator {
-                            return Err(lock_mismatch_error(format!(
-                                "git dependency '{}' points to '{}' in build.fol metadata but '{}' in fol.lock",
-                                dependency.alias, dep_locator, entry.locator
-                            )));
-                        }
-                        seen_git_lock_pairs.insert((entry.alias.clone(), entry.locator.clone()));
-                        let was_missing = !Path::new(&entry.materialized_root).is_dir();
-                        git_session
-                            .materialize_revision_with_options(
-                                &locator,
-                                &entry.selected_revision,
-                                fetch_options,
-                            )
-                            .map_err(FrontendError::from)
-                            .inspect(|_| {
-                                if was_missing {
-                                    repaired_materializations += 1;
-                                }
-                            })?
-                    } else {
-                        git_session
-                            .materialize_selected_revision_with_options(&locator, fetch_options)
-                            .map_err(FrontendError::from)?
-                    };
-                    project_scoped_store_alias(
-                        &package_store_root,
-                        &mut alias_owners,
-                        &parent_id,
-                        &dependency.alias,
-                        &materialization.store_root,
-                        ProjectionMode::Copy,
-                    )?;
-                    let loaded = package_session
-                        .load_materialized_package(&materialization.store_root)
-                        .map_err(FrontendError::from)?;
-                    resolved_dependencies.push(ResolvedDependencyPackage {
-                        alias: dependency.alias.clone(),
-                        root: PathBuf::from(loaded.identity.canonical_root.clone()),
-                        name: loaded.identity.display_name.clone(),
-                        version: String::new(),
-                        source_kind: PackageDependencySourceKind::Git,
-                        evaluation_mode: dependency.evaluation_mode,
-                    });
-                    queued_roots.push(PathBuf::from(loaded.identity.canonical_root.clone()));
-
-                    let lock_key = (
-                        parent_id.clone(),
-                        dependency.alias.clone(),
-                        locator
-                            .normalized_git_identity()
-                            .unwrap_or_else(|| locator.raw.clone()),
-                        materialization.selected_revision.clone(),
-                    );
-                    if seen_lock_keys.insert(lock_key) {
-                        raw_git_lock_entries.push((
-                            parent_id.clone(),
-                            dependency.alias.clone(),
-                            fol_package::PackageLockEntry {
-                                alias: dependency.alias.clone(),
-                                source_kind: fol_package::PackageDependencySourceKind::Git,
-                                locator: dep_locator,
-                                selected_revision: materialization.selected_revision.clone(),
-                                materialized_root: materialization
-                                    .store_root
-                                    .to_string_lossy()
-                                    .to_string(),
-                            },
-                        ));
-                    }
-                }
-                fol_package::PackageDependencySourceKind::Internal => {
-                    if dependency.target != "standard" {
-                        return Err(FrontendError::new(
-                            crate::FrontendErrorKind::InvalidInput,
-                            format!(
-                                "internal dependency '{}' must use target 'standard' (got '{}')",
-                                dependency.alias, dependency.target
-                            ),
-                        ));
-                    }
-                    let std_root = crate::roots::std_root(config, workspace).ok_or_else(|| {
-                        FrontendError::new(
-                            crate::FrontendErrorKind::InvalidInput,
-                            format!(
-                                "internal dependency '{}' requires bundled std or an explicit --std-root <DIR> override",
-                                dependency.alias
-                            ),
-                        )
-                    })?;
-                    let alias_root = project_scoped_store_alias(
-                        &package_store_root,
-                        &mut alias_owners,
-                        &parent_id,
-                        &dependency.alias,
-                        &std_root,
-                        ProjectionMode::Copy,
-                    )?;
-                    let loaded = package_session
-                        .load_materialized_package(&alias_root)
-                        .map_err(FrontendError::from)?;
-                    resolved_dependencies.push(ResolvedDependencyPackage {
-                        alias: dependency.alias.clone(),
-                        root: PathBuf::from(loaded.identity.canonical_root.clone()),
-                        name: loaded.identity.display_name.clone(),
-                        version: String::new(),
-                        source_kind: PackageDependencySourceKind::Internal,
-                        evaluation_mode: dependency.evaluation_mode,
-                    });
-                    queued_roots.push(PathBuf::from(loaded.identity.canonical_root));
-                }
-            }
-        }
+    for package in &preparation.packages {
+        let canonical =
+            std::fs::canonicalize(&package.root).unwrap_or_else(|_| package.root.clone());
+        pass.visit(&canonical, &canonical, true, &BTreeMap::new())?;
     }
 
-    for (alias, owner) in &alias_owners {
+    let mut collision_warnings = Vec::new();
+    for (alias, owner) in &pass.alias_owners {
         if owner.collided {
             let unscoped = package_store_root.join(alias);
             remove_store_slot_if_safe(&unscoped, &[owner.target.as_path()])?;
+            let mut pairs = owner.parent_labels.clone();
+            pairs.sort();
+            pairs.dedup();
+            let details = pairs
+                .iter()
+                .map(|(parent, rev)| format!("{parent} -> {rev}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            collision_warnings.push(format!("{alias} split: {details}"));
         }
     }
 
     let mut locators_by_alias: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (_, alias, entry) in &raw_git_lock_entries {
+    for (_, alias, entry) in &pass.raw_git_lock_entries {
         locators_by_alias
             .entry(alias.clone())
             .or_default()
@@ -1032,7 +1806,7 @@ fn resolve_workspace_fetch(
     }
     let mut git_lock_entries: Vec<fol_package::PackageLockEntry> = Vec::new();
     let mut emitted_keys: BTreeSet<(String, String, String)> = BTreeSet::new();
-    for (parent, alias, mut entry) in raw_git_lock_entries {
+    for (parent, alias, mut entry) in pass.raw_git_lock_entries {
         if locators_by_alias
             .get(&alias)
             .is_some_and(|targets| targets.len() > 1)
@@ -1061,12 +1835,17 @@ fn resolve_workspace_fetch(
             .iter()
             .map(|entry| (entry.alias.clone(), entry.locator.clone()))
             .collect::<BTreeSet<_>>();
-        if existing_pairs != seen_git_lock_pairs {
+        if existing_pairs != pass.seen_git_lock_pairs {
             return Err(lock_mismatch_error(
                 "build.fol git dependencies do not match the aliases pinned in fol.lock",
             ));
         }
     }
+
+    let resolved_packages = pass.resolved_packages;
+    let resolved_dependencies = pass.resolved_dependencies;
+    let repaired_materializations = pass.repaired_materializations;
+    let transitive_warnings = pass.transitive_warnings.into_iter().collect();
 
     Ok(FetchResolution {
         preparation,
@@ -1076,6 +1855,8 @@ fn resolve_workspace_fetch(
         lockfile_path: lockfile_path(workspace),
         package_store_root,
         repaired_materializations,
+        collision_warnings,
+        transitive_warnings,
     })
 }
 
@@ -1149,9 +1930,15 @@ fn prune_stale_git_materializations(
     let live_roots = lockfile
         .entries
         .iter()
-        .map(|entry| {
-            std::fs::canonicalize(&entry.materialized_root)
-                .unwrap_or_else(|_| PathBuf::from(&entry.materialized_root))
+        .filter_map(|entry| {
+            let base_locator = entry
+                .locator
+                .split_once('#')
+                .map_or(entry.locator.as_str(), |(base, _)| base);
+            let locator = fol_package::parse_package_locator(base_locator).ok()?;
+            let path =
+                fol_package::git_store_path(&git_store_root, &locator, &entry.selected_revision);
+            Some(std::fs::canonicalize(&path).unwrap_or(path))
         })
         .collect::<BTreeSet<_>>();
     let mut removed = 0usize;
@@ -1844,6 +2631,7 @@ mod tests {
                 source_kind: fol_package::PackageDependencySourceKind::Git,
                 locator: locator.to_string(),
                 selected_revision: revision.to_string(),
+                selected_tag: None,
                 materialized_root: mat_root.to_string(),
             }]);
             let err = super::write_package_lockfile(&lock_path, &lockfile)
@@ -1865,7 +2653,8 @@ mod tests {
             source_kind: fol_package::PackageDependencySourceKind::Git,
             locator: "git+https://example.com/a".to_string(),
             selected_revision: "deadbeef".to_string(),
-            materialized_root: "/tmp/a".to_string(),
+            selected_tag: None,
+            materialized_root: String::new(),
         }]);
         super::write_package_lockfile(&lock_path, &valid)
             .expect("valid lockfile should write cleanly");

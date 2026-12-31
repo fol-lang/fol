@@ -97,7 +97,8 @@ impl PackageGitSourceSession {
         };
         let uses_default = git.selector.rev.is_none()
             && git.selector.tag.is_none()
-            && git.selector.branch.is_none();
+            && git.selector.branch.is_none()
+            && git.selector.semver.is_none();
 
         let cache_root = git_cache_path(&self.cache_base_root, locator);
         let _lock = RepositoryLock::acquire(&cache_root, locator)?;
@@ -176,6 +177,42 @@ impl PackageGitSourceSession {
         Ok(cache_root)
     }
 
+    pub fn list_tags(
+        &self,
+        locator: &PackageLocator,
+        cache_root: &Path,
+    ) -> Result<Vec<String>, PackageError> {
+        let raw = run_git_capture(
+            Some(cache_root),
+            &["tag", "-l"],
+            locator,
+            "list repository tags",
+        )?;
+        Ok(raw
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect())
+    }
+
+    pub fn resolve_tag_revision(
+        &self,
+        locator: &PackageLocator,
+        cache_root: &Path,
+        tag: &str,
+    ) -> Result<String, PackageError> {
+        validate_git_ref_arg("tag", tag, locator)?;
+        let spec = format!("refs/tags/{tag}^{{commit}}");
+        run_git_capture(
+            Some(cache_root),
+            &["rev-parse", "--verify", "--end-of-options", spec.as_str()],
+            locator,
+            "resolve tag revision",
+        )
+        .map(|value| value.trim().to_string())
+    }
+
     pub fn resolve_revision(
         &self,
         locator: &PackageLocator,
@@ -190,6 +227,28 @@ impl PackageGitSourceSession {
                 ),
             )
         })?;
+        if let Some(semver_raw) = &git.selector.semver {
+            let req = crate::SemverReq::parse(semver_raw).ok_or_else(|| {
+                PackageError::new(
+                    PackageErrorKind::InvalidInput,
+                    format!(
+                        "git dependency '{}' has invalid semver requirement '{}'",
+                        locator.raw, semver_raw
+                    ),
+                )
+            })?;
+            let tags = self.list_tags(locator, cache_root)?;
+            let Some((tag, _)) = crate::select_mvs_tag(&[req], &tags) else {
+                return Err(PackageError::new(
+                    PackageErrorKind::InvalidInput,
+                    format!(
+                        "git dependency '{}' has no tag matching semver constraint '{}'",
+                        locator.raw, semver_raw
+                    ),
+                ));
+            };
+            return self.resolve_tag_revision(locator, cache_root, &tag);
+        }
         let spec = if let Some(rev) = &git.selector.rev {
             validate_git_ref_arg("rev", rev, locator)?;
             format!("{rev}^{{commit}}")
@@ -545,6 +604,7 @@ mod tests {
                 branch: None,
                 tag: Some("v1".to_string()),
                 rev: None,
+                semver: None,
                 hash: None,
             },
         );
@@ -779,6 +839,7 @@ mod tests {
                 branch: Some("main".to_string()),
                 tag: None,
                 rev: None,
+                semver: None,
                 hash: Some(expected_revision.clone()),
             },
         );
@@ -808,6 +869,7 @@ mod tests {
                 branch: None,
                 tag: Some("v0.1.0".to_string()),
                 rev: None,
+                semver: None,
                 hash: None,
             },
         );
@@ -836,6 +898,7 @@ mod tests {
                 branch: Some("main".to_string()),
                 tag: None,
                 rev: None,
+                semver: None,
                 hash: Some("deadbeef".to_string()),
             },
         );

@@ -31,6 +31,7 @@ pub struct PackageLockEntry {
     pub source_kind: PackageDependencySourceKind,
     pub locator: String,
     pub selected_revision: String,
+    pub selected_tag: Option<String>,
     pub materialized_root: String,
 }
 
@@ -51,7 +52,9 @@ impl PackageLockfile {
             fnv1a_str(&mut hash, source_kind_label(entry.source_kind));
             fnv1a_str(&mut hash, &entry.locator);
             fnv1a_str(&mut hash, &entry.selected_revision);
-            fnv1a_str(&mut hash, &entry.materialized_root);
+            if let Some(tag) = &entry.selected_tag {
+                fnv1a_str(&mut hash, tag);
+            }
         }
         format!("{hash:016x}")
     }
@@ -63,7 +66,7 @@ impl Hash for PackageLockEntry {
         self.source_kind.hash(state);
         self.locator.hash(state);
         self.selected_revision.hash(state);
-        self.materialized_root.hash(state);
+        self.selected_tag.hash(state);
     }
 }
 
@@ -82,6 +85,9 @@ pub fn validate_package_lockfile(lockfile: &PackageLockfile) -> Result<(), Packa
         reject_lockfile_newlines("alias", &entry.alias)?;
         reject_lockfile_newlines("locator", &entry.locator)?;
         reject_lockfile_newlines("revision", &entry.selected_revision)?;
+        if let Some(tag) = &entry.selected_tag {
+            reject_lockfile_newlines("tag", tag)?;
+        }
         reject_lockfile_newlines("root", &entry.materialized_root)?;
     }
     Ok(())
@@ -111,9 +117,11 @@ pub fn render_package_lockfile(lockfile: &PackageLockfile) -> String {
         rendered.push_str("  revision: ");
         rendered.push_str(&sanitize_single_line(&entry.selected_revision));
         rendered.push('\n');
-        rendered.push_str("  root: ");
-        rendered.push_str(&sanitize_single_line(&entry.materialized_root));
-        rendered.push('\n');
+        if let Some(tag) = &entry.selected_tag {
+            rendered.push_str("  tag: ");
+            rendered.push_str(&sanitize_single_line(tag));
+            rendered.push('\n');
+        }
     }
     rendered
 }
@@ -214,7 +222,9 @@ impl LockReader {
         let field = line
             .strip_prefix("  ")
             .and_then(|field| field.split_once(": "))
-            .filter(|(name, _)| matches!(*name, "source" | "locator" | "revision" | "root"));
+            .filter(|(name, _)| {
+                matches!(*name, "source" | "locator" | "revision" | "tag" | "root")
+            });
         let Some((name, value)) = field else {
             return Err(format!("lockfile contains an unrecognized line '{line}'"));
         };
@@ -227,6 +237,7 @@ impl LockReader {
             "source" => &mut entry.source,
             "locator" => &mut entry.locator,
             "revision" => &mut entry.selected_revision,
+            "tag" => &mut entry.selected_tag,
             _ => &mut entry.materialized_root,
         };
         if slot.is_some() {
@@ -269,6 +280,7 @@ struct PendingLockEntry {
     source: Option<String>,
     locator: Option<String>,
     selected_revision: Option<String>,
+    selected_tag: Option<String>,
     materialized_root: Option<String>,
 }
 
@@ -282,7 +294,8 @@ impl PendingLockEntry {
             source_kind: parse_source_kind(&present("source", self.source)?)?,
             locator: present("locator", self.locator)?,
             selected_revision: present("revision", self.selected_revision)?,
-            materialized_root: present("root", self.materialized_root)?,
+            selected_tag: self.selected_tag,
+            materialized_root: self.materialized_root.unwrap_or_default(),
         })
     }
 }
@@ -319,8 +332,8 @@ mod tests {
             source_kind: PackageDependencySourceKind::Git,
             locator: "https://github.com/bresilla/logtiny.git".to_string(),
             selected_revision: "abc123def456".to_string(),
-            materialized_root: ".fol/pkg/git/github.com/bresilla/logtiny/rev_abc123def456"
-                .to_string(),
+            selected_tag: None,
+            materialized_root: String::new(),
         }])
     }
 
@@ -330,8 +343,25 @@ mod tests {
 
         assert_eq!(
             rendered,
-            "version: 1\n- alias: logtiny\n  source: git\n  locator: https://github.com/bresilla/logtiny.git\n  revision: abc123def456\n  root: .fol/pkg/git/github.com/bresilla/logtiny/rev_abc123def456\n"
+            "version: 1\n- alias: logtiny\n  source: git\n  locator: https://github.com/bresilla/logtiny.git\n  revision: abc123def456\n"
         );
+        assert!(!rendered.contains("root:"));
+    }
+
+    #[test]
+    fn package_lockfile_accepts_legacy_root_field_and_optional_tag() {
+        let legacy = "version: 1\n- alias: logtiny\n  source: git\n  locator: https://github.com/bresilla/logtiny.git\n  revision: abc123def456\n  tag: v0.1.2\n  root: /tmp/machine-local/rev_abc123def456\n";
+        let parsed =
+            parse_package_lockfile(legacy).expect("legacy lockfile with root should parse");
+        assert_eq!(parsed.entries.len(), 1);
+        assert_eq!(parsed.entries[0].selected_tag.as_deref(), Some("v0.1.2"));
+        assert_eq!(
+            parsed.entries[0].materialized_root,
+            "/tmp/machine-local/rev_abc123def456"
+        );
+        let rerendered = render_package_lockfile(&parsed);
+        assert!(!rerendered.contains("root:"));
+        assert!(rerendered.contains("  tag: v0.1.2\n"));
     }
 
     #[test]
@@ -386,11 +416,13 @@ mod tests {
     #[test]
     fn package_lockfile_rejects_missing_fields() {
         let error = parse_package_lockfile(
-            "version: 1\n- alias: logtiny\n  source: git\n  locator: https://github.com/bresilla/logtiny.git\n  revision: abc123\n",
+            "version: 1\n- alias: logtiny\n  source: git\n  locator: https://github.com/bresilla/logtiny.git\n",
         )
         .expect_err("missing fields should fail");
 
-        assert!(error.message().contains("missing required field 'root'"));
+        assert!(error
+            .message()
+            .contains("missing required field 'revision'"));
     }
 
     #[test]
@@ -401,8 +433,8 @@ mod tests {
             locator: "git+https://github.com/bresilla/logtiny.git#tag:v0.1.2#hash:f49abfa1038f"
                 .to_string(),
             selected_revision: "f49abfa1038f0f5a3a2e09b9b3dd533182551006".to_string(),
-            materialized_root: ".fol/pkg/git/github.com/bresilla/logtiny/rev_f49abfa1038f0f5a3a2e09b9b3dd533182551006"
-                .to_string(),
+            selected_tag: Some("v0.1.2".to_string()),
+            materialized_root: String::new(),
         }]);
 
         let rendered = render_package_lockfile(&lockfile);
@@ -410,6 +442,8 @@ mod tests {
             .expect("structured git lockfile locator should roundtrip");
 
         assert!(rendered.contains("#tag:v0.1.2#hash:f49abfa1038f"));
+        assert!(rendered.contains("  tag: v0.1.2\n"));
+        assert!(!rendered.contains("root:"));
         assert_eq!(reparsed, lockfile);
     }
 
@@ -420,6 +454,7 @@ mod tests {
             source_kind: PackageDependencySourceKind::Git,
             locator: "https://github.com/a/b.git".to_string(),
             selected_revision: "abc".to_string(),
+            selected_tag: None,
             materialized_root: ".fol/pkg/b".to_string(),
         }]);
         assert!(super::try_render_package_lockfile(&bad).is_err());

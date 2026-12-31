@@ -7,11 +7,39 @@ pub enum GitDependencyVersionSelector {
     Branch(String),
     Tag(String),
     Commit(String),
+    Semver(String),
+}
+
+fn is_valid_semver_requirement(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let rest = trimmed
+        .strip_prefix(">=")
+        .or_else(|| trimmed.strip_prefix('^'))
+        .or_else(|| trimmed.strip_prefix('~'))
+        .or_else(|| trimmed.strip_prefix('='))
+        .unwrap_or(trimmed)
+        .trim();
+    let version = rest.strip_prefix('v').unwrap_or(rest);
+    let mut parts = version.split('.');
+    let (Some(major), Some(minor), Some(patch), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    [major, minor, patch].iter().all(|part| {
+        !part.is_empty()
+            && part.chars().all(|ch| ch.is_ascii_digit())
+            && part.parse::<u64>().is_ok()
+    })
 }
 
 impl GitDependencyVersionSelector {
     pub fn parse(raw: &str) -> Option<Self> {
-        let (kind, value) = raw.split_once(':')?;
+        let trimmed = raw.trim();
+        if trimmed.starts_with('^') || trimmed.starts_with('~') || trimmed.starts_with(">=") {
+            return is_valid_semver_requirement(trimmed).then(|| Self::Semver(trimmed.to_string()));
+        }
+        let (kind, value) = trimmed.split_once(':')?;
         let value = value.trim();
         if value.is_empty() {
             return None;
@@ -20,6 +48,7 @@ impl GitDependencyVersionSelector {
             "branch" => Some(Self::Branch(value.to_string())),
             "tag" => Some(Self::Tag(value.to_string())),
             "commit" => Some(Self::Commit(value.to_string())),
+            "semver" => is_valid_semver_requirement(value).then(|| Self::Semver(value.to_string())),
             _ => None,
         }
     }
@@ -29,6 +58,7 @@ impl GitDependencyVersionSelector {
             Self::Branch(value) => format!("branch:{value}"),
             Self::Tag(value) => format!("tag:{value}"),
             Self::Commit(value) => format!("commit:{value}"),
+            Self::Semver(value) => format!("semver:{value}"),
         }
     }
 }
@@ -551,7 +581,17 @@ pub struct DependencyRequest {
     pub evaluation_mode: Option<DependencyBuildEvaluationMode>,
     pub git_version: Option<GitDependencyVersionSelector>,
     pub git_hash: Option<String>,
+    pub follows: BTreeMap<String, String>,
     pub surface: Option<DependencyBuildSurface>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DependencyOverrideRequest {
+    pub match_target: String,
+    pub source_kind: DependencySourceKind,
+    pub target: String,
+    pub git_version: Option<GitDependencyVersionSelector>,
+    pub git_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

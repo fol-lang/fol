@@ -21,6 +21,17 @@ pub struct ExtractedPackageDependencyDecl {
     pub evaluation_mode: DependencyBuildEvaluationMode,
     pub git_version: Option<String>,
     pub git_hash: Option<String>,
+    pub follows: BTreeMap<String, String>,
+    pub origin: Option<SyntaxOrigin>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractedPackageDependencyOverride {
+    pub match_target: String,
+    pub source: String,
+    pub target: String,
+    pub git_version: Option<String>,
+    pub git_hash: Option<String>,
     pub origin: Option<SyntaxOrigin>,
 }
 
@@ -40,6 +51,16 @@ pub struct PackageDependencyDecl {
     pub evaluation_mode: DependencyBuildEvaluationMode,
     pub git_version: Option<fol_build::GitDependencyVersionSelector>,
     pub git_hash: Option<String>,
+    pub follows: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageDependencyOverride {
+    pub match_target: String,
+    pub source_kind: PackageDependencySourceKind,
+    pub target: String,
+    pub git_version: Option<fol_build::GitDependencyVersionSelector>,
+    pub git_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +71,7 @@ pub struct PackageMetadata {
     pub description: Option<String>,
     pub license: Option<String>,
     pub dependencies: Vec<PackageDependencyDecl>,
+    pub overrides: Vec<PackageDependencyOverride>,
 }
 
 impl PackageDependencyDecl {
@@ -72,7 +94,8 @@ pub fn parse_package_metadata_from_build(path: &Path) -> Result<PackageMetadata,
     let parsed = parse_build_package_for_metadata(path)?;
     let fields = extract_package_metadata_fields_from_parsed(path, &parsed)?;
     let dependencies = extract_package_dependencies_from_parsed(path, &parsed)?;
-    materialize_package_metadata_from_build(path, fields, dependencies)
+    let overrides = extract_package_dependency_overrides_from_parsed(path, &parsed)?;
+    materialize_package_metadata_from_build(path, fields, dependencies, overrides)
 }
 
 pub fn extract_package_metadata_fields_from_build(
@@ -139,6 +162,32 @@ fn extract_package_dependencies_from_parsed(
         &mut dependencies,
     )?;
     Ok(dependencies)
+}
+
+fn extract_package_dependency_overrides_from_parsed(
+    path: &Path,
+    parsed: &ParsedPackage,
+) -> Result<Vec<ExtractedPackageDependencyOverride>, PackageError> {
+    let build_body = canonical_build_body(parsed).ok_or_else(|| {
+        PackageError::new(
+            PackageErrorKind::InvalidInput,
+            format!(
+                "build.fol '{}' must declare exactly one canonical `pro[] build(): non` entry",
+                path.display()
+            ),
+        )
+    })?;
+    let mut overrides = Vec::new();
+    let mut build_aliases = BTreeSet::new();
+    let mut string_bindings = BTreeMap::new();
+    collect_dependency_overrides(
+        build_body,
+        parsed,
+        &mut build_aliases,
+        &mut string_bindings,
+        &mut overrides,
+    )?;
+    Ok(overrides)
 }
 
 fn parse_build_package_for_metadata(path: &Path) -> Result<ParsedPackage, PackageError> {
@@ -333,7 +382,54 @@ fn collect_dependency_decls(
                 let mut evaluation_mode = DependencyBuildEvaluationMode::Eager;
                 let mut git_version = None;
                 let mut git_hash = None;
+                let mut follows = BTreeMap::new();
                 for field in record_fields {
+                    if field.name == "follows" {
+                        match &field.value {
+                            AstNode::RecordInit {
+                                fields: follow_fields,
+                                ..
+                            } => {
+                                for follow in follow_fields {
+                                    let Some(target_alias) =
+                                        resolve_string_value(&follow.value, string_bindings)
+                                    else {
+                                        let message = format!(
+                                            "dependency follows '{}' value must be a string literal",
+                                            follow.name
+                                        );
+                                        return Err(match origin.clone() {
+                                            Some(origin) => PackageError::with_origin(
+                                                PackageErrorKind::InvalidInput,
+                                                message,
+                                                origin,
+                                            ),
+                                            None => PackageError::new(
+                                                PackageErrorKind::InvalidInput,
+                                                message,
+                                            ),
+                                        });
+                                    };
+                                    follows.insert(follow.name.clone(), target_alias);
+                                }
+                            }
+                            AstNode::ContainerLiteral { elements, .. } if elements.is_empty() => {}
+                            _ => {
+                                let message = "dependency field 'follows' must be a record";
+                                return Err(match origin.clone() {
+                                    Some(origin) => PackageError::with_origin(
+                                        PackageErrorKind::InvalidInput,
+                                        message,
+                                        origin,
+                                    ),
+                                    None => {
+                                        PackageError::new(PackageErrorKind::InvalidInput, message)
+                                    }
+                                });
+                            }
+                        }
+                        continue;
+                    }
                     let value = resolve_string_value(&field.value, string_bindings);
                     match field.name.as_str() {
                         "alias" => alias = value,
@@ -387,6 +483,7 @@ fn collect_dependency_decls(
                         evaluation_mode,
                         git_version,
                         git_hash,
+                        follows,
                         origin,
                     });
                 }
@@ -445,10 +542,126 @@ fn collect_dependency_decls(
     Ok(())
 }
 
+fn collect_dependency_overrides(
+    nodes: &[AstNode],
+    parsed: &ParsedPackage,
+    build_aliases: &mut BTreeSet<String>,
+    string_bindings: &mut BTreeMap<String, String>,
+    overrides: &mut Vec<ExtractedPackageDependencyOverride>,
+) -> Result<(), PackageError> {
+    for node in nodes {
+        match node {
+            AstNode::VarDecl {
+                name,
+                value: Some(value),
+                ..
+            } => {
+                if is_ambient_build(value) {
+                    build_aliases.insert(name.clone());
+                } else if let Some(literal) = resolve_string_value(value, string_bindings) {
+                    string_bindings.insert(name.clone(), literal);
+                }
+            }
+            AstNode::MethodCall {
+                object,
+                method,
+                args,
+                ..
+            } if method == "override_dep" => {
+                if !is_build_receiver(object, build_aliases) {
+                    continue;
+                }
+                let [AstNode::RecordInit {
+                    syntax_id,
+                    fields: record_fields,
+                    ..
+                }] = &args[..]
+                else {
+                    continue;
+                };
+                let origin = syntax_id.and_then(|id| parsed.syntax_index.origin(id).cloned());
+                let mut match_target = None;
+                let mut source = None;
+                let mut target = None;
+                let mut git_version = None;
+                let mut git_hash = None;
+                for field in record_fields {
+                    let value = resolve_string_value(&field.value, string_bindings);
+                    match field.name.as_str() {
+                        "match_target" => match_target = value,
+                        "source" => source = value,
+                        "target" => target = value,
+                        "version" => git_version = value,
+                        "hash" => git_hash = value,
+                        _ => {}
+                    }
+                }
+                if let (Some(match_target), Some(source), Some(target)) =
+                    (match_target, source, target)
+                {
+                    overrides.push(ExtractedPackageDependencyOverride {
+                        match_target,
+                        source,
+                        target,
+                        git_version,
+                        git_hash,
+                        origin,
+                    });
+                }
+            }
+            AstNode::When { cases, default, .. } => {
+                for case in cases {
+                    if let fol_parser::ast::WhenCase::Case { body, .. } = case {
+                        let mut aliases = build_aliases.clone();
+                        let mut bindings = string_bindings.clone();
+                        collect_dependency_overrides(
+                            body,
+                            parsed,
+                            &mut aliases,
+                            &mut bindings,
+                            overrides,
+                        )?;
+                    }
+                }
+                if let Some(default_body) = default {
+                    let mut aliases = build_aliases.clone();
+                    let mut bindings = string_bindings.clone();
+                    collect_dependency_overrides(
+                        default_body,
+                        parsed,
+                        &mut aliases,
+                        &mut bindings,
+                        overrides,
+                    )?;
+                }
+            }
+            AstNode::Loop { body, .. } | AstNode::Dfr { body, .. } => {
+                let mut aliases = build_aliases.clone();
+                let mut bindings = string_bindings.clone();
+                collect_dependency_overrides(body, parsed, &mut aliases, &mut bindings, overrides)?;
+            }
+            AstNode::Block { statements, .. } => {
+                let mut aliases = build_aliases.clone();
+                let mut bindings = string_bindings.clone();
+                collect_dependency_overrides(
+                    statements,
+                    parsed,
+                    &mut aliases,
+                    &mut bindings,
+                    overrides,
+                )?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn materialize_package_metadata_from_build(
     path: &Path,
     fields: Vec<ExtractedPackageMetadataField>,
     dependencies: Vec<ExtractedPackageDependencyDecl>,
+    overrides: Vec<ExtractedPackageDependencyOverride>,
 ) -> Result<PackageMetadata, PackageError> {
     let supported_fields = BTreeSet::from(["name", "version", "kind", "description", "license"]);
     let mut values = BTreeMap::<String, (String, Option<SyntaxOrigin>)>::new();
@@ -595,13 +808,29 @@ fn materialize_package_metadata_from_build(
             dependency_origin.clone(),
         )?;
         parsed.evaluation_mode = dependency.evaluation_mode;
+        for (dep_alias, root_alias) in &dependency.follows {
+            if !is_valid_package_name(dep_alias) || !is_valid_package_name(root_alias) {
+                return Err(PackageError::with_origin(
+                    PackageErrorKind::InvalidInput,
+                    format!(
+                        "package dependency '{}' in '{}' has invalid follows mapping '{} = \"{}\"'",
+                        parsed.alias,
+                        path.display(),
+                        dep_alias,
+                        root_alias
+                    ),
+                    dependency_origin.clone(),
+                ));
+            }
+        }
+        parsed.follows = dependency.follows;
         parsed.git_version = match dependency.git_version.as_deref() {
             Some(raw) => Some(
                 fol_build::GitDependencyVersionSelector::parse(raw).ok_or_else(|| {
                     PackageError::with_origin(
                         PackageErrorKind::InvalidInput,
                         format!(
-                            "package dependency '{}' in '{}' must use version 'branch:<name>', 'tag:<name>', or 'commit:<sha>' (got '{}')",
+                            "package dependency '{}' in '{}' must use version 'branch:<name>', 'tag:<name>', 'commit:<sha>', or 'semver:<constraint>' (got '{}')",
                             parsed.alias,
                             path.display(),
                             raw
@@ -669,6 +898,129 @@ fn materialize_package_metadata_from_build(
         materialized_deps.push(parsed);
     }
 
+    let mut materialized_overrides = Vec::new();
+    for override_decl in overrides {
+        let override_origin = override_decl
+            .origin
+            .clone()
+            .unwrap_or_else(|| SyntaxOrigin {
+                file: Some(path.to_string_lossy().into_owned().into()),
+                line: 1,
+                column: 1,
+                length: 1,
+            });
+        let match_target = override_decl.match_target.trim().to_string();
+        if match_target.is_empty() {
+            return Err(PackageError::with_origin(
+                PackageErrorKind::InvalidInput,
+                format!(
+                    "package override_dep in '{}' has an empty match_target",
+                    path.display()
+                ),
+                override_origin,
+            ));
+        }
+        let source_kind = match override_decl.source.trim() {
+            "loc" => PackageDependencySourceKind::Local,
+            "pkg" => PackageDependencySourceKind::PackageStore,
+            "git" => PackageDependencySourceKind::Git,
+            "internal" => PackageDependencySourceKind::Internal,
+            other => {
+                return Err(PackageError::with_origin(
+                    PackageErrorKind::InvalidInput,
+                    format!(
+                        "package override_dep in '{}' uses unsupported source '{}'; expected loc, pkg, git, or internal",
+                        path.display(),
+                        other
+                    ),
+                    override_origin,
+                ));
+            }
+        };
+        let target = override_decl.target.trim().to_string();
+        if target.is_empty() {
+            return Err(PackageError::with_origin(
+                PackageErrorKind::InvalidInput,
+                format!(
+                    "package override_dep in '{}' has an empty target",
+                    path.display()
+                ),
+                override_origin,
+            ));
+        }
+        if source_kind == PackageDependencySourceKind::Internal && target != "standard" {
+            return Err(PackageError::with_origin(
+                PackageErrorKind::InvalidInput,
+                format!(
+                    "package override_dep in '{}' may use internal source only with target 'standard'",
+                    path.display()
+                ),
+                override_origin,
+            ));
+        }
+        let git_version = match override_decl.git_version.as_deref() {
+            Some(raw) => {
+                if source_kind != PackageDependencySourceKind::Git {
+                    return Err(PackageError::with_origin(
+                        PackageErrorKind::InvalidInput,
+                        format!(
+                            "package override_dep in '{}' may use 'version' only for git sources",
+                            path.display()
+                        ),
+                        override_origin,
+                    ));
+                }
+                Some(
+                    fol_build::GitDependencyVersionSelector::parse(raw).ok_or_else(|| {
+                        PackageError::with_origin(
+                            PackageErrorKind::InvalidInput,
+                            format!(
+                                "package override_dep in '{}' has invalid version '{}'",
+                                path.display(),
+                                raw
+                            ),
+                            override_origin.clone(),
+                        )
+                    })?,
+                )
+            }
+            None => None,
+        };
+        let git_hash = match override_decl.git_hash {
+            Some(hash) => {
+                if source_kind != PackageDependencySourceKind::Git {
+                    return Err(PackageError::with_origin(
+                        PackageErrorKind::InvalidInput,
+                        format!(
+                            "package override_dep in '{}' may use 'hash' only for git sources",
+                            path.display()
+                        ),
+                        override_origin,
+                    ));
+                }
+                if hash.trim().is_empty() {
+                    return Err(PackageError::with_origin(
+                        PackageErrorKind::InvalidInput,
+                        format!(
+                            "package override_dep in '{}' must not use an empty git hash",
+                            path.display()
+                        ),
+                        override_origin,
+                    ));
+                }
+                Some(hash)
+            }
+            None => None,
+        };
+        materialized_overrides.push(PackageDependencyOverride {
+            match_target,
+            source_kind,
+            target,
+            git_version,
+            git_hash,
+        });
+    }
+
     Ok(PackageMetadata {
         name,
         version,
@@ -688,6 +1040,7 @@ fn materialize_package_metadata_from_build(
             values.remove("license").map(|(value, _)| value),
         )?,
         dependencies: materialized_deps,
+        overrides: materialized_overrides,
     })
 }
 
@@ -790,6 +1143,7 @@ fn parse_dependency_decl(
         evaluation_mode: DependencyBuildEvaluationMode::Eager,
         git_version: None,
         git_hash: None,
+        follows: BTreeMap::new(),
     })
 }
 
@@ -1178,6 +1532,70 @@ mod tests {
         assert!(error
             .message()
             .contains("unsupported dependency evaluation mode"));
+        fs::remove_dir_all(build_path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn metadata_extracts_follows_override_dep_and_semver_selectors() {
+        let build_path = write_build_fixture(
+            "follows_overrides_semver",
+            concat!(
+                "pro[] build(): non = {\n",
+                "    var build = .build();\n",
+                "    build.meta({ name = \"demo\", version = \"0.1.0\" });\n",
+                "    build.add_dep({\n",
+                "        alias = \"libcolr\",\n",
+                "        source = \"git\",\n",
+                "        target = \"git+https://github.com/fol-libs/libcolr.git\",\n",
+                "        version = \"semver:^0.1.0\",\n",
+                "    });\n",
+                "    build.add_dep({\n",
+                "        alias = \"libftui\",\n",
+                "        source = \"git\",\n",
+                "        target = \"git+https://github.com/fol-libs/libftui.git\",\n",
+                "        version = \"^0.2.0\",\n",
+                "        follows = { libcolr = \"libcolr\" },\n",
+                "    });\n",
+                "    build.override_dep({\n",
+                "        match_target = \"git+https://github.com/fol-libs/libcolr.git\",\n",
+                "        source = \"loc\",\n",
+                "        target = \"../libcolr\",\n",
+                "    });\n",
+                "};\n",
+            ),
+        );
+        let metadata = parse_package_metadata_from_build(&build_path)
+            .expect("follows, override_dep, and semver selectors should parse");
+        assert_eq!(metadata.dependencies.len(), 2);
+        assert_eq!(
+            metadata.dependencies[0].git_version,
+            Some(fol_build::GitDependencyVersionSelector::Semver(
+                "^0.1.0".to_string()
+            ))
+        );
+        assert_eq!(
+            metadata.dependencies[1].git_version,
+            Some(fol_build::GitDependencyVersionSelector::Semver(
+                "^0.2.0".to_string()
+            ))
+        );
+        assert_eq!(
+            metadata.dependencies[1]
+                .follows
+                .get("libcolr")
+                .map(String::as_str),
+            Some("libcolr")
+        );
+        assert_eq!(metadata.overrides.len(), 1);
+        assert_eq!(
+            metadata.overrides[0].match_target,
+            "git+https://github.com/fol-libs/libcolr.git"
+        );
+        assert_eq!(
+            metadata.overrides[0].source_kind,
+            PackageDependencySourceKind::Local
+        );
+        assert_eq!(metadata.overrides[0].target, "../libcolr");
         fs::remove_dir_all(build_path.parent().unwrap()).ok();
     }
 }

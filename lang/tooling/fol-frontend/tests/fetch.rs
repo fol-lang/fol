@@ -3,7 +3,7 @@ use fol_frontend::{
     update_workspace_with_config, FrontendConfig, FrontendWorkspace, PackageRoot, WorkspaceRoot,
 };
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 fn semantic_bin_build() -> &'static str {
@@ -313,7 +313,13 @@ fn update_prunes_stale_workspace_local_git_materializations() {
         &fs::read_to_string(root.join("fol.lock")).expect("lockfile should exist"),
     )
     .expect("lockfile should parse");
-    let old_root = PathBuf::from(before.entries[0].materialized_root.clone());
+    let locator = fol_package::parse_package_locator(&format!("git+file://{}", remote.display()))
+        .expect("git locator should parse");
+    let old_root = fol_package::git_store_path(
+        &root.join(".fol/pkg/git"),
+        &locator,
+        &before.entries[0].selected_revision,
+    );
     assert!(old_root.is_dir());
 
     fs::write(remote.join("src/lib.fol"), "var[exp] level: int = 3;\n")
@@ -345,7 +351,13 @@ fn locked_fetch_repairs_missing_pinned_materializations_from_warm_cache() {
         &fs::read_to_string(root.join("fol.lock")).expect("lockfile should exist"),
     )
     .expect("lockfile should parse");
-    let materialized_root = PathBuf::from(lockfile.entries[0].materialized_root.clone());
+    let locator = fol_package::parse_package_locator(&format!("git+file://{}", remote.display()))
+        .expect("git locator should parse");
+    let materialized_root = fol_package::git_store_path(
+        &root.join(".fol/pkg/git"),
+        &locator,
+        &lockfile.entries[0].selected_revision,
+    );
     fs::remove_dir_all(&materialized_root).expect("should remove pinned materialization");
 
     let result = fetch_workspace_with_config(
@@ -737,4 +749,792 @@ fn colliding_workspace_git_aliases_resolve_to_distinct_repos() {
     check_workspace(&workspace).expect(
         "scoped <parent>__<alias> slots must take precedence over an unscoped <alias> slot",
     );
+}
+
+#[test]
+fn diamond_same_tag_unifies_into_single_unscoped_slot_and_typechecks() {
+    let root = temp_root("diamond_same_tag");
+    let leaf = root.join("remote-libzzz");
+    create_tagged_leaf_repo(
+        &leaf,
+        "libzzz",
+        &[(
+            "v0.1.0",
+            "typ[exp] Value: rec = { x: int };\nvar[exp] TAG_VAL: int = 10;\n",
+        )],
+    );
+    let mid = root.join("remote-libyyy");
+    create_mid_repo(&mid, "libyyy", &leaf, "tag:v0.1.0", "");
+
+    let app = root.join("libxxx");
+    create_diamond_root(
+        &app,
+        &format!(
+            concat!(
+                "pro[] build(): non = {{\n",
+                "    var build = .build();\n",
+                "    build.meta({{ name = \"libxxx\", version = \"0.1.0\" }});\n",
+                "    build.add_dep({{ alias = \"libyyy\", source = \"git\", target = \"git+file://{mid}\", version = \"tag:v0.1.0\" }});\n",
+                "    build.add_dep({{ alias = \"libzzz\", source = \"git\", target = \"git+file://{leaf}\", version = \"tag:v0.1.0\" }});\n",
+                "    var graph = build.graph();\n",
+                "    var exe = graph.add_exe({{ name = \"libxxx\", root = \"src/main.fol\" }});\n",
+                "    graph.install(exe);\n",
+                "}};\n",
+            ),
+            mid = mid.display(),
+            leaf = leaf.display(),
+        ),
+    );
+
+    let workspace = git_dep_workspace(&root, &app);
+    let fetched = fetch_workspace(&workspace).expect("same-tag diamond fetch should succeed");
+    assert!(!fetched.summary.contains("warning: dependency split"));
+    assert!(root.join(".fol/pkg/libzzz/src/lib.fol").is_file());
+    assert!(!root.join(".fol/pkg/libxxx__libzzz").exists());
+    assert!(!root.join(".fol/pkg/libyyy__libzzz").exists());
+    let lock_text = fs::read_to_string(root.join("fol.lock")).expect("fol.lock should exist");
+    let parsed = fol_package::parse_package_lockfile(&lock_text).expect("lockfile should parse");
+    assert_eq!(
+        parsed
+            .entries
+            .iter()
+            .filter(|e| e.alias == "libzzz")
+            .count(),
+        1
+    );
+    assert!(!lock_text.contains("root:"));
+    check_workspace(&workspace).expect("same-tag diamond should typecheck cleanly");
+    fs::remove_dir_all(root).ok();
+}
+
+fn create_tagged_leaf_repo(root: &Path, name: &str, tags: &[(&str, &str)]) {
+    fs::create_dir_all(root.join("src")).expect("should create leaf repo");
+    fs::write(root.join("build.fol"), semantic_lib_build(name)).expect("should write leaf build");
+    git(root, &["init", "-b", "main"]);
+    git(root, &["config", "user.name", "FOL"]);
+    git(root, &["config", "user.email", "fol@example.com"]);
+    for (tag, body) in tags {
+        fs::write(root.join("src/lib.fol"), body).expect("should write leaf source");
+        git(root, &["add", "."]);
+        git(root, &["commit", "-m", &format!("release {tag}")]);
+        git(root, &["tag", tag]);
+    }
+}
+
+fn create_mid_repo(
+    root: &Path,
+    name: &str,
+    leaf_repo: &Path,
+    leaf_version: &str,
+    extra_build_lines: &str,
+) {
+    fs::create_dir_all(root.join("src")).expect("should create mid repo");
+    fs::write(
+        root.join("build.fol"),
+        format!(
+            concat!(
+                "pro[] build(): non = {{\n",
+                "    var build = .build();\n",
+                "    build.meta({{ name = \"{name}\", version = \"0.1.0\" }});\n",
+                "    build.add_dep({{\n",
+                "        alias = \"libzzz\",\n",
+                "        source = \"git\",\n",
+                "        target = \"git+file://{leaf}\",\n",
+                "        version = \"{leaf_version}\",\n",
+                "    }});\n",
+                "{extra}",
+                "    var graph = build.graph();\n",
+                "    var lib = graph.add_static_lib({{ name = \"{name}\", root = \"src/lib.fol\" }});\n",
+                "    graph.install(lib);\n",
+                "}};\n",
+            ),
+            name = name,
+            leaf = leaf_repo.display(),
+            leaf_version = leaf_version,
+            extra = extra_build_lines,
+        ),
+    )
+    .expect("should write mid build");
+    fs::write(
+        root.join("src/lib.fol"),
+        concat!(
+            "use libzzz: pkg = {\"libzzz\"};\n",
+            "fun[exp] take(v: libzzz::Value): int = { return v.x + libzzz::TAG_VAL; };\n",
+        ),
+    )
+    .expect("should write mid source");
+    git(root, &["init", "-b", "main"]);
+    git(root, &["config", "user.name", "FOL"]);
+    git(root, &["config", "user.email", "fol@example.com"]);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "initial mid"]);
+    git(root, &["tag", "v0.1.0"]);
+}
+
+fn create_diamond_root(app: &Path, build_source: &str) {
+    fs::create_dir_all(app.join("src")).expect("should create diamond root");
+    fs::write(app.join("build.fol"), build_source).expect("should write diamond root build");
+    fs::write(
+        app.join("src/main.fol"),
+        concat!(
+            "use libyyy: pkg = {\"libyyy\"};\n",
+            "use libzzz: pkg = {\"libzzz\"};\n",
+            "fun[] main(): int = {\n",
+            "    var v: libzzz::Value = { x = 7 };\n",
+            "    return libyyy::take(v);\n",
+            "};\n",
+        ),
+    )
+    .expect("should write diamond root source");
+}
+
+#[test]
+fn diamond_semver_mvs_unifies_compatible_constraints_pins_portable_lockfile_and_typechecks() {
+    let root = temp_root("diamond_semver_mvs");
+    let leaf = root.join("remote-libzzz");
+    create_tagged_leaf_repo(
+        &leaf,
+        "libzzz",
+        &[
+            (
+                "v0.1.0",
+                "typ[exp] Value: rec = { x: int };\nvar[exp] TAG_VAL: int = 10;\n",
+            ),
+            (
+                "v0.1.2",
+                "typ[exp] Value: rec = { x: int };\nvar[exp] TAG_VAL: int = 12;\n",
+            ),
+            (
+                "v0.1.5",
+                "typ[exp] Value: rec = { x: int };\nvar[exp] TAG_VAL: int = 15;\n",
+            ),
+        ],
+    );
+    let mid = root.join("remote-libyyy");
+    create_mid_repo(&mid, "libyyy", &leaf, "^0.1.0", "");
+
+    let app = root.join("libxxx");
+    create_diamond_root(
+        &app,
+        &format!(
+            concat!(
+                "pro[] build(): non = {{\n",
+                "    var build = .build();\n",
+                "    build.meta({{ name = \"libxxx\", version = \"0.1.0\" }});\n",
+                "    build.add_dep({{ alias = \"libyyy\", source = \"git\", target = \"git+file://{mid}\", version = \"tag:v0.1.0\" }});\n",
+                "    build.add_dep({{ alias = \"libzzz\", source = \"git\", target = \"git+file://{leaf}\", version = \"semver:^0.1.2\" }});\n",
+                "    var graph = build.graph();\n",
+                "    var exe = graph.add_exe({{ name = \"libxxx\", root = \"src/main.fol\" }});\n",
+                "    graph.install(exe);\n",
+                "}};\n",
+            ),
+            mid = mid.display(),
+            leaf = leaf.display(),
+        ),
+    );
+
+    let workspace = git_dep_workspace(&root, &app);
+    let fetched = fetch_workspace(&workspace).expect("MVS diamond fetch should succeed");
+    assert!(
+        !fetched.summary.contains("warning: dependency split"),
+        "compatible MVS diamond must not warn about a split: {}",
+        fetched.summary
+    );
+    assert!(root.join(".fol/pkg/libzzz/src/lib.fol").is_file());
+    assert!(
+        fs::read_to_string(root.join(".fol/pkg/libzzz/src/lib.fol"))
+            .unwrap()
+            .contains("TAG_VAL: int = 12"),
+        "Go-style MVS must choose v0.1.2 (highest minimum), not v0.1.5"
+    );
+    assert!(!root.join(".fol/pkg/libxxx__libzzz").exists());
+    assert!(!root.join(".fol/pkg/libyyy__libzzz").exists());
+
+    let lock_text = fs::read_to_string(root.join("fol.lock")).expect("fol.lock should exist");
+    assert!(
+        !lock_text.contains("root:"),
+        "portable fol.lock must omit machine-local root paths:\n{lock_text}"
+    );
+    assert!(
+        lock_text.contains("  tag: v0.1.2\n"),
+        "fol.lock should record the MVS selected tag:\n{lock_text}"
+    );
+
+    check_workspace(&workspace).expect("unified MVS diamond must typecheck libzzz::Value cleanly");
+
+    fetch_workspace_with_config(
+        &workspace,
+        &FrontendConfig {
+            locked_fetch: true,
+            offline_fetch: true,
+            ..FrontendConfig::default()
+        },
+    )
+    .expect("MVS diamond must remain reproducible under --locked --offline");
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn diamond_incompatible_versions_warn_on_fetch_and_emit_typecheck_split_diagnostic() {
+    let root = temp_root("diamond_split_diag");
+    let leaf = root.join("remote-libzzz");
+    create_tagged_leaf_repo(
+        &leaf,
+        "libzzz",
+        &[
+            (
+                "v0.1.0",
+                "typ[exp] Value: rec = { x: int };\nvar[exp] TAG_VAL: int = 10;\n",
+            ),
+            (
+                "v0.2.0",
+                "typ[exp] Value: rec = { x: int };\nvar[exp] TAG_VAL: int = 20;\n",
+            ),
+        ],
+    );
+    let mid = root.join("remote-libyyy");
+    create_mid_repo(&mid, "libyyy", &leaf, "^0.1.0", "");
+
+    let app = root.join("libxxx");
+    create_diamond_root(
+        &app,
+        &format!(
+            concat!(
+                "pro[] build(): non = {{\n",
+                "    var build = .build();\n",
+                "    build.meta({{ name = \"libxxx\", version = \"0.1.0\" }});\n",
+                "    build.add_dep({{ alias = \"libyyy\", source = \"git\", target = \"git+file://{mid}\", version = \"tag:v0.1.0\" }});\n",
+                "    build.add_dep({{ alias = \"libzzz\", source = \"git\", target = \"git+file://{leaf}\", version = \"^0.2.0\" }});\n",
+                "    var graph = build.graph();\n",
+                "    var exe = graph.add_exe({{ name = \"libxxx\", root = \"src/main.fol\" }});\n",
+                "    graph.install(exe);\n",
+                "}};\n",
+            ),
+            mid = mid.display(),
+            leaf = leaf.display(),
+        ),
+    );
+
+    let workspace = git_dep_workspace(&root, &app);
+    let fetched = fetch_workspace(&workspace).expect("split diamond fetch should succeed");
+    assert!(
+        fetched.summary.contains("warning: dependency split")
+            && fetched.summary.contains("libzzz split:")
+            && fetched.summary.contains("libxxx -> v0.2.0")
+            && fetched.summary.contains("libyyy -> v0.1.0"),
+        "fetch summary should warn about split parents and versions: {}",
+        fetched.summary
+    );
+
+    let error = check_workspace(&workspace)
+        .expect_err("split diamond passing libzzz::Value across libyyy::take must fail typecheck");
+    let diag_messages: Vec<&str> = error
+        .diagnostics()
+        .iter()
+        .map(|d| d.message.as_str())
+        .collect();
+    assert!(
+        diag_messages.iter().any(|msg| {
+            msg.contains("both types are 'libzzz::Value'")
+                && msg.contains("two different package roots")
+                && msg.contains("follows")
+                && msg.contains("override_dep")
+        }),
+        "typecheck diagnostic should explain diamond version split, got: {diag_messages:?}"
+    );
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn diamond_root_follows_unifies_conflicting_tags_and_ignores_transitive_overrides() {
+    let root = temp_root("diamond_root_follows");
+    let leaf = root.join("remote-libzzz");
+    create_tagged_leaf_repo(
+        &leaf,
+        "libzzz",
+        &[
+            (
+                "v0.1.0",
+                "typ[exp] Value: rec = { x: int };\nvar[exp] TAG_VAL: int = 10;\n",
+            ),
+            (
+                "v0.2.0",
+                "typ[exp] Value: rec = { x: int };\nvar[exp] TAG_VAL: int = 20;\n",
+            ),
+        ],
+    );
+    let decoy = root.join("remote-decoy");
+    create_tagged_leaf_repo(
+        &decoy,
+        "libzzz",
+        &[(
+            "v0.1.0",
+            "typ[exp] Value: rec = { x: int };\nvar[exp] TAG_VAL: int = 999;\n",
+        )],
+    );
+    let mid = root.join("remote-libyyy");
+    let transitive_override = format!(
+        "    build.override_dep({{ match_target = \"git+file://{}\", source = \"git\", target = \"git+file://{}\", version = \"tag:v0.1.0\" }});\n",
+        leaf.display(),
+        decoy.display(),
+    );
+    create_mid_repo(&mid, "libyyy", &leaf, "tag:v0.1.0", &transitive_override);
+
+    let app = root.join("libxxx");
+    create_diamond_root(
+        &app,
+        &format!(
+            concat!(
+                "pro[] build(): non = {{\n",
+                "    var build = .build();\n",
+                "    build.meta({{ name = \"libxxx\", version = \"0.1.0\" }});\n",
+                "    build.add_dep({{ alias = \"libzzz\", source = \"git\", target = \"git+file://{leaf}\", version = \"tag:v0.2.0\" }});\n",
+                "    build.add_dep({{ alias = \"libyyy\", source = \"git\", target = \"git+file://{mid}\", version = \"tag:v0.1.0\", follows = {{ libzzz = \"libzzz\" }} }});\n",
+                "    var graph = build.graph();\n",
+                "    var exe = graph.add_exe({{ name = \"libxxx\", root = \"src/main.fol\" }});\n",
+                "    graph.install(exe);\n",
+                "}};\n",
+            ),
+            mid = mid.display(),
+            leaf = leaf.display(),
+        ),
+    );
+
+    let workspace = git_dep_workspace(&root, &app);
+    let fetched = fetch_workspace(&workspace).expect("root follows fetch should succeed");
+    assert!(
+        !fetched.summary.contains("warning: dependency split"),
+        "root follows should unify without split warning: {}",
+        fetched.summary
+    );
+    assert!(
+        fetched
+            .summary
+            .contains("ignored 1 override_dep declaration(s) in transitive dependency 'libyyy'"),
+        "fetch summary should warn about ignored transitive override_dep: {}",
+        fetched.summary
+    );
+    assert!(
+        fs::read_to_string(root.join(".fol/pkg/libzzz/src/lib.fol"))
+            .unwrap()
+            .contains("TAG_VAL: int = 20"),
+        "root follows must unify onto v0.2.0 and ignore transitive override_dep"
+    );
+    check_workspace(&workspace).expect("unified follows diamond must typecheck cleanly");
+    fetch_workspace_with_config(
+        &workspace,
+        &FrontendConfig {
+            locked_fetch: true,
+            offline_fetch: true,
+            ..FrontendConfig::default()
+        },
+    )
+    .expect("root follows diamond must succeed under --locked --offline");
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn diamond_root_override_dep_and_workspace_local_yaml_redirect_git_to_local_sibling() {
+    let root = temp_root("diamond_override_and_work_yaml");
+    let leaf = root.join("remote-libzzz");
+    create_tagged_leaf_repo(
+        &leaf,
+        "libzzz",
+        &[(
+            "v0.1.0",
+            "typ[exp] Value: rec = { x: int };\nvar[exp] TAG_VAL: int = 10;\n",
+        )],
+    );
+    let mid = root.join("remote-libyyy");
+    create_mid_repo(&mid, "libyyy", &leaf, "tag:v0.1.0", "");
+
+    let local_leaf = root.join("local-libzzz");
+    fs::create_dir_all(local_leaf.join("src")).unwrap();
+    fs::write(local_leaf.join("build.fol"), semantic_lib_build("libzzz")).unwrap();
+    fs::write(
+        local_leaf.join("src/lib.fol"),
+        "typ[exp] Value: rec = { x: int };\nvar[exp] TAG_VAL: int = 77;\n",
+    )
+    .unwrap();
+
+    // Case 1: build.override_dep redirects git target to local sibling across the diamond.
+    let app = root.join("libxxx");
+    create_diamond_root(
+        &app,
+        &format!(
+            concat!(
+                "pro[] build(): non = {{\n",
+                "    var build = .build();\n",
+                "    build.meta({{ name = \"libxxx\", version = \"0.1.0\" }});\n",
+                "    build.add_dep({{ alias = \"libyyy\", source = \"git\", target = \"git+file://{mid}\", version = \"tag:v0.1.0\" }});\n",
+                "    build.add_dep({{ alias = \"libzzz\", source = \"git\", target = \"git+file://{leaf}\", version = \"tag:v0.1.0\" }});\n",
+                "    build.override_dep({{ match_target = \"git+file://{leaf}\", source = \"loc\", target = \"../local-libzzz\" }});\n",
+                "    var graph = build.graph();\n",
+                "    var exe = graph.add_exe({{ name = \"libxxx\", root = \"src/main.fol\" }});\n",
+                "    graph.install(exe);\n",
+                "}};\n",
+            ),
+            mid = mid.display(),
+            leaf = leaf.display(),
+        ),
+    );
+    let workspace = git_dep_workspace(&root, &app);
+    fetch_workspace(&workspace).expect("override_dep fetch should succeed");
+    assert!(
+        fs::read_to_string(root.join(".fol/pkg/libzzz/src/lib.fol"))
+            .unwrap()
+            .contains("TAG_VAL: int = 77"),
+        "override_dep should resolve libzzz to local sibling checkout"
+    );
+    check_workspace(&workspace).expect("override_dep diamond should typecheck cleanly");
+
+    // Case 2: fol.work.local.yaml overrides git target when unlocked, bypassed under --locked.
+    let ws2_root = root.join("ws2");
+    let app2 = ws2_root.join("libxxx");
+    create_diamond_root(
+        &app2,
+        &format!(
+            concat!(
+                "pro[] build(): non = {{\n",
+                "    var build = .build();\n",
+                "    build.meta({{ name = \"libxxx\", version = \"0.1.0\" }});\n",
+                "    build.add_dep({{ alias = \"libyyy\", source = \"git\", target = \"git+file://{mid}\", version = \"tag:v0.1.0\" }});\n",
+                "    build.add_dep({{ alias = \"libzzz\", source = \"git\", target = \"git+file://{leaf}\", version = \"tag:v0.1.0\" }});\n",
+                "    var graph = build.graph();\n",
+                "    var exe = graph.add_exe({{ name = \"libxxx\", root = \"src/main.fol\" }});\n",
+                "    graph.install(exe);\n",
+                "}};\n",
+            ),
+            mid = mid.display(),
+            leaf = leaf.display(),
+        ),
+    );
+    let ws2 = git_dep_workspace(&ws2_root, &app2);
+    fetch_workspace(&ws2).expect("initial git fetch should write fol.lock");
+    assert!(
+        fs::read_to_string(ws2_root.join(".fol/pkg/libzzz/src/lib.fol"))
+            .unwrap()
+            .contains("TAG_VAL: int = 10")
+    );
+
+    fs::write(
+        ws2_root.join("fol.work.local.yaml"),
+        format!(
+            "overrides:\n  git+file://{}: ../local-libzzz\n",
+            leaf.display()
+        ),
+    )
+    .unwrap();
+
+    // Locked fetch ignores fol.work.local.yaml and preserves the git revision pinned in fol.lock.
+    fetch_workspace_with_config(
+        &ws2,
+        &FrontendConfig {
+            locked_fetch: true,
+            offline_fetch: true,
+            ..FrontendConfig::default()
+        },
+    )
+    .expect("locked fetch must bypass fol.work.local.yaml");
+    assert!(
+        fs::read_to_string(ws2_root.join(".fol/pkg/libzzz/src/lib.fol"))
+            .unwrap()
+            .contains("TAG_VAL: int = 10"),
+        "locked fetch must keep pinned git revision even when fol.work.local.yaml exists"
+    );
+
+    // Unlocked fetch honors fol.work.local.yaml and links the local sibling.
+    fetch_workspace(&ws2).expect("unlocked fetch should apply fol.work.local.yaml");
+    assert!(
+        fs::read_to_string(ws2_root.join(".fol/pkg/libzzz/src/lib.fol"))
+            .unwrap()
+            .contains("TAG_VAL: int = 77"),
+        "unlocked fetch must apply fol.work.local.yaml override"
+    );
+    check_workspace(&ws2).expect("workspace-overridden diamond should typecheck cleanly");
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn fetch_rejects_dependency_cycles() {
+    let root = temp_root("dep_cycle");
+    let pkg_a = root.join("pkg_a");
+    let pkg_b = root.join("pkg_b");
+    fs::create_dir_all(pkg_a.join("src")).unwrap();
+    fs::create_dir_all(pkg_b.join("src")).unwrap();
+    fs::write(
+        pkg_a.join("build.fol"),
+        concat!(
+            "pro[] build(): non = {\n",
+            "    var build = .build();\n",
+            "    build.meta({ name = \"pkg_a\", version = \"0.1.0\" });\n",
+            "    build.add_dep({ alias = \"pkg_b\", source = \"loc\", target = \"../pkg_b\" });\n",
+            "    var graph = build.graph();\n",
+            "    var lib = graph.add_static_lib({ name = \"pkg_a\", root = \"src/lib.fol\" });\n",
+            "    graph.install(lib);\n",
+            "};\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        pkg_b.join("build.fol"),
+        concat!(
+            "pro[] build(): non = {\n",
+            "    var build = .build();\n",
+            "    build.meta({ name = \"pkg_b\", version = \"0.1.0\" });\n",
+            "    build.add_dep({ alias = \"pkg_a\", source = \"loc\", target = \"../pkg_a\" });\n",
+            "    var graph = build.graph();\n",
+            "    var lib = graph.add_static_lib({ name = \"pkg_b\", root = \"src/lib.fol\" });\n",
+            "    graph.install(lib);\n",
+            "};\n",
+        ),
+    )
+    .unwrap();
+    fs::write(pkg_a.join("src/lib.fol"), "var[exp] a: int = 1;\n").unwrap();
+    fs::write(pkg_b.join("src/lib.fol"), "var[exp] b: int = 2;\n").unwrap();
+
+    let workspace = git_dep_workspace(&root, &pkg_a);
+    let error = fetch_workspace(&workspace).expect_err("dependency cycles must be rejected");
+    assert!(
+        error.message().contains("dependency cycle detected"),
+        "expected cycle error, got: {}",
+        error.message()
+    );
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn workspace_local_yaml_wins_over_base_yaml_across_transport_spellings() {
+    let root = temp_root("local_yaml_transport_precedence");
+    let app = root.join("app");
+    fs::create_dir_all(app.join("src")).unwrap();
+    fs::write(app.join("build.fol"), semantic_lib_build("app")).unwrap();
+    fs::write(app.join("src/lib.fol"), "var[exp] ok: int = 1;\n").unwrap();
+    fs::write(
+        root.join("fol.work.yaml"),
+        concat!(
+            "members:\n",
+            "  - app\n",
+            "overrides:\n",
+            "  https://github.com/fol-libs/libcolr.git: ../base_colr\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("fol.work.local.yaml"),
+        concat!(
+            "overrides:\n",
+            "  git+https://github.com/fol-libs/libcolr.git: ../local_colr\n",
+        ),
+    )
+    .unwrap();
+
+    let config = fol_frontend::load_workspace_config(&WorkspaceRoot::new(root.to_path_buf()))
+        .expect("workspace config should load");
+    assert_eq!(config.overrides.len(), 1);
+    assert_eq!(
+        config
+            .overrides
+            .get("git+https://github.com/fol-libs/libcolr.git"),
+        Some(&std::path::PathBuf::from("../local_colr"))
+    );
+
+    let ws = FrontendWorkspace::from_config(WorkspaceRoot::new(root.to_path_buf()), &config)
+        .expect("workspace should construct");
+    let ordered = fol_frontend::load_workspace_overrides(&ws).expect("overrides should load");
+    assert_eq!(ordered.len(), 2);
+    assert_eq!(ordered[0].0, "https://github.com/fol-libs/libcolr.git");
+    assert_eq!(ordered[1].0, "git+https://github.com/fol-libs/libcolr.git");
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn code_check_isolates_colliding_transitive_loc_aliases_without_prior_fetch() {
+    let root = temp_root("transitive_loc_collision_check");
+    let leaf_a = root.join("leaf_a");
+    let leaf_b = root.join("leaf_b");
+    let mid = root.join("mid");
+    let app = root.join("app");
+    for dir in [&leaf_a, &leaf_b, &mid, &app] {
+        fs::create_dir_all(dir.join("src")).unwrap();
+    }
+    fs::write(leaf_a.join("build.fol"), semantic_lib_build("leaf_a")).unwrap();
+    fs::write(
+        leaf_a.join("src/lib.fol"),
+        "fun[exp] only_a(): int = { return 10; };\n",
+    )
+    .unwrap();
+    fs::write(leaf_b.join("build.fol"), semantic_lib_build("leaf_b")).unwrap();
+    fs::write(
+        leaf_b.join("src/lib.fol"),
+        "fun[exp] only_b(): int = { return 32; };\n",
+    )
+    .unwrap();
+    fs::write(
+        mid.join("build.fol"),
+        concat!(
+            "pro[] build(): non = {\n",
+            "    var build = .build();\n",
+            "    build.meta({ name = \"mid\", version = \"0.1.0\" });\n",
+            "    build.add_dep({ alias = \"util\", source = \"loc\", target = \"../leaf_a\" });\n",
+            "    var graph = build.graph();\n",
+            "    var lib = graph.add_static_lib({ name = \"mid\", root = \"src/lib.fol\" });\n",
+            "    graph.install(lib);\n",
+            "};\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        mid.join("src/lib.fol"),
+        "use util: pkg = {\"util\"};\nfun[exp] from_mid(): int = { return util::only_a(); };\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("build.fol"),
+        concat!(
+            "pro[] build(): non = {\n",
+            "    var build = .build();\n",
+            "    build.meta({ name = \"app\", version = \"0.1.0\" });\n",
+            "    build.add_dep({ alias = \"mid\", source = \"loc\", target = \"../mid\" });\n",
+            "    build.add_dep({ alias = \"util\", source = \"loc\", target = \"../leaf_b\" });\n",
+            "    var graph = build.graph();\n",
+            "    var exe = graph.add_exe({ name = \"app\", root = \"src/main.fol\" });\n",
+            "    graph.install(exe);\n",
+            "};\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        app.join("src/main.fol"),
+        concat!(
+            "use mid: pkg = {\"mid\"};\n",
+            "use util: pkg = {\"util\"};\n",
+            "fun[] main(): int = { return mid::from_mid() + util::only_b(); };\n",
+        ),
+    )
+    .unwrap();
+
+    let workspace = FrontendWorkspace {
+        root: WorkspaceRoot::new(root.to_path_buf()),
+        members: vec![PackageRoot::new(app)],
+        std_root_override: None,
+        package_store_root_override: None,
+        build_root: root.join(".fol/build"),
+        cache_root: root.join(".fol/cache"),
+        git_cache_root: root.join(".fol/cache/git"),
+        install_prefix: root.join(".fol/install"),
+    };
+    check_workspace(&workspace)
+        .expect("check_workspace must isolate colliding transitive loc aliases");
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn diamond_typecheck_split_diagnostic_covers_wrapped_and_aliased_types() {
+    let root = temp_root("diamond_split_wrapped_alias");
+    let leaf = root.join("remote-libzzz");
+    create_tagged_leaf_repo(
+        &leaf,
+        "libzzz",
+        &[
+            (
+                "v0.1.0",
+                "typ[exp] Value: rec = { x: int };\nvar[exp] TAG_VAL: int = 10;\n",
+            ),
+            (
+                "v0.2.0",
+                "typ[exp] Value: rec = { x: int };\nvar[exp] TAG_VAL: int = 20;\n",
+            ),
+        ],
+    );
+    let mid = root.join("remote-libyyy");
+    fs::create_dir_all(mid.join("src")).unwrap();
+    fs::write(
+        mid.join("build.fol"),
+        format!(
+            concat!(
+                "pro[] build(): non = {{\n",
+                "    var build = .build();\n",
+                "    build.meta({{ name = \"libyyy\", version = \"0.1.0\" }});\n",
+                "    build.add_dep({{ alias = \"libzzz\", source = \"git\", target = \"git+file://{leaf}\", version = \"^0.1.0\" }});\n",
+                "    var graph = build.graph();\n",
+                "    var lib = graph.add_static_lib({{ name = \"libyyy\", root = \"src/lib.fol\" }});\n",
+                "    graph.install(lib);\n",
+                "}};\n",
+            ),
+            leaf = leaf.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        mid.join("src/lib.fol"),
+        concat!(
+            "use libzzz: pkg = {\"libzzz\"};\n",
+            "fun[exp] take_opt(v: opt[libzzz::Value]): int = { return 0; };\n",
+        ),
+    )
+    .unwrap();
+    git(&mid, &["init", "-b", "main"]);
+    git(&mid, &["config", "user.name", "FOL"]);
+    git(&mid, &["config", "user.email", "fol@example.com"]);
+    git(&mid, &["add", "."]);
+    git(&mid, &["commit", "-m", "initial mid"]);
+    git(&mid, &["tag", "v0.1.0"]);
+
+    let app = root.join("libxxx");
+    fs::create_dir_all(app.join("src")).unwrap();
+    fs::write(
+        app.join("build.fol"),
+        format!(
+            concat!(
+                "pro[] build(): non = {{\n",
+                "    var build = .build();\n",
+                "    build.meta({{ name = \"libxxx\", version = \"0.1.0\" }});\n",
+                "    build.add_dep({{ alias = \"libyyy\", source = \"git\", target = \"git+file://{mid}\", version = \"tag:v0.1.0\" }});\n",
+                "    build.add_dep({{ alias = \"libzzz\", source = \"git\", target = \"git+file://{leaf}\", version = \"^0.2.0\" }});\n",
+                "    var graph = build.graph();\n",
+                "    var exe = graph.add_exe({{ name = \"libxxx\", root = \"src/main.fol\" }});\n",
+                "    graph.install(exe);\n",
+                "}};\n",
+            ),
+            mid = mid.display(),
+            leaf = leaf.display(),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        app.join("src/main.fol"),
+        concat!(
+            "use libyyy: pkg = {\"libyyy\"};\n",
+            "use libzzz: pkg = {\"libzzz\"};\n",
+            "ali LocalVal: libzzz::Value;\n",
+            "fun[] main(): int = {\n",
+            "    var v: LocalVal = { x = 7 };\n",
+            "    return libyyy::take_opt(v);\n",
+            "};\n",
+        ),
+    )
+    .unwrap();
+
+    let workspace = git_dep_workspace(&root, &app);
+    fetch_workspace(&workspace).expect("split diamond fetch should succeed");
+    let error = check_workspace(&workspace)
+        .expect_err("split diamond through alias + opt[T] promotion must fail typecheck");
+    let diag_messages: Vec<&str> = error
+        .diagnostics()
+        .iter()
+        .map(|d| d.message.as_str())
+        .collect();
+    assert!(
+        diag_messages.iter().any(|msg| {
+            msg.contains("both types are 'libzzz::Value'")
+                && msg.contains("two different package roots")
+        }),
+        "wrapped/aliased split diagnostic should fire, got: {diag_messages:?}"
+    );
+    fs::remove_dir_all(root).ok();
 }

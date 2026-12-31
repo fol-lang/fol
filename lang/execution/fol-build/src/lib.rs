@@ -25,14 +25,14 @@ pub mod step;
 
 pub use api::{
     validate_build_name, BuildApi, BuildApiError, BuildApiNameError, BuildArtifactHandle,
-    BuildCImportRequest, BuildOptionValue, DependencyArgValue, DependencyHandle, DependencyRequest,
-    DependencySourceKind, ExecutableRequest, GitDependencyVersionSelector, InstallArtifactRequest,
-    InstallDirRequest, InstallFileRequest, InstallHandle, OutputHandle, OutputHandleKind,
-    OutputHandleLocator, PathHandle, PathHandleClass, PathHandleProvenance, RunHandle, RunRequest,
-    SharedLibraryRequest, SourceDirHandle, SourceFileHandle, StandardOptimizeOption,
-    StandardOptimizeRequest, StandardTargetOption, StandardTargetRequest, StaticLibraryRequest,
-    StepHandle, StepRequest, SystemLibraryHandle, TestArtifactRequest, UserOption,
-    UserOptionRequest,
+    BuildCImportRequest, BuildOptionValue, DependencyArgValue, DependencyHandle,
+    DependencyOverrideRequest, DependencyRequest, DependencySourceKind, ExecutableRequest,
+    GitDependencyVersionSelector, InstallArtifactRequest, InstallDirRequest, InstallFileRequest,
+    InstallHandle, OutputHandle, OutputHandleKind, OutputHandleLocator, PathHandle,
+    PathHandleClass, PathHandleProvenance, RunHandle, RunRequest, SharedLibraryRequest,
+    SourceDirHandle, SourceFileHandle, StandardOptimizeOption, StandardOptimizeRequest,
+    StandardTargetOption, StandardTargetRequest, StaticLibraryRequest, StepHandle, StepRequest,
+    SystemLibraryHandle, TestArtifactRequest, UserOption, UserOptionRequest,
 };
 pub use artifact::{
     BuildArtifactDefinition, BuildArtifactFolModel, BuildArtifactLinkage, BuildArtifactModelKind,
