@@ -758,6 +758,34 @@ impl TypecheckSession {
                                 kind,
                                 args: translated_args,
                             });
+                    let template = source_program
+                        .generic_template(symbol)
+                        .filter(|(params, _)| mounted.is_none() && !params.is_empty());
+                    if let Some((params, shape)) = template {
+                        let params = params
+                            .into_iter()
+                            .map(|param| {
+                                translate_symbol_id(
+                                    target_program,
+                                    source_identity,
+                                    source_program,
+                                    param,
+                                    mounted_symbol_map,
+                                )
+                            })
+                            .collect();
+                        if target_program.expect_external_template(local_symbol, params) {
+                            let shape = self.import_type_id(
+                                target_program,
+                                source_identity,
+                                source_program,
+                                shape,
+                                mounted_symbol_map,
+                                imported_cache,
+                            )?;
+                            target_program.record_external_template(local_symbol, shape);
+                        }
+                    }
                     let source_apparent = source_program
                         .apparent_type_override(source_type_id)
                         .or_else(|| {

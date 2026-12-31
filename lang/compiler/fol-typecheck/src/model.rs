@@ -423,6 +423,9 @@ pub struct TypedProgram {
     conformances: BTreeMap<SymbolId, TypedConformance>,
     apparent_type_overrides: BTreeMap<CheckedTypeId, CheckedTypeId>,
     external_declarations: BTreeMap<SymbolId, MountedSymbolProvenance>,
+    /// The generic parameters and the shape of each generic type that another
+    /// package keeps to itself, once the shape is known.
+    external_templates: BTreeMap<SymbolId, (Vec<SymbolId>, Option<CheckedTypeId>)>,
     external_declaration_origins: BTreeMap<SymbolId, SyntaxOrigin>,
     method_call_targets: BTreeMap<SyntaxNodeId, SymbolId>,
     /// Fully instantiated signatures at direct call sites. Processor boundary
@@ -1606,6 +1609,7 @@ impl TypedProgram {
             conformances: BTreeMap::new(),
             apparent_type_overrides: BTreeMap::new(),
             external_declarations: BTreeMap::new(),
+            external_templates: BTreeMap::new(),
             external_declaration_origins: BTreeMap::new(),
             active_instantiations: std::collections::BTreeSet::new(),
             method_call_targets: BTreeMap::new(),
@@ -2239,6 +2243,38 @@ impl TypedProgram {
 
     pub fn external_declaration(&self, symbol: SymbolId) -> Option<&MountedSymbolProvenance> {
         self.external_declarations.get(&symbol)
+    }
+
+    /// The generic parameters and the shape that instances of the type `symbol`
+    /// are made from.
+    pub(crate) fn generic_template(
+        &self,
+        symbol: SymbolId,
+    ) -> Option<(Vec<SymbolId>, CheckedTypeId)> {
+        if let Some((params, shape)) = self.external_templates.get(&symbol) {
+            return Some((params.clone(), (*shape)?));
+        }
+        let known = self.typed_symbol(symbol)?;
+        Some((known.generic_params.clone(), known.declared_type?))
+    }
+
+    /// Notes a generic type of another package, and tells whether it is new.
+    pub(crate) fn expect_external_template(
+        &mut self,
+        symbol: SymbolId,
+        params: Vec<SymbolId>,
+    ) -> bool {
+        let is_new = !self.external_templates.contains_key(&symbol);
+        if is_new {
+            self.external_templates.insert(symbol, (params, None));
+        }
+        is_new
+    }
+
+    pub(crate) fn record_external_template(&mut self, symbol: SymbolId, shape: CheckedTypeId) {
+        if let Some((_, known)) = self.external_templates.get_mut(&symbol) {
+            *known = Some(shape);
+        }
     }
 
     pub fn declaration_origin(&self, symbol: SymbolId) -> Option<&MountedSymbolProvenance> {
