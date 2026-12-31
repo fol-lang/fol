@@ -974,7 +974,7 @@ fn lower_pipe_or_fallback(
                 args,
             )
         }
-        AstNode::Return { .. } => {
+        AstNode::Return { .. } | AstNode::Break => {
             use super::body::lower_body_node;
             let _ = lower_body_node(
                 typed_package,

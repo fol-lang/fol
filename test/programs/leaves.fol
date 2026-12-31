@@ -1,0 +1,43 @@
+use std: pkg = {"std"};
+
+typ Step()(fin): rec = { number: int };
+
+pro (Step)finalize(): non = {
+    .echo(self.number);
+    return;
+};
+
+pro[] take(number: int): int / str = {
+    if (number > 2) { report "no " + std::fmt::int_to_str(number); };
+    return number * 10;
+};
+
+pro[] name_of(number: int): str / str = {
+    var value: int = take(number) || report;
+    return "name " + std::fmt::int_to_str(value);
+};
+
+pro[] main(): int = {
+    var[mut] sum: int = 0;
+    var[mut] number: int = 0;
+    loop (true) {
+        var step: Step = { number = number };
+        var value: int = take(number) || break;
+        sum = sum + value;
+        number = number + 1;
+    };
+    .echo(sum);
+
+    var[mut] outer: int = 0;
+    loop (outer < 2) {
+        for (inner in { 1, 9, 2 }) {
+            var name: str = name_of(inner) || name_of(inner + 1) || break;
+            .echo(name);
+        };
+        outer = outer + 1;
+    };
+    var[mut] last: str = "none";
+    for (inner in { 2, 7 }) { last = name_of(inner) || break; };
+    .echo(last);
+    return 0;
+};
