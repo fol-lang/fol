@@ -62,7 +62,7 @@ pub(crate) fn completion_context(
     let trimmed = line_prefix.trim_end();
 
     if trimmed.ends_with('@') {
-        let at_offset = prefix.len().saturating_sub(1);
+        let at_offset = prefix.trim_end().len().saturating_sub(1);
         if at_sign_starts_owned_type(prefix, at_offset) {
             return CompletionContext::OwnedTypePosition {
                 forbid_channel: true,
@@ -262,7 +262,7 @@ fn trailing_dot_receiver(line_prefix: &str) -> Option<String> {
             _ if paren_depth > 0 || bracket_depth > 0 => {
                 i -= ch_len;
             }
-            _ if ch.is_alphanumeric() || ch == '_' || ch == '.' => {
+            _ if ch.is_alphanumeric() || ch == '_' || ch == '.' || ch == ':' => {
                 i -= ch_len;
             }
             _ => break,

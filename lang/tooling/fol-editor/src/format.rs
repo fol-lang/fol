@@ -484,6 +484,8 @@ pub fn on_type_newline_edits(
     let mut stack: Vec<(IndentDelim, usize)> = Vec::new();
     let mut asm_block_depth: Option<usize> = None;
     let mut in_asm_arm = false;
+    let mut cont_depth: usize = 0;
+    let mut rhs_cont = false;
     for (line_index, raw_line) in raw_lines.iter().enumerate() {
         let protection = source_scan.lines[line_index];
         let masked_line = masked_lines.get(line_index).copied().unwrap_or("");
@@ -492,10 +494,18 @@ pub fn on_type_newline_edits(
                 return Vec::new();
             }
             let trimmed = raw_line.trim();
-            let desired = if trimmed.is_empty() {
-                options.indent_unit(indent_depth_for_line(&stack, ""))
+            let base_depth = indent_depth_for_line(&stack, if trimmed.is_empty() { "" } else { masked_line });
+            let extra_cont = if !trimmed.is_empty() && line_starts_with_closing_brace(masked_line) {
+                0
+            } else if cont_depth == 0 && !trimmed.is_empty() && line_starts_with_continuation_op(masked_line) {
+                1
             } else {
-                let indent = options.indent_unit(indent_depth_for_line(&stack, masked_line));
+                cont_depth + usize::from(rhs_cont)
+            };
+            let indent = options.indent_unit(base_depth + extra_cont);
+            let desired = if trimmed.is_empty() {
+                indent
+            } else {
                 let content = if protection.ends_protected {
                     raw_line.trim_start()
                 } else {
@@ -528,6 +538,8 @@ pub fn on_type_newline_edits(
                 if asm_block_depth.is_some_and(|d| stack.len() < d) {
                     asm_block_depth = None;
                 }
+                cont_depth = 0;
+                rhs_cont = false;
             }
             continue;
         }
@@ -540,6 +552,13 @@ pub fn on_type_newline_edits(
         }
         if asm_block_depth.is_some() && is_asm_arm_open(masked_line) {
             in_asm_arm = true;
+            cont_depth = 0;
+            rhs_cont = false;
+        } else if raw_line.trim().is_empty() {
+            cont_depth = 0;
+            rhs_cont = false;
+        } else {
+            update_continuation_state(masked_line, &mut cont_depth, &mut rhs_cont);
         }
     }
     Vec::new()

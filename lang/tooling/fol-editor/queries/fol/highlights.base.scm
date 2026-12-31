@@ -194,17 +194,19 @@ __FOL_SHELL_TYPE_LINES__
 (entry_variant (typed_binding name: (identifier) @constant))
 (generic_type_expr base: (identifier) @type.builtin
   (#match? @type.builtin "__FOL_BUILTIN_TYPE_REGEX__"))
-(generic_type_expr base: (identifier) @type
-  (#not-match? @type "__FOL_BUILTIN_TYPE_REGEX__"))
 ((generic_type_expr base: (identifier) @type.builtin)
   (#any-of? @type.builtin "prp" "nat" "big" "non"))
+(generic_type_expr base: (identifier) @type
+  (#not-match? @type "__FOL_BUILTIN_TYPE_REGEX__")
+  (#not-any-of? @type "prp" "nat" "big" "non"))
 (generic_type_expr base: (qualified_path) @type)
 (type_expr (identifier) @type.builtin
   (#match? @type.builtin "__FOL_BUILTIN_TYPE_REGEX__"))
-(type_expr (identifier) @type
-  (#not-match? @type "__FOL_BUILTIN_TYPE_REGEX__"))
 ((type_expr (identifier) @type.builtin)
   (#any-of? @type.builtin "prp" "nat" "big" "non"))
+(type_expr (identifier) @type
+  (#not-match? @type "__FOL_BUILTIN_TYPE_REGEX__")
+  (#not-any-of? @type "prp" "nat" "big" "non"))
 (type_expr (qualified_path) @type)
 (error_type "/" @operator)
 (param name: [(identifier) (string_literal) (raw_string_literal) (char_literal)] @variable.parameter)

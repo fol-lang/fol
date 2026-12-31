@@ -129,63 +129,95 @@ pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write + Send>(
                     let proof_input = job.proof_input;
                     let typed_workspace = job.typed_workspace;
                     let cache_path = job.cache_path;
-                    let outcome = job.proof_outcome.get_or_init(|| {
-                        let lowered = typed_workspace.and_then(|typed| {
-                            fol_lower::Lowerer::new().lower_typed_workspace(typed).ok()
-                        });
-                        let opts = fol_proof::front::ProofOptions {
-                            cache_path,
-                            record_trace: true,
-                            ..fol_proof::front::ProofOptions::default()
-                        };
-                        fol_proof::front::check(&proof_input, lowered.as_ref(), &opts)
-                    });
-                    let theorem_count = outcome.theorems().count();
-                    if is_current_gen(gens_ref, &job.uri, gen) {
-                        let mut merged = job.base_diagnostics;
-                        for pd in &outcome.diagnostics {
-                            if pd.file == job.analyzed_path || pd.file == job.source_path {
-                                let mut lsp_diag = diagnostic_to_lsp(&pd.to_diagnostic());
-                                if let Some(range) = crate::positions::scalar_range_to_utf16(
-                                    &job.document_text,
-                                    lsp_diag.range,
-                                ) {
-                                    lsp_diag.range = range;
-                                }
-                                merged.push(lsp_diag);
+                    let proof_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        job.proof_outcome.get_or_init(|| {
+                            let lowered = typed_workspace.and_then(|typed| {
+                                fol_lower::Lowerer::new().lower_typed_workspace(typed).ok()
+                            });
+                            let opts = fol_proof::front::ProofOptions {
+                                cache_path,
+                                record_trace: true,
+                                ..fol_proof::front::ProofOptions::default()
+                            };
+                            fol_proof::front::check(&proof_input, lowered.as_ref(), &opts)
+                        })
+                    }));
+                    let outcome = match proof_result {
+                        Ok(outcome) => outcome,
+                        Err(_) => {
+                            if let Some(token) = progress_token.as_deref() {
+                                let _ = emit_progress(
+                                    writer_ref,
+                                    token,
+                                    fol_json::json!({
+                                        "kind": "end",
+                                        "message": "Proof verification aborted",
+                                    }),
+                                );
                             }
+                            continue;
                         }
-                        for mut warn in super::proofs::admit_warning_diagnostics(
-                            &proof_input,
-                            outcome,
-                            &job.analyzed_path,
-                            &job.source_path,
-                        ) {
+                    };
+                    let theorem_count = outcome.theorems().count();
+                    let mut merged = job.base_diagnostics;
+                    for pd in &outcome.diagnostics {
+                        if pd.file == job.analyzed_path || pd.file == job.source_path {
+                            let mut lsp_diag = diagnostic_to_lsp(&pd.to_diagnostic());
                             if let Some(range) = crate::positions::scalar_range_to_utf16(
                                 &job.document_text,
-                                warn.range,
+                                lsp_diag.range,
                             ) {
-                                warn.range = range;
+                                lsp_diag.range = range;
                             }
-                            merged.push(warn);
+                            for rel in &mut lsp_diag.related_information {
+                                if rel.location.uri == job.uri {
+                                    if let Some(range) = crate::positions::scalar_range_to_utf16(
+                                        &job.document_text,
+                                        rel.location.range,
+                                    ) {
+                                        rel.location.range = range;
+                                    }
+                                }
+                            }
+                            merged.push(lsp_diag);
                         }
-                        let deduped = dedup_lsp_diagnostics(merged);
-                        if let Ok(mut slot) = completed_ref.lock() {
-                            slot.insert(job.uri.clone(), (job.document_version, deduped.clone()));
+                    }
+                    for mut warn in super::proofs::admit_warning_diagnostics(
+                        &proof_input,
+                        outcome,
+                        &job.analyzed_path,
+                        &job.source_path,
+                    ) {
+                        if let Some(range) =
+                            crate::positions::scalar_range_to_utf16(&job.document_text, warn.range)
+                        {
+                            warn.range = range;
                         }
-                        let params = LspPublishDiagnosticsParams {
-                            uri: job.uri,
-                            diagnostics: deduped,
-                        };
-                        if let Ok(val) = fol_json::to_value(params) {
-                            let _ = write_locked_message(
-                                writer_ref,
-                                &JsonRpcNotification {
-                                    jsonrpc: "2.0".to_string(),
-                                    method: "textDocument/publishDiagnostics".to_string(),
-                                    params: Some(val),
-                                },
-                            );
+                        merged.push(warn);
+                    }
+                    let deduped = dedup_lsp_diagnostics(merged);
+                    if let Ok(mut guard) = writer_ref.lock() {
+                        if is_current_gen(gens_ref, &job.uri, gen) {
+                            if let Ok(mut slot) = completed_ref.lock() {
+                                slot.insert(
+                                    job.uri.clone(),
+                                    (job.document_version, deduped.clone()),
+                                );
+                            }
+                            let params = LspPublishDiagnosticsParams {
+                                uri: job.uri,
+                                diagnostics: deduped,
+                            };
+                            if let Ok(val) = fol_json::to_value(params) {
+                                let _ = write_jsonrpc_message(
+                                    &mut *guard,
+                                    &JsonRpcNotification {
+                                        jsonrpc: "2.0".to_string(),
+                                        method: "textDocument/publishDiagnostics".to_string(),
+                                        params: Some(val),
+                                    },
+                                );
+                            }
                         }
                     }
                     if let Some(token) = progress_token.as_deref() {
@@ -338,6 +370,9 @@ pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write + Send>(
                     };
                     let method = notification.method.clone();
                     let should_exit = method == "exit";
+                    if !server_initialized && !should_exit {
+                        continue;
+                    }
                     let shut_down = server.session.shutdown_requested;
                     let notif_uri = notification
                         .params
@@ -345,7 +380,11 @@ pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write + Send>(
                         .and_then(|p| p.get("textDocument"))
                         .and_then(|td| td.get("uri"))
                         .and_then(|u| u.as_str())
-                        .map(str::to_string);
+                        .map(|raw| {
+                            crate::EditorDocumentUri::parse(raw)
+                                .map(|parsed| parsed.as_str().to_string())
+                                .unwrap_or_else(|_| raw.to_string())
+                        });
 
                     if matches!(
                         method.as_str(),
@@ -418,7 +457,20 @@ pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write + Send>(
                                 } else {
                                     None
                                 };
-                                let _ = tx.send((gen, token, job));
+                                if let Err(mpsc::SendError((_, failed_token, _))) =
+                                    tx.send((gen, token, job))
+                                {
+                                    if let Some(tok) = failed_token.as_deref() {
+                                        let _ = emit_progress(
+                                            &shared_writer,
+                                            tok,
+                                            fol_json::json!({
+                                                "kind": "end",
+                                                "message": "Proof worker unavailable",
+                                            }),
+                                        );
+                                    }
+                                }
                             }
                         }
                     }

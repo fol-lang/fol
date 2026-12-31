@@ -3301,7 +3301,7 @@ fn phase2_transport_overlays_and_pull_diagnostics() {
         .contains("return 2;"));
 
     let emoji_src =
-        "fun[] main(): int = {\n    var s: str = \"😀😀😀\";\n    return missing_sym + 1;\n};\n";
+        "fun[] main(): int = {\n    var s: str = \"😀😀😀\"; return missing_sym + 1;\n};\n";
     let emoji_pubs = server
         .handle_notification(JsonRpcNotification {
             jsonrpc: "2.0".to_string(),
@@ -3413,6 +3413,9 @@ fn phase7_ci_gate_live_stdio_async_proofs_unicode_spaces_and_standalone() {
     .unwrap();
     let main_path = root.join("src/main.fol");
     let source = concat!(
+        "thm[] ok_id(x: int): x == x = prf {\n",
+        "    rfl;\n",
+        "};\n",
         "fun[] main(): int = {\n",
         "    var msg: str = \"🚀\";\n",
         "    var v: vec[int] = {1, 2};\n",
@@ -3482,6 +3485,135 @@ fn phase7_ci_gate_live_stdio_async_proofs_unicode_spaces_and_standalone() {
     assert!(
         rendered.contains("\"kind\":\"full\""),
         "pull diagnostics must return full report: {rendered}"
+    );
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn plan02_hardening_regression_guards() {
+    let (root, uri_str) = sample_package_root("plan02_harden_when");
+    let src = concat!(
+        "fun[] main(flag: bol): int = {\n",
+        "    when(flag) { }\n",
+        "    /* α */ var x: int = 1;\n",
+        "    /* α */ var y = 2;\n",
+        "    return x + y;\n",
+        "};\n",
+    );
+    fs::write(root.join("src/main.fol"), src).unwrap();
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    open_document(&mut server, uri_str.clone(), src);
+    let uri = crate::EditorDocumentUri::parse(&uri_str).unwrap();
+
+    let when_actions = server
+        .code_actions(
+            &uri,
+            LspRange {
+                start: LspPosition {
+                    line: 1,
+                    character: 4,
+                },
+                end: LspPosition {
+                    line: 1,
+                    character: 18,
+                },
+            },
+            &[],
+        )
+        .unwrap();
+    let when_action = when_actions
+        .iter()
+        .find(|a| a.title.contains("when"))
+        .expect("single-line when should offer arm fill action");
+    let when_edit = &when_action.edit.changes[&uri_str][0];
+    assert_eq!(when_edit.range.start.line, 1);
+    assert!(
+        when_edit.range.start.character > 10,
+        "single-line when edit must insert before `}}`, not col 0: {when_edit:?}"
+    );
+
+    let hints = server
+        .inlay_hints(
+            &uri,
+            LspRange {
+                start: LspPosition {
+                    line: 0,
+                    character: 0,
+                },
+                end: LspPosition {
+                    line: 5,
+                    character: 0,
+                },
+            },
+        )
+        .unwrap();
+    assert!(
+        !hints.iter().any(|h| h.position.line == 2),
+        "explicitly typed binding after non-ASCII comment must not get inlay hint: {hints:?}"
+    );
+
+    let mut_actions = server
+        .code_actions(
+            &uri,
+            LspRange {
+                start: LspPosition {
+                    line: 3,
+                    character: 12,
+                },
+                end: LspPosition {
+                    line: 3,
+                    character: 15,
+                },
+            },
+            &[],
+        )
+        .unwrap();
+    let mut_action = mut_actions
+        .iter()
+        .find(|a| a.title.contains("var[mut]"))
+        .expect("mutability toggle action");
+    let mut_edit = &mut_action.edit.changes[&uri_str][0];
+    assert_eq!(mut_edit.range.start.character, 12);
+    assert_eq!(mut_edit.range.end.character, 15);
+
+    let mut wire = Vec::new();
+    let push_msg = |buf: &mut Vec<u8>, body: &str| {
+        buf.extend_from_slice(format!("Content-Length: {}\r\n\r\n{}", body.len(), body).as_bytes());
+    };
+    push_msg(
+        &mut wire,
+        &fol_json::json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": uri_str,
+                    "languageId": "fol",
+                    "version": 1,
+                    "text": src,
+                }
+            }
+        })
+        .to_string(),
+    );
+    push_msg(
+        &mut wire,
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#,
+    );
+    push_msg(&mut wire, r#"{"jsonrpc":"2.0","id":2,"method":"shutdown"}"#);
+    push_msg(&mut wire, r#"{"jsonrpc":"2.0","method":"exit"}"#);
+    let mut out = Vec::new();
+    crate::lsp::run_lsp_stdio_with_io(
+        std::io::Cursor::new(wire),
+        &mut out,
+        EditorConfig::default(),
+    )
+    .unwrap();
+    let out_str = String::from_utf8(out).unwrap();
+    assert!(
+        !out_str.contains("publishDiagnostics"),
+        "pre-initialize didOpen must be dropped: {out_str}"
     );
 
     fs::remove_dir_all(root).ok();
