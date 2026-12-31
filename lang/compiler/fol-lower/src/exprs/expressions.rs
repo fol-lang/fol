@@ -543,7 +543,7 @@ fn lower_direct_channel_sender(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn lower_direct_borrow_reference(
+pub(crate) fn lower_direct_borrow_reference(
     typed_package: &fol_typecheck::TypedPackage,
     type_table: &crate::LoweredTypeTable,
     checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
@@ -2303,7 +2303,7 @@ fn lower_expression_observed_inner(
     apply_expected_shell_wrap(type_table, decl_index, cursor, expected_type, lowered)
 }
 
-fn borrow_operand(node: &AstNode) -> &AstNode {
+pub(crate) fn borrow_operand(node: &AstNode) -> &AstNode {
     match node {
         AstNode::Commented { node, .. } => borrow_operand(node),
         AstNode::OwnershipOp {

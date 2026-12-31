@@ -35,7 +35,7 @@ con[exp] PROT_WRITE: int = 2;
 
 // Low-level descriptor operations.
 pro[exp] poll(handles[bor]: vec[int], events[bor]: vec[int], timeout_ms: int): vec[int] / Error = {
-    var out: vec[int] = .fd_poll([cln]handles, [cln]events, timeout_ms);
+    var out: vec[int] = .fd_poll(handles, events, timeout_ms);
     if (os::failed()) {
         report os::last_error();
     } else {
@@ -61,7 +61,7 @@ pro[exp] read(handle: int, count: int): vec[u8] / Error = {
 };
 
 pro[exp] write(handle: int, bytes[bor]: vec[u8]): int / Error = {
-    var n: int = .fd_write(handle, [cln]bytes);
+    var n: int = .fd_write(handle, bytes);
     if (n < 0) {
         report os::last_error();
     } else {
@@ -113,7 +113,7 @@ pro[exp] raw_fd(handle: int): int / Error = {
 };
 
 pro[exp] ioctl(handle: int, req: int, arg[mut, bor]: vec[u8]): int / Error = {
-    var out: vec[u8] = .fd_ioctl(handle, req, [cln]arg);
+    var out: vec[u8] = .fd_ioctl(handle, req, arg);
     var rc: int = .fd_ioctl_rc();
     if (rc < 0) {
         report os::last_error();
@@ -160,7 +160,7 @@ pro[exp] epoll_wait(ep: int, max_events: int, timeout_ms: int): vec[int] / Error
 };
 
 pro[exp] signalfd_open(signals[bor]: vec[int]): int / Error = {
-    var h: int = .signalfd_open([cln]signals);
+    var h: int = .signalfd_open(signals);
     if (h < 0) {
         report os::last_error();
     } else {
@@ -306,7 +306,7 @@ pro[exp] socketpair(kind: int): vec[int] / Error = {
 };
 
 pro[exp] send_fds(sock: int, bytes[bor]: vec[u8], fds[bor]: vec[int]): int / Error = {
-    var n: int = .unix_send_fds(sock, [cln]bytes, [cln]fds);
+    var n: int = .unix_send_fds(sock, bytes, fds);
     if (n < 0) {
         report os::last_error();
     } else {
@@ -446,7 +446,7 @@ pro[exp] mmap_read_bytes(mapping[bor]: Mmap, offset: int, count: int): vec[u8] /
 };
 
 pro[exp] mmap_write_bytes(mapping[bor]: Mmap, offset: int, bytes[bor]: vec[u8]): int / Error = {
-    var n: int = .mmap_write_bytes(mapping.handle, offset, [cln]bytes);
+    var n: int = .mmap_write_bytes(mapping.handle, offset, bytes);
     if (n < 0) {
         report os::last_error();
     } else {
@@ -506,7 +506,7 @@ pro[exp] mmap_blit_alpha(
     fg_rgb: int,
     bg_rgb: int,
 ): non / Error = {
-    if (.mmap_blit_alpha(mapping.handle, stride_px, x, y, w, h, [cln]alpha, fg_rgb, bg_rgb) < 0) {
+    if (.mmap_blit_alpha(mapping.handle, stride_px, x, y, w, h, alpha, fg_rgb, bg_rgb) < 0) {
         report os::last_error();
     } else {
     };
@@ -584,7 +584,7 @@ pro[exp] iobuf_read(buf[bor]: IoBuf, offset: int, count: int): vec[u8] / Error =
 };
 
 pro[exp] iobuf_write(buf[bor]: IoBuf, offset: int, bytes[bor]: vec[u8]): int / Error = {
-    var n: int = .iobuf_write(buf.handle, offset, [cln]bytes);
+    var n: int = .iobuf_write(buf.handle, offset, bytes);
     if (n < 0) {
         report os::last_error();
     } else {

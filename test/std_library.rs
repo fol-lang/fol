@@ -137,6 +137,7 @@ programs! {
     json_values: 0,
     leaks: 0,
     maps: 0,
+    lent_bytes: 0,
     names: 0,
     numbers: 0,
     paths: 0,

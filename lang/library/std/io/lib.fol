@@ -35,6 +35,9 @@ pro[exp] write_err(value: str): str = {
 
 // Offers up to 64 KiB of bytes from an offset once: how many the handle took.
 pro offer(handle: int, data[bor]: vec[u8], from: int): int = {
+    if (from == 0 and .len(data) <= 65536) {
+        return .fd_write(handle, data);
+    };
     return .fd_write(handle, vecs::slice(data, from, 65536));
 };
 
@@ -104,7 +107,7 @@ pro[exp] read_all(): str / Error = {
 };
 
 pro[exp] poll_read(handles[bor]: vec[int], timeout_ms: int): vec[int] / Error = {
-    var ready: vec[int] = .poll_read([cln]handles, timeout_ms);
+    var ready: vec[int] = .poll_read(handles, timeout_ms);
     if (os::failed()) {
         report os::last_error();
     } else {

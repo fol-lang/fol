@@ -305,7 +305,7 @@ pro[exp] tcp_write(stream[bor]: TcpStream, text: str): int / Error = {
 };
 
 pro[exp] tcp_write_bytes(stream[bor]: TcpStream, bytes[bor]: vec[u8]): int / Error = {
-    var n: int = .tcp_write_bytes(stream.handle, [cln]bytes);
+    var n: int = .tcp_write_bytes(stream.handle, bytes);
     if (n < 0) {
         report os::last_error();
     } else {
@@ -314,7 +314,7 @@ pro[exp] tcp_write_bytes(stream[bor]: TcpStream, bytes[bor]: vec[u8]): int / Err
 };
 
 pro[exp] tcp_try_write_bytes(stream[bor]: TcpStream, bytes[bor]: vec[u8], offset: int): int / Error = {
-    var n: int = .tcp_try_write_bytes(stream.handle, [cln]bytes, offset);
+    var n: int = .tcp_try_write_bytes(stream.handle, bytes, offset);
     if (n < 0) {
         if (os::error_kind() == os::ERR_WOULD_BLOCK) {
             return 0;
@@ -443,7 +443,7 @@ pro[exp] udp_recv_bytes(sock[bor]: UdpSocket, limit: int): vec[u8] / Error = {
 };
 
 pro[exp] udp_send_bytes(sock[bor]: UdpSocket, addr: str, bytes[bor]: vec[u8]): int / Error = {
-    var n: int = .udp_send_bytes(sock.handle, addr, [cln]bytes);
+    var n: int = .udp_send_bytes(sock.handle, addr, bytes);
     if (n < 0) {
         report os::last_error();
     } else {
@@ -466,7 +466,7 @@ pro[exp] udp_try_recv_from(sock[bor]: UdpSocket, limit: int): opt[UdpPacket] / E
 };
 
 pro[exp] udp_try_send_to(sock[bor]: UdpSocket, addr: str, bytes[bor]: vec[u8]): int / Error = {
-    var n: int = .udp_try_send_to(sock.handle, addr, [cln]bytes);
+    var n: int = .udp_try_send_to(sock.handle, addr, bytes);
     if (n < 0) {
         if (os::error_kind() == os::ERR_WOULD_BLOCK) {
             return 0;

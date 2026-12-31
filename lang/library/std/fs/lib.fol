@@ -229,7 +229,7 @@ pro[exp] write_file(target: str, contents: str): non / Error = {
 };
 
 pro[exp] write_bytes(target: str, bytes[bor]: vec[u8]): non / Error = {
-    if (.write_bytes(target, [cln]bytes) != 0) {
+    if (.write_bytes(target, bytes) != 0) {
         report os::last_error();
     } else {
     };
@@ -364,7 +364,7 @@ pro[exp] pipe(): vec[int] / Error = {
 };
 
 pro[exp] poll_read(handles[bor]: vec[int], timeout_ms: int): vec[int] / Error = {
-    var ready: vec[int] = .file_poll_read([cln]handles, timeout_ms);
+    var ready: vec[int] = .file_poll_read(handles, timeout_ms);
     if (os::failed()) {
         report os::last_error();
     } else {
@@ -416,7 +416,7 @@ pro[exp] read_chunk(file[bor]: File, count: int): vec[u8] / Error = {
 };
 
 pro[exp] write_chunk(file[bor]: File, bytes[bor]: vec[u8]): int / Error = {
-    var n: int = .file_write(file.handle, [cln]bytes);
+    var n: int = .file_write(file.handle, bytes);
     if (n < 0) {
         report os::last_error();
     } else {
@@ -1012,7 +1012,7 @@ pro[exp] pread(file[bor]: File, offset: int, count: int): vec[u8] / Error = {
 };
 
 pro[exp] pwrite(file[bor]: File, offset: int, bytes[bor]: vec[u8]): int / Error = {
-    var n: int = .file_pwrite(file.handle, offset, [cln]bytes);
+    var n: int = .file_pwrite(file.handle, offset, bytes);
     if (n < 0) {
         report os::last_error();
     } else {

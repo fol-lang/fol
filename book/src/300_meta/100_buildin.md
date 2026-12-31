@@ -227,6 +227,9 @@ pro[] main(flag: bol): bol = {
 };
 ```
 
+Apart from `.bytes_zero`, a hook only reads the vectors that it gets. A variable, a parameter or a field is
+lent to it, without a copy and without `[bor]`, and can be used afterwards.
+
 #### How failure is reported
 
 A hosted call reports failure with a sentinel, not a recoverable error: **`-1`
