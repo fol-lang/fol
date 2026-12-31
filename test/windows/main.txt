@@ -40,5 +40,9 @@ end=[0]
 fine=[0]
 taken=[0]
 closed=[0]
+closed=[0]
+refused=[false]
+found=[first=[in the file];second=[in the file];]
+removed=[0]
 fol runtime fault: index out of bounds: the len is 0 but the index is 0
-  at src/main.fol:113
+  at src/main.fol:131

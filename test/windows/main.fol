@@ -100,6 +100,23 @@ pro[] sockets(): non = {
     return;
 };
 
+// The standard output goes to a file for a while.
+pro[] redirected(): non = {
+    var path: str = std::fs::temp_path("fol-win") || on (_e) { return; };
+    var saved: int = std::unix::dup(1) || 0 - 1;
+    var file: std::fs::File = std::fs::open_write(path) || on (_e) { return; };
+    var there: bol = check(std::unix::dup2(std::fs::file_handle([bor]file), 1));
+    line("first", "in the file");
+    var again: bol = check(std::unix::dup2(std::fs::file_handle([bor]file), 1));
+    line("second", "in the file");
+    var back: bol = check(std::unix::dup2(saved, 1));
+    number("closed", .fd_close(saved));
+    line("refused", std::fmt::bol_to_str(there or again or back));
+    line("found", std::strn::replace(std::fs::read_file(path) || "nothing", "\n", ";"));
+    number("removed", .remove_file(path));
+    return;
+};
+
 pro[] main(): int = {
     if (std::os::arg_count() > 0) {
         return child();
@@ -109,6 +126,7 @@ pro[] main(): int = {
     files();
     mapped();
     sockets();
+    redirected();
     var empty: vec[int] = {};
     return empty[std::os::arg_count()];
 };

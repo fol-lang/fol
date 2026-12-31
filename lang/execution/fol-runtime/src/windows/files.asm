@@ -59,6 +59,8 @@ errors:
     je .to_terminal_call
     cmp eax, 21
     je .to_exists
+    cmp eax, 33
+    je .to_replace
     cmp eax, 72
     je .to_control
     cmp eax, 73
@@ -157,6 +159,8 @@ errors:
     jmp @__fol_win_terminal_call
 .to_exists:
     jmp @exists
+.to_replace:
+    jmp @replace
 .to_control:
     jmp @control
 .to_lock_file:
@@ -936,6 +940,48 @@ fn control(file: i64, action: u64, value: u64) -> i64 {
     mov rax, -9
 .done:
     add rsp, 72
+    pop r12; pop rbx
+    ret
+}
+
+// dup2(file, number): the number stands for a copy of the file afterwards.
+fn replace(file: i64, number: u64) -> i64 {
+    push rbx; push r12
+    sub rsp, 8
+    mov ebx, esi
+    mov r12d, edi
+    call @__fol_win_handle
+    mov rcx, rax
+    mov rax, -9
+    test rcx, rcx
+    jz .done
+    cmp ebx, 1023
+    ja .done
+    cmp ebx, r12d
+    je .replaced
+    mov edi, r12d
+    xor esi, esi
+    xor edx, edx
+    call @control
+    test rax, rax
+    js .done
+    // The copy moves from its own number to the wanted one.
+    lea rdx, [rip + @__fol_win_never_blocks]
+    mov cl, byte ptr [rdx + rax]
+    mov byte ptr [rdx + rbx], cl
+    lea rdx, [rip + @__fol_win_files]
+    xor ecx, ecx
+    xchg [rdx + rax*8], rcx
+    xchg [rdx + rbx*8], rcx
+    test rcx, rcx
+    jz .replaced
+    cmp rcx, 1
+    je .replaced
+    call @__fol_win_close
+.replaced:
+    mov eax, ebx
+.done:
+    add rsp, 8
     pop r12; pop rbx
     ret
 }
