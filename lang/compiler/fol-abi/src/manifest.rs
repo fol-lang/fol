@@ -130,6 +130,9 @@ fn render_type(id: AbiTypeId, ty: &AbiType) -> String {
             fields.push(("variants".to_string(), format!("[{rendered}]")));
         }
         AbiType::BorrowedString | AbiType::OwnedString => {}
+        AbiType::Optional { value } => {
+            fields.push(("value".to_string(), value.0.to_string()));
+        }
         AbiType::OwnedSlice { element } => {
             fields.push(("element".to_string(), element.0.to_string()));
         }
@@ -757,6 +760,9 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ManifestError> {
             })?,
         },
         "owned-string" => AbiType::OwnedString,
+        "optional" => AbiType::Optional {
+            value: read_type_index(entry.integer_field("value")?)?,
+        },
         "owned-slice" => AbiType::OwnedSlice {
             element: read_type_index(entry.integer_field("element")?)?,
         },
@@ -1170,6 +1176,9 @@ fn expand_type_inner(
         ),
         AbiType::BorrowedString => "str".to_string(),
         AbiType::OwnedString => "owned str".to_string(),
+        AbiType::Optional { value } => {
+            format!("optional({})", expand_type_inner(*value, table, visiting))
+        }
         AbiType::OwnedSlice { element } => {
             format!("owned({})", expand_type_inner(*element, table, visiting))
         }

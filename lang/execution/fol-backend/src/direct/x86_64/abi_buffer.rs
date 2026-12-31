@@ -2,8 +2,8 @@
 //! allocates for C, and what it writes into a buffer of the caller.
 
 use super::abi_export::{
-    abi_handle_domain_id, abi_type_size_align, emit_inbound_validate, STATUS_INVALID_ARGUMENT,
-    STATUS_OK,
+    abi_handle_domain_id, abi_type_size_align, emit_inbound_validate, emit_outbound_convert,
+    STATUS_INVALID_ARGUMENT, STATUS_OK,
 };
 use super::emit::{
     mem_base, mem_rbp, reg32, reg64, FnBuilder, R12, R8, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP,
@@ -33,6 +33,16 @@ fn test64(b: &mut FnBuilder, reg: u8) {
     b.emit2("test", Operand::Reg(reg64(reg)), Operand::Reg(reg64(reg)));
 }
 
+/// What goes back into C's memory when a call succeeds.
+#[derive(Clone, Copy)]
+pub(super) enum WriteBack {
+    Nothing,
+    /// The elements of a list, each of this many bytes.
+    Elements(u64),
+    /// One value of this type.
+    Value(AbiTypeId),
+}
+
 /// A value that the wrapper keeps in its frame while FOL borrows it.
 pub(super) struct LentValue {
     pub param: usize,
@@ -41,8 +51,8 @@ pub(super) struct LentValue {
     pub type_id: LoweredTypeId,
     /// The C argument.
     pub c_slot: i64,
-    /// The size of one element, for a list that C gets back changed.
-    pub written_back: Option<u64>,
+    /// What C gets back after the call.
+    pub written_back: WriteBack,
     /// Whether the value has memory of its own.
     pub is_owned: bool,
 }
@@ -191,6 +201,22 @@ pub(super) fn emit_validate_slice(
     Ok(())
 }
 
+/// Checks the address in the frame at `slot`, and the value of `target` there.
+pub(super) fn emit_validate_lent(
+    b: &mut FnBuilder,
+    table: &AbiTypeTable,
+    target: AbiTypeId,
+    slot: i64,
+    invalid: &str,
+) -> BackendResult<()> {
+    let (_, align) = abi_type_size_align(table, target)?;
+    load_slot(b, RBX, slot);
+    test64(b, RBX);
+    b.jcc_label("jz", invalid);
+    emit_require_aligned(b, RBX, align, invalid);
+    emit_inbound_validate(b, table, target, invalid)
+}
+
 /// Checks each element of the array at `[rbx]`.
 pub(super) fn emit_validate_array(
     b: &mut FnBuilder,
@@ -253,11 +279,13 @@ pub(super) fn emit_lend_slice(b: &mut FnBuilder, align: u64) {
 pub(super) fn emit_end_loans(
     ctx: &mut ModuleContext<'_>,
     b: &mut FnBuilder,
+    artifact: &str,
+    table: &AbiTypeTable,
     lent: &[LentValue],
     returned: bool,
 ) -> BackendResult<()> {
     for value in lent {
-        if let Some(size) = value.written_back.filter(|_| returned) {
+        if let (WriteBack::Elements(size), true) = (value.written_back, returned) {
             load_slot(b, RDI, value.c_slot);
             load_slot(b, RSI, value.slot);
             b.mov_ri(RDX, size as i64);
@@ -267,6 +295,15 @@ pub(super) fn emit_end_loans(
                 Operand::Mem(mem_rbp(value.slot + 8, Some(64))),
             );
             b.call_sym("__fol_rt_move");
+        }
+        if let (WriteBack::Value(target), true) = (value.written_back, returned) {
+            // A plain value has nothing to allocate, so this cannot fail.
+            let unreached = b.fresh_label("lent_failed");
+            b.lea_rbp(RBX, value.slot);
+            load_slot(b, R12, value.c_slot);
+            let type_id = value.type_id;
+            emit_outbound_convert(ctx, b, artifact, table, target, type_id, &unreached)?;
+            b.label(unreached);
         }
         if value.is_owned && type_needs_drop(ctx, value.type_id)? {
             let drop_sym = ctx.queue_drop_type(value.type_id)?;

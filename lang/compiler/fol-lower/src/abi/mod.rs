@@ -77,6 +77,14 @@ fn peel_loan(table: &LoweredTypeTable, id: LoweredTypeId) -> LoweredTypeId {
     }
 }
 
+/// The type of the value that an optional may hold, or the type itself.
+fn peel_optional(table: &LoweredTypeTable, id: LoweredTypeId) -> LoweredTypeId {
+    match table.get(id) {
+        Some(LoweredType::Optional { inner }) => *inner,
+        _ => id,
+    }
+}
+
 /// A FOL type that C holds as an opaque handle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AbiHandleDomain {
@@ -156,7 +164,7 @@ fn handle_positions(
         found.next().map(|(domain, _)| domain.clone())
     };
     let positions = AbiHandlePositions {
-        result: result.and_then(domain_of),
+        result: result.and_then(|id| domain_of(peel_optional(table, id))),
         parameters: params
             .iter()
             .map(|(_, type_id)| {
@@ -171,6 +179,15 @@ fn handle_positions(
             })
             .collect(),
     };
+
+    for (name, type_id) in params {
+        let value = peel_optional(table, *type_id);
+        if let Some(domain) = domain_of(value).filter(|_| value != *type_id) {
+            return Err(reject(format!(
+                "takes an optional handle '{domain}' as '{name}'; only a result may be one"
+            )));
+        }
+    }
 
     let mut released = std::collections::BTreeSet::new();
     for position in positions.parameters.iter().flatten() {
@@ -331,9 +348,25 @@ pub fn describe(
                 element: Box::new(describe(table, records, *element_type)),
                 mutable: *mutable,
             },
+            Some(
+                LoweredType::Record { .. }
+                | LoweredType::Entry { .. }
+                | LoweredType::Builtin(
+                    LoweredBuiltinType::Int(_)
+                    | LoweredBuiltinType::Float(_)
+                    | LoweredBuiltinType::Bool
+                    | LoweredBuiltinType::Char(_),
+                ),
+            ) => CandidateType::Lent {
+                target: Box::new(describe(table, records, *inner)),
+                mutable: *mutable,
+            },
             _ => CandidateType::Container {
                 spelling: table.render_type(id),
             },
+        },
+        Some(LoweredType::Optional { inner }) => CandidateType::Optional {
+            value: Box::new(describe(table, records, *inner)),
         },
         Some(LoweredType::Vector { element_type }) => CandidateType::Slice {
             element: Box::new(describe(table, records, *element_type)),
@@ -453,6 +486,9 @@ fn describe_result(
         Some(LoweredType::Builtin(LoweredBuiltinType::Str)) => {
             CandidateType::Owned { element: None }
         }
+        Some(LoweredType::Optional { inner }) => CandidateType::Optional {
+            value: Box::new(describe_result(table, records, *inner)),
+        },
         Some(LoweredType::Vector { element_type }) => CandidateType::Owned {
             element: Some(Box::new(describe(table, records, *element_type))),
         },
@@ -471,6 +507,9 @@ fn intern_result(
         LoweredType::Builtin(LoweredBuiltinType::Str) => AbiType::OwnedString,
         LoweredType::Vector { element_type } => AbiType::OwnedSlice {
             element: intern(abi, table, records, *element_type)?,
+        },
+        LoweredType::Optional { inner } => AbiType::Optional {
+            value: intern_result(abi, table, records, *inner)?,
         },
         _ => return intern(abi, table, records, id),
     };
@@ -567,7 +606,24 @@ fn intern(
                     mutability,
                 }));
             }
-            _ => return intern(abi, table, records, *inner),
+            LoweredType::Builtin(LoweredBuiltinType::Str) => {
+                return Some(abi.intern(AbiType::BorrowedString))
+            }
+            _ => {
+                let target = intern(abi, table, records, *inner)?;
+                let mutability = match mutable {
+                    true => fol_abi::AbiMutability::Mutable,
+                    false => fol_abi::AbiMutability::Const,
+                };
+                return Some(abi.intern(AbiType::Pointer {
+                    target,
+                    mutability,
+                    nullability: fol_abi::AbiNullability::NonNull,
+                    ownership: fol_abi::AbiOwnership::Borrowed,
+                    escape: fol_abi::AbiEscape::CallScoped,
+                    destructor: None,
+                }));
+            }
         },
         LoweredType::Vector { element_type } => {
             let element = intern(abi, table, records, *element_type)?;
@@ -585,6 +641,10 @@ fn intern(
                 element,
                 len: *size as u64,
             }));
+        }
+        LoweredType::Optional { inner } => {
+            let value = intern(abi, table, records, *inner)?;
+            return Some(abi.intern(AbiType::Optional { value }));
         }
         LoweredType::Routine(signature) if signature.error_type.is_none() => {
             let mut parameters = Vec::new();
@@ -645,7 +705,7 @@ pub fn project_exports(
         let made = request.handle.as_ref();
         let made = made.filter(|handle| handle.role == HandleRole::Produces);
         if let (Some(handle), Some((_, Some(result), _))) = (made, resolve(&request.routine)) {
-            domains.insert(handle.domain.clone(), result);
+            domains.insert(handle.domain.clone(), peel_optional(table, result));
         }
     }
 
@@ -754,7 +814,10 @@ pub fn project_exports(
                 Some(abi_id) => parameters.push(AbiParameter {
                     name: name.clone(),
                     type_id: abi_id,
-                    direction: AbiDirection::In,
+                    direction: match table.get(*type_id) {
+                        Some(LoweredType::Borrowed { mutable: true, .. }) => AbiDirection::InOut,
+                        _ => AbiDirection::In,
+                    },
                 }),
                 None => {
                     internable = false;
@@ -771,9 +834,15 @@ pub fn project_exports(
             }
         }
         let result_id = if let Some(domain) = &handles.result {
-            template.types.intern(AbiType::OpaqueHandle {
+            let handle = template.types.intern(AbiType::OpaqueHandle {
                 name: domain.clone(),
-            })
+            });
+            match result.and_then(|id| table.get(id)) {
+                Some(LoweredType::Optional { .. }) => {
+                    template.types.intern(AbiType::Optional { value: handle })
+                }
+                _ => handle,
+            }
         } else {
             match result {
                 Some(id) => match intern_result(&mut template.types, table, records, id) {
@@ -875,7 +944,11 @@ fn release_routines(template: &ForeignInterfaceTemplate, prefix: &str) -> Vec<Ab
             AbiErrorContract::Recoverable { error_type } => Some(error_type),
             AbiErrorContract::Infallible => None,
         });
-    let given: std::collections::BTreeSet<AbiTypeId> = results.chain(errors).collect();
+    let held = |id: AbiTypeId| match template.types.get(id) {
+        Some(AbiType::Optional { value }) => *value,
+        _ => id,
+    };
+    let given: std::collections::BTreeSet<AbiTypeId> = results.chain(errors).map(held).collect();
     let is_owned = |id: &AbiTypeId| {
         matches!(
             template.types.get(*id),

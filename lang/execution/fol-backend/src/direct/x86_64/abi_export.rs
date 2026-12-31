@@ -3,7 +3,8 @@
 use super::abi_buffer::{
     element_type, emit_copy_slice, emit_end_loans, emit_give_owned, emit_lend_slice,
     emit_release_routine, emit_require_lengths, emit_same_array, emit_validate_array,
-    emit_validate_slice, owned_domain, require_same_layout, CallerBuffer, LentValue,
+    emit_validate_lent, emit_validate_slice, owned_domain, require_same_layout, CallerBuffer,
+    LentValue, WriteBack,
 };
 use super::emit::{
     mem_base, mem_rbp, mem_rsp, reg32, reg64, reg8, FnBuilder, R10, R11, R12, R13, R14, R15, R8,
@@ -416,6 +417,15 @@ pub(super) fn abi_type_size_align(
     }
 }
 
+/// Where the value of an optional starts, behind its flag. An optional handle
+/// has no flag.
+pub(super) fn abi_optional_offset(table: &AbiTypeTable, value: AbiTypeId) -> BackendResult<u64> {
+    match table.get(value) {
+        Some(AbiType::OpaqueHandle { .. }) => Ok(0),
+        _ => Ok(abi_type_size_align(table, value)?.1),
+    }
+}
+
 pub(super) fn classify_abi_type_eightbytes(
     table: &AbiTypeTable,
     id: AbiTypeId,
@@ -428,7 +438,7 @@ pub(super) fn classify_abi_type_eightbytes(
             classes[idx] = merge_eightbyte(classes[idx], EightbyteClass::Sse);
             Ok(())
         }
-        Some(AbiType::Scalar(_) | AbiType::OpaqueHandle { .. }) => {
+        Some(AbiType::Scalar(_) | AbiType::OpaqueHandle { .. } | AbiType::Pointer { .. }) => {
             let idx = (base_off / 8) as usize;
             classes[idx] = merge_eightbyte(classes[idx], EightbyteClass::Integer);
             Ok(())
@@ -479,6 +489,12 @@ pub(super) fn classify_abi_type_eightbytes(
             }
             Ok(())
         }
+        Some(AbiType::Optional { value }) => {
+            let offset = abi_optional_offset(table, *value)?;
+            let flag = (base_off / 8) as usize;
+            classes[flag] = merge_eightbyte(classes[flag], EightbyteClass::Integer);
+            classify_abi_type_eightbytes(table, *value, base_off + offset, classes)
+        }
         Some(AbiType::Void) => Ok(()),
         other => Err(BackendError::new(
             BackendErrorKind::Unsupported,
@@ -500,6 +516,7 @@ pub(super) fn c_value(table: &AbiTypeTable, id: AbiTypeId) -> BackendResult<Opti
             | AbiType::BorrowedSlice { .. }
             | AbiType::Record { .. }
             | AbiType::Entry { .. }
+            | AbiType::Optional { .. }
             | AbiType::Array { .. },
         ) => {
             let mut parts = Vec::new();
@@ -548,6 +565,13 @@ fn collect_c_parts(
             for index in 0..*len {
                 collect_c_parts(table, *element, offset + index * stride, parts)?;
             }
+        }
+        Some(AbiType::Optional { value }) => {
+            let start = abi_optional_offset(table, *value)?;
+            if start > 0 {
+                add(offset, 1, false);
+            }
+            collect_c_parts(table, *value, offset + start, parts)?;
         }
         Some(AbiType::Void) => {}
         Some(AbiType::Scalar(AbiScalar::Float(_))) => {
@@ -838,12 +862,20 @@ fn emit_export_wrapper_pair(
             Some(AbiType::BorrowedSlice {
                 element,
                 mutability: AbiMutability::Mutable,
-            }) => Some(abi_type_size_align(table, *element)?.0),
-            Some(AbiType::BorrowedSlice { .. } | AbiType::BorrowedString) => None,
+            }) => WriteBack::Elements(abi_type_size_align(table, *element)?.0),
+            Some(AbiType::Pointer {
+                target,
+                mutability: AbiMutability::Mutable,
+                ..
+            }) => WriteBack::Value(*target),
+            Some(
+                AbiType::BorrowedSlice { .. } | AbiType::BorrowedString | AbiType::Pointer { .. },
+            ) => WriteBack::Nothing,
             _ => continue,
         };
         let layout = ctx.layout.layout_of(inner)?;
-        if written_back.is_some() {
+        let is_changed_list = matches!(written_back, WriteBack::Elements(_));
+        if is_changed_list {
             let length = lengths_at + 8 * fixed_lengths.len() as u64;
             fixed_lengths.push((call_ctx.param_offsets[idx], length));
         }
@@ -857,7 +889,7 @@ fn emit_export_wrapper_pair(
             type_id: inner,
             c_slot: c_param_rbp_offs[idx].unwrap_or_default(),
             written_back,
-            is_owned: !is_list || written_back.is_some(),
+            is_owned: !is_list || is_changed_list,
         });
     }
     let ctx_size = lengths_at + 8 * fixed_lengths.len() as u64;
@@ -988,6 +1020,10 @@ fn emit_export_wrapper_pair(
         let Some(c_off) = c_param_rbp_offs[idx] else {
             continue;
         };
+        if let Some(AbiType::Pointer { target, .. }) = table.get(param.type_id) {
+            emit_validate_lent(&mut b, table, *target, c_off, &invalid_lbl)?;
+            continue;
+        }
         b.lea_rbp(RBX, c_off);
         emit_inbound_validate(&mut b, table, param.type_id, &invalid_lbl)?;
     }
@@ -1292,11 +1328,19 @@ fn emit_export_wrapper_pair(
                 Some(AbiType::BorrowedSlice { element, .. }) => {
                     let fol_element = element_type(ctx, value.type_id)?;
                     require_same_layout(ctx, table, *element, fol_element)?;
-                    if value.written_back.is_some() {
+                    if matches!(value.written_back, WriteBack::Elements(_)) {
                         emit_copy_slice(&mut b, table, *element)?;
                     } else {
                         emit_lend_slice(&mut b, abi_type_size_align(table, *element)?.1);
                     }
+                }
+                Some(AbiType::Pointer { target, .. }) => {
+                    b.emit2(
+                        "mov",
+                        Operand::Reg(reg64(RBX)),
+                        Operand::Mem(mem_rbp(c_off, Some(64))),
+                    );
+                    emit_inbound_convert(ctx, &mut b, table, *target, value.type_id)?;
                 }
                 _ => emit_inbound_convert(ctx, &mut b, table, param.type_id, value.type_id)?,
             }
@@ -1341,11 +1385,11 @@ fn emit_export_wrapper_pair(
         b.emit2("test", Operand::Reg(reg8(RAX)), Operand::Reg(reg8(RAX)));
         b.jcc_label("jnz", call_ok_lbl.clone());
         emit_release_active_loans(&mut b, &active_loans, true);
-        emit_end_loans(ctx, &mut b, &lent, false)?;
+        emit_end_loans(ctx, &mut b, artifact_name, table, &lent, false)?;
         b.jmp_label(panic_lbl.clone());
         b.label(call_ok_lbl);
         emit_release_active_loans(&mut b, &active_loans, false);
-        emit_end_loans(ctx, &mut b, &lent, true)?;
+        emit_end_loans(ctx, &mut b, artifact_name, table, &lent, true)?;
     }
 
     // 5. Write outbound results and return the uniform status code.
@@ -2132,9 +2176,38 @@ pub(super) fn emit_inbound_validate(
             b.label(done_lbl);
             Ok(())
         }
+        Some(AbiType::Optional { value }) => {
+            let offset = abi_optional_offset(table, *value)? as i64;
+            let missing = b.fresh_label("opt_val_none");
+            b.emit2(
+                "movzx",
+                Operand::Reg(reg32(RAX)),
+                Operand::Mem(mem_base(RBX, 0, Some(8))),
+            );
+            b.emit2("cmp", Operand::Reg(reg32(RAX)), Operand::Imm(1));
+            b.jcc_label("ja", invalid_lbl);
+            b.jcc_label("jb", missing.clone());
+            b.emit2("add", Operand::Reg(reg64(RBX)), Operand::Imm(offset));
+            emit_inbound_validate(b, table, *value, invalid_lbl)?;
+            b.emit2("sub", Operand::Reg(reg64(RBX)), Operand::Imm(offset));
+            b.label(missing);
+            Ok(())
+        }
         other => Err(BackendError::new(
             BackendErrorKind::Unsupported,
             format!("unsupported inbound C ABI validation for {other:?}"),
+        )),
+    }
+}
+
+/// The type of the value that an optional may hold.
+fn optional_value_type(ctx: &ModuleContext<'_>, id: LoweredTypeId) -> BackendResult<LoweredTypeId> {
+    let resolved = ctx.layout.resolve_type_id(id)?;
+    match ctx.workspace.type_table().get(resolved) {
+        Some(LoweredType::Optional { inner }) => Ok(*inner),
+        other => Err(BackendError::new(
+            BackendErrorKind::InvalidInput,
+            format!("expected an optional at the C boundary, found {other:?}"),
         )),
     }
 }
@@ -2321,6 +2394,29 @@ fn emit_inbound_convert(
             Ok(())
         }
         Some(AbiType::Void) => Ok(()),
+        Some(AbiType::Optional { value }) => {
+            let shell = ctx.layout.shell_layout(fol_ty_id)?;
+            let inner = optional_value_type(ctx, fol_ty_id)?;
+            let offset = abi_optional_offset(table, *value)? as i64;
+            let start = shell.payload_offset as i64;
+            let missing = b.fresh_label("opt_in_none");
+            b.emit_zero_bytes(R12, shell.size);
+            b.emit2(
+                "cmp",
+                Operand::Mem(mem_base(RBX, 0, Some(8))),
+                Operand::Imm(0),
+            );
+            b.jcc_label("je", missing.clone());
+            b.mov_ri(RAX, 1);
+            b.store_gpr_to_mem(R12, 0, RAX, 1);
+            b.emit2("add", Operand::Reg(reg64(RBX)), Operand::Imm(offset));
+            b.emit2("add", Operand::Reg(reg64(R12)), Operand::Imm(start));
+            emit_inbound_convert(ctx, b, table, *value, inner)?;
+            b.emit2("sub", Operand::Reg(reg64(RBX)), Operand::Imm(offset));
+            b.emit2("sub", Operand::Reg(reg64(R12)), Operand::Imm(start));
+            b.label(missing);
+            Ok(())
+        }
         other => Err(BackendError::new(
             BackendErrorKind::Unsupported,
             format!("unsupported inbound C ABI conversion for {other:?}"),
@@ -2330,7 +2426,7 @@ fn emit_inbound_convert(
 
 /// Converts FOL representation at `[RBX]` into C ABI representation at `[R12]`.
 /// Preserves `RBX` and `R12`.
-fn emit_outbound_convert(
+pub(super) fn emit_outbound_convert(
     ctx: &mut ModuleContext<'_>,
     b: &mut FnBuilder,
     artifact_name: &str,
@@ -2551,6 +2647,33 @@ fn emit_outbound_convert(
             Ok(())
         }
         Some(AbiType::Void) => Ok(()),
+        Some(AbiType::Optional { value }) => {
+            let shell = ctx.layout.shell_layout(fol_ty_id)?;
+            let inner = optional_value_type(ctx, fol_ty_id)?;
+            let offset = abi_optional_offset(table, *value)? as i64;
+            let start = shell.payload_offset as i64;
+            let missing = b.fresh_label("opt_out_none");
+            b.emit_zero_bytes(R12, abi_type_size_align(table, c_ty_id)?.0);
+            b.emit2(
+                "cmp",
+                Operand::Mem(mem_base(RBX, 0, Some(8))),
+                Operand::Imm(0),
+            );
+            b.jcc_label("je", missing.clone());
+            if offset > 0 {
+                b.mov_ri(RAX, 1);
+                b.store_gpr_to_mem(R12, 0, RAX, 1);
+                b.emit2("add", Operand::Reg(reg64(R12)), Operand::Imm(offset));
+            }
+            b.emit2("add", Operand::Reg(reg64(RBX)), Operand::Imm(start));
+            emit_outbound_convert(ctx, b, artifact_name, table, *value, inner, internal_lbl)?;
+            b.emit2("sub", Operand::Reg(reg64(RBX)), Operand::Imm(start));
+            if offset > 0 {
+                b.emit2("sub", Operand::Reg(reg64(R12)), Operand::Imm(offset));
+            }
+            b.label(missing);
+            Ok(())
+        }
         other => Err(BackendError::new(
             BackendErrorKind::Unsupported,
             format!("unsupported outbound C ABI conversion for {other:?}"),

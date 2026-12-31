@@ -240,6 +240,31 @@ fn c_type(types: &fol_abi::AbiTypeTable, id: fol_abi::AbiTypeId) -> String {
         Some(fol_abi::AbiType::Record { name, .. })
         | Some(fol_abi::AbiType::Entry { name, .. }) => format!("fol_{}_t", name.to_lowercase()),
         Some(fol_abi::AbiType::OpaqueHandle { name }) => format!("{name} *"),
+        Some(fol_abi::AbiType::Optional { value }) => match types.c_span_name(id) {
+            Some(name) => name,
+            None => c_type(types, *value),
+        },
+        Some(fol_abi::AbiType::Pointer {
+            target,
+            mutability,
+            ownership: fol_abi::AbiOwnership::Borrowed,
+            escape: fol_abi::AbiEscape::CallScoped,
+            ..
+        }) if matches!(
+            types.get(*target),
+            Some(
+                fol_abi::AbiType::Record { .. }
+                    | fol_abi::AbiType::Entry { .. }
+                    | fol_abi::AbiType::Scalar(_)
+            )
+        ) =>
+        {
+            let constant = match mutability {
+                fol_abi::AbiMutability::Const => "const ",
+                fol_abi::AbiMutability::Mutable => "",
+            };
+            format!("{constant}{} *", c_type(types, *target))
+        }
         Some(fol_abi::AbiType::Pointer { .. }) => "void *".to_string(),
         Some(fol_abi::AbiType::CString { mutability }) => format!(
             "{} char *",

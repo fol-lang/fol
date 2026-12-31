@@ -42,11 +42,27 @@ fn c_type(table: &AbiTypeTable, id: AbiTypeId) -> String {
         // it back, and cannot read through it. The domain *is* the identity,
         // so two domains are two C types and the compiler keeps them apart.
         Some(AbiType::OpaqueHandle { name }) => format!("{} *", c_handle_name(name)),
+        Some(AbiType::Optional { value }) => match table.get(*value) {
+            Some(AbiType::OpaqueHandle { .. }) => c_type(table, *value),
+            _ => table.c_span_name(id).unwrap_or_default(),
+        },
+        Some(AbiType::Pointer {
+            target, mutability, ..
+        }) => match mutability {
+            fol_abi::AbiMutability::Const => format!("const {} *", c_type(table, *target)),
+            fol_abi::AbiMutability::Mutable => format!("{} *", c_type(table, *target)),
+        },
         // Rendered where the parameter name is known, because a C function
         // pointer puts the name inside the type rather than after it.
         Some(AbiType::Callback { .. }) => "void".to_string(),
         _ => "void".to_string(),
     }
+}
+
+/// A type and the name it declares; the star of an address stays at the name.
+fn spaced(ty: &str, name: &str) -> String {
+    let gap = if ty.ends_with('*') { "" } else { " " };
+    format!("{ty}{gap}{name}")
 }
 
 /// Declares `name` with a type. An array puts its length behind the name.
@@ -55,70 +71,104 @@ fn declare(table: &AbiTypeTable, id: AbiTypeId, name: &str) -> String {
         Some(AbiType::Array { element, len }) => {
             declare(table, *element, &format!("{name}[{len}]"))
         }
-        _ => format!("{} {name}", c_type(table, id)),
+        _ => spaced(&c_type(table, id), name),
     }
 }
 
-/// The lists that cross: an address, a length, and who owns the memory.
-fn render_span_definitions(surface: &ResolvedAbiSurface) -> String {
+/// A list that crosses: an address, a length, and who owns the memory.
+fn render_span_definition(surface: &ResolvedAbiSurface, id: AbiTypeId, ty: &AbiType) -> String {
     let table = &surface.interface.types;
     let release_of = |id: AbiTypeId| {
         let mut releases = surface.interface.releases.iter();
         releases.find(|one| one.type_id == id)
     };
+
+    let (element, text) = match ty {
+        AbiType::BorrowedSlice {
+            element,
+            mutability: fol_abi::AbiMutability::Const,
+        } => (
+            format!("const {}", c_type(table, *element)),
+            "Elements the caller lends for one call. `ptr` may be NULL only when `len`\n \
+                 * is 0, and must be aligned for its type."
+                .to_string(),
+        ),
+        AbiType::BorrowedSlice { element, .. } => (
+            c_type(table, *element),
+            "Elements the caller lends for one call, which may change them. They change\n \
+                 * only when the call succeeds, and their number stays the same."
+                .to_string(),
+        ),
+        AbiType::OwnedString | AbiType::OwnedSlice { .. } => {
+            // One that goes into a caller's buffer has no type of its own.
+            let Some(release) = release_of(id) else {
+                return String::new();
+            };
+            let (element, what) = match ty {
+                AbiType::OwnedSlice { element } => (c_type(table, *element), "Elements"),
+                _ => ("uint8_t".to_string(), "UTF-8 text, with a zero behind it,"),
+            };
+            (
+                format!("const {element}"),
+                format!(
+                    "{what} the caller owns and gives back with {}.",
+                    release.symbol
+                ),
+            )
+        }
+        _ => return String::new(),
+    };
+    let name = c_type(table, id);
+    let definition = format!(
+        "/* {text} */\ntypedef struct {{\n    {element} *ptr;\n    size_t len;\n}} {name};\n"
+    );
+    let holds_record = match ty {
+        AbiType::BorrowedSlice { element, .. } | AbiType::OwnedSlice { element } => {
+            matches!(table.get(*element), Some(AbiType::Record { .. }))
+        }
+        _ => false,
+    };
+    match holds_record {
+        true => format!("{definition}\n"),
+        false => shared_definition(&name, &definition),
+    }
+}
+
+/// The types of the surface. Each comes after those it is made of, which is
+/// the order in which they were interned.
+fn render_type_definitions(surface: &ResolvedAbiSurface) -> String {
+    let table = &surface.interface.types;
+    let pointer_width = surface.interface.target.pointer_width();
     let mut out = String::new();
     for (id, ty) in table.iter() {
-        let (element, text) = match ty {
-            AbiType::BorrowedSlice {
-                element,
-                mutability: fol_abi::AbiMutability::Const,
-            } => (
-                format!("const {}", c_type(table, *element)),
-                "Elements the caller lends for one call. `ptr` may be NULL only when `len`\n \
-                 * is 0, and must be aligned for its type."
-                    .to_string(),
-            ),
-            AbiType::BorrowedSlice { element, .. } => (
-                c_type(table, *element),
-                "Elements the caller lends for one call, which may change them. They change\n \
-                 * only when the call succeeds, and their number stays the same."
-                    .to_string(),
-            ),
-            AbiType::OwnedString | AbiType::OwnedSlice { .. } => {
-                // One that goes into a caller's buffer has no type of its own.
-                let Some(release) = release_of(id) else {
-                    continue;
-                };
-                let (element, what) = match ty {
-                    AbiType::OwnedSlice { element } => (c_type(table, *element), "Elements"),
-                    _ => ("uint8_t".to_string(), "UTF-8 text, with a zero behind it,"),
-                };
-                (
-                    format!("const {element}"),
-                    format!(
-                        "{what} the caller owns and gives back with {}.",
-                        release.symbol
-                    ),
-                )
+        out.push_str(&match ty {
+            AbiType::Record { .. } | AbiType::Entry { .. } => {
+                render_record_definition(table, id, ty, pointer_width)
             }
-            _ => continue,
-        };
-        let name = c_type(table, id);
-        let definition = format!(
-            "/* {text} */\ntypedef struct {{\n    {element} *ptr;\n    size_t len;\n}} {name};\n"
-        );
-        let holds_record = match ty {
-            AbiType::BorrowedSlice { element, .. } | AbiType::OwnedSlice { element } => {
-                matches!(table.get(*element), Some(AbiType::Record { .. }))
-            }
-            _ => false,
-        };
-        out.push_str(&match holds_record {
-            true => format!("{definition}\n"),
-            false => shared_definition(&name, &definition),
+            AbiType::Optional { value } => render_optional_definition(table, id, *value),
+            _ => render_span_definition(surface, id, ty),
         });
     }
     out
+}
+
+/// A value that may be missing. A missing handle is a null address and needs no
+/// type of its own.
+fn render_optional_definition(table: &AbiTypeTable, id: AbiTypeId, value: AbiTypeId) -> String {
+    let Some(name) = table.c_span_name(id) else {
+        return String::new();
+    };
+    let definition = format!(
+        "/* `value` counts only when `has_value` is 1. */\ntypedef struct {{\n    \
+         fol_bool_t has_value;\n    {};\n}} {name};\n",
+        declare(table, value, "value")
+    );
+    match table.get(value) {
+        Some(AbiType::Record { .. } | AbiType::Entry { .. } | AbiType::OwnedSlice { .. }) => {
+            format!("{definition}\n")
+        }
+        _ => shared_definition(&name, &definition),
+    }
 }
 
 /// A type that every FOL header spells the same, defined by the first header
@@ -283,69 +333,73 @@ pub fn c_struct_name(record: &str) -> String {
     format!("fol_{}_t", record.to_lowercase())
 }
 
-/// Render the struct definitions and their layout assertions.
+/// Render one struct definition and its layout assertions.
 ///
 /// The `_Static_assert`s are the point: they make the C compiler check the
 /// size, alignment, and every field offset against what FOL computed. A
 /// disagreement is a compile error in the consumer's own translation unit,
 /// which is the only place the question can be settled honestly.
-fn render_record_definitions(table: &AbiTypeTable, pointer_width: u16) -> String {
+fn render_record_definition(
+    table: &AbiTypeTable,
+    type_id: AbiTypeId,
+    ty: &AbiType,
+    pointer_width: u16,
+) -> String {
     let mut out = String::new();
-    for (type_id, ty) in table.iter() {
-        if let AbiType::Entry {
-            name,
-            tag,
-            variants,
-        } = ty
-        {
-            out.push_str(&render_entry_definition(
-                table,
-                name,
-                *tag,
-                variants,
-                pointer_width,
-            ));
-            continue;
-        }
-        let AbiType::Record { name, fields, .. } = ty else {
-            continue;
-        };
-        let struct_name = c_struct_name(name);
-        out.push_str(&format!(
-            "/* FOL `{name}`. Field order is the FOL declaration order and decides\n \
-             * every offset; it is not sorted. */\ntypedef struct {{\n"
-        ));
-        for field in fields {
-            out.push_str(&format!(
-                "    {};\n",
-                declare(table, field.type_id, &escape_c_ident(&field.name))
-            ));
-        }
-        out.push_str(&format!("}} {struct_name};\n\n"));
 
-        // FOL computed these from the System V rules; the C compiler recomputes
-        // them from its own. If the two ever disagree the consumer fails to
-        // compile, which is the only honest place to settle the question.
-        let Ok(layout) = fol_abi::record_layout(table, type_id) else {
-            continue;
-        };
+    if let AbiType::Entry {
+        name,
+        tag,
+        variants,
+    } = ty
+    {
+        out.push_str(&render_entry_definition(
+            table,
+            name,
+            *tag,
+            variants,
+            pointer_width,
+        ));
+        return out;
+    }
+    let AbiType::Record { name, fields, .. } = ty else {
+        return out;
+    };
+    let struct_name = c_struct_name(name);
+    out.push_str(&format!(
+        "/* FOL `{name}`. Field order is the FOL declaration order and decides\n \
+             * every offset; it is not sorted. */\ntypedef struct {{\n"
+    ));
+    for field in fields {
         out.push_str(&format!(
+            "    {};\n",
+            declare(table, field.type_id, &escape_c_ident(&field.name))
+        ));
+    }
+    out.push_str(&format!("}} {struct_name};\n\n"));
+
+    // FOL computed these from the System V rules; the C compiler recomputes
+    // them from its own. If the two ever disagree the consumer fails to
+    // compile, which is the only honest place to settle the question.
+    let Ok(layout) = fol_abi::record_layout(table, type_id) else {
+        return out;
+    };
+    out.push_str(&format!(
             "_Static_assert(sizeof({struct_name}) == {}, \"FOL and C disagree on sizeof({struct_name})\");\n",
             layout.size
         ));
-        out.push_str(&format!(
+    out.push_str(&format!(
             "_Static_assert(_Alignof({struct_name}) == {}, \"FOL and C disagree on _Alignof({struct_name})\");\n",
             layout.align
         ));
-        for placement in &layout.fields {
-            let escaped = escape_c_ident(&placement.name);
-            out.push_str(&format!(
+    for placement in &layout.fields {
+        let escaped = escape_c_ident(&placement.name);
+        out.push_str(&format!(
                 "_Static_assert(offsetof({struct_name}, {escaped}) == {}, \"FOL and C disagree on {struct_name}.{}\");\n",
                 placement.offset, placement.name
             ));
-        }
-        out.push('\n');
     }
+    out.push('\n');
     out
 }
 
@@ -424,11 +478,7 @@ pub fn render_header(surface: &ResolvedAbiSurface) -> String {
     out.push('\n');
 
     out.push_str(&render_handle_definitions(table));
-    out.push_str(&render_record_definitions(
-        table,
-        surface.interface.target.pointer_width(),
-    ));
-    out.push_str(&render_span_definitions(surface));
+    out.push_str(&render_type_definitions(surface));
 
     out.push_str(
         "/* On any failure the success out values are left uninitialized. The caller\n \
@@ -459,6 +509,18 @@ pub fn render_header(surface: &ResolvedAbiSurface) -> String {
             );
         }
         for parameter in &routine.parameters {
+            if let Some(AbiType::Pointer {
+                mutability: fol_abi::AbiMutability::Mutable,
+                ..
+            }) = table.get(parameter.type_id)
+            {
+                let name = escape_c_ident(&parameter.name);
+                out.push_str(&format!(
+                    "/* `{name}` changes when the call succeeds or reports. */\n"
+                ));
+            }
+        }
+        for parameter in &routine.parameters {
             if parameter.direction == fol_abi::AbiDirection::Take {
                 out.push_str(&format!(
                     "/* Releases `{}`, unless the call is refused. */\n",
@@ -487,10 +549,9 @@ pub fn render_header(surface: &ResolvedAbiSurface) -> String {
                         format!("void *{param_name}_context"),
                     ]
                 }
-                _ => vec![format!(
-                    "{} {}",
-                    c_type(table, parameter.type_id),
-                    escape_c_ident(&parameter.name)
+                _ => vec![spaced(
+                    &c_type(table, parameter.type_id),
+                    &escape_c_ident(&parameter.name),
                 )],
             })
             .collect();
@@ -512,12 +573,12 @@ pub fn render_header(surface: &ResolvedAbiSurface) -> String {
             AbiResultPlace::OutPointer
                 if !matches!(table.get(routine.result), Some(AbiType::Void)) =>
             {
-                params.push(format!("{} *out_result", c_type(table, routine.result)));
+                params.push(spaced(&c_type(table, routine.result), "*out_result"));
             }
             AbiResultPlace::OutPointer => {}
         }
         if let AbiErrorContract::Recoverable { error_type } = &routine.error {
-            params.push(format!("{} *out_error", c_type(table, *error_type)));
+            params.push(spaced(&c_type(table, *error_type), "*out_error"));
         }
         if params.is_empty() {
             params.push("void".to_string());

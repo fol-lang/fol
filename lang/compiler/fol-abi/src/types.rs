@@ -294,6 +294,11 @@ pub enum AbiType {
     OwnedSlice {
         element: AbiTypeId,
     },
+    /// A value that may be missing: `{fol_bool_t has_value; T value;}`. One of
+    /// an opaque handle is the address alone, null when it is missing.
+    Optional {
+        value: AbiTypeId,
+    },
     /// An opaque handle a consumer may only pass back.
     OpaqueHandle {
         name: String,
@@ -361,6 +366,7 @@ impl AbiType {
             Self::BorrowedSlice { .. } => "borrowed-slice",
             Self::OwnedString => "owned-string",
             Self::OwnedSlice { .. } => "owned-slice",
+            Self::Optional { .. } => "optional",
             Self::OpaqueHandle { .. } => "opaque-handle",
             Self::Callback { .. } => "callback",
         }
@@ -369,6 +375,7 @@ impl AbiType {
     pub fn referenced_type_ids(&self) -> Vec<AbiTypeId> {
         match self {
             Self::Pointer { target, .. } => vec![*target],
+            Self::Optional { value } => vec![*value],
             Self::Record { fields, .. } => fields.iter().map(|field| field.type_id).collect(),
             Self::Entry { variants, .. } => variants
                 .iter()
@@ -453,12 +460,14 @@ impl AbiTypeTable {
             Some(AbiType::Scalar(scalar)) => scalar.short_name().to_string(),
             Some(AbiType::Record { name, .. } | AbiType::Entry { name, .. }) => name.to_lowercase(),
             Some(AbiType::OwnedString) => "str".to_string(),
+            Some(AbiType::BorrowedString) => "str_view".to_string(),
             Some(AbiType::OwnedSlice { element }) => self.short_name(*element),
             _ => "value".to_string(),
         }
     }
 
-    /// The C name of a `{ptr, len}` type; `None` for any other.
+    /// The C name of a type that exists for the boundary alone: a `{ptr, len}`
+    /// or an optional value. `None` for any other.
     pub fn c_span_name(&self, id: AbiTypeId) -> Option<String> {
         Some(match self.get(id)? {
             AbiType::BorrowedString => "fol_str_view_t".to_string(),
@@ -475,6 +484,13 @@ impl AbiTypeTable {
             AbiType::OwnedString | AbiType::OwnedSlice { .. } => {
                 format!("fol_owned_{}_t", self.short_name(id))
             }
+            AbiType::Optional { value } => match self.get(*value)? {
+                AbiType::OpaqueHandle { .. } => return None,
+                AbiType::OwnedString | AbiType::OwnedSlice { .. } => {
+                    format!("fol_opt_owned_{}_t", self.short_name(*value))
+                }
+                _ => format!("fol_opt_{}_t", self.short_name(*value)),
+            },
             _ => return None,
         })
     }

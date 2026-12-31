@@ -1695,6 +1695,26 @@ fn validate_direct_abi_type(
                 visiting,
             )
         }
+        Some(fol_abi::AbiType::Pointer { target, .. }) if crossing == Crossing::In && top_level => {
+            validate_direct_abi_type(
+                table,
+                *target,
+                crossing,
+                false,
+                false,
+                needs_runtime,
+                visiting,
+            )
+        }
+        Some(fol_abi::AbiType::Optional { value }) => validate_direct_abi_type(
+            table,
+            *value,
+            crossing,
+            false,
+            top_level,
+            needs_runtime,
+            visiting,
+        ),
         Some(fol_abi::AbiType::OwnedString) if crossing == Crossing::Out && top_level => {
             *needs_runtime = true;
             Ok(())

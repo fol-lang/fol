@@ -48,6 +48,15 @@ pub enum CandidateType {
     Owned {
         element: Option<Box<CandidateType>>,
     },
+    /// A value that C lends by address for the duration of one call.
+    Lent {
+        target: Box<CandidateType>,
+        mutable: bool,
+    },
+    /// A value that may be missing.
+    Optional {
+        value: Box<CandidateType>,
+    },
     /// A fixed number of elements inside a record.
     Array {
         element: Box<CandidateType>,
@@ -181,6 +190,14 @@ pub fn verify_type_at(
             },
         ));
     }
+    if !matches!(candidate, CandidateType::Lent { .. }) && contains(candidate, &is_lent) {
+        found.push(AbiClassification::new(
+            vec![root.to_string()],
+            AbiRejection::UnsupportedLayout {
+                detail: "a loan crosses only as a parameter of its own".to_string(),
+            },
+        ));
+    }
     if matches!(candidate, CandidateType::Array { .. }) {
         found.push(AbiClassification::new(
             vec![root.to_string()],
@@ -215,7 +232,10 @@ fn contains(candidate: &CandidateType, test: &dyn Fn(&CandidateType) -> bool) ->
         CandidateType::Entry { variants, .. } => variants
             .iter()
             .any(|(_, _, payload)| payload.as_ref().is_some_and(|one| contains(one, test))),
-        CandidateType::RawPointer { target, .. } => contains(target, test),
+        CandidateType::RawPointer { target, .. } | CandidateType::Lent { target, .. } => {
+            contains(target, test)
+        }
+        CandidateType::Optional { value } => contains(value, test),
         CandidateType::Array { element, .. } | CandidateType::Slice { element, .. } => {
             contains(element, test)
         }
@@ -230,6 +250,10 @@ fn is_slice(candidate: &CandidateType) -> bool {
     matches!(candidate, CandidateType::Slice { .. })
 }
 
+fn is_lent(candidate: &CandidateType) -> bool {
+    matches!(candidate, CandidateType::Lent { .. })
+}
+
 /// Whether a type contains a callback anywhere in its graph.
 fn contains_callback(candidate: &CandidateType) -> bool {
     contains(candidate, &|one| {
@@ -240,7 +264,7 @@ fn contains_callback(candidate: &CandidateType) -> bool {
 /// Whether a type lends memory it does not own.
 fn borrows(candidate: &CandidateType) -> bool {
     contains(candidate, &|one| {
-        is_slice(one) || matches!(one, CandidateType::BorrowedString)
+        is_slice(one) || is_lent(one) || matches!(one, CandidateType::BorrowedString)
     })
 }
 
@@ -348,6 +372,30 @@ fn walk(
             nested.push("<element>".to_string());
             walk(found, active, nested, element);
         }
+        CandidateType::Lent { target, mutable } => {
+            if *mutable && !is_plain(target) {
+                reject(
+                    found,
+                    AbiRejection::UnsupportedLayout {
+                        detail: "what a routine changes in C's memory holds only numbers, \
+                                 flags, characters, or records of those"
+                            .to_string(),
+                    },
+                );
+            }
+            let mut nested = path.clone();
+            nested.push("*".to_string());
+            walk(found, active, nested, target);
+        }
+        CandidateType::Optional { value } => {
+            if matches!(value.as_ref(), CandidateType::Optional { .. }) {
+                let detail = "an optional value inside another has no C form".to_string();
+                reject(found, AbiRejection::UnsupportedLayout { detail });
+            }
+            let mut nested = path.clone();
+            nested.push("<value>".to_string());
+            walk(found, active, nested, value);
+        }
         CandidateType::Container { spelling } => reject(
             found,
             AbiRejection::InternalContainer {
@@ -362,6 +410,10 @@ fn walk(
         ),
         CandidateType::Callback { parameters, result } => {
             for (index, parameter) in parameters.iter().enumerate() {
+                if is_slice(parameter) || is_lent(parameter) {
+                    let detail = "a callback cannot borrow a value from the routine".to_string();
+                    reject(found, AbiRejection::UnsupportedLayout { detail });
+                }
                 let mut nested = path.clone();
                 nested.push(format!("<callback arg{index}>"));
                 walk(found, active, nested, parameter);
