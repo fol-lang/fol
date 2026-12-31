@@ -162,6 +162,8 @@ const V4_EXAMPLES: &[V4Example] = &[
         "c_uses_a_whole_module_with_handles_of_two_domains", "test-v4-c"),
     row("examples/v4_c_export_scalar", Positive, "test/v4_c_sanitize.rs",
         "the_scalar_export_surface_is_clean_under_sanitizers", "test-v4-sanitize-export"),
+    row("examples/v4_c_export_values", Positive, "test/v4_c_export_module.rs",
+        "values_cross_by_address_and_may_be_missing", "test-v4-c"),
     row("examples/v4_c_handle_array", Positive, HANDLE,
         "a_list_of_lent_handles_crosses_as_an_array_of_addresses", "test-v4-c-handle"),
     row("examples/v4_c_handle_fields", Positive, HANDLE,

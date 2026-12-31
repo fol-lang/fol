@@ -123,6 +123,42 @@ fn lists_text_and_buffers_cross_both_ways() {
     run_example("v4_c_export_buffers", "all buffer checks passed");
 }
 
+#[test]
+fn values_cross_by_address_and_may_be_missing() {
+    run_example("v4_c_export_values", "all value checks passed");
+}
+
+/// Loans and optional values that have no C form are refused with the reason.
+#[test]
+fn check_refuses_values_that_c_cannot_hold() {
+    let cases = [
+        (
+            "pro[exp] rename(label[mut, bor]: Label): non = {\n    label.id = 2;\n    return;\n};\n",
+            "what a routine changes in C's memory holds only numbers",
+        ),
+        (
+            "fun[exp] twice(value: opt[opt[i32]]): i32 = {\n    return 0;\n};\n",
+            "an optional value inside another has no C form",
+        ),
+        (
+            "fun[exp] close(reader: opt[Reader]): i32 = {\n    return 0;\n};\n",
+            "takes an optional handle 'Reader' as 'reader'; only a result may be one",
+        ),
+        (
+            "fun[exp] maybe(value: opt[map[int, int]]): i32 = {\n    return 0;\n};\n",
+            "maybe.value",
+        ),
+    ];
+    let fixture = TempFixture::new("fol_v4_values_refused");
+    for (index, (source, expected)) in cases.into_iter().enumerate() {
+        let root = fixture.path().join(index.to_string());
+        copy_tree(&repo_root().join("examples/v4_c_export_values"), &root);
+        append(&root.join("abi/lib.fol"), source);
+        let (ok, text) = folc(&root, "check");
+        assert!(!ok && text.contains(expected), "{source}\n{text}");
+    }
+}
+
 /// Lists that have no C form are refused with the reason.
 #[test]
 fn check_refuses_lists_that_c_cannot_read() {

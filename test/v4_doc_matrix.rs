@@ -239,6 +239,12 @@ const SHAPES: &[Shape] = &[
         retired: &[],
     },
     Shape {
+        example: "v4_c_export_values",
+        kind: Kind::Crossing,
+        documented_as: &["a borrowed value, by address"],
+        retired: &[],
+    },
+    Shape {
         example: "v4_c_export_module",
         kind: Kind::Crossing,
         documented_as: &["a whole module offered to C, with a `fol_<domain>_t *` for each type"],

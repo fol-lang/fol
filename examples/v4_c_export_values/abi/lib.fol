@@ -1,0 +1,104 @@
+// Values that C lends by address, values that may be missing, and a handle
+// that may not be made.
+
+typ[exp] Body: rec = {
+    var x: f64;
+    var y: f64;
+    var alive: bol;
+    var hits: arr[u8, 3];
+};
+
+typ[exp] Label: rec = {
+    var id: i32;
+    var text: str;
+};
+
+typ[exp] Reader: rec = {
+    var source: str;
+    var place: i64;
+};
+
+// A loan is a `const` address in C, and nothing is copied back.
+fun[exp] distance(from[bor]: Body, to[bor]: Body): f64 = {
+    var dx: f64 = to.x - from.x;
+    var dy: f64 = to.y - from.y;
+    return dx * dx + dy * dy;
+};
+
+fun[exp] label_width(label[bor]: Label): i64 = {
+    return .len(label.text);
+};
+
+// A loan to change it is an address that C reads again after the call.
+pro[exp] advance(body[mut, bor]: Body, time: f64): non = {
+    body.x = body.x + time;
+    body.hits[1] = 9;
+    body.alive = false;
+    return;
+};
+
+pro[exp] count_up(counter[mut, bor]: i32): i32 = {
+    var before: i32 = counter;
+    counter = counter + 1;
+    return before;
+};
+
+// Changes the value, then ends without a result.
+pro[exp] spoil(counter[mut, bor]: i32, divisor: i32): i32 = {
+    counter = 99;
+    return 10 / divisor;
+};
+
+pro[exp] settle(body[mut, bor]: Body, limit: f64): non / str = {
+    body.x = 0.5;
+    if (limit < 0.0) { report "negative limit"; }
+    return;
+};
+
+fun[exp] first_even(values[bor]: vec[i32]): opt[i32] = {
+    var index: i64 = 0;
+    while (index < .len(values)) {
+        if (values[index] % 2 == 0) { return values[index]; }
+        index = index + 1;
+    }
+    return nil;
+};
+
+fun[exp] body_at(index: i32): opt[Body] = {
+    if (index != 1) { return nil; }
+    return { x = 1.5, y = 2.5, alive = true, hits = { 1, 2, 3 } };
+};
+
+fun[exp] name_of(code: i32): opt[str] = {
+    if (code == 1) { return "one"; }
+    return nil;
+};
+
+fun[exp] or_else(value: opt[i32], other: i32): i32 = {
+    when(value) {
+        on(held) { return held; }
+        * { return other; }
+    }
+};
+
+fun[exp] greeting(name: opt[str]): str = {
+    when(name) {
+        on(found) { return "hello " + found; }
+        * { return "hello you"; }
+    }
+};
+
+fun[exp] reader_open(source: str): opt[Reader] = {
+    if (.len(source) == 0) { return nil; }
+    return { source = source, place = 0 };
+};
+
+pro[exp] reader_next(reader[mut, bor]: Reader): opt[i64] = {
+    if (reader.place >= .len(reader.source)) { return nil; }
+    reader.place = reader.place + 1;
+    return reader.place;
+};
+
+pro[exp] reader_free(reader: Reader): non = {
+    return;
+};
