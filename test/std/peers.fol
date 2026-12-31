@@ -1,0 +1,278 @@
+use std: pkg = {"std"};
+
+fun[] no_u8(): vec[u8] = { return {}; };
+fun[] no_int(): vec[int] = { return {}; };
+fun[] no_str(): vec[str] = { return {}; };
+
+// Prints what does not hold.
+pro[] want(name: str, holds: bol): non = {
+    if (holds == false) {
+        std::io::write("wrong: " + name + " (" + std::os::error() + ")\n");
+    };
+    return;
+};
+
+pro[] same(name: str, found: int, expected: int): non = {
+    want(name + " is " + .int_to_str(found) + " and not " + .int_to_str(expected), found == expected);
+    return;
+};
+
+pro[] listener(): std::net::TcpListener = {
+    return std::net::tcp_listen("127.0.0.1:0") || std::net::tcp_listener_from_handle(0 - 1);
+};
+
+pro[] client(address: str): std::net::TcpStream = {
+    return std::net::tcp_connect(address) || std::net::tcp_stream_from_handle(0 - 1);
+};
+
+
+// Takes a peer without waiting: 1, 0 when there is none, or -1 on failure.
+pro[] takes(door[bor]: std::net::TcpListener): int = {
+    var got: opt[std::net::TcpStream] = std::net::tcp_accept_nb(door) || return 0 - 1;
+    when (got) {
+        on (_peer) { return 1; }
+        * { return 0; }
+    };
+};
+
+pro[] takes_local(door: int): int = {
+    var got: opt[int] = std::unix::accept_nb(door) || return 0 - 1;
+    when (got) {
+        on (peer) { std::unix::close(peer) || {}; return 1; }
+        * { return 0; }
+    };
+};
+
+pro[] has_text(from[bor]: std::net::TcpStream): int = {
+    var got: opt[str] = std::net::tcp_try_read(from) || return 0 - 1;
+    when (got) {
+        on (_text) { return 1; }
+        * { return 0; }
+    };
+};
+
+pro[] events(handle: int, wanted: int, ms: int): int = {
+    var handles: vec[int] = { handle };
+    var for_what: vec[int] = { wanted };
+    var ready: vec[int] = std::unix::poll([bor]handles, [bor]for_what, ms) || no_int();
+    if (.len(ready) < 2) { return 0; };
+    return ready[1];
+};
+
+pro[] kind_of(failed: bol): int = {
+    if (failed) { return std::os::error_kind(); };
+    return 0;
+};
+
+pro[] text_over(from[bor]: std::net::TcpStream, to[bor]: std::net::TcpStream): non = {
+    same("write", std::net::tcp_write(from, "hello") || 0 - 1, 5);
+    var bytes: vec[u8] = std::net::tcp_read_bytes(to, 5) || no_u8();
+    want("arrives", .str_from_bytes(bytes) == "hello");
+    return;
+};
+
+// Taking a peer without waiting, from a listener that otherwise waits.
+pro[] without_waiting(): non = {
+    var door: std::net::TcpListener = listener();
+    var address: str = std::net::tcp_listener_addr([bor]door) || "";
+    var start: int = std::time::mono_ns();
+    same("nobody there", takes([bor]door), 0);
+    want("at once", std::time::mono_ns() - start < 1000000000);
+    var first: std::net::TcpStream = client(address);
+    var handles: vec[int] = { std::net::tcp_listener_handle([bor]door) };
+    same("a peer waits", .len(std::io::poll_read([bor]handles, 5000) || no_int()), 1);
+    var got: opt[std::net::TcpStream] = std::net::tcp_accept_nb([bor]door) || panic "accept";
+    when (got) {
+        on (peer) {
+            text_over([bor]first, [bor]peer);
+            same("the peer never blocks", has_text([bor]peer), 0);
+            same("so says a read", kind_of(check(std::net::tcp_read([bor]peer))), std::os::ERR_WOULD_BLOCK);
+            want("own end", (std::net::tcp_local_addr([bor]peer) || "?") == address);
+            want("far end", (std::net::tcp_peer_addr([bor]first) || "?") == address);
+        }
+        * { want("a peer", false); }
+    };
+    var second: std::net::TcpStream = client(address);
+    var waited: std::net::TcpStream = std::net::tcp_accept([bor]door) || std::net::tcp_stream_from_handle(0 - 1);
+    text_over([bor]second, [bor]waited);
+    // A listener that never blocks refuses to wait.
+    std::unix::set_nonblock(std::net::tcp_listener_handle([bor]door), true) || {};
+    same("no wait", kind_of(check(std::net::tcp_accept([bor]door))), std::os::ERR_WOULD_BLOCK);
+    same("nobody there", takes([bor]door), 0);
+    want("a stream is no listener", check(std::net::tcp_accept_nb([bor]std::net::tcp_listener_from_handle(std::net::tcp_stream_handle([bor]second)))));
+    return;
+};
+
+pro[] hurried(handle: int, taken: std::sync::Counter, total: int, done: std::sync::WaitGroup): non = {
+    loop (std::sync::read(taken) < total) {
+        var peer: int = .tcp_accept_nb(handle);
+        if (peer >= 0) {
+            std::sync::next(taken);
+            .tcp_close(peer);
+        } else {
+            if (.os_error_kind() != std::os::ERR_WOULD_BLOCK) {
+                std::io::write("wrong: " + .os_error() + "\n");
+                std::sync::add(taken, total);
+            };
+        };
+    };
+    std::sync::wg_done(done);
+    return;
+};
+
+pro[] patient(handle: int, taken: std::sync::Counter, total: int, done: std::sync::WaitGroup): non = {
+    loop (std::sync::read(taken) < total) {
+        var peer: int = .tcp_accept(handle);
+        if (peer < 0) {
+            std::io::write("wrong: a waiting accept ended: " + .os_error() + "\n");
+            std::sync::add(taken, total);
+        } else {
+            std::sync::next(taken);
+            .tcp_close(peer);
+        };
+    };
+    std::sync::wg_done(done);
+    return;
+};
+
+// Tasks of both sorts share a listener: each peer has one taker, nobody who does
+// not want to wait gets stuck, and nobody who waits is sent away.
+pro[] together(): non = {
+    var door: std::net::TcpListener = listener();
+    var handle: int = std::net::tcp_listener_handle([bor]door);
+    var address: str = std::net::tcp_listener_addr([bor]door) || "";
+    var taken: std::sync::Counter = std::sync::counter(0);
+    var fast: std::sync::WaitGroup = std::sync::wait_group();
+    var slow: std::sync::WaitGroup = std::sync::wait_group();
+    std::sync::wg_add(fast, 3);
+    std::sync::wg_add(slow, 2);
+    var[mut] i: int = 0;
+    loop (i < 3) { [>]hurried(handle, taken, 400, fast); i = i + 1; };
+    loop (i < 5) { [>]patient(handle, taken, 400, slow); i = i + 1; };
+    i = 0;
+    loop (i < 400) {
+        var one: std::net::TcpStream = client(address);
+        want("connected", std::net::tcp_stream_handle([bor]one) >= 0);
+        i = i + 1;
+    };
+    std::sync::wg_wait(fast);
+    same("taken", std::sync::read(taken), 400);
+    // Peers for the tasks that still wait.
+    loop (std::sync::wg_count(slow) > 0) {
+        var one: std::net::TcpStream = client(address);
+        std::time::sleep_ms(2);
+    };
+    return;
+};
+
+// The time limit of a listener stays as it was set.
+pro[] limited(): non = {
+    var door: std::net::TcpListener = listener();
+    var handle: int = std::net::tcp_listener_handle([bor]door);
+    want("limit", check(std::net::sock_set_opt(handle, std::net::OPT_RCVTIMEO_MS, 200)) == false);
+    var guest: std::net::TcpStream = client(std::net::tcp_listener_addr([bor]door) || "");
+    same("a peer waits", events(handle, std::unix::POLL_IN, 5000), std::unix::POLL_IN);
+    want("a peer", check(std::net::tcp_accept_nb([bor]door)) == false);
+    var kept: int = std::net::sock_get_opt(handle, std::net::OPT_RCVTIMEO_MS) || 0 - 1;
+    want("limit kept", kept >= 200 and kept < 250);
+    var start: int = std::time::mono_ns();
+    same("time ran out", kind_of(check(std::net::tcp_accept([bor]door))), std::os::ERR_WOULD_BLOCK);
+    want("time passed", std::time::mono_ns() - start >= 180000000);
+    return;
+};
+
+pro[] started(): non = {
+    var door: std::net::TcpListener = listener();
+    var address: str = std::net::tcp_listener_addr([bor]door) || "";
+    var out: std::net::TcpStream = std::net::tcp_connect_start(address) || std::net::tcp_stream_from_handle(0 - 1);
+    var handle: int = std::net::tcp_stream_handle([bor]out);
+    same("connected", events(handle, std::unix::POLL_OUT, 5000), std::unix::POLL_OUT);
+    same("no error", std::net::sock_get_opt(handle, std::net::OPT_ERROR) || 0 - 1, 0);
+    var peer: std::net::TcpStream = std::net::tcp_accept([bor]door) || std::net::tcp_stream_from_handle(0 - 1);
+    text_over([bor]out, [bor]peer);
+    var _shut: bol = check(std::net::tcp_listener_close([mut, bor]door));
+    var late: std::net::TcpStream = std::net::tcp_connect_start(address) || std::net::tcp_stream_from_handle(0 - 1);
+    handle = std::net::tcp_stream_handle([bor]late);
+    want("refused", handle < 0 or (events(handle, std::unix::POLL_OUT, 5000) > std::unix::POLL_OUT and (std::net::sock_get_opt(handle, std::net::OPT_ERROR) || 0) == 111));
+    want("no address", check(std::net::tcp_connect_start("nowhere")));
+    return;
+};
+
+pro[] by_hand(): non = {
+    var door: int = std::net::sock_open(std::net::AF_INET6, std::net::SOCK_STREAM, true) || 0 - 1;
+    want("option", check(std::net::sock_set_opt(door, std::net::OPT_REUSEPORT, 1)) == false);
+    want("option", check(std::net::sock_set_opt(door, std::net::OPT_IPV6_V6ONLY, 1)) == false);
+    want("bind", check(std::net::sock_bind(door, "[::1]:0")) == false);
+    want("listen", check(std::net::sock_listen(door, 4)) == false);
+    want("bind again", check(std::net::sock_bind(door, "[::1]:0")));
+    want("no family", check(std::net::sock_open(77, std::net::SOCK_STREAM, false)));
+    want("no kind", check(std::net::sock_open(std::net::AF_INET, 9, false)));
+    want("no handle", check(std::net::sock_listen(9999, 4)));
+    var hall: std::net::TcpListener = std::net::tcp_listener_from_handle(door);
+    var address: str = std::net::tcp_listener_addr([bor]hall) || "";
+    want("address", std::strn::starts_with(address, "[::1]:"));
+    same("nobody there", takes([bor]hall), 0);
+    var guest: std::net::TcpStream = client(address);
+    same("a peer waits", events(door, std::unix::POLL_IN, 5000), std::unix::POLL_IN);
+    same("a peer", takes([bor]hall), 1);
+    var post: std::net::UdpSocket = std::net::udp_bind("0.0.0.0:0") || std::net::udp_socket_from_handle(0 - 1);
+    want("datagram handle", std::net::udp_socket_handle([bor]post) >= 100);
+    want("leave a group", check(std::net::udp_leave_multicast([bor]post, "224.0.0.251", "127.0.0.1")));
+    want("join a group", check(std::net::udp_join_multicast([bor]post, "224.0.0.251", "127.0.0.1")) == false);
+    want("join it twice", check(std::net::udp_join_multicast([bor]post, "224.0.0.251", "127.0.0.1")));
+    want("leave a group", check(std::net::udp_leave_multicast([bor]post, "224.0.0.251", "127.0.0.1")) == false);
+    want("no group", check(std::net::udp_join_multicast([bor]post, "127.0.0.1", "127.0.0.1")));
+    var found: vec[str] = std::net::dns_resolve("127.0.0.1") || no_str();
+    want("resolve", .len(found) > 0 and std::strn::starts_with(found[0], "127.0.0.1"));
+    var routes: int = std::unix::netlink_open(std::unix::NETLINK_ROUTE) || 0 - 1;
+    want("netlink", routes >= 100);
+    want("close", check(std::unix::close(routes)) == false);
+    want("no protocol", check(std::unix::netlink_open(99)));
+    return;
+};
+
+pro[] local(): non = {
+    var name: str = "@fol-peers-" + .int_to_str(std::os::process_id());
+    var door: int = std::unix::listen(name, std::unix::SOCK_STREAM, 1) || 0 - 1;
+    same("nobody there", takes_local(door), 0);
+    want("no address", check(std::unix::connect_start(name + "-absent", std::unix::SOCK_STREAM)));
+    // Connects start until the backlog is full. The next one says that it did not.
+    var[mut] open: vec[int] = {};
+    var[mut] going: bol = true;
+    loop (going and .len(open) < 50) {
+        var next: int = std::unix::connect_start(name, std::unix::SOCK_STREAM) || 0 - 1;
+        if (next < 0) {
+            same("a full backlog", std::os::error_kind(), std::os::ERR_WOULD_BLOCK);
+            going = false;
+        } else {
+            open.push(next);
+        };
+    };
+    want("the backlog gets full", going == false);
+    var hello: vec[u8] = .str_bytes("hi");
+    each (end in open) {
+        same("each one is connected", std::unix::write(end, [bor]hello) || 0 - 1, 2);
+        var peer: int = (std::unix::accept_nb(door) || panic "accept")[];
+        want("arrives", .str_from_bytes(std::unix::read(peer, 9) || no_u8()) == "hi");
+        want("close", check(std::unix::close(peer)) == false);
+        want("close", check(std::unix::close(end)) == false);
+    };
+    same("nobody there", takes_local(door), 0);
+    var last: int = std::unix::connect_start(name, std::unix::SOCK_STREAM) || 0 - 1;
+    var waited: int = std::unix::accept(door) || 0 - 1;
+    want("a waiting accept", waited >= 100);
+    each (end in { last, waited, door }) { want("close", check(std::unix::close(end)) == false); };
+    want("no listener", check(std::unix::accept_nb(door)));
+    return;
+};
+
+pro[] main(): int = {
+    without_waiting();
+    together();
+    limited();
+    started();
+    by_hand();
+    local();
+    std::io::write("end\n");
+    return 0;
+};
