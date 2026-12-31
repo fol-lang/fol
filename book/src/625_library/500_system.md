@@ -322,7 +322,7 @@ fun[exp] file_stem(value: str): str
 fun[exp] with_extension(value: str, ext: str): str
 fun[exp] components(value: str): vec[str]
 fun[exp] normalize(value: str): str
-fun[exp] relative_to(target: str, base: str): str
+fun[exp] relative_to(target: str, base: str): str / Error
 ```
 
 ## `std::term` — terminal RAII raw mode and PTYs
@@ -459,7 +459,7 @@ typ[exp] DateTime: rec = {
     hour: int,
     minute: int,
     second: int,
-    millisecond: int,
+    nanosecond: int,
     offset_secs: int,
 };
 
