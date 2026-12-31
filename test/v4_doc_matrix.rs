@@ -233,6 +233,12 @@ const SHAPES: &[Shape] = &[
         ],
     },
     Shape {
+        example: "v4_c_export_buffers",
+        kind: Kind::Crossing,
+        documented_as: &["a borrowed list, read in C's own memory"],
+        retired: &[],
+    },
+    Shape {
         example: "v4_c_export_module",
         kind: Kind::Crossing,
         documented_as: &["a whole module offered to C, with a `fol_<domain>_t *` for each type"],

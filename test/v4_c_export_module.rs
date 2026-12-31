@@ -69,34 +69,101 @@ fn installed(root: &Path, relative: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
-#[test]
-fn c_uses_a_whole_module_with_handles_of_two_domains() {
+/// Builds an example, links its C program against the installed library, and
+/// runs it until its last line.
+fn run_example(example: &str, last_line: &str) {
     let Some(cc) = c_compiler() else {
         fol_testkit::skip("no C compiler on PATH");
         return;
     };
-    let fixture = TempFixture::new("fol_v4_module");
-    let root = fixture.path().join(EXAMPLE);
-    copy_tree(&repo_root().join("examples/v4_c_export_module"), &root);
-    let (ok, text) = folc(&root, "build");
-    assert!(ok, "{text}");
+    for kind in ["add_static_lib", "add_shared_lib"] {
+        let fixture = TempFixture::new(example);
+        let root = fixture.path().join(example);
+        copy_tree(&repo_root().join("examples").join(example), &root);
+        if kind != "add_static_lib" {
+            change(&root.join("build.fol"), "add_static_lib", kind);
+        }
+        let (ok, text) = folc(&root, "build");
+        assert!(ok, "{text}");
 
-    let binary = fixture.path().join("consumer");
-    let built = Command::new(&cc)
-        .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-I"])
-        .arg(root.join(".fol/install/include"))
-        .arg(root.join("consumer.c"))
-        .arg(root.join(".fol/install/lib/libv4_c_export_module.a"))
-        .args(["-lpthread", "-ldl", "-lm", "-o"])
-        .arg(&binary)
-        .output()
-        .unwrap();
-    let errors = String::from_utf8_lossy(&built.stderr);
-    assert!(built.status.success(), "{errors}");
-    let run = Command::new(&binary).output().unwrap();
-    let text = String::from_utf8_lossy(&run.stdout);
-    assert!(run.status.success(), "{text}");
-    assert!(text.contains("all module checks passed"), "{text}");
+        let libraries = root.join(".fol/install/lib");
+        let binary = fixture.path().join("consumer");
+        let mut compile = Command::new(&cc);
+        compile
+            .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-I"])
+            .arg(root.join(".fol/install/include"))
+            .arg(root.join("consumer.c"));
+        if kind == "add_static_lib" {
+            compile.arg(libraries.join(format!("lib{example}.a")));
+            compile.args(["-lpthread", "-ldl", "-lm"]);
+        } else {
+            compile.arg(libraries.join(format!("lib{example}.so")));
+            compile.arg(format!("-Wl,-rpath,{}", libraries.display()));
+        }
+        let built = compile.arg("-o").arg(&binary).output().unwrap();
+        let errors = String::from_utf8_lossy(&built.stderr);
+        assert!(built.status.success(), "{errors}");
+        let run = Command::new(&binary).output().unwrap();
+        let text = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success(), "{kind}: {text}");
+        assert!(text.contains(last_line), "{kind}: {text}");
+    }
+}
+
+#[test]
+fn c_uses_a_whole_module_with_handles_of_two_domains() {
+    run_example("v4_c_export_module", "all module checks passed");
+}
+
+#[test]
+fn lists_text_and_buffers_cross_both_ways() {
+    run_example("v4_c_export_buffers", "all buffer checks passed");
+}
+
+/// Lists that have no C form are refused with the reason.
+#[test]
+fn check_refuses_lists_that_c_cannot_read() {
+    let cases = [
+        (
+            "fun[exp] names(texts[bor]: vec[str]): i32 = {\n    return 0;\n};\n",
+            "a list crosses only when its elements are numbers",
+        ),
+        (
+            "fun[exp] table(): vec[vec[i32]] = {\n    return {};\n};\n",
+            "a list crosses only when its elements are numbers",
+        ),
+        (
+            "fun[exp] fixed(value: arr[i32, 3]): i32 = {\n    return value[0];\n};\n",
+            "an array crosses only as the field of a record",
+        ),
+        (
+            "typ[exp] Held: rec = {\n    var list: vec[i32];\n};\nfun[exp] held(value: Held): i32 = \
+             {\n    return 0;\n};\n",
+            "a borrowed list crosses only as a parameter of its own",
+        ),
+        (
+            "fun[exp] free_str(value: i32): i32 = {\n    return value;\n};\n",
+            "buf_free_str",
+        ),
+    ];
+    let fixture = TempFixture::new("fol_v4_buffers_refused");
+    for (index, (source, expected)) in cases.into_iter().enumerate() {
+        let root = fixture.path().join(index.to_string());
+        copy_tree(&repo_root().join("examples/v4_c_export_buffers"), &root);
+        append(&root.join("abi/lib.fol"), source);
+        let (ok, text) = folc(&root, "check");
+        assert!(!ok && text.contains(expected), "{source}\n{text}");
+    }
+    let root = fixture.path().join("mode");
+    copy_tree(&repo_root().join("examples/v4_c_export_buffers"), &root);
+    change(
+        &root.join("build.fol"),
+        "routine = \"hex_into\"",
+        "routine = \"sum\"",
+    );
+    let (ok, text) = folc(&root, "check");
+    let expected = "buffer_mode is for a routine that returns text or a list";
+    assert!(!ok && text.contains(expected), "{text}");
 }
 
 #[test]

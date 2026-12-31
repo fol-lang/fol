@@ -1,0 +1,119 @@
+// Lists and text that cross to C and back.
+//
+// A list that FOL borrows is C's own memory, read in place. What FOL returns is
+// a block that C reads and gives back with `buf_free_...`, unless build.fol says
+// that the caller brings the buffer.
+use std: pkg = {"std"};
+
+typ[exp] Digest: rec = {
+    var bytes: arr[u8, 4];
+    var count: u32;
+};
+
+typ[exp] Point: rec = {
+    var x: i32;
+    var y: i32;
+};
+
+fun[exp] sum(data[bor]: vec[u8]): u64 = {
+    var[mut] total: u64 = 0;
+    for (one in data) {
+        var wide: u64 = .widen(one);
+        total = total + wide;
+    };
+    return total;
+};
+
+fun[exp] mean(values[bor]: vec[flt]): flt / str = {
+    if (.len(values) == 0) {
+        report "nothing to average";
+    };
+    var[mut] total: flt = 0.0;
+    for (one in values) {
+        total = total + one;
+    };
+    return total / .int_to_flt(.len(values));
+};
+
+// Changes C's list. Its length stays as it is.
+pro[exp] double_all(values[mut, bor]: vec[i32]): non = {
+    var[mut] i: int = 0;
+    while (i < .len(values)) {
+        values[i] = values[i] * 2;
+        i = i + 1;
+    };
+    return;
+};
+
+// Breaks the rule: C cannot see a longer list.
+pro[exp] grow(values[mut, bor]: vec[i32]): non = {
+    values.push(1);
+    return;
+};
+
+fun[exp] greet(name[bor]: str): str = {
+    return "hello " + [cln]name;
+};
+
+fun[exp] evens(below: i32): vec[i32] = {
+    var[mut] found: vec[i32] = {};
+    var[mut] i: i32 = 0;
+    while (i < below) {
+        found.push(i);
+        i = i + 2;
+    };
+    return found;
+};
+
+fun[exp] mirror(points[bor]: vec[Point]): vec[Point] = {
+    var[mut] turned: vec[Point] = {};
+    for (one in points) {
+        turned.push({ x = one.y, y = one.x });
+    };
+    return turned;
+};
+
+fun[exp] any(flags[bor]: vec[bol]): bol = {
+    for (one in flags) {
+        if (one) { return true; };
+    };
+    return false;
+};
+
+fun[exp] digest(data[bor]: vec[u8]): Digest = {
+    var[mut] bytes: arr[u8, 4] = { 0, 0, 0, 0 };
+    var[mut] i: int = 0;
+    while (i < .len(data)) {
+        bytes[i % 4] = data[i];
+        i = i + 1;
+    };
+    return { bytes = bytes, count = .narrow(.len(data)) || 0 };
+};
+
+fun[exp] first_byte(value: Digest): u8 = {
+    return value.bytes[0];
+};
+
+// Takes the list for itself, so C's elements are copied.
+fun[exp] longest(values: vec[i64]): i64 = {
+    var[mut] best: i64 = 0;
+    for (one in values) {
+        if (one > best) { best = one; };
+    };
+    return best;
+};
+
+fun[exp] hex_into(data[bor]: vec[u8]): str = {
+    return std::codec::hex_encode_bytes(data);
+};
+
+fun[exp] halves_into(values[bor]: vec[flt]): vec[flt] / i32 = {
+    if (.len(values) > 100) {
+        report 7;
+    };
+    var[mut] halves: vec[flt] = {};
+    for (one in values) {
+        halves.push(one / 2.0);
+    };
+    return halves;
+};

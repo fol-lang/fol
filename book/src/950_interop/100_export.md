@@ -69,6 +69,54 @@ A null handle, a released one, one of another type and one that a running call
 still borrows are refused with `FOL_STATUS_INVALID_ARGUMENT`, and a refused call
 releases nothing.
 
+## Values
+
+| In FOL | In C |
+|---|---|
+| `i8` to `u64`, `flt`, `f32`, `bol`, `chr` | the number of the same width |
+| a record | a `struct` with the fields in the same order |
+| `arr[T, N]` in a record | `T name[N]` |
+| an `ent` with written tags | a tag and a `union` |
+| `name: str` | `fol_str_view_t`: an address and a length |
+| `data[bor]: vec[T]` | `fol_slice_T_t`: a borrowed list, read in C's own memory |
+| `data[mut, bor]: vec[T]` | `fol_slice_mut_T_t`: the same, changed when the call succeeds |
+| returns `str` or `vec[T]` | `fol_owned_str_t` or `fol_owned_T_t`, which the caller gives back |
+
+The elements of a list are numbers, flags, characters, or records of those.
+Addresses that are null or not aligned, lengths that cannot be, flags other than
+0 and 1 and text that is not UTF-8 are refused with
+`FOL_STATUS_INVALID_ARGUMENT` before the routine runs. A routine must leave a
+list that it borrows with `[mut, bor]` as long as it was; one that does not ends
+with `FOL_STATUS_PANIC`, and C's elements stay as they were.
+
+### What the library allocates
+
+Text and lists that a routine returns lie in a block of the library's. The header
+declares one routine for each kind that gives it back, such as `foo_free_str` and
+`foo_free_u8`. Text has a zero behind it, so `ptr` works as a C string when the
+text has no zero inside. A second release, and an address that is not the
+library's, are refused.
+
+### Buffers of the caller
+
+With `buffer_mode = "caller"` a routine writes into memory that C brings:
+
+<!-- fol: fragment -->
+```fol
+lib.add_abi_export({
+    routine = "to_hex", symbol = "foo_to_hex", buffer_mode = "caller",
+});
+```
+
+```c
+fol_status_t foo_to_hex(fol_slice_u8_t data,
+    uint8_t *out_buffer, size_t out_capacity, size_t *out_length);
+```
+
+`out_length` always tells how many elements there are. When they do not fit, the
+status is `FOL_STATUS_BUFFER_TOO_SMALL` and nothing is written, so a capacity of 0
+asks for the length. The routine itself still makes its text or list first.
+
 ## ABI versioning
 
 A library that other people link needs to say when its surface changed, and to

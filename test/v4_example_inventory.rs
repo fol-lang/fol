@@ -150,6 +150,8 @@ const V4_EXAMPLES: &[V4Example] = &[
         "test-v4-c-callback"),
     row("examples/v4_c_differential", Positive, PLATFORM,
         "every_scalar_survives_both_edges_of_its_range", "test-v4-c-platform"),
+    row("examples/v4_c_export_buffers", Positive, "test/v4_c_export_module.rs",
+        "lists_text_and_buffers_cross_both_ways", "test-v4-c"),
     row("examples/v4_c_export_callback", Positive, PLATFORM,
         "c_supplies_a_callback_that_fol_invokes", "test-v4-c-platform"),
     row("examples/v4_c_export_entry", Positive, PLATFORM,

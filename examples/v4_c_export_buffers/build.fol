@@ -1,0 +1,24 @@
+pro[] build(): non = {
+    var build = .build();
+    build.meta({
+        name = "v4_c_export_buffers", version = "0.1.0", kind = "lib",
+        description = "lists, text and buffers between FOL and C",
+        license = "MIT",
+    });
+    build.add_dep({ alias = "std", source = "internal", target = "standard" });
+    var graph = build.graph();
+    var lib = graph.add_static_lib({
+        name = "v4_c_export_buffers", root = "abi/lib.fol", fol_model = "memo",
+        target = graph.standard_target(), optimize = graph.standard_optimize(),
+    });
+    lib.set_abi_version({ major = 1, minor = 0 });
+    lib.export_abi_module({ prefix = "buf_" });
+    lib.add_abi_export({
+        routine = "hex_into", symbol = "buf_hex_into", buffer_mode = "caller",
+    });
+    lib.add_abi_export({
+        routine = "halves_into", symbol = "buf_halves_into", buffer_mode = "caller",
+    });
+    graph.install(lib);
+    return;
+};
