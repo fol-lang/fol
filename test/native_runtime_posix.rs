@@ -2099,6 +2099,11 @@ fn terminal_children(c: &Case) {
     ] {
         let ends = ints(|out| (a.fol_rt_pty_open)(77, 22, 0, 0, out));
         send_all(c.raw(ends[0]), b"typed\n");
+        // The terminal repeats the line before the child can print.
+        let mut printed = Vec::new();
+        while !printed.ends_with(b"\n") {
+            printed.extend(drain_ready(c.raw(ends[0])).0);
+        }
         let (args, env) = (strs(session), strs(env));
         let child = (a.fol_rt_pty_spawn)(
             ends[1],
@@ -2112,7 +2117,8 @@ fn terminal_children(c: &Case) {
         c.seen("spawn", child);
         c.seen("close", (a.fol_rt_fd_close)(ends[1]));
         if child > 0 {
-            c.note("printed", drain(c.raw(ends[0])));
+            printed.extend(drain(c.raw(ends[0])).0);
+            c.note("printed", Text(printed));
         }
         c.seen("wait", c.wait(child));
         (a.fol_rt_fd_close)(ends[0]);
