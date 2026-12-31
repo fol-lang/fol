@@ -138,3 +138,14 @@ pro[] main(): int = {
     std::io::write(greet("main") + "\n");
     return 7;
 };
+
+// Holds a long list for a while, which grows many times on its way.
+fun[exp] pile(count: int): int = {
+    var[mut] items: vec[vec[int]] = {};
+    var[mut] next: int = 0;
+    loop (next < count) {
+        items.push({});
+        next = next + 1;
+    };
+    return .len(items);
+};

@@ -13,3 +13,4 @@
 "one:2" "TypeError: the handle of Store is closed" 1
 "TypeError: the handle of Store is closed"
 true
+true
