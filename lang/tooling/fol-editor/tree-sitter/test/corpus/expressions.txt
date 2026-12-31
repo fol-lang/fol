@@ -252,10 +252,11 @@ fun demo(flag: bol, items: seq[int]): int = {
                         (integer_literal)))))))))
         (stmt
           (expr
-            (spawn_expr
-              (expr_atom
-                (call_expr
-                  (identifier))))))
+            (expr_atom
+              (spawn_expr
+                (expr_atom
+                  (call_expr
+                    (identifier)))))))
         (stmt
           (when_expr
             (expr
