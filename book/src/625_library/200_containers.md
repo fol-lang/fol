@@ -52,12 +52,15 @@ var top: vec[int] = std::vecs::slice([bor]evens, 5, 99);
 
 ## `std::sets` — typed growable sets
 
-`Set[T]` wraps a sorted unique `vec[T]` so a set cannot be confused with an
-unsorted vector. Membership is binary search; set algebra is a linear merge.
+`Set[T]` keeps its elements sorted and unique. `Sorted` is private to the module, so
+no other code can make a set or change one behind its back.
+Membership is binary search; set algebra is a linear merge. `insert` and `remove`
+take the set over and give it back, so `[mov]` lets them change it in place; to make
+a set of many elements at once, use `from_vec`.
 
 <!-- fol: fragment -->
 ```fol
-typ[exp] Set(T): rec = { items: vec[T] };
+typ[exp] Set(T): rec = { items: Sorted[T] };
 
 fun[exp] empty(T)(): Set[T]
 fun[exp] from_vec(T: ord + clone)(values[bor]: vec[T]): Set[T]
@@ -65,8 +68,8 @@ fun[exp] to_vec(T: clone)(set[bor]: Set[T]): vec[T]
 fun[exp] len(T)(set[bor]: Set[T]): int
 fun[exp] is_empty(T)(set[bor]: Set[T]): bol
 fun[exp] contains(T: ord + clone)(set[bor]: Set[T], value: T): bol
-fun[exp] insert(T: ord + clone)(set[bor]: Set[T], value: T): Set[T]
-fun[exp] remove(T: ord + clone)(set[bor]: Set[T], value: T): Set[T]
+fun[exp] insert(T: ord + clone)(set: Set[T], value: T): Set[T]
+fun[exp] remove(T: ord + clone)(set: Set[T], value: T): Set[T]
 fun[exp] union(T: ord + clone)(left[bor]: Set[T], right[bor]: Set[T]): Set[T]
 fun[exp] intersect(T: ord + clone)(left[bor]: Set[T], right[bor]: Set[T]): Set[T]
 fun[exp] difference(T: ord + clone)(left[bor]: Set[T], right[bor]: Set[T]): Set[T]
@@ -80,6 +83,7 @@ var high: vec[int] = std::vecs::range_int(4, 10);
 var low_set: std::sets::Set[int] = std::sets::from_vec([bor]low);
 var high_set: std::sets::Set[int] = std::sets::from_vec([bor]high);
 var shared: std::sets::Set[int] = std::sets::intersect([bor]low_set, [bor]high_set);
+var[mut] grown: std::sets::Set[int] = std::sets::insert([mov]shared, 12);
 ```
 
 ## `std::maps` — map iteration and updates

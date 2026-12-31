@@ -90,6 +90,9 @@ fun[exp] parse_u64(text: str): u64 / Error
 `parse_u64` report a structured `std::os::Error` (`ERR_PARSE`) on malformed or
 out-of-range input.
 
+`wrap` fills lines of at most `width` columns with the words of a text. The line
+breaks of the text stay, an empty line included, and a word wider than a line is cut.
+
 **Padding counts characters.** For a table containing wide text, compute the
 width with `display_width` instead; `日本` is 6 bytes, 2 characters, and 4
 terminal columns.
