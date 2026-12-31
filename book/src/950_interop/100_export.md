@@ -178,6 +178,31 @@ It takes a number, a flag, a character or text. The ABI description records the
 value. A new value is a compatible change; another type or a missing constant
 breaks the ABI.
 
+## Fixed C signatures
+
+A plugin host, or any other C program that calls into a library, may have fixed
+the signature already. With `style = "direct"` the C function returns the result
+itself: a C function that returns its result, for a host that fixed the signature.
+
+<!-- fol: fragment -->
+```fol
+lib.add_abi_export({
+    routine = "init", symbol = "host_plugin_init", style = "direct",
+});
+```
+
+```c
+int32_t host_plugin_init(const fol_config_t *config);
+```
+
+`export_abi_module` takes `style` too, for all its routines. A direct export has
+no status, which sets three limits:
+
+- The routine cannot report an error, and `buffer_mode = "caller"` is not for it.
+- A panic, and an argument that the routine cannot take, end the process with a
+  message. Neither unwinds through the C code of the host.
+- Changing the style of a routine breaks the ABI.
+
 ## What is installed
 
 | File | For |
