@@ -62,8 +62,8 @@ failure leaves an existing bundle unchanged, including its ownership manifest
 and retired assets.
 
 Bundle generation is the one public Tree-sitter command that invokes the
-external `tree-sitter` CLI. The checked-in parser used by ordinary inspection
-commands remains available without that executable.
+external `tree-sitter` CLI. The parser used by the ordinary inspection
+commands is compiled into `folc` and does not need that executable.
 
 ### The grammar is generated from Rust
 
@@ -88,6 +88,22 @@ After editing `src/grammar.rs`:
 2. **Verify corpus and queries** with `make tree-check`.
 
 A generation failure prints the conflict Tree-sitter could not resolve. Adding the named rule to `add_conflicts` in `src/grammar.rs` (or specifying precedence/associativity) resolves it.
+
+### Size of the generated parser
+
+`src/parser.c` is about 42 MB of C text, with about 26,000 parse states, and
+compiles to a library of 9 MB. Generating it takes between one and two minutes
+and 6 GB of memory. FOL lets a declaration, a statement and an expression stand
+in many of the same places, and the states come from there. These changes were
+measured, and none is worth its price:
+
+| Change | States | `parser.c` | Cost |
+|---|---|---|---|
+| none | 26,189 | 42.5 MB | |
+| no declarations in `when` arms and pipe stages | 26,187 | 42.2 MB | valid code fails |
+| no module body in `def` values | 26,122 | 42.2 MB | valid code fails |
+| no `while`, `each`, short routine and template as an operand | 26,361 | 41.7 MB | valid code fails |
+| only expressions as pipe stages | 23,385 | 37.6 MB | valid code fails |
 
 The intended consumer path is:
 
@@ -131,7 +147,7 @@ these tests fail until the tree-sitter files are updated to match.
 
 ## When To Update Tree-sitter Files
 
-### src/grammar.json
+### src/grammar.rs
 
 Update when:
 
@@ -250,7 +266,7 @@ Use the Tree-sitter layer for:
 - highlighting
 - locals and capture queries
 - symbol-style structural views
-- editor textobjects and movement later
+- text objects, folds, indents, injections and tags
 
 Do not use it as a substitute for typechecking or resolution.
 

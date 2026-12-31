@@ -5,6 +5,7 @@ use fol_parser::ast::AstNode;
 use fol_proof::front::{ProofDecl, ProofInput, ProofOptions, ProofOutcome, SourceText};
 use fol_proof::pre::DeclKind;
 
+use super::proof_flow::{After, Blocks};
 use super::semantic::SemanticSnapshot;
 use super::types::{LspInlayHint, LspProofGoal, LspProofGoals, LspProofHypothesis};
 use crate::{diagnostic_to_lsp, EditorCompletionItem, EditorDocument, LspPosition, LspRange};
@@ -437,6 +438,7 @@ impl SemanticSnapshot {
         };
         let outcome = self.proof_outcome(input);
         let lines: Vec<&str> = document.text.split('\n').collect();
+        let blocks = Blocks::of(&source.text);
         let mut hints = Vec::new();
 
         for decl in &input.decls {
@@ -470,7 +472,10 @@ impl SemanticSnapshot {
                 }
                 let line = byte_offset_to_line(&source.text, entry.span.start as usize);
                 if line >= range.start.line && line <= range.end.line {
-                    per_line.insert(line, idx);
+                    let last = per_line.entry(line).or_insert(idx);
+                    if record.trace[*last].span.start < entry.span.start {
+                        *last = idx;
+                    }
                 }
             }
             for (line, idx) in per_line {
@@ -478,35 +483,41 @@ impl SemanticSnapshot {
                     .get(line as usize)
                     .map(|l| l.strip_suffix('\r').unwrap_or(l).chars().count() as u32)
                     .unwrap_or(0);
-                let after = record
-                    .trace
-                    .get(idx + 1)
-                    .map(|next| next.goals.as_slice())
-                    .unwrap_or(&[]);
                 let is_admitted = outcome
                     .theorems()
                     .find(|v| v.path == decl.path)
                     .is_some_and(|v| v.axioms.iter().any(|a| a.contains("admit")));
-                let (label, tooltip) = if after.is_empty() && record.accepted && is_admitted {
+                let before = &record.trace[idx].goals;
+                let admits = source.text[record.trace[idx].span.start as usize..]
+                    .trim_start()
+                    .starts_with("admit");
+                let summary = |goals: &[fol_proof::tactic::GoalView]| {
                     (
+                        format_goal_summary(goals),
+                        Some(fol_proof::tactic::render_goals(goals)),
+                    )
+                };
+                let (label, tooltip) = match super::proof_flow::after(&record.trace, idx, &blocks) {
+                    After::Goals(goals) => {
+                        let goals: Vec<_> = goals.into_iter().cloned().collect();
+                        summary(&goals)
+                    }
+                    After::End { .. } if !record.accepted => summary(before),
+                    After::End { in_arm: false } if is_admitted => (
                         "⚠ admitted".to_string(),
                         Some("Proof relies on `admit`".to_string()),
-                    )
-                } else if after.is_empty() && record.accepted {
-                    (
+                    ),
+                    After::End { in_arm: false } => (
                         "✓ QED".to_string(),
                         Some("All proof goals discharged".to_string()),
-                    )
-                } else if after.is_empty() {
-                    let before = &record.trace[idx].goals;
-                    if before.is_empty() {
-                        continue;
+                    ),
+                    After::ArmClosed | After::End { in_arm: true } if admits => (
+                        "⚠ admitted".to_string(),
+                        Some("This case relies on `admit`".to_string()),
+                    ),
+                    After::ArmClosed | After::End { in_arm: true } => {
+                        ("✓".to_string(), Some("This case is proved".to_string()))
                     }
-                    let rendered = fol_proof::tactic::render_goals(before);
-                    (format_goal_summary(before), Some(rendered))
-                } else {
-                    let rendered = fol_proof::tactic::render_goals(after);
-                    (format_goal_summary(after), Some(rendered))
                 };
                 hints.push(LspInlayHint {
                     position: LspPosition {

@@ -787,3 +787,168 @@ fn lsp_inline_asm_in_fol_supports_completion_definition_references_and_option_ho
 
     fs::remove_dir_all(root).ok();
 }
+
+const DATA_ASM: &str = concat!(
+    ".arch x86_64\n",
+    ".section .rodata, align=16\n",
+    "round_words:\n",
+    "    .u32 1, 2, 3, 4, 5\n",
+    ".export .sym banner\n",
+    "    .ascii \"hi: x\"\n",
+    ".section .data\n",
+    "counter: .u64 7\n",
+    ".section .text\n",
+    "fn load() -> i64 {\n",
+    "    lea rcx, [rip + @round_words]\n",
+    ".loop: mov $ret, [rip + @counter]\n",
+    "    jne .loop\n",
+    "    ret\n",
+    "}\n",
+);
+
+fn position_in(text: &str, needle: &str, ordinal: usize) -> LspPosition {
+    let offset = text.match_indices(needle).nth(ordinal).unwrap().0;
+    let before = &text[..offset];
+    LspPosition {
+        line: before.matches('\n').count() as u32,
+        character: before.rsplit('\n').next().unwrap().chars().count() as u32,
+    }
+}
+
+#[test]
+fn asm_data_labels_have_symbols_definition_hover_and_references() {
+    let (root, _main_uri) = sample_package_root("asm-data-labels");
+    let path = root.join("src/data.asm");
+    fs::write(&path, DATA_ASM).unwrap();
+    let uri = EditorDocumentUri::from_file_path(path).unwrap();
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    open_document(&mut server, uri.as_str().to_string(), DATA_ASM);
+
+    let symbols = server.document_symbols(&uri).unwrap();
+    let names: Vec<_> = symbols
+        .iter()
+        .map(|symbol| (symbol.name.as_str(), symbol.kind))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("round_words", 14),
+            ("banner", 14),
+            ("counter", 13),
+            ("load", 12)
+        ]
+    );
+
+    for (name, details) in [
+        ("round_words", &["20 bytes", ".rodata", "0x00000001"][..]),
+        ("counter", &["8 bytes", ".data"]),
+    ] {
+        let declared = position_in(DATA_ASM, name, 0);
+        let used = position_in(DATA_ASM, name, 1);
+        let target = server.definition(&uri, used).unwrap().expect(name);
+        assert_eq!(target.range.start, declared, "{name}");
+        let hover = server.hover(&uri, used).unwrap().expect(name).contents;
+        for detail in details {
+            assert!(hover.contains(detail), "{name}: {hover}");
+        }
+        let references = server.references(&uri, declared, true).unwrap();
+        assert_eq!(references.len(), 2, "{name}: {references:?}");
+    }
+
+    let label = server
+        .definition(&uri, position_in(DATA_ASM, ".loop", 1))
+        .unwrap()
+        .expect("a label with code behind it");
+    assert_eq!(label.range.start, position_in(DATA_ASM, ".loop", 0));
+
+    for (directive, text) in [
+        (".arch", "machine"),
+        (".section", "section"),
+        (".u32", "32-bit"),
+        (".sym", "label"),
+        (".ascii", "text"),
+    ] {
+        let hover = server
+            .hover(&uri, position_in(DATA_ASM, directive, 0))
+            .unwrap()
+            .unwrap_or_else(|| panic!("no hover on {directive}"));
+        assert!(hover.contents.contains(text), "{directive}: {hover:?}");
+    }
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn an_inline_clobber_error_has_a_quick_fix_and_keeps_the_hints() {
+    let (root, uri_str) = sample_package_root("asm-inline-clobber");
+    let text = concat!(
+        "asm[] keep(x: int[64]): int[64] = {\n",
+        "    x86_64 = {\n",
+        "          mov rbx, $x\n",
+        "          mov $ret, rbx\n",
+        "          ret\n",
+        "    };\n",
+        "};\n",
+        "fun[] main(): int = { return 0; };\n",
+    );
+    fs::write(root.join("src/main.fol"), text).unwrap();
+    let uri = EditorDocumentUri::parse(&uri_str).unwrap();
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    let published = open_document(&mut server, uri_str.clone(), text);
+    let diagnostics = published[0].diagnostics.clone();
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "M2005"),
+        "{diagnostics:?}"
+    );
+
+    let everything = crate::LspRange {
+        start: LspPosition {
+            line: 0,
+            character: 0,
+        },
+        end: LspPosition {
+            line: 7,
+            character: 0,
+        },
+    };
+    let hints = server.inlay_hints(&uri, everything).unwrap();
+    assert!(
+        hints
+            .iter()
+            .any(|hint| hint.position.line == 4 && hint.label.contains("c3")),
+        "{hints:?}"
+    );
+
+    let actions = server
+        .code_actions(&uri, diagnostics[0].range, &diagnostics)
+        .unwrap();
+    let action = actions
+        .iter()
+        .find(|action| action.title.contains("rbx"))
+        .expect("save/restore action");
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let mut edits = action.edit.changes[&uri_str].clone();
+    edits.sort_by_key(|edit| std::cmp::Reverse(edit.range.start.line));
+    for edit in edits {
+        assert_eq!(edit.range.start, edit.range.end);
+        assert_eq!(edit.range.start.character, 0);
+        let line = edit.new_text.trim_end_matches('\n').to_string();
+        lines.insert(edit.range.start.line as usize, line);
+    }
+    let fixed = lines.join("\n") + "\n";
+    assert!(
+        fixed.contains("          push rbx\n          mov rbx, $x\n")
+            && fixed.contains("          pop rbx\n          ret\n"),
+        "{fixed}"
+    );
+    super::helpers::change_document(&mut server, &uri_str, 2, &fixed);
+    let left = server
+        .code_actions(&uri, everything, &[])
+        .unwrap()
+        .into_iter()
+        .filter(|action| action.title.contains("rbx"))
+        .count();
+    assert_eq!(left, 0, "{fixed}");
+    fs::remove_dir_all(root).ok();
+}

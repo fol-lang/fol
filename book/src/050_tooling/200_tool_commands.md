@@ -175,23 +175,26 @@ Tooling commands:
 - `fol tool parse <PATH>`
 - `fol tool highlight <PATH>`
 - `fol tool symbols <PATH>`
-- `fol tool references <PATH> --line <LINE> --character <CHARACTER>`
+- `fol tool references <PATH> --line <LINE> --character <CHARACTER> [--exclude-declaration]`
 - `fol tool rename <PATH> --line <LINE> --character <CHARACTER> <NEW_NAME> [--apply]`
 - `fol tool complete <PATH> --line <LINE> --character <CHARACTER>`
 - `fol tool semantic-tokens <PATH>`
 - `fol tool tree generate <PATH>`
-- `fol tool clean`
-- `fol tool completion <bash|zsh|fish>`
-
-Every `fol tool` inspection subcommand (`parse`, `highlight`, `symbols`,
-`references`, `rename`, `complete`, `semantic-tokens`) accepts `--output json`
-or `--json` and returns structured data in the JSON envelope's `payload` field.
+- `fol tool bind c [--alias <NAME>] [--target <TRIPLE>]`
 - `fol tool abi inspect <MANIFEST>`
 - `fol tool abi check --baseline <MANIFEST> --candidate <MANIFEST> [--allow-breaking]`
 - `fol tool abi package --prefix <DIR> --out <ARCHIVE> [--license <PATH>]`
-- `fol tool bind c [--alias <NAME>] [--target <TRIPLE>]`
-- `fol tool proof <axioms|show|goals|fuzz|audit> ...` (`axioms`, `goals` and `audit` accept `--json`)
+- `fol tool proof <axioms|show|goals|fuzz|audit> ...`
 - `fol tool asm <disasm|inspect|check|asm|verify> ...`
+- `fol tool clean`
+- `fol tool completion <bash|zsh|fish>`
+
+Every command of `fol work`, `fol pack`, `fol code` and `fol tool` accepts
+`--output human|plain|json`, or `--json` for short, before or behind its name.
+The inspection commands (`parse`, `highlight`, `symbols`, `references`,
+`rename`, `complete`, `semantic-tokens`) and `proof` put structured data in the
+`payload` field of the JSON envelope. A command line that is rejected is
+reported in the mode it asks for, too.
 
 Examples:
 
@@ -245,10 +248,25 @@ Use `tool` for:
 - LSP serving
 - generated tool assets
 
+### Formatting
+
+`fol tool format <PATH>` formats one `.fol` file, or every `.fol` file below a
+folder. In a folder it skips `.fol`, `.git`, `.direnv`, `target`,
+`node_modules` and `.tmp`, and it never follows a symlink, so a `result` link
+to the Nix store is no obstacle. `.asm` files are left as they are.
+
+- `--check` changes nothing and exits with status 1 when a file is not
+  formatted
+- `--diff` prints a unified diff that `patch -p1` and `git apply` accept
+- `--stdin` reads a file from standard input and writes the result
+
+The rules are in [Editor Tooling](./300_editor.md#formatter).
+
 ### Shell Completion
 
 `fol tool completion <bash|zsh|fish>` writes the completion script to stdout and
-nothing else, so it can be sourced directly. The script registers both `fol` and
+nothing else, so it can be sourced directly. It offers the subcommands, the flags
+of each command and the values of a flag. The script registers both `fol` and
 `folc`.
 
 ```bash
@@ -272,8 +290,8 @@ instead, alongside `command` and `summary`.
 
 ### Parse And Query Results
 
-`parse`, `highlight`, and `symbols` execute the checked-in generated FOL
-Tree-sitter parser in-process. They do not estimate results from source text or
+`parse`, `highlight`, and `symbols` execute the FOL Tree-sitter parser that was
+generated when `folc` was built, in-process. They do not estimate results from source text or
 report the contents of query files as if those were matches.
 
 `fol tool parse <PATH>` reports:

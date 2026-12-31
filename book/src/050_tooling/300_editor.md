@@ -24,8 +24,14 @@ The public entrypoints are exposed through `fol tool`:
 - `fol tool complete <PATH> --line <LINE> --character <CHARACTER>`
 - `fol tool semantic-tokens <PATH>`
 - `fol tool tree generate <PATH>`
+- `fol tool bind c [--alias <NAME>] [--target <TRIPLE>]`
+- `fol tool abi <inspect|check|package> ...`
+- `fol tool proof <axioms|show|goals|fuzz|audit> ...`
+- `fol tool asm <disasm|inspect|check|asm|verify> ...`
 - `fol tool clean`
 - `fol tool completion <bash|zsh|fish>`
+
+[Tool Commands](./200_tool_commands.md#tool) describes each of them.
 
 This keeps editor workflows under the same `fol` binary rather than introducing
 a second public tool.
@@ -74,23 +80,32 @@ version-bounded semantic expectations live in
 
 The server keeps diagnostics and semantic snapshots separately.
 
+### Formatter
+
 Formatting supports whole-document (`textDocument/formatting`), range
-(`textDocument/rangeFormatting`), and newline on-type formatting
-(`textDocument/onTypeFormatting`).
+(`textDocument/rangeFormatting`), and on-type formatting
+(`textDocument/onTypeFormatting`). All of them and `fol tool format` take the
+indentation from the same place, so they agree on every line.
 
-The current formatter contract is intentionally narrow but explicit:
+The formatter moves lines sideways and does not break or join them:
 
-- indentation is four spaces per brace depth
-- ordinary code lines are trimmed before indentation is re-applied
-- braces inside cooked/raw quotes or any compiler-recognized comment form do
-  not affect indentation depth
-- multiline quote/comment payload lines retain their original content
-- outside protected multiline payloads, leading blank lines are removed,
-  repeated blank lines collapse to one, and trailing blank lines are removed
-- output always ends with one final newline when the document is non-empty
-- line endings are normalized to `\n`
-- `build.fol` follows the same formatter entrypoint and indentation rules as
-  ordinary source files
+- a line inside `{ }`, `( )` or `[ ]` is indented four spaces more than the line
+  that opened the delimiter, and the closing delimiter goes back to that line
+- text that is lined up with the text behind the opening delimiter stays lined
+  up
+- a line that continues the statement above it gets one extra indent: behind an
+  open `=`, `:` or operator, or with an operator or a `.method()` in front
+- a continued line that is written deeper than the line above it stays one
+  indent deeper; inside `( )` and `[ ]` nothing is indented unless you did it
+- the text of an `asm[]` arm and of a multiline string or comment is not touched
+- a missing `;` at the very end of the file is added
+- leading and trailing blank lines are removed, and several blank lines in a row
+  become one
+- output ends with one newline, and `\r\n` becomes `\n` except inside a string,
+  where it is part of the value
+- `build.fol` follows the same rules as every other source file
+
+### Snapshots
 
 Diagnostics refresh on `didOpen` and `didChange`.
 
@@ -124,17 +139,15 @@ Tree-sitter assets, see:
 
 ## Current Practical Workflow
 
-Use:
+Use this as the language server entrypoint:
 
 ```text
 fol tool lsp
-fol tool format path/to/file.fol
 ```
 
-as the language server entrypoint.
-
-Launch it from inside a discovered package or workspace root. The frontend
-looks upward for `build.fol` or `fol.work.yaml` before starting the server.
+It can be started from any folder. For each file that an editor opens, the server
+looks upward for `build.fol` or `fol.work.yaml`, and a file outside of every package
+is analyzed on its own.
 
 Use:
 

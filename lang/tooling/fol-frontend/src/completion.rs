@@ -21,423 +21,375 @@ impl CompletionShell {
 // Static command tree for completions
 // ---------------------------------------------------------------------------
 
+/// What can follow a flag, or a command as its operand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Takes {
+    Nothing,
+    /// A value that cannot be listed, such as a name or a number.
+    Text,
+    Files,
+    Directories,
+    /// One of these words, separated by spaces.
+    Words(&'static str),
+}
+
+type Flag = (&'static str, Takes);
+
 struct CmdEntry {
     name: &'static str,
     aliases: &'static [&'static str],
     subcommands: &'static [CmdEntry],
-    hidden: bool,
+    flags: &'static [&'static [Flag]],
+    operand: Takes,
 }
 
+const HELP: &[Flag] = &[("--help", Takes::Nothing), ("-h", Takes::Nothing)];
+const VERSION: &[Flag] = &[("--version", Takes::Nothing), ("-V", Takes::Nothing)];
+const OUTPUT: &[Flag] = &[
+    ("--output", Takes::Words("human plain json")),
+    ("--json", Takes::Nothing),
+];
+const PROFILE: &[Flag] = &[
+    ("--profile", Takes::Words("debug release")),
+    ("--debug", Takes::Nothing),
+    ("--release", Takes::Nothing),
+];
+const ROOTS: &[Flag] = &[
+    ("--std-root", Takes::Directories),
+    ("--package-store-root", Takes::Directories),
+];
+const GRAPH: &[Flag] = &[
+    ("--locked", Takes::Nothing),
+    ("--step", Takes::Text),
+    ("--target", Takes::Text),
+    ("--optimize", Takes::Text),
+    ("--sanitize", Takes::Text),
+    ("--build-option", Takes::Text),
+    ("--recheck", Takes::Nothing),
+    ("--deny-admit", Takes::Nothing),
+    ("--frozen-abi", Takes::Nothing),
+];
+const KEEP: &[Flag] = &[("--keep-build-dir", Takes::Nothing)];
+const WORK: &[Flag] = &[("--path", Takes::Directories)];
+const SCAFFOLD: &[Flag] = &[
+    ("--workspace", Takes::Nothing),
+    ("--bin", Takes::Nothing),
+    ("--lib", Takes::Nothing),
+];
+const POSITION: &[Flag] = &[("--line", Takes::Text), ("--character", Takes::Text)];
+
+const fn leaf(name: &'static str, flags: &'static [&'static [Flag]], operand: Takes) -> CmdEntry {
+    CmdEntry {
+        name,
+        aliases: &[],
+        subcommands: &[],
+        flags,
+        operand,
+    }
+}
+
+const fn group(
+    name: &'static str,
+    flags: &'static [&'static [Flag]],
+    subcommands: &'static [CmdEntry],
+) -> CmdEntry {
+    CmdEntry {
+        name,
+        aliases: &[],
+        subcommands,
+        flags,
+        operand: Takes::Nothing,
+    }
+}
+
+impl CmdEntry {
+    const fn alias(mut self, aliases: &'static [&'static str]) -> Self {
+        self.aliases = aliases;
+        self
+    }
+
+    fn flags(&self) -> impl Iterator<Item = &'static Flag> {
+        self.flags.iter().chain(&[HELP]).copied().flatten()
+    }
+}
+
+static ROOT: CmdEntry = CmdEntry {
+    name: "",
+    aliases: &[],
+    subcommands: COMMAND_TREE,
+    flags: &[
+        VERSION,
+        OUTPUT,
+        PROFILE,
+        ROOTS,
+        KEEP,
+        &[("--dump-lowered", Takes::Nothing)],
+    ],
+    operand: Takes::Files,
+};
+
 static COMMAND_TREE: &[CmdEntry] = &[
-    CmdEntry {
-        name: "work",
-        aliases: &["w"],
-        hidden: false,
-        subcommands: &[
-            CmdEntry {
-                name: "init",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "new",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "info",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "list",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "deps",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "status",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[],
-            },
+    group(
+        "work",
+        &[OUTPUT, WORK],
+        &[
+            leaf("init", &[SCAFFOLD, OUTPUT, WORK], Takes::Nothing),
+            leaf("new", &[SCAFFOLD, OUTPUT, WORK], Takes::Text),
+            leaf("info", &[OUTPUT, WORK], Takes::Nothing),
+            leaf("list", &[OUTPUT, WORK], Takes::Nothing),
+            leaf("deps", &[OUTPUT, WORK], Takes::Nothing),
+            leaf("status", &[OUTPUT, WORK], Takes::Nothing),
         ],
-    },
-    CmdEntry {
-        name: "pack",
-        aliases: &["p"],
-        hidden: false,
-        subcommands: &[
-            CmdEntry {
-                name: "fetch",
-                aliases: &["f", "sync"],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "update",
-                aliases: &["u", "upgrade"],
-                hidden: false,
-                subcommands: &[],
-            },
+    )
+    .alias(&["w"]),
+    group(
+        "pack",
+        &[OUTPUT],
+        &[
+            leaf(
+                "fetch",
+                &[
+                    OUTPUT,
+                    ROOTS,
+                    &[
+                        ("--locked", Takes::Nothing),
+                        ("--offline", Takes::Nothing),
+                        ("--refresh", Takes::Nothing),
+                    ],
+                ],
+                Takes::Nothing,
+            )
+            .alias(&["f", "sync"]),
+            leaf("update", &[OUTPUT, ROOTS], Takes::Nothing).alias(&["u", "upgrade"]),
         ],
-    },
-    CmdEntry {
-        name: "code",
-        aliases: &["c"],
-        hidden: false,
-        subcommands: &[
-            CmdEntry {
-                name: "build",
-                aliases: &["b", "make"],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "run",
-                aliases: &["r"],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "test",
-                aliases: &["t"],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "check",
-                aliases: &["c", "verify"],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "emit",
-                aliases: &["e", "gen"],
-                hidden: false,
-                subcommands: &[CmdEntry {
-                    name: "lowered",
-                    aliases: &[],
-                    hidden: false,
-                    subcommands: &[],
-                }],
-            },
-            CmdEntry {
-                name: "explain",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[],
-            },
+    )
+    .alias(&["p"]),
+    group(
+        "code",
+        &[OUTPUT, PROFILE],
+        &[
+            leaf(
+                "build",
+                &[OUTPUT, PROFILE, ROOTS, GRAPH, KEEP],
+                Takes::Files,
+            )
+            .alias(&["b", "make"]),
+            leaf("run", &[OUTPUT, PROFILE, ROOTS, GRAPH, KEEP], Takes::Files).alias(&["r"]),
+            leaf(
+                "test",
+                &[
+                    OUTPUT,
+                    PROFILE,
+                    ROOTS,
+                    GRAPH,
+                    &[
+                        ("--path", Takes::Directories),
+                        ("--proof-only", Takes::Nothing),
+                        ("--fuzz", Takes::Nothing),
+                    ],
+                ],
+                Takes::Nothing,
+            )
+            .alias(&["t"]),
+            leaf("check", &[OUTPUT, PROFILE, ROOTS, GRAPH], Takes::Files).alias(&["c", "verify"]),
+            group(
+                "emit",
+                &[],
+                &[leaf("lowered", &[OUTPUT, PROFILE, ROOTS], Takes::Files)],
+            )
+            .alias(&["e", "gen"]),
+            leaf("explain", &[OUTPUT], Takes::Text),
         ],
-    },
-    CmdEntry {
-        name: "tool",
-        aliases: &["t"],
-        hidden: false,
-        subcommands: &[
-            CmdEntry {
-                name: "lsp",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "format",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "editor-setup",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[
-                    CmdEntry {
-                        name: "nvim",
-                        aliases: &["neovim"],
-                        hidden: false,
-                        subcommands: &[],
-                    },
-                    CmdEntry {
-                        name: "helix",
-                        aliases: &["hx"],
-                        hidden: false,
-                        subcommands: &[],
-                    },
-                    CmdEntry {
-                        name: "zed",
-                        aliases: &[],
-                        hidden: false,
-                        subcommands: &[],
-                    },
-                    CmdEntry {
-                        name: "vscode",
-                        aliases: &["code"],
-                        hidden: false,
-                        subcommands: &[],
-                    },
+    )
+    .alias(&["c"]),
+    group(
+        "tool",
+        &[OUTPUT],
+        &[
+            leaf("lsp", &[OUTPUT], Takes::Nothing),
+            leaf(
+                "format",
+                &[
+                    OUTPUT,
+                    &[
+                        ("--check", Takes::Nothing),
+                        ("--diff", Takes::Nothing),
+                        ("--stdin", Takes::Nothing),
+                    ],
                 ],
-            },
-            CmdEntry {
-                name: "parse",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "highlight",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "symbols",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "references",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "rename",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "complete",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "semantic-tokens",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "tree",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[CmdEntry {
-                    name: "generate",
-                    aliases: &[],
-                    hidden: false,
-                    subcommands: &[],
-                }],
-            },
-            CmdEntry {
-                name: "bind",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[CmdEntry {
-                    name: "c",
-                    aliases: &[],
-                    hidden: false,
-                    subcommands: &[],
-                }],
-            },
-            CmdEntry {
-                name: "abi",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[
-                    CmdEntry {
-                        name: "inspect",
-                        aliases: &[],
-                        hidden: false,
-                        subcommands: &[],
-                    },
-                    CmdEntry {
-                        name: "check",
-                        aliases: &[],
-                        hidden: false,
-                        subcommands: &[],
-                    },
-                    CmdEntry {
-                        name: "package",
-                        aliases: &[],
-                        hidden: false,
-                        subcommands: &[],
-                    },
+                Takes::Files,
+            ),
+            leaf(
+                "editor-setup",
+                &[
+                    OUTPUT,
+                    &[
+                        ("--out", Takes::Directories),
+                        ("--force", Takes::Nothing),
+                        ("-f", Takes::Nothing),
+                    ],
                 ],
-            },
-            CmdEntry {
-                name: "proof",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[
-                    CmdEntry {
-                        name: "axioms",
-                        aliases: &[],
-                        hidden: false,
-                        subcommands: &[],
-                    },
-                    CmdEntry {
-                        name: "show",
-                        aliases: &[],
-                        hidden: false,
-                        subcommands: &[],
-                    },
-                    CmdEntry {
-                        name: "goals",
-                        aliases: &[],
-                        hidden: false,
-                        subcommands: &[],
-                    },
-                    CmdEntry {
-                        name: "fuzz",
-                        aliases: &[],
-                        hidden: false,
-                        subcommands: &[],
-                    },
-                    CmdEntry {
-                        name: "audit",
-                        aliases: &[],
-                        hidden: false,
-                        subcommands: &[],
-                    },
+                Takes::Words("nvim neovim helix hx zed vscode code"),
+            ),
+            leaf("parse", &[OUTPUT], Takes::Files),
+            leaf("highlight", &[OUTPUT], Takes::Files),
+            leaf("symbols", &[OUTPUT], Takes::Files),
+            leaf(
+                "references",
+                &[
+                    OUTPUT,
+                    POSITION,
+                    &[("--exclude-declaration", Takes::Nothing)],
                 ],
-            },
-            CmdEntry {
-                name: "asm",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[
-                    CmdEntry {
-                        name: "disasm",
-                        aliases: &[],
-                        hidden: false,
-                        subcommands: &[],
-                    },
-                    CmdEntry {
-                        name: "inspect",
-                        aliases: &[],
-                        hidden: false,
-                        subcommands: &[],
-                    },
-                    CmdEntry {
-                        name: "check",
-                        aliases: &[],
-                        hidden: false,
-                        subcommands: &[],
-                    },
-                    CmdEntry {
-                        name: "verify",
-                        aliases: &[],
-                        hidden: false,
-                        subcommands: &[],
-                    },
-                    CmdEntry {
-                        name: "asm",
-                        aliases: &["assemble"],
-                        hidden: false,
-                        subcommands: &[],
-                    },
+                Takes::Files,
+            ),
+            leaf(
+                "rename",
+                &[OUTPUT, POSITION, &[("--apply", Takes::Nothing)]],
+                Takes::Files,
+            ),
+            leaf("complete", &[OUTPUT, POSITION], Takes::Files),
+            leaf("semantic-tokens", &[OUTPUT], Takes::Files),
+            group(
+                "tree",
+                &[],
+                &[leaf("generate", &[OUTPUT], Takes::Directories)],
+            ),
+            group(
+                "bind",
+                &[],
+                &[leaf(
+                    "c",
+                    &[
+                        OUTPUT,
+                        &[("--alias", Takes::Text), ("--target", Takes::Text)],
+                    ],
+                    Takes::Nothing,
+                )],
+            ),
+            group(
+                "abi",
+                &[],
+                &[
+                    leaf("inspect", &[OUTPUT], Takes::Files),
+                    leaf(
+                        "check",
+                        &[
+                            OUTPUT,
+                            &[
+                                ("--baseline", Takes::Files),
+                                ("--candidate", Takes::Files),
+                                ("--allow-breaking", Takes::Nothing),
+                            ],
+                        ],
+                        Takes::Nothing,
+                    ),
+                    leaf(
+                        "package",
+                        &[
+                            OUTPUT,
+                            &[
+                                ("--prefix", Takes::Directories),
+                                ("--out", Takes::Files),
+                                ("--license", Takes::Files),
+                            ],
+                        ],
+                        Takes::Nothing,
+                    ),
                 ],
-            },
-            CmdEntry {
-                name: "clean",
-                aliases: &["cl", "purge"],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "completion",
-                aliases: &["completions", "comp"],
-                hidden: false,
-                subcommands: &[
-                    CmdEntry {
-                        name: "bash",
-                        aliases: &[],
-                        hidden: false,
-                        subcommands: &[],
-                    },
-                    CmdEntry {
-                        name: "zsh",
-                        aliases: &[],
-                        hidden: false,
-                        subcommands: &[],
-                    },
-                    CmdEntry {
-                        name: "fish",
-                        aliases: &[],
-                        hidden: false,
-                        subcommands: &[],
-                    },
+            ),
+            group(
+                "proof",
+                &[],
+                &[
+                    leaf("axioms", &[OUTPUT], Takes::Text),
+                    leaf("show", &[OUTPUT], Takes::Text),
+                    leaf("goals", &[OUTPUT], Takes::Files),
+                    leaf("fuzz", &[OUTPUT], Takes::Text),
+                    leaf(
+                        "audit",
+                        &[OUTPUT, &[("--strict", Takes::Nothing)]],
+                        Takes::Directories,
+                    ),
                 ],
-            },
+            ),
+            group(
+                "asm",
+                &[],
+                &[
+                    leaf(
+                        "disasm",
+                        &[
+                            OUTPUT,
+                            &[
+                                ("--symbol", Takes::Text),
+                                ("-s", Takes::Text),
+                                ("--arch", Takes::Words("x86_64 aarch64 riscv64")),
+                                ("-a", Takes::Words("x86_64 aarch64 riscv64")),
+                                ("--annotated", Takes::Nothing),
+                            ],
+                        ],
+                        Takes::Files,
+                    ),
+                    leaf(
+                        "inspect",
+                        &[OUTPUT, &[("--symbol", Takes::Text), ("-s", Takes::Text)]],
+                        Takes::Files,
+                    ),
+                    leaf("check", &[OUTPUT], Takes::Files),
+                    leaf(
+                        "verify",
+                        &[
+                            OUTPUT,
+                            &[
+                                ("--routine", Takes::Text),
+                                ("-r", Takes::Text),
+                                ("--samples", Takes::Text),
+                                ("--seed", Takes::Text),
+                            ],
+                        ],
+                        Takes::Files,
+                    ),
+                    leaf(
+                        "asm",
+                        &[
+                            OUTPUT,
+                            &[
+                                ("--out", Takes::Files),
+                                ("-o", Takes::Files),
+                                ("--target", Takes::Text),
+                            ],
+                        ],
+                        Takes::Files,
+                    )
+                    .alias(&["assemble"]),
+                ],
+            ),
+            leaf("clean", &[OUTPUT], Takes::Nothing).alias(&["cl", "purge"]),
+            leaf("completion", &[OUTPUT], Takes::Words("bash zsh fish"))
+                .alias(&["completions", "comp"]),
         ],
-    },
-    CmdEntry {
-        name: "self",
-        aliases: &["s"],
-        hidden: false,
-        subcommands: &[
-            CmdEntry {
-                name: "install",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "link",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "default",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "list",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "remove",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "which",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "update",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[],
-            },
-            CmdEntry {
-                name: "version",
-                aliases: &[],
-                hidden: false,
-                subcommands: &[],
-            },
+    )
+    .alias(&["t"]),
+    group(
+        "self",
+        &[],
+        &[
+            leaf("install", &[&[("--from", Takes::Directories)]], Takes::Text),
+            leaf(
+                "link",
+                &[&[("--bin", Takes::Files), ("--std", Takes::Directories)]],
+                Takes::Directories,
+            ),
+            leaf("default", &[&[("--unset", Takes::Nothing)]], Takes::Text),
+            leaf("list", &[], Takes::Nothing),
+            leaf("remove", &[], Takes::Text),
+            leaf("which", &[], Takes::Nothing),
+            leaf("update", &[], Takes::Text),
+            leaf("version", &[], Takes::Nothing),
         ],
-    },
+    )
+    .alias(&["s"]),
 ];
 
 // ---------------------------------------------------------------------------
@@ -445,42 +397,35 @@ static COMMAND_TREE: &[CmdEntry] = &[
 // ---------------------------------------------------------------------------
 
 pub fn generate_completion_script(shell: CompletionShell) -> FrontendResult<String> {
-    match shell {
-        CompletionShell::Bash => Ok(generate_bash_script()),
-        CompletionShell::Zsh => Ok(generate_zsh_script()),
-        CompletionShell::Fish => Ok(generate_fish_script()),
+    let nodes = nodes();
+    Ok(match shell {
+        CompletionShell::Bash => generate_bash_script(&nodes),
+        CompletionShell::Zsh => generate_zsh_script(&nodes),
+        CompletionShell::Fish => generate_fish_script(&nodes),
+    })
+}
+
+/// Every command with its path, such as `tool/asm/check`. The root is empty.
+fn nodes() -> Vec<(String, &'static CmdEntry)> {
+    fn walk(path: &str, entry: &'static CmdEntry, out: &mut Vec<(String, &'static CmdEntry)>) {
+        out.push((path.to_string(), entry));
+        for child in entry.subcommands {
+            let separator = if path.is_empty() { "" } else { "/" };
+            walk(&format!("{path}{separator}{}", child.name), child, out);
+        }
     }
+    let mut out = Vec::new();
+    walk("", &ROOT, &mut out);
+    out
 }
 
-/// Commands the user may type, in tree order.
-fn visible(entries: &'static [CmdEntry]) -> Vec<&'static CmdEntry> {
-    entries.iter().filter(|entry| !entry.hidden).collect()
-}
-
-/// Space separated completion candidates: every visible name plus its aliases.
-fn word_list(entries: &'static [CmdEntry]) -> String {
-    let mut words = Vec::new();
-    for entry in visible(entries) {
-        words.push(entry.name);
-        words.extend(entry.aliases.iter().copied());
-    }
-    words.join(" ")
-}
-
-/// `name|alias|alias` — a shell `case` pattern matching one command entry.
-fn case_pattern(entry: &CmdEntry) -> String {
-    std::iter::once(entry.name)
-        .chain(entry.aliases.iter().copied())
+/// Every name and alias of the commands, separated by spaces.
+fn word_list(entries: &[CmdEntry]) -> String {
+    entries
+        .iter()
+        .flat_map(|entry| std::iter::once(entry.name).chain(entry.aliases.iter().copied()))
         .collect::<Vec<_>>()
-        .join("|")
-}
-
-/// Groups nested one level below `entries`, e.g. `code emit` and `tool tree`.
-fn nested_groups(entries: &'static [CmdEntry]) -> Vec<&'static CmdEntry> {
-    visible(entries)
-        .into_iter()
-        .filter(|entry| !entry.subcommands.is_empty())
-        .collect()
+        .join(" ")
 }
 
 fn group_description(name: &str) -> &'static str {
@@ -494,238 +439,352 @@ fn group_description(name: &str) -> &'static str {
     }
 }
 
-const COMMON_FLAGS: &str =
-    "--help --output --json --debug --release --locked --check --diff --stdin --force --apply";
+/// How the scripts spell what a flag or an operand takes.
+fn takes_word(takes: Takes) -> String {
+    match takes {
+        Takes::Nothing => String::new(),
+        Takes::Text => ":text".to_string(),
+        Takes::Files => ":files".to_string(),
+        Takes::Directories => ":dirs".to_string(),
+        Takes::Words(words) => words.to_string(),
+    }
+}
+
+/// The rows of the lookup tables that all three scripts share.
+struct Tables {
+    /// Typed path and word, and the command they lead to.
+    steps: Vec<(Vec<String>, String)>,
+    /// Command, its subcommands, its flags, and what its operand is.
+    commands: Vec<(String, String, String, String)>,
+    /// `command:flag` keys and what the flag takes.
+    values: Vec<(String, Vec<String>)>,
+}
+
+fn tables(nodes: &[(String, &'static CmdEntry)]) -> Tables {
+    let mut tables = Tables {
+        steps: Vec::new(),
+        commands: Vec::new(),
+        values: Vec::new(),
+    };
+    for (path, entry) in nodes {
+        if let Some((parent, _)) = path
+            .rsplit_once('/')
+            .or_else(|| (!path.is_empty()).then_some(("", path)))
+        {
+            let names = std::iter::once(&entry.name).chain(entry.aliases);
+            let keys = names.map(|name| format!("{parent}:{name}")).collect();
+            tables.steps.push((keys, path.clone()));
+        }
+        tables.commands.push((
+            path.clone(),
+            word_list(entry.subcommands),
+            entry
+                .flags()
+                .map(|(flag, _)| *flag)
+                .collect::<Vec<_>>()
+                .join(" "),
+            takes_word(entry.operand),
+        ));
+        for (flag, takes) in entry.flags().filter(|(_, takes)| *takes != Takes::Nothing) {
+            let word = takes_word(*takes);
+            let key = format!("{path}:{flag}");
+            match tables.values.iter_mut().find(|(known, _)| *known == word) {
+                Some((_, keys)) => keys.push(key),
+                None => tables.values.push((word, vec![key])),
+            }
+        }
+    }
+    tables
+}
+
+/// The lookup functions of the bash and zsh scripts.
+fn posix_tables(nodes: &[(String, &'static CmdEntry)]) -> String {
+    let tables = tables(nodes);
+    let quoted = |keys: &[String]| {
+        keys.iter()
+            .map(|key| format!("'{key}'"))
+            .collect::<Vec<_>>()
+            .join("|")
+    };
+    let mut out = String::from("_fol_step() {\n    case \"$1:$2\" in\n");
+    for (keys, path) in &tables.steps {
+        out.push_str(&format!("        {}) node='{path}' ;;\n", quoted(keys)));
+    }
+    out.push_str("        *) return 1 ;;\n    esac\n}\n\n");
+    out.push_str("_fol_command() {\n    case \"$1\" in\n");
+    for (path, children, flags, operand) in &tables.commands {
+        out.push_str(&format!(
+            "        '{path}') children='{children}' operand='{operand}'\n            flags='{flags}' ;;\n"
+        ));
+    }
+    out.push_str("    esac\n}\n\n");
+    out.push_str("_fol_value() {\n    case \"$1:$2\" in\n");
+    for (word, keys) in &tables.values {
+        out.push_str(&format!("        {}) takes='{word}' ;;\n", quoted(keys)));
+    }
+    out.push_str("        *) return 1 ;;\n    esac\n}\n\n");
+    out
+}
 
 /// Binaries that share this CLI surface: the toolchain manager and the compiler.
 const COMPLETED_BINARIES: &[&str] = &["fol", "folc"];
 
-fn generate_bash_script() -> String {
-    let mut out = String::from("# bash completions for the FOL toolchain\n_fol() {\n");
-    out.push_str("    local cur words cword\n");
-    out.push_str("    if declare -F _init_completion >/dev/null 2>&1; then\n");
-    out.push_str("        _init_completion || return\n");
-    out.push_str("    else\n");
-    out.push_str("        cur=\"${COMP_WORDS[COMP_CWORD]}\"\n");
-    out.push_str("        words=(\"${COMP_WORDS[@]}\")\n");
-    out.push_str("        cword=${COMP_CWORD}\n");
-    out.push_str("    fi\n\n");
-    out.push_str(&format!(
-        "    local toplevel=\"{}\"\n",
-        word_list(COMMAND_TREE)
-    ));
-    out.push_str(&format!("    local common_flags=\"{COMMON_FLAGS}\"\n\n"));
-    out.push_str("    # Strip leading +<toolchain> overrides and global --output/--json flags.\n");
-    out.push_str("    local -a pos=()\n");
-    out.push_str("    local i=1\n");
-    out.push_str("    while [ \"$i\" -lt \"${cword}\" ]; do\n");
-    out.push_str("        case \"${words[$i]}\" in\n");
-    out.push_str("            +*|--json|--debug|--release)\n");
-    out.push_str("                i=$((i + 1)) ;;\n");
-    out.push_str("            --output|--profile|--std-root|--package-store-root)\n");
-    out.push_str("                i=$((i + 2)) ;;\n");
-    out.push_str("            --output=*|--profile=*|--std-root=*|--package-store-root=*)\n");
-    out.push_str("                i=$((i + 1)) ;;\n");
-    out.push_str("            -*)\n");
-    out.push_str("                i=$((i + 1)) ;;\n");
-    out.push_str("            *)\n");
-    out.push_str("                pos+=(\"${words[$i]}\")\n");
-    out.push_str("                i=$((i + 1)) ;;\n");
-    out.push_str("        esac\n");
-    out.push_str("    done\n\n");
-    out.push_str("    if [[ \"${cur}\" == -* ]]; then\n");
-    out.push_str("        COMPREPLY=($(compgen -W \"${common_flags}\" -- \"${cur}\"))\n");
-    out.push_str("        return\n");
-    out.push_str("    fi\n\n");
-    out.push_str("    local depth=${#pos[@]}\n");
-    out.push_str("    if [ \"${depth}\" -eq 0 ]; then\n");
-    out.push_str("        COMPREPLY=($(compgen -W \"${toplevel}\" -- \"${cur}\"))\n");
-    out.push_str("        return\n");
-    out.push_str("    fi\n\n");
-    out.push_str("    case \"${pos[0]}\" in\n");
-    for group in nested_groups(COMMAND_TREE) {
-        out.push_str(&format!("        {})\n", case_pattern(group)));
-        let nested = nested_groups(group.subcommands);
-        if !nested.is_empty() {
-            out.push_str("            if [ \"${depth}\" -eq 2 ]; then\n");
-            out.push_str("                case \"${pos[1]}\" in\n");
-            for child in nested {
-                out.push_str(&format!("                    {})\n", case_pattern(child)));
-                out.push_str(&format!(
-                    "                        COMPREPLY=($(compgen -W \"{}\" -- \"${{cur}}\"))\n",
-                    word_list(child.subcommands)
-                ));
-                out.push_str("                        return ;;\n");
-            }
-            out.push_str("                esac\n");
-            out.push_str("            fi\n");
-        }
-        out.push_str("            if [ \"${depth}\" -eq 1 ]; then\n");
-        out.push_str(&format!(
-            "                COMPREPLY=($(compgen -W \"{}\" -- \"${{cur}}\"))\n",
-            word_list(group.subcommands)
-        ));
-        out.push_str("            fi\n");
-        out.push_str("            return ;;\n");
-    }
-    out.push_str("    esac\n");
-    out.push_str("}\n\n");
+const BASH_BODY: &str = r#"_fol_offer() {
+    case "$1" in
+        ''|:text) ;;
+        :files|:dirs)
+            compopt -o filenames 2>/dev/null
+            local IFS=$'\n' action=-f
+            [ "$1" = :dirs ] && action=-d
+            COMPREPLY=($(compgen "$action" -- "$cur")) ;;
+        *) COMPREPLY=($(compgen -W "$1" -P "$prefix" -- "$cur")) ;;
+    esac
+}
+
+_fol() {
+    local cur="${COMP_WORDS[COMP_CWORD]}" prefix=''
+    local node='' takes='' children='' flags='' operand='' word i operands=0
+    COMPREPLY=()
+    for ((i = 1; i < COMP_CWORD; i++)); do
+        word="${COMP_WORDS[i]}"
+        if [ "$word" = = ]; then
+            continue
+        elif [ -n "$takes" ]; then
+            takes=''
+            continue
+        fi
+        case "$word" in
+            --) _fol_offer :files; return ;;
+            +*|-*=*) ;;
+            -*) _fol_value "$node" "$word" || takes='' ;;
+            *) [ "$operands" -eq 0 ] && _fol_step "$node" "$word" || operands=$((operands + 1)) ;;
+        esac
+    done
+    [ "$cur" = = ] && cur=''
+    if [ -z "$takes" ] && [[ "$cur" == -*=* ]] && _fol_value "$node" "${cur%%=*}"; then
+        prefix="${cur%%=*}="
+        cur="${cur#*=}"
+    fi
+    if [ -n "$takes" ]; then
+        _fol_offer "$takes"
+        return
+    fi
+    _fol_command "$node"
+    case "$cur" in
+        -*) _fol_offer "$flags" ;;
+        *)
+            if [ "$operands" -eq 0 ]; then
+                _fol_offer "$children"
+            fi
+            if [ ${#COMPREPLY[@]} -eq 0 ]; then
+                _fol_offer "$operand"
+            fi ;;
+    esac
+}
+
+"#;
+
+fn generate_bash_script(nodes: &[(String, &'static CmdEntry)]) -> String {
+    let mut out = String::from("# bash completions for the FOL toolchain\n");
+    out.push_str(&posix_tables(nodes));
+    out.push_str(BASH_BODY);
     for binary in COMPLETED_BINARIES {
-        out.push_str(&format!("complete -F _fol -o default {binary}\n"));
+        out.push_str(&format!("complete -F _fol {binary}\n"));
     }
     out
 }
 
-fn zsh_array_name(path: &[&str]) -> String {
-    format!("{}_cmds", path.join("_")).replace('-', "_")
+const ZSH_BODY: &str = r#"_fol_offer() {
+    case "$1" in
+        ''|:text) ;;
+        :files) _files ;;
+        :dirs) _files -/ ;;
+        *) compadd -- ${=1} ;;
+    esac
 }
 
-fn generate_zsh_script() -> String {
-    let mut out = format!("#compdef {}\n\n_fol() {{\n", COMPLETED_BINARIES.join(" "));
-    out.push_str("    local state\n");
-    out.push_str("    local -a toplevel=(\n");
-    for group in visible(COMMAND_TREE) {
+_fol() {
+    local cur="${words[CURRENT]}" word
+    local node='' takes='' children='' flags='' operand=''
+    local -i i operands=0
+    for ((i = 2; i < CURRENT; i++)); do
+        word="${words[i]}"
+        if [[ -n "$takes" ]]; then
+            takes=''
+            continue
+        fi
+        case "$word" in
+            --) _files; return ;;
+            +*|-*=*) ;;
+            -*) _fol_value "$node" "$word" || takes='' ;;
+            *) ((operands == 0)) && _fol_step "$node" "$word" || operands+=1 ;;
+        esac
+    done
+    if [[ -z "$takes" && "$cur" == -*=* ]] && _fol_value "$node" "${cur%%=*}"; then
+        compset -P '*='
+    fi
+    if [[ -n "$takes" ]]; then
+        _fol_offer "$takes"
+        return
+    fi
+    _fol_command "$node"
+    if [[ "$cur" == -* ]]; then
+        _fol_offer "$flags"
+        return
+    fi
+    if ((operands == 0)); then
+        if [[ -z "$node" ]]; then
+            _describe 'command' _fol_groups
+        else
+            _fol_offer "$children"
+        fi
+    fi
+    _fol_offer "$operand"
+}
+
+if [[ "${funcstack[1]}" == _fol ]]; then
+    _fol "$@"
+else
+"#;
+
+fn generate_zsh_script(nodes: &[(String, &'static CmdEntry)]) -> String {
+    let binaries = COMPLETED_BINARIES.join(" ");
+    let mut out = format!("#compdef {binaries}\n\ntypeset -ga _fol_groups=(\n");
+    for group in COMMAND_TREE {
         let description = group_description(group.name);
-        out.push_str(&format!("        '{}:{description}'\n", group.name));
+        out.push_str(&format!("    '{}:{description}'\n", group.name));
         for alias in group.aliases {
-            out.push_str(&format!("        '{alias}:Alias for {}'\n", group.name));
+            out.push_str(&format!("    '{alias}:Alias for {}'\n", group.name));
         }
     }
-    out.push_str("    )\n");
-    for group in nested_groups(COMMAND_TREE) {
-        out.push_str(&format!(
-            "    local -a {}=({})\n",
-            zsh_array_name(&[group.name]),
-            word_list(group.subcommands)
-        ));
-        for child in nested_groups(group.subcommands) {
-            out.push_str(&format!(
-                "    local -a {}=({})\n",
-                zsh_array_name(&[group.name, child.name]),
-                word_list(child.subcommands)
-            ));
-        }
-    }
-    out.push('\n');
-    out.push_str("    _arguments -C \\\n");
-    out.push_str("        '(-h --help)'{-h,--help}'[Print help]' \\\n");
-    out.push_str("        '(-V --version)'{-V,--version}'[Print version]' \\\n");
-    out.push_str("        '--output[Output mode]:mode:(human plain json)' \\\n");
-    out.push_str("        '--json[JSON output]' \\\n");
-    out.push_str("        '1:command:->cmd' \\\n");
-    out.push_str("        '*::arg:->args'\n\n");
-    out.push_str("    case $state in\n");
-    out.push_str("        cmd)\n");
-    out.push_str("            _describe 'command' toplevel ;;\n");
-    out.push_str("        args)\n");
-    out.push_str("            case ${words[1]} in\n");
-    for group in nested_groups(COMMAND_TREE) {
-        out.push_str(&format!("                {})\n", case_pattern(group)));
-        let nested = nested_groups(group.subcommands);
-        if !nested.is_empty() {
-            out.push_str("                    if (( CURRENT == 3 )); then\n");
-            out.push_str("                        case ${words[2]} in\n");
-            for child in nested {
-                out.push_str(&format!(
-                    "                            {}) _describe 'subcommand' {}; return ;;\n",
-                    case_pattern(child),
-                    zsh_array_name(&[group.name, child.name])
-                ));
-            }
-            out.push_str("                        esac\n");
-            out.push_str("                    fi\n");
-        }
-        out.push_str(&format!(
-            "                    (( CURRENT == 2 )) && _describe 'subcommand' {} ;;\n",
-            zsh_array_name(&[group.name])
-        ));
-    }
-    out.push_str("            esac ;;\n");
-    out.push_str("    esac\n");
-    out.push_str("}\n\n_fol \"$@\"\n");
+    out.push_str(")\n\n");
+    out.push_str(&posix_tables(nodes));
+    out.push_str(ZSH_BODY);
+    out.push_str(&format!("    compdef _fol {binaries}\nfi\n"));
     out
 }
 
-fn generate_fish_script() -> String {
-    let mut lines = vec![
-        "# Fish completions for the FOL toolchain".to_string(),
-        "function __fish_fol_pos_args".to_string(),
-        "    set -l cmd (commandline -opc)".to_string(),
-        "    set -l skip 0".to_string(),
-        "    for tok in $cmd[2..-1]".to_string(),
-        "        if test $skip -eq 1".to_string(),
-        "            set skip 0".to_string(),
-        "            continue".to_string(),
-        "        end".to_string(),
-        "        if string match -qr '^\\+' -- $tok".to_string(),
-        "            continue".to_string(),
-        "        end".to_string(),
-        "        if contains -- $tok --output --profile --std-root --package-store-root"
-            .to_string(),
-        "            set skip 1".to_string(),
-        "            continue".to_string(),
-        "        end".to_string(),
-        "        if string match -qr '^-' -- $tok".to_string(),
-        "            continue".to_string(),
-        "        end".to_string(),
-        "        echo $tok".to_string(),
-        "    end".to_string(),
-        "end".to_string(),
-        "function __fish_fol_no_subcommand".to_string(),
-        "    set -l pos (__fish_fol_pos_args)".to_string(),
-        "    test (count $pos) -eq 0".to_string(),
-        "end".to_string(),
-        "function __fish_fol_using_subcommand".to_string(),
-        "    set -l pos (__fish_fol_pos_args)".to_string(),
-        "    test (count $pos) -ge 1; and contains -- $pos[1] $argv".to_string(),
-        "end".to_string(),
-        "function __fish_fol_at_depth".to_string(),
-        "    set -l pos (__fish_fol_pos_args)".to_string(),
-        "    test (count $pos) -eq (math $argv[1] - 1)".to_string(),
-        "end".to_string(),
-        String::new(),
-    ];
+const FISH_BODY: &str = r#"function __fish_fol_offer
+    set -l prefix $argv[2]
+    set -l cur $argv[3]
+    switch "$argv[1]"
+        case '' :text
+        case :files
+            for file in (__fish_complete_path "$cur")
+                echo "$prefix$file"
+            end
+        case :dirs
+            for dir in (__fish_complete_directories "$cur")
+                echo "$prefix$dir"
+            end
+        case '*'
+            for word in (string split ' ' -- $argv[1])
+                echo "$prefix$word"
+            end
+    end
+end
 
-    for binary in COMPLETED_BINARIES {
-        lines.push(format!(
-            "complete -c {binary} -l output -xa 'human plain json' -d 'Select output mode'"
-        ));
-        lines.push(format!(
-            "complete -c {binary} -l json -d 'Shorthand for --output json'"
-        ));
-        for group in visible(COMMAND_TREE) {
-            let description = group_description(group.name);
-            lines.push(format!(
-                "complete -c {binary} -f -n __fish_fol_no_subcommand -a '{}' -d '{description}'",
+function __fish_fol_complete
+    set -l cur (commandline -ct)
+    set -l tokens (commandline -opc)
+    set -l node ''
+    set -l takes ''
+    set -l operands 0
+    for word in $tokens[2..-1]
+        if test -n "$takes"
+            set takes ''
+            continue
+        end
+        switch $word
+            case --
+                __fish_fol_offer :files '' "$cur"
+                return
+            case '+*' '-*=*'
+            case '-*'
+                set takes (__fish_fol_value "$node:$word")
+            case '*'
+                set -l next (__fish_fol_step "$node:$word")
+                if test $operands -eq 0; and test -n "$next"
+                    set node $next
+                else
+                    set operands (math $operands + 1)
+                end
+        end
+    end
+    if test -n "$takes"
+        __fish_fol_offer "$takes" '' "$cur"
+        return
+    end
+    if string match -q -- '-*=*' "$cur"
+        set -l parts (string split -m 1 = -- "$cur")
+        __fish_fol_offer (__fish_fol_value "$node:$parts[1]" | string collect -a) "$parts[1]=" "$parts[2]"
+        return
+    end
+    set -l command (__fish_fol_command "$node")
+    if string match -q -- '-*' "$cur"
+        __fish_fol_offer "$command[2]" '' "$cur"
+        return
+    end
+    if test $operands -eq 0
+        if test -z "$node"
+            __fish_fol_groups
+        else
+            __fish_fol_offer "$command[1]" '' "$cur"
+        end
+    end
+    __fish_fol_offer "$command[3]" '' "$cur"
+end
+
+"#;
+
+fn generate_fish_script(nodes: &[(String, &'static CmdEntry)]) -> String {
+    let tables = tables(nodes);
+    let quoted = |keys: &[String]| {
+        keys.iter()
+            .map(|key| format!("'{key}'"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut out = String::from("# fish completions for the FOL toolchain\n");
+    out.push_str("function __fish_fol_groups\n");
+    for group in COMMAND_TREE {
+        let description = group_description(group.name);
+        out.push_str(&format!("    echo '{}'\\t'{description}'\n", group.name));
+        for alias in group.aliases {
+            out.push_str(&format!(
+                "    echo '{alias}'\\t'Alias for {}'\n",
                 group.name
             ));
-            for alias in group.aliases {
-                lines.push(format!(
-                    "complete -c {binary} -f -n __fish_fol_no_subcommand -a '{alias}' -d 'Alias for {}'",
-                    group.name
-                ));
-            }
         }
-        lines.push(String::new());
-
-        for group in nested_groups(COMMAND_TREE) {
-            let group_words = case_pattern(group).replace('|', " ");
-            lines.push(format!(
-                "complete -c {binary} -f -n '__fish_fol_using_subcommand {group_words}; and __fish_fol_at_depth 2' -a '{}'",
-                word_list(group.subcommands)
-            ));
-            for child in nested_groups(group.subcommands) {
-                let child_words = case_pattern(child).replace('|', " ");
-                lines.push(format!(
-                    "complete -c {binary} -f -n '__fish_fol_using_subcommand {group_words}; and __fish_seen_subcommand_from {child_words}; and __fish_fol_at_depth 3' -a '{}'",
-                    word_list(child.subcommands)
-                ));
-            }
-        }
-        lines.push(String::new());
     }
-
-    lines.join("\n")
+    out.push_str("end\n\nfunction __fish_fol_step\n    switch $argv[1]\n");
+    for (keys, path) in &tables.steps {
+        out.push_str(&format!(
+            "        case {}\n            echo '{path}'\n",
+            quoted(keys)
+        ));
+    }
+    out.push_str("    end\nend\n\nfunction __fish_fol_command\n    switch $argv[1]\n");
+    for (path, children, flags, operand) in &tables.commands {
+        out.push_str(&format!(
+            "        case '{path}'\n            echo '{children}'\n            echo '{flags}'\n            echo '{operand}'\n"
+        ));
+    }
+    out.push_str("    end\nend\n\nfunction __fish_fol_value\n    switch $argv[1]\n");
+    for (word, keys) in &tables.values {
+        out.push_str(&format!(
+            "        case {}\n            echo '{word}'\n",
+            quoted(keys)
+        ));
+    }
+    out.push_str("    end\nend\n\n");
+    out.push_str(FISH_BODY);
+    for binary in COMPLETED_BINARIES {
+        out.push_str(&format!(
+            "complete -c {binary} -f -a '(__fish_fol_complete)'\n"
+        ));
+    }
+    out
 }
 
 pub fn completion_command(shell: CompletionShell) -> FrontendResult<FrontendCommandResult> {
@@ -763,70 +822,56 @@ pub fn internal_complete_command_with_tokens(
     )
 }
 
+/// The words that can stand where the last token is.
 pub fn internal_complete_matches(tokens: &[String]) -> Vec<String> {
-    let (raw_path, prefix) = match tokens.split_last() {
+    let (before, prefix) = match tokens.split_last() {
         Some((last, rest)) => (rest, last.as_str()),
         None => (&[][..], ""),
     };
-    let mut path = Vec::new();
-    let mut idx = 0usize;
-    while idx < raw_path.len() {
-        let tok = raw_path[idx].as_str();
-        if tok.starts_with('+') || matches!(tok, "--json" | "--debug" | "--release") {
-            idx += 1;
-            continue;
+    let mut entry = &ROOT;
+    let mut takes = Takes::Nothing;
+    let mut operands = 0usize;
+    for token in before {
+        let token = token.as_str();
+        if takes != Takes::Nothing {
+            takes = Takes::Nothing;
+        } else if token == "--" {
+            return Vec::new();
+        } else if token.starts_with('-') {
+            takes = entry
+                .flags()
+                .find(|(flag, _)| *flag == token)
+                .map_or(Takes::Nothing, |(_, takes)| *takes);
+        } else if !token.starts_with('+') {
+            let next = entry
+                .subcommands
+                .iter()
+                .find(|child| child.name == token || child.aliases.contains(&token));
+            match next {
+                Some(child) if operands == 0 => entry = child,
+                _ => operands += 1,
+            }
         }
-        if matches!(
-            tok,
-            "--output" | "--profile" | "--std-root" | "--package-store-root"
-        ) {
-            idx += 2;
-            continue;
-        }
-        if tok.starts_with('-') {
-            idx += 1;
-            continue;
-        }
-        path.push(raw_path[idx].clone());
-        idx += 1;
     }
-    let mut matches = Vec::new();
-    collect_matches(COMMAND_TREE, &path, prefix, &mut matches);
 
+    let words = |takes: Takes| match takes {
+        Takes::Words(words) => words.split(' ').map(str::to_string).collect(),
+        _ => Vec::new(),
+    };
+    let mut matches: Vec<String> = if takes != Takes::Nothing {
+        words(takes)
+    } else if prefix.starts_with('-') {
+        entry.flags().map(|(flag, _)| flag.to_string()).collect()
+    } else if operands == 0 && !entry.subcommands.is_empty() {
+        let names = word_list(entry.subcommands);
+        names.split(' ').map(str::to_string).collect()
+    } else {
+        words(entry.operand)
+    };
+    matches.retain(|word| word.starts_with(prefix));
     matches.sort();
     matches.dedup();
     matches
-}
-
-fn collect_matches(entries: &[CmdEntry], path: &[String], prefix: &str, matches: &mut Vec<String>) {
-    if let Some((head, tail)) = path.split_first() {
-        for entry in entries {
-            if entry.hidden {
-                continue;
-            }
-            let name_match = entry.name == head;
-            let alias_match = entry.aliases.contains(&head.as_str());
-            if name_match || alias_match {
-                collect_matches(entry.subcommands, tail, prefix, matches);
-                return;
-            }
-        }
-        return;
-    }
-
-    for entry in entries {
-        if entry.hidden {
-            continue;
-        }
-        if entry.name.starts_with(prefix) {
-            matches.push(entry.name.to_string());
-        }
-        for &alias in entry.aliases {
-            if alias.starts_with(prefix) {
-                matches.push(alias.to_string());
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -896,7 +941,7 @@ mod tests {
         ];
 
         fn collect(entries: &'static [super::CmdEntry], names: &mut Vec<&'static str>) {
-            for entry in super::visible(entries) {
+            for entry in entries {
                 names.push(entry.name);
                 collect(entry.subcommands, names);
             }
@@ -928,7 +973,7 @@ mod tests {
     fn bash_completion_script_works_without_the_bash_completion_package() {
         let script = generate_bash_completion_script().unwrap();
 
-        assert!(script.contains("declare -F _init_completion"));
+        assert!(!script.contains("_init_completion"));
         assert!(script.contains("COMP_WORDS[COMP_CWORD]"));
     }
 
@@ -938,7 +983,7 @@ mod tests {
         let zsh = generate_zsh_completion_script().unwrap();
         let fish = generate_fish_completion_script().unwrap();
 
-        assert!(bash.contains("complete -F _fol -o default folc"));
+        assert!(bash.contains("complete -F _fol folc"));
         assert!(zsh.contains("#compdef fol folc"));
         assert!(fish.contains("complete -c folc"));
     }
@@ -948,7 +993,7 @@ mod tests {
         let script = generate_zsh_completion_script().unwrap();
 
         assert!(script.contains("#compdef fol"));
-        assert!(script.contains("_arguments"));
+        assert!(script.contains("compadd"));
     }
 
     #[test]
@@ -956,7 +1001,7 @@ mod tests {
         let script = generate_fish_completion_script().unwrap();
 
         assert!(script.contains("complete -c fol"));
-        assert!(script.contains("__fish_fol_no_subcommand"));
+        assert!(script.contains("__fish_fol_complete"));
     }
 
     #[test]
@@ -1007,5 +1052,76 @@ mod tests {
             internal_complete_matches(&["tool".to_string(), "asm".to_string(), "".to_string()]);
         assert!(asm_subs.contains(&"check".to_string()));
         assert!(asm_subs.contains(&"disasm".to_string()));
+    }
+
+    /// A flag that a script offers must be one the command accepts.
+    #[test]
+    fn every_completed_flag_is_accepted_by_its_command() {
+        for (path, entry) in super::nodes() {
+            if path == "self" || path.starts_with("self/") {
+                continue;
+            }
+            for (flag, takes) in entry.flags() {
+                let mut line = vec!["fol"];
+                line.extend(path.split('/').filter(|word| !word.is_empty()));
+                line.push(flag);
+                match takes {
+                    super::Takes::Nothing => {}
+                    super::Takes::Words(words) => line.push(words.split(' ').next().unwrap()),
+                    _ => line.push("1"),
+                }
+                if let Err(error) = crate::cli::FrontendCli::try_parse_from(line.clone()) {
+                    let message = error.to_string();
+                    assert!(
+                        !message.contains(&format!(": {flag}")) && !message.contains("argument '"),
+                        "{line:?}: {message}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A flag that the parser reads must be one the scripts offer.
+    #[test]
+    fn every_parsed_flag_is_completed() {
+        let sources = [
+            include_str!("cli/parser.rs"),
+            include_str!("../../fol-self/src/main.rs"),
+        ];
+        let flags: Vec<&str> = super::nodes()
+            .iter()
+            .flat_map(|(_, entry)| entry.flags())
+            .map(|(flag, _)| *flag)
+            .collect();
+        let parsed = |flag: &&str| {
+            flag.starts_with("--")
+                && flag.len() > 2
+                && flag[2..]
+                    .chars()
+                    .all(|ch| ch.is_ascii_lowercase() || ch == '-')
+        };
+        for flag in sources[0].split('"').filter(parsed) {
+            assert!(flags.contains(&flag), "the scripts do not offer {flag}");
+        }
+        for (_, entry) in super::nodes()
+            .iter()
+            .filter(|(path, _)| path.starts_with("self/"))
+        {
+            for (flag, _) in entry.flags() {
+                assert!(sources[1].contains(&format!("\"{flag}\"")), "{flag}");
+            }
+        }
+    }
+
+    #[test]
+    fn internal_complete_offers_flags_and_their_values() {
+        let complete = |line: &str| {
+            let tokens: Vec<String> = line.split(' ').map(str::to_string).collect();
+            internal_complete_matches(&tokens)
+        };
+        assert_eq!(complete("tool format --d"), ["--diff"]);
+        assert_eq!(complete("+dev tool format --output js"), ["json"]);
+        assert!(complete("code run -- --").is_empty());
+        assert!(complete("work new demo ").is_empty());
     }
 }

@@ -33,37 +33,6 @@ use super::types::{
     LspTypeHierarchyItem, LspWorkspaceSymbol,
 };
 
-const SEMANTIC_TOKEN_TYPES: &[&str] = &[
-    "namespace",
-    "type",
-    "function",
-    "parameter",
-    "variable",
-    "method",
-    "interface",
-    "typeParameter",
-    "label",
-    "property",
-    "enumMember",
-    "macro",
-];
-const SEMANTIC_TOKEN_MODIFIERS: &[&str] =
-    &["mutable", "async", "moved", "borrowed", "foreign", "erased"];
-
-const MOD_MUTABLE: u32 = 1 << 0;
-const MOD_MOVED: u32 = 1 << 2;
-const MOD_BORROWED: u32 = 1 << 3;
-const MOD_FOREIGN: u32 = 1 << 4;
-const MOD_ERASED: u32 = 1 << 5;
-
-pub(super) fn semantic_token_types() -> &'static [&'static str] {
-    SEMANTIC_TOKEN_TYPES
-}
-
-pub(super) fn semantic_token_modifiers() -> &'static [&'static str] {
-    SEMANTIC_TOKEN_MODIFIERS
-}
-
 #[derive(Debug)]
 pub(crate) struct SemanticSnapshot {
     pub(super) source_analysis_root: PathBuf,
@@ -1436,162 +1405,6 @@ impl SemanticSnapshot {
             is_preferred: None,
             edit: LspWorkspaceEdit { changes },
         })
-    }
-
-    pub(super) fn semantic_tokens_for_current_path(&self) -> Vec<u32> {
-        let Some((package, program)) = self.current_resolved_package() else {
-            return Vec::new();
-        };
-        let Some(analyzed_path) = self.analyzed_path.as_ref() else {
-            return Vec::new();
-        };
-        let typed_program = self
-            .typed_workspace
-            .as_ref()
-            .and_then(|typed| typed.package(&package.identity))
-            .map(|pkg| &pkg.program);
-        let path_text = analyzed_path.to_string_lossy();
-        let mut entries: std::collections::BTreeMap<(u32, u32), (u32, u32, u32)> =
-            std::collections::BTreeMap::new();
-
-        for symbol in program.all_symbols() {
-            let Some(origin) = symbol.origin.as_ref() else {
-                continue;
-            };
-            let Some(file) = origin.file.as_deref() else {
-                continue;
-            };
-            if file != path_text.as_ref() {
-                continue;
-            }
-            if matches!(symbol.kind, fol_resolver::SymbolKind::Parameter) && symbol.name == "self" {
-                continue;
-            }
-            let Some(token_type) = semantic_token_type_for_symbol_kind(symbol.kind) else {
-                continue;
-            };
-            let line = origin.line.saturating_sub(1) as u32;
-            let start = origin.column.saturating_sub(1) as u32;
-            let length = origin.length as u32;
-            if length == 0 {
-                continue;
-            }
-            let mut modifiers = semantic_token_modifiers_for_symbol(program, typed_program, symbol);
-            if let Some(tp) = typed_program {
-                if tp
-                    .moved_binding_origin_at(
-                        symbol.id,
-                        path_text.as_ref(),
-                        origin.line,
-                        origin.column,
-                    )
-                    .is_some_and(|mo| (mo.line, mo.column) < (origin.line, origin.column))
-                {
-                    modifiers |= MOD_MOVED;
-                }
-            }
-            entries
-                .entry((line, start))
-                .or_insert((length, token_type, modifiers));
-        }
-
-        for reference in program.all_references() {
-            let Some(symbol_id) = reference.resolved else {
-                continue;
-            };
-            let Some(symbol) = program.symbol(symbol_id) else {
-                continue;
-            };
-            let Some(token_type) = semantic_token_type_for_symbol_kind(symbol.kind) else {
-                continue;
-            };
-            let Some(syntax_id) = reference.anchor() else {
-                continue;
-            };
-            let Some(origin) = program.syntax_index().origin(syntax_id) else {
-                continue;
-            };
-            let Some(file) = origin.file.as_deref() else {
-                continue;
-            };
-            if file != path_text.as_ref() {
-                continue;
-            }
-            let line = origin.line.saturating_sub(1) as u32;
-            let start = origin.column.saturating_sub(1) as u32;
-            let length = origin.length as u32;
-            if length == 0 {
-                continue;
-            }
-            let mut modifiers = semantic_token_modifiers_for_symbol(program, typed_program, symbol);
-            if let Some(tp) = typed_program {
-                if tp
-                    .moved_binding_origin_at(
-                        symbol.id,
-                        path_text.as_ref(),
-                        origin.line,
-                        origin.column,
-                    )
-                    .is_some_and(|mo| (mo.line, mo.column) < (origin.line, origin.column))
-                {
-                    modifiers |= MOD_MOVED;
-                }
-            }
-            entries
-                .entry((line, start))
-                .or_insert((length, token_type, modifiers));
-        }
-
-        if let Some(typed_program) = typed_program {
-            for (syntax_id, symbol_id) in typed_program.method_call_targets() {
-                let Some(origin) = program.syntax_index().origin(syntax_id) else {
-                    continue;
-                };
-                let Some(file) = origin.file.as_deref() else {
-                    continue;
-                };
-                if file != path_text.as_ref() {
-                    continue;
-                }
-                let line = origin.line.saturating_sub(1) as u32;
-                let start = origin.column.saturating_sub(1) as u32;
-                let length = origin.length as u32;
-                if length == 0 {
-                    continue;
-                }
-                let modifiers = program
-                    .symbol(symbol_id)
-                    .map(|sym| {
-                        semantic_token_modifiers_for_symbol(program, Some(typed_program), sym)
-                    })
-                    .unwrap_or(0);
-                entries
-                    .entry((line, start))
-                    .or_insert((length, 5_u32, modifiers));
-            }
-        }
-
-        let mut data = Vec::with_capacity(entries.len() * 5);
-        let mut previous_line = 0_u32;
-        let mut previous_start = 0_u32;
-        for (index, ((line, start), (length, token_type, modifiers))) in
-            entries.into_iter().enumerate()
-        {
-            let delta_line = if index == 0 {
-                line
-            } else {
-                line - previous_line
-            };
-            let delta_start = if index == 0 || delta_line != 0 {
-                start
-            } else {
-                start - previous_start
-            };
-            data.extend([delta_line, delta_start, length, token_type, modifiers]);
-            previous_line = line;
-            previous_start = start;
-        }
-        data
     }
 
     pub(super) fn workspace_symbols(&self, query: &str) -> Vec<LspWorkspaceSymbol> {
@@ -5090,7 +4903,27 @@ impl SemanticSnapshot {
     // type (the binding symbol's recorded/inferred type) and the position (the
     // symbol origin) come straight from compiler data — precise even for
     // multi-name and shadowed bindings.
+    /// Type, parameter, proof and assembly hints. Without a typed program the
+    /// last two are still there.
     pub(super) fn inlay_hints(
+        &self,
+        document: &EditorDocument,
+        range: LspRange,
+    ) -> Vec<LspInlayHint> {
+        let mut hints = self.typed_inlay_hints(document, range);
+        hints.extend(self.proof_goal_inlay_hints(document, range));
+        if let (Some((_, program)), Some(path)) =
+            (self.current_resolved_package(), self.analyzed_path.as_ref())
+        {
+            hints.extend(super::asm::inlay_hints_inline_asm_in_fol(
+                document, program, path, range,
+            ));
+        }
+        hints.sort_by_key(|hint| (hint.position.line, hint.position.character));
+        hints
+    }
+
+    pub(super) fn typed_inlay_hints(
         &self,
         document: &EditorDocument,
         range: LspRange,
@@ -5187,20 +5020,6 @@ impl SemanticSnapshot {
             }
         }
 
-        hints.extend(self.proof_goal_inlay_hints(document, range));
-        hints.extend(super::asm::inlay_hints_inline_asm_in_fol(
-            document,
-            program,
-            analyzed_path.as_path(),
-            range,
-        ));
-
-        hints.sort_by(|left, right| {
-            left.position
-                .line
-                .cmp(&right.position.line)
-                .then(left.position.character.cmp(&right.position.character))
-        });
         hints
     }
 
@@ -9248,62 +9067,6 @@ fn range_start(range: LspRange) -> (u32, u32) {
 
 fn range_end(range: LspRange) -> (u32, u32) {
     (range.end.line, range.end.character)
-}
-
-fn semantic_token_type_for_symbol_kind(kind: fol_resolver::SymbolKind) -> Option<u32> {
-    match kind {
-        fol_resolver::SymbolKind::ImportAlias => Some(0),
-        fol_resolver::SymbolKind::Type | fol_resolver::SymbolKind::Alias => Some(1),
-        fol_resolver::SymbolKind::Routine | fol_resolver::SymbolKind::Theorem => Some(2),
-        fol_resolver::SymbolKind::Parameter => Some(3),
-        fol_resolver::SymbolKind::GenericParameter => Some(7),
-        fol_resolver::SymbolKind::ValueBinding
-        | fol_resolver::SymbolKind::LabelBinding
-        | fol_resolver::SymbolKind::DestructureBinding
-        | fol_resolver::SymbolKind::Capture
-        | fol_resolver::SymbolKind::LoopBinder
-        | fol_resolver::SymbolKind::RollingBinder
-        | fol_resolver::SymbolKind::Definition => Some(4),
-        fol_resolver::SymbolKind::Standard => Some(6),
-        fol_resolver::SymbolKind::ClauseLabel => Some(8),
-        fol_resolver::SymbolKind::Segment => None,
-    }
-}
-
-fn semantic_token_modifiers_for_symbol(
-    program: &fol_resolver::ResolvedProgram,
-    typed: Option<&fol_typecheck::TypedProgram>,
-    symbol: &fol_resolver::ResolvedSymbol,
-) -> u32 {
-    let mut bits = 0_u32;
-    if symbol.kind == fol_resolver::SymbolKind::Theorem {
-        bits |= MOD_ERASED;
-    }
-    if program.foreign_routine(symbol.id).is_some()
-        || program.foreign_handle(symbol.id).is_some()
-        || program.foreign_record(symbol.id).is_some()
-        || program.foreign_constant(symbol.id).is_some()
-    {
-        bits |= MOD_FOREIGN;
-    }
-    if let Some(typed) = typed {
-        if let Some(tsym) = typed.typed_symbol(symbol.id) {
-            if tsym.is_mutable {
-                bits |= MOD_MUTABLE;
-            }
-            if let Some(ty_id) = tsym.declared_type {
-                if matches!(
-                    typed.type_table().get(ty_id),
-                    Some(fol_typecheck::CheckedType::Borrowed { .. })
-                ) {
-                    bits |= MOD_BORROWED;
-                }
-            }
-        }
-    } else if symbol.is_mutable {
-        bits |= MOD_MUTABLE;
-    }
-    bits
 }
 
 fn document_symbol_key(symbol: &LspDocumentSymbol) -> (String, u8, u32, u32) {
