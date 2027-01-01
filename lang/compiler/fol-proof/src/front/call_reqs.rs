@@ -4,10 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fol_kernel::{BinderInfo, ExprId, ExprKind, NameId};
+use fol_logic::{Expr, Literal};
 use fol_lower::{
     LoweredBinaryOp, LoweredBlockId, LoweredBuiltinType, LoweredInstr, LoweredInstrId,
-    LoweredInstrKind, LoweredLocalId, LoweredOperand, LoweredRoutine, LoweredRoutineId,
-    LoweredTerminator, LoweredType, LoweredUnaryOp, LoweredWorkspace,
+    LoweredInstrKind, LoweredLocalId, LoweredLogic, LoweredOperand, LoweredRoutine,
+    LoweredRoutineId, LoweredTerminator, LoweredType, LoweredUnaryOp, LoweredWorkspace,
 };
 
 use super::collect::{FunContract, ProofInput};
@@ -35,6 +36,8 @@ struct CallSite {
     instr: LoweredInstrId,
     callee: LoweredRoutineId,
     args: Vec<LoweredLocalId>,
+    /// The caller waits for the result, so the call may run without checks.
+    is_direct: bool,
 }
 
 impl CallSite {
@@ -71,9 +74,17 @@ pub(super) fn verify_call_site_reqs(
     let proved = proved_specs(session, out);
     let has_assumed = specs.values().any(|spec| !proved.contains(spec));
     let entry_pkg = ws.entry_package();
+    for (routine, rule) in entry_pkg.logic.iter().flat_map(rules_that_call) {
+        if let Some(callee) = callees.get(&routine) {
+            let error = unchecked_use(rule, callee, format!("called by the rules of `{rule}`"));
+            report(out, input, "", callee, error);
+        }
+    }
     for caller in entry_pkg.routine_decls.values() {
         let sites = call_sites(caller, &callees);
-        if caller.asm_spec.is_some() || sites.is_empty() {
+        let mut values = values_in(caller);
+        values.retain(|routine| callees.contains_key(routine));
+        if caller.asm_spec.is_some() || (sites.is_empty() && values.is_empty()) {
             continue;
         }
         let Some(caller_path) = ws.routine_fol_path(entry_pkg, caller) else {
@@ -84,6 +95,10 @@ pub(super) fn verify_call_site_reqs(
             units.find(|unit| unit.source_unit_id == sid)
         });
         let caller_file = unit.map(|unit| unit.path.clone()).unwrap_or_default();
+        for callee in values.iter().map(|routine| &callees[routine]) {
+            let error = unchecked_use(&caller_path, callee, "taken as a value".to_string());
+            report(out, input, &caller_file, callee, error);
+        }
         let premise = spec_of(session, &caller_path);
         // Without a proof of its own contract, a caller has no copy whose calls
         // may rest on the `req` of it.
@@ -124,14 +139,7 @@ pub(super) fn verify_call_site_reqs(
                 continue;
             }
             let error = unproved_call(&caller_path, callee, &goal);
-            let is_known = !caller_file.is_empty() && input.sources.contains_key(&caller_file);
-            let file = if is_known { &caller_file } else { &callee.file };
-            let span = match file == &callee.file {
-                true => callee.span,
-                false => Span::default(),
-            };
-            let error = ProofError { span, ..error };
-            out.diagnostics.push(locate(input, file, error));
+            report(out, input, &caller_file, callee, error);
         }
     }
 }
@@ -144,7 +152,7 @@ fn keep_call(
     site: &CallSite,
     is_kept: bool,
 ) {
-    if callee.is_verified_guarded && is_kept {
+    if callee.is_verified_guarded && is_kept && site.is_direct {
         let calls = out.verified_call_sites.entry(caller.to_string());
         calls.or_default().insert(site.instr);
     }
@@ -231,6 +239,7 @@ fn callees_with_req(
     callees
 }
 
+/// The calls of these routines, now or in a task.
 fn call_sites(
     caller: &LoweredRoutine,
     callees: &BTreeMap<LoweredRoutineId, CalleeReqInfo>,
@@ -239,7 +248,12 @@ fn call_sites(
     for block in caller.blocks.iter() {
         for &id in &block.instructions {
             let kind = caller.instructions.get(id).map(|instr| &instr.kind);
-            let Some(LoweredInstrKind::Call { callee, args, .. }) = kind else {
+            let Some(
+                LoweredInstrKind::Call { callee, args, .. }
+                | LoweredInstrKind::AsyncCall { callee, args, .. }
+                | LoweredInstrKind::SpawnCall { callee, args, .. },
+            ) = kind
+            else {
                 continue;
             };
             if callees.contains_key(callee) {
@@ -248,11 +262,59 @@ fn call_sites(
                     instr: id,
                     callee: *callee,
                     args: args.clone(),
+                    is_direct: matches!(kind, Some(LoweredInstrKind::Call { .. })),
                 });
             }
         }
     }
     sites
+}
+
+/// The routines that a caller takes as values.
+fn values_in(caller: &LoweredRoutine) -> BTreeSet<LoweredRoutineId> {
+    let kinds = caller.instructions.iter().map(|instr| &instr.kind);
+    let values = kinds.filter_map(|kind| match kind {
+        LoweredInstrKind::RoutineRef { routine } | LoweredInstrKind::ClosureRef { routine, .. } => {
+            Some(*routine)
+        }
+        _ => None,
+    });
+    values.collect()
+}
+
+/// The names of the rules that call each routine.
+fn rules_that_call(logic: &LoweredLogic) -> BTreeMap<LoweredRoutineId, &str> {
+    let mut callers = BTreeMap::new();
+    for relation in &logic.program.program().relations {
+        let clauses = relation
+            .rules()
+            .into_iter()
+            .flat_map(|rules| &rules.clauses);
+        for literal in clauses.flat_map(|clause| &clause.body) {
+            let Literal::Compare(compare) = literal else {
+                continue;
+            };
+            let mut open = vec![&compare.lhs, &compare.rhs];
+            while let Some(expr) = open.pop() {
+                match expr {
+                    Expr::Neg { operand, .. } => open.push(operand),
+                    Expr::Arith { lhs, rhs, .. } => open.extend([&**lhs, &**rhs]),
+                    Expr::Call { function, args } => {
+                        open.extend(args);
+                        let routine = logic.functions.get(function.index());
+                        callers.extend(routine.map(|&routine| (routine, relation.name.as_str())));
+                    }
+                    Expr::Var(_) | Expr::Const(_) => {}
+                }
+            }
+        }
+    }
+    callers
+}
+
+/// A use of a routine where its `req` cannot be checked.
+fn unchecked_use(user: &str, callee: &CalleeReqInfo, place: String) -> ProofError {
+    broken_req(user, callee, LawFault::Unchecked { place })
 }
 
 fn unproved_call(caller: &str, callee: &CalleeReqInfo, goal: &str) -> ProofError {
@@ -262,6 +324,11 @@ fn unproved_call(caller: &str, callee: &CalleeReqInfo, goal: &str) -> ProofError
         generics: Vec::new(),
         tried: vec!["call-site guard + lia".to_string()],
     };
+    broken_req(caller, callee, fault)
+}
+
+fn broken_req(caller: &str, callee: &CalleeReqInfo, fault: LawFault) -> ProofError {
+    let path = &callee.path;
     ProofError {
         decl: format!("{caller} -> {path}"),
         span: Span::default(),
@@ -273,6 +340,25 @@ fn unproved_call(caller: &str, callee: &CalleeReqInfo, goal: &str) -> ProofError
             fault,
         })),
     }
+}
+
+/// Adds an error at the caller, or at the callee if the file of the caller is
+/// not known.
+fn report(
+    out: &mut ProofOutcome,
+    input: &ProofInput,
+    file: &str,
+    callee: &CalleeReqInfo,
+    error: ProofError,
+) {
+    let is_known = !file.is_empty() && input.sources.contains_key(file);
+    let file = if is_known { file } else { &callee.file };
+    let span = match file == callee.file {
+        true => callee.span,
+        false => Span::default(),
+    };
+    let error = ProofError { span, ..error };
+    out.diagnostics.push(locate(input, file, error));
 }
 
 /// What the proof that a caller never fails rests on.

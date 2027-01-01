@@ -274,6 +274,79 @@ fun[] use(n: int): int = { var got: int = lie(n); return more(got); };
 ";
 
 #[test]
+fn calls_in_a_task_keep_contracts_too() {
+    let task = |call: &str| {
+        format!("pro[] use(x: int): int = {{ if (0 <= x and x < 100) {{ var later: evt[int] = {call} | async; return later | await; }}; return 0; }};")
+    };
+    let source = |call| {
+        format!(
+            "{MORE}{}\npro[] main(): int = {{ return 0; }};\n",
+            task(call)
+        )
+    };
+    for (name, call, are_kept) in [
+        ("a_task_within_the_guard", "more(x)", true),
+        ("a_task_out_of_the_guard", "more(x + 100)", false),
+    ] {
+        let (outcome, _) = outcome_of(name, &source(call));
+        assert_eq!(
+            outcome.is_ok(),
+            are_kept,
+            "{name}: {:?}",
+            outcome.diagnostics
+        );
+        assert!(outcome.verified_call_sites.is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn contracts_need_calls_that_can_be_checked() {
+    const RUN: &str = "fun[] run(step: {fun (x: int): int}, n: int): int = { return step(n); };";
+    const FREE: &str =
+        "fun[] free(x: int): int = { if (0 <= x and x < 100) { return more(x); }; return 0; };";
+    const LOG: &str = "con seeds: rel[int] = { 5000 };";
+    for (name, rest, is_fine) in [
+        (
+            "a_variable",
+            "pro[] use(): int = { var f: {fun (x: int): int} = more; return f(2000); };",
+            false,
+        ),
+        (
+            "an_argument",
+            "pro[] use(): int = { return run(more, 3000); };",
+            false,
+        ),
+        (
+            "a_routine_around_it",
+            "pro[] use(): int = { return run(free, 3000); };",
+            true,
+        ),
+        (
+            "a_rule",
+            "log next(a, b: int) = { seeds(a) and b == 1 + more(a); };",
+            false,
+        ),
+        (
+            "a_rule_with_a_routine_around_it",
+            "log next(a, b: int) = { seeds(a) and b == 1 + free(a); };",
+            true,
+        ),
+    ] {
+        let source =
+            format!("{MORE}{RUN}\n{FREE}\n{LOG}\n{rest}\npro[] main(): int = {{ return 0; }};\n");
+        let (outcome, _) = outcome_of(name, &source);
+        let found: Vec<String> = outcome
+            .diagnostics
+            .iter()
+            .map(|d| d.error.to_string())
+            .collect();
+        assert_eq!(found.is_empty(), is_fine, "{name}: {found:?}");
+        let is_named = |text: &String| text.contains("cannot be checked where it is");
+        assert!(found.iter().all(is_named), "{name}: {found:?}");
+    }
+}
+
+#[test]
 fn what_is_assumed_takes_no_checks_out() {
     let source = format!("{MORE}{ASSUMED}pro[] main(): int = {{ return use(3); }};\n");
     let (outcome, _) = outcome_of("an_assumed_promise", &source);

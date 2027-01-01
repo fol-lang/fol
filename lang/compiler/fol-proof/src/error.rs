@@ -64,6 +64,8 @@ pub enum LawFault {
         law_statement: String,
         proof_statement: String,
     },
+    /// A routine with a `req` is used where no call can be checked.
+    Unchecked { place: String },
     /// The parts of a contract or an invariant that were not proved.
     Obligations(Vec<Obligation>),
 }
@@ -193,6 +195,10 @@ impl ProofError {
                     } => format!(
                         "`thm ({ty}){written}` does not state the law `{law}` of `{standard}` at `{ty}`:\n\
                          the law is   {law_statement}\nthe proof has {proof_statement}"
+                    ),
+                    LawFault::Unchecked { place } => format!(
+                        "`{ty}` has a `req`, which cannot be checked where it is {place}; use a \
+                         routine without one there, which calls `{ty}` once its `req` holds"
                     ),
                     LawFault::Obligations(parts) => {
                         let kept = match law.as_str() {

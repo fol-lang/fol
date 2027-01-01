@@ -726,9 +726,12 @@ proof applies the contract. A condition counts only while its value stays the
 same: a store to the variable, or a mutable loan of it, between the condition and
 the call ends it. It also counts only if it is about whole numbers, `bol` values
 or arguments of the call. A call that is shown only with the help of `thm[axm]`
-is accepted, but keeps its checks in a release build. Calls of a routine that is
-held in a variable, calls with `| async`, and calls in `log` clauses are not
-checked against the `req`.
+is accepted, but keeps its checks in a release build. The contract holds for
+calls with `| async` as well. A routine with a `req` cannot be stored in a
+variable, passed as an argument or called in a `log` clause, since nothing could
+check those calls: use a routine without one, which calls it once the `req`
+holds. A build checks the calls in its own package, not those inside of its
+dependencies.
 A proof names a routine by its path. Two files of a package may each have a hidden
 routine of the same name, but then neither can be proved or have a contract.
 On release builds (`--release` or `--optimize release-*`), `fol code build`
