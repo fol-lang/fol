@@ -1,6 +1,7 @@
 use crate::{
     control::{LoweredInstr, LoweredInstrKind, LoweredLocal, LoweredOperand},
     ids::{LoweredBlockId, LoweredInstrId, LoweredLocalId, LoweredTypeId},
+    type_facts::{Fact, TypeFacts},
     LoweredGlobalId, LoweredPackage, LoweredRoutine, LoweredRoutineId, LoweringError,
     LoweringErrorKind, SourcePlace,
 };
@@ -100,8 +101,8 @@ impl RoutineHeader {
 pub(crate) struct WorkspaceDeclIndex<'a> {
     typed_packages: BTreeMap<PackageIdentity, &'a fol_typecheck::TypedPackage>,
     packages: BTreeMap<PackageIdentity, PackageDecls>,
-    needs_releases: std::sync::OnceLock<bool>,
-    release_owners: std::sync::RwLock<BTreeMap<LoweredTypeId, bool>>,
+    /// The types that own something to release, when there are any.
+    release_owners: std::sync::OnceLock<Option<TypeFacts>>,
 }
 
 impl<'a> WorkspaceDeclIndex<'a> {
@@ -359,25 +360,16 @@ impl<'a> WorkspaceDeclIndex<'a> {
         type_table: &crate::LoweredTypeTable,
         type_id: LoweredTypeId,
     ) -> bool {
-        if !*self
-            .needs_releases
-            .get_or_init(|| crate::finalize::needs_releases(type_table))
-        {
-            return false;
-        }
-        let known = self.release_owners.read().expect("the known owners");
-        if let Some(known) = known.get(&type_id) {
-            return *known;
-        }
-        drop(known);
-        let owns = crate::finalize::owns_release(
-            type_table,
-            &|id| self.resolve_named(type_table, id),
-            type_id,
-        );
-        let mut known = self.release_owners.write().expect("the known owners");
-        known.insert(type_id, owns);
-        owns
+        let owners = self.release_owners.get_or_init(|| {
+            let needed = crate::finalize::needs_releases(type_table);
+            needed.then(|| TypeFacts::for_types(type_table.len()))
+        });
+        owners.as_ref().is_some_and(|owners| {
+            owners.get(type_id, Fact::Finalized, || {
+                let resolve = |id| self.resolve_named(type_table, id);
+                crate::finalize::owns_release(type_table, &resolve, type_id)
+            })
+        })
     }
 
     pub(crate) fn alias_target(

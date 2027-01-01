@@ -1,3 +1,4 @@
+use crate::type_facts::{Fact, TypeFacts};
 use crate::{
     ids::{LoweredGlobalId, LoweredPackageId, LoweredRoutineId, LoweredTypeId},
     types::LoweredTypeTable,
@@ -403,23 +404,6 @@ impl LoweredPackage {
     }
 }
 
-#[derive(Debug, Default)]
-struct LoweredCopyCache(std::sync::Mutex<std::collections::HashMap<LoweredTypeId, bool>>);
-
-impl Clone for LoweredCopyCache {
-    fn clone(&self) -> Self {
-        Self::default()
-    }
-}
-
-impl PartialEq for LoweredCopyCache {
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
-}
-
-impl Eq for LoweredCopyCache {}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoweredWorkspace {
     entry_identity: PackageIdentity,
@@ -430,7 +414,7 @@ pub struct LoweredWorkspace {
     recoverable_abi: LoweredRecoverableAbi,
     pointer_width: u16,
     foreign_record_decls: BTreeMap<LoweredTypeId, (PackageIdentity, SymbolId)>,
-    copy_cache: LoweredCopyCache,
+    copy_cache: TypeFacts,
 }
 
 impl LoweredWorkspace {
@@ -442,6 +426,7 @@ impl LoweredWorkspace {
         source_map: LoweredSourceMap,
         recoverable_abi: LoweredRecoverableAbi,
     ) -> Self {
+        let copy_cache = TypeFacts::for_types(type_table.len());
         let mut foreign_record_decls = BTreeMap::new();
         for (pkg_id, pkg) in &packages {
             for (&sym_id, decl) in &pkg.type_decls {
@@ -464,7 +449,7 @@ impl LoweredWorkspace {
             recoverable_abi,
             pointer_width: fol_types::IntWidth::DEFAULT_POINTER_WIDTH,
             foreign_record_decls,
-            copy_cache: LoweredCopyCache::default(),
+            copy_cache,
         }
     }
 
@@ -474,17 +459,11 @@ impl LoweredWorkspace {
     }
 
     pub fn cached_type_is_copy(&self, type_id: LoweredTypeId) -> Option<bool> {
-        self.copy_cache
-            .0
-            .lock()
-            .ok()
-            .and_then(|map| map.get(&type_id).copied())
+        self.copy_cache.known(type_id, Fact::Copies)
     }
 
     pub fn cache_type_is_copy(&self, type_id: LoweredTypeId, value: bool) {
-        if let Ok(mut map) = self.copy_cache.0.lock() {
-            map.insert(type_id, value);
-        }
+        self.copy_cache.note(type_id, Fact::Copies, value);
     }
 
     pub fn pointer_width(&self) -> u16 {
@@ -546,7 +525,7 @@ impl LoweredWorkspace {
             recoverable_abi: self.recoverable_abi.clone(),
             pointer_width: self.pointer_width,
             foreign_record_decls: self.foreign_record_decls.clone(),
-            copy_cache: self.copy_cache.clone(),
+            copy_cache: TypeFacts::for_types(self.type_table.len()),
         }
     }
 
