@@ -14,11 +14,20 @@ fun[] second(one, two: int): int = { return two; };
 ";
 
 fn outcome_of(name: &str, source: &str) -> (ProofOutcome, LoweredWorkspace) {
+    outcome_of_files(name, &[("main.fol", source)])
+}
+
+fn outcome_of_files(name: &str, files: &[(&str, &str)]) -> (ProofOutcome, LoweredWorkspace) {
     let temp = fol_testkit::TempFixture::new(name);
     std::fs::create_dir_all(temp.path()).expect("directory");
-    let file = temp.join("main.fol");
-    std::fs::write(&file, source).expect("program");
-    let (input, lowered) = rsupport::front_path(&file).unwrap_or_else(|e| panic!("{name}: {e}"));
+    for (file, source) in files {
+        std::fs::write(temp.join(file), source).expect("program");
+    }
+    let place = match files {
+        [(only, _)] => temp.join(only),
+        _ => temp.path().to_path_buf(),
+    };
+    let (input, lowered) = rsupport::front_path(&place).unwrap_or_else(|e| panic!("{name}: {e}"));
     let lowered = lowered.expect("lowered");
     let outcome = check(&input, Some(&lowered), &ProofOptions::default());
     (outcome, lowered)
@@ -196,4 +205,68 @@ pro[] main(): int = { return up(3); };
     let (outcome, _) = outcome_of("an_axiom", source);
     let spec = outcome.theorems().find(|v| v.path.ends_with("up::spec"));
     assert!(!spec.expect("a contract").axioms.is_empty());
+}
+
+/// Two files with a hidden routine `help` each, and what the second one says.
+fn two_of_one_name(name: &str, one: &str, two: &str) -> (ProofOutcome, LoweredWorkspace) {
+    let main = format!("{one}\npro[] main(): int = {{ return help(3) + other(3); }};\n");
+    outcome_of_files(name, &[("main.fol", &main), ("other.fol", two)])
+}
+
+#[test]
+fn a_proof_never_mixes_up_routines_of_one_name() {
+    const TWO: &str = "fun[hid] help(x: int): int = { return 2; };";
+    const CALL: &str = "fun[] other(x: int): int = { return help(x); };";
+    for (name, one, two) in [
+        (
+            "a_wrong_contract_of_the_second",
+            TWO,
+            "fun[hid, ens = res == 2] help(x: int): int = { return 5; };",
+        ),
+        (
+            "a_wrong_contract_of_the_first",
+            "fun[hid, ens = res == 2] help(x: int): int = { return 5; };",
+            TWO,
+        ),
+        (
+            "contracts_of_both",
+            "fun[hid, ens = res == 2] help(x: int): int = { return 2; };",
+            "fun[hid, ens = res == 2] help(x: int): int = { return 5; };",
+        ),
+        (
+            "a_proof_about_one_of_them",
+            "fun[hid] help(x: int): int = { return 2; };
+             thm two(x: int): help(x) == 2 = prf { unf help; rfl; };",
+            "fun[hid] help(x: int): int = { return 5; };",
+        ),
+        (
+            "a_contract_that_rests_on_one_of_them",
+            "fun[hid] help(x: int): int = { return 2; };
+             fun[ens = res == 2] also(x: int): int = { return help(x); };",
+            "fun[hid] help(x: int): int = { return 5; };",
+        ),
+    ] {
+        let (outcome, _) = two_of_one_name(name, one, &format!("{two}\n{CALL}"));
+        let texts: Vec<String> = outcome
+            .diagnostics
+            .iter()
+            .map(|one| one.error.to_string())
+            .collect();
+        let is_named =
+            |text: &String| text.contains("another file of the package has a routine of this name");
+        assert!(texts.iter().any(is_named), "{name}: {texts:?}");
+    }
+}
+
+#[test]
+fn checks_stay_in_routines_of_one_name() {
+    let one = "fun[hid] help(x: int): int = { return 2; };";
+    let two = "fun[hid] help(x: int): int = { return x + 9223372036854775800; };
+               fun[] other(x: int): int = { return help(x); };";
+    let (mut outcome, mut lowered) = two_of_one_name("no_proof_for_either", one, two);
+    assert!(outcome.is_ok());
+    outcome.remove_checks(&mut lowered).expect("no proof");
+    let relied_on = lowered.theorems_relied_on();
+    let is_help = |path: &&str| path.contains("::help");
+    assert!(!relied_on.into_keys().any(|path| is_help(&path)));
 }

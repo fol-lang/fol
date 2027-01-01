@@ -860,6 +860,33 @@ impl LoweredWorkspace {
         pairs
     }
 
+    /// The paths that routines at different places share, such as hidden ones of
+    /// two files. Such a path says nothing of any of them.
+    pub fn shared_routine_paths(&self) -> std::collections::BTreeSet<String> {
+        let mut places = std::collections::BTreeMap::new();
+        let mut shared = std::collections::BTreeSet::new();
+        for package in self.packages.values() {
+            let generic = package.generic_routines.values();
+            for routine in generic.chain(package.routine_decls.values()) {
+                let Some(path) = self.routine_fol_path(package, routine) else {
+                    continue;
+                };
+                let at = routine.declared_at.as_ref();
+                let at = at.map(|at| (&at.file, at.line, at.column));
+                match places.entry(path) {
+                    std::collections::btree_map::Entry::Vacant(free) => {
+                        free.insert(at);
+                    }
+                    std::collections::btree_map::Entry::Occupied(taken) if *taken.get() != at => {
+                        shared.insert(taken.key().clone());
+                    }
+                    std::collections::btree_map::Entry::Occupied(_) => {}
+                }
+            }
+        }
+        shared
+    }
+
     pub fn routine_fol_path(
         &self,
         pkg: &LoweredPackage,

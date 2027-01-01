@@ -724,6 +724,8 @@ conditions on the way to the call, the caller's own `req`, what the `ens` of
 earlier calls says about their results, and the proof of the caller where there
 is one. A condition counts only while its value stays the same: a store to the
 variable, or a mutable loan of it, between the condition and the call ends it.
+A proof names a routine by its path. Two files of a package may each have a hidden
+routine of the same name, but then neither can be proved or have a contract.
 On release builds (`--release` or `--optimize release-*`), `fol code build`
 automatically elides redundant integer overflow, division/modulo, and container
 bounds checks in non-`asm` routines backed by an unconditional, strictly

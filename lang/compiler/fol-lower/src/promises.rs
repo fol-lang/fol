@@ -88,17 +88,9 @@ impl<'a> Checker<'a> {
             })
         };
         let mut routines: BTreeMap<_, _> = workspace.packages().flat_map(known).collect();
-        // A path that several declarations share says nothing of any of them.
-        let mut places: BTreeMap<String, BTreeSet<_>> = BTreeMap::new();
-        for Known { routine, path } in routines.values() {
-            if let Some(path) = path {
-                let at = routine.declared_at.as_ref();
-                let at = at.map(|at| (at.file.clone(), at.line, at.column));
-                places.entry(path.clone()).or_default().insert(at);
-            }
-        }
+        let shared = workspace.shared_routine_paths();
         for known in routines.values_mut() {
-            known.path = known.path.take().filter(|path| places[path].len() == 1);
+            known.path = known.path.take().filter(|path| !shared.contains(path));
         }
         Self {
             workspace,
