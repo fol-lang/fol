@@ -6,7 +6,7 @@ use asma::arch::x86_64::regs::{gpr16, gpr32, gpr64, gpr8, xmm};
 use asma::diag::Span;
 use asma::ir::{FunctionItem, Instruction, MemAddr, Operand, Reg, SymbolRef};
 use asma::target::Arch;
-use std::collections::HashMap;
+use fol_types::tables::HashMap;
 
 pub const RAX: u8 = 0;
 pub const RCX: u8 = 1;
@@ -160,8 +160,8 @@ impl FnBuilder {
             items: Vec::with_capacity(64),
             fn_name,
             epilogue_label,
-            call_notes: HashMap::new(),
-            kinds: HashMap::new(),
+            call_notes: HashMap::default(),
+            kinds: HashMap::default(),
             straight: false,
             is_small: false,
             place: None,

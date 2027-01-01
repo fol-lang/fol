@@ -10,7 +10,7 @@ use super::DirectEligibilityPlan;
 use crate::{BackendConfig, BackendResult, BackendSession};
 use asma::ir::{FunctionItem, Module, Operand, Section};
 use asma::target::{Arch, TargetSpec};
-use std::collections::HashSet;
+use fol_types::tables::HashSet;
 
 /// Work on bits that translated code calls.
 const BITS: &str = include_str!("../../../fol-runtime/src/riscv64/bits.asm");

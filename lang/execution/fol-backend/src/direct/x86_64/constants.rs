@@ -3,7 +3,7 @@
 //! on it. In the object the constants are numbered.
 
 use asma::ir::{DataItem, Section};
-use std::collections::HashMap;
+use fol_types::tables::HashMap;
 
 /// Starts the name of every constant.
 pub const PREFIX: &str = "__fol_ro_";
@@ -47,7 +47,7 @@ impl Constants {
     /// gave.
     pub fn into_section(mut self) -> (Section, HashMap<String, String>) {
         let mut section = Section::rodata();
-        let mut numbered = HashMap::new();
+        let mut numbered = HashMap::default();
         for (at, constant) in self.list.into_iter().enumerate() {
             let name = match constant {
                 Constant::Text(_) => format!("{PREFIX}str_{at}"),

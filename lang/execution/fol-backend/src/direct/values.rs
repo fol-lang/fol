@@ -10,7 +10,8 @@ use fol_lower::{
     LoweredBinaryOp, LoweredBlockId, LoweredInstrId, LoweredInstrKind, LoweredLocalId,
     LoweredRoutine, LoweredTerminator, LoweredTypeId, LoweredUnaryOp,
 };
-use std::collections::{BTreeSet, HashMap, HashSet};
+use fol_types::tables::{HashMap, HashSet};
+use std::collections::BTreeSet;
 
 /// A local with what it holds: zero for one that never changes, and otherwise a
 /// number for the time from one store to the next in a block.
@@ -123,12 +124,12 @@ fn share(routine: &mut LoweredRoutine, types: &TypeInfo) -> bool {
     let cfg = CfgInfo::build(routine);
     let fixed = Fixed::of(routine, types);
     let reads = collect_all_read_sites(routine);
-    let mut stands_for: HashMap<LoweredLocalId, Held> = HashMap::new();
+    let mut stands_for: HashMap<LoweredLocalId, Held> = HashMap::default();
     let mut times = Times::default();
     let mut known: HashMap<(Value, LoweredTypeId), Vec<(LoweredBlockId, LoweredLocalId)>> =
-        HashMap::new();
-    let mut replaced: HashMap<LoweredLocalId, LoweredLocalId> = HashMap::new();
-    let mut needless: HashSet<LoweredInstrId> = HashSet::new();
+        HashMap::default();
+    let mut replaced: HashMap<LoweredLocalId, LoweredLocalId> = HashMap::default();
+    let mut needless: HashSet<LoweredInstrId> = HashSet::default();
     for &at in &cfg.order {
         let block = LoweredBlockId(at);
         let Some(instructions) = routine.blocks.get(block).map(|one| &one.instructions) else {
@@ -228,7 +229,7 @@ struct Loop {
 }
 
 fn loops(routine: &LoweredRoutine, cfg: &CfgInfo) -> Vec<Loop> {
-    let mut bodies: HashMap<LoweredBlockId, BTreeSet<LoweredBlockId>> = HashMap::new();
+    let mut bodies: HashMap<LoweredBlockId, BTreeSet<LoweredBlockId>> = HashMap::default();
     for &at in &cfg.order {
         for &header in &cfg.succs[at] {
             if !cfg.dominates(header, LoweredBlockId(at)) {
@@ -298,7 +299,7 @@ fn invariant(
     one: &Loop,
 ) -> Vec<LoweredInstrId> {
     let fixed = Fixed::of(routine, types);
-    let mut inside: HashSet<LoweredLocalId> = HashSet::new();
+    let mut inside: HashSet<LoweredLocalId> = HashSet::default();
     for &block in &one.blocks {
         for id in routine
             .blocks
@@ -313,7 +314,7 @@ fn invariant(
             }
         }
     }
-    let mut copies = HashSet::new();
+    let mut copies = HashSet::default();
     let mut found = Vec::new();
     for &at in cfg
         .order

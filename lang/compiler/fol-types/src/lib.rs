@@ -3,6 +3,7 @@
 #[macro_use]
 pub mod r#mod;
 pub mod scalar;
+pub mod tables;
 pub mod target;
 
 // Basic types

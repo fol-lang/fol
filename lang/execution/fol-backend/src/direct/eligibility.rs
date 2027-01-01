@@ -13,8 +13,9 @@ use fol_lower::{
     LoweredWorkspace, RelationOp,
 };
 use fol_resolver::{PackageIdentity, SymbolId};
+use fol_types::tables::{HashMap, HashSet};
 use fol_types::{FloatWidth, IntWidth, ObjectFormat, TargetArch, TargetExecution};
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 
 pub const SUPPORTED_RUNTIME_HOOKS: &[&str] = &[
@@ -997,7 +998,7 @@ fn has_remaining_generics_for_mode(workspace: &LoweredWorkspace, has_entry_point
         }
     }
 
-    let mut routines: HashMap<LoweredRoutineId, &LoweredRoutine> = HashMap::new();
+    let mut routines: HashMap<LoweredRoutineId, &LoweredRoutine> = HashMap::default();
     let mut any_constraint_call = false;
     for package in workspace.packages() {
         for (&rid, routine) in &package.routine_decls {
@@ -1016,7 +1017,7 @@ fn has_remaining_generics_for_mode(workspace: &LoweredWorkspace, has_entry_point
         return false;
     }
 
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     let mut queue = VecDeque::new();
     if !has_entry_point || workspace.entry_candidates().is_empty() {
         for &rid in workspace.entry_package().routine_decls.keys() {
@@ -1032,7 +1033,7 @@ fn has_remaining_generics_for_mode(workspace: &LoweredWorkspace, has_entry_point
         }
     }
 
-    let mut type_memo: HashMap<LoweredTypeId, bool> = HashMap::new();
+    let mut type_memo: HashMap<LoweredTypeId, bool> = HashMap::default();
     while let Some(rid) = queue.pop_front() {
         let Some(&routine) = routines.get(&rid) else {
             continue;
@@ -1187,7 +1188,7 @@ fn routine_mentions_generic(
     routine: &LoweredRoutine,
     memo: &mut HashMap<LoweredTypeId, bool>,
 ) -> bool {
-    let mut active = HashSet::new();
+    let mut active = HashSet::default();
     if let Some(sig) = routine.signature {
         if type_mentions_generic(workspace, sig, memo, &mut active) {
             return true;
@@ -1589,7 +1590,7 @@ fn validate_direct_abi_export_surface(
                 false,
                 true,
                 &mut needs_runtime,
-                &mut HashSet::new(),
+                &mut HashSet::default(),
             )?;
         }
         validate_direct_abi_type(
@@ -1599,7 +1600,7 @@ fn validate_direct_abi_export_surface(
             true,
             true,
             &mut needs_runtime,
-            &mut HashSet::new(),
+            &mut HashSet::default(),
         )?;
         if let fol_abi::AbiErrorContract::Recoverable { error_type } = &routine.error {
             validate_direct_abi_type(
@@ -1609,7 +1610,7 @@ fn validate_direct_abi_export_surface(
                 false,
                 true,
                 &mut needs_runtime,
-                &mut HashSet::new(),
+                &mut HashSet::default(),
             )?;
         }
         let (_, fol_routine) = fol_lower::abi::find_exported_routine(workspace, &routine.fol_path)
@@ -1890,9 +1891,9 @@ struct EligibilityChecker<'a> {
 
 impl<'a> EligibilityChecker<'a> {
     fn new(workspace: &'a LoweredWorkspace, arch: TargetArch, abi_trap_containment: bool) -> Self {
-        let mut routines = HashMap::new();
-        let mut globals = HashMap::new();
-        let mut globals_by_symbol = HashMap::new();
+        let mut routines = HashMap::default();
+        let mut globals = HashMap::default();
+        let mut globals_by_symbol = HashMap::default();
 
         for package in workspace.packages() {
             for (&rid, routine) in &package.routine_decls {
@@ -1912,8 +1913,8 @@ impl<'a> EligibilityChecker<'a> {
             routines,
             globals,
             globals_by_symbol,
-            validated_types: HashSet::new(),
-            global_ref_checked: HashSet::new(),
+            validated_types: HashSet::default(),
+            global_ref_checked: HashSet::default(),
             reachable_routines: BTreeSet::new(),
             reachable_globals: BTreeSet::new(),
             reachable_logic_facts: BTreeSet::new(),
@@ -1922,10 +1923,10 @@ impl<'a> EligibilityChecker<'a> {
             pending_routines: VecDeque::new(),
             pending_globals: VecDeque::new(),
             pending_logic_relations: VecDeque::new(),
-            seen_logic_relations: HashSet::new(),
+            seen_logic_relations: HashSet::default(),
             needs_runtime_archive: false,
             uses_tasks: false,
-            linked_imports: HashSet::new(),
+            linked_imports: HashSet::default(),
             board: false,
             is_pure: arch == TargetArch::Riscv64Gc,
             aarch64_asm_loans: false,
@@ -2308,7 +2309,7 @@ impl<'a> EligibilityChecker<'a> {
     }
 
     fn check_entry_discriminant_conflicts(&self) -> Result<(), DirectIneligibleReason> {
-        let mut seen: HashMap<LoweredTypeId, (&str, &[LoweredVariantLayout])> = HashMap::new();
+        let mut seen: HashMap<LoweredTypeId, (&str, &[LoweredVariantLayout])> = HashMap::default();
         for package in self.workspace.packages() {
             for decl in package.type_decls.values() {
                 if super::layout::is_synthetic_entry_decl(decl) {
@@ -2821,7 +2822,7 @@ impl<'a> EligibilityChecker<'a> {
         })?;
 
         self.validate_type(global.type_id)?;
-        let mut active = HashSet::new();
+        let mut active = HashSet::default();
         self.validate_global_storage_type(global.type_id, &mut active)?;
 
         match &global.initializer {
@@ -3407,7 +3408,7 @@ impl<'a> EligibilityChecker<'a> {
                     if matches!(entry.name, "echo" | "write")
                         && self.type_contains_unformattable_concurrency(
                             operand_ty,
-                            &mut HashSet::new(),
+                            &mut HashSet::default(),
                         )
                     {
                         return Err(DirectIneligibleReason::new(
@@ -3903,7 +3904,8 @@ impl<'a> EligibilityChecker<'a> {
                 }
                 if let Some(local_id) = value {
                     if let Some(ty) = routine.locals.get(*local_id).and_then(|l| l.type_id) {
-                        if self.type_contains_unformattable_concurrency(ty, &mut HashSet::new()) {
+                        if self.type_contains_unformattable_concurrency(ty, &mut HashSet::default())
+                        {
                             return Err(DirectIneligibleReason::new(
                                 "panic-unformattable-payload",
                                 "a panic value contains a concurrency handle, which has no text",
@@ -3918,7 +3920,7 @@ impl<'a> EligibilityChecker<'a> {
     }
 
     fn validate_type(&mut self, type_id: LoweredTypeId) -> Result<(), DirectIneligibleReason> {
-        let mut active = HashSet::new();
+        let mut active = HashSet::default();
         self.validate_type_inner(type_id, &mut active)?;
         self.layout_cache
             .layout_of(type_id)
@@ -4054,7 +4056,7 @@ impl<'a> EligibilityChecker<'a> {
                         ),
                     ));
                 };
-                if self.type_contains_concurrency_handle(*element_type, &mut HashSet::new()) {
+                if self.type_contains_concurrency_handle(*element_type, &mut HashSet::default()) {
                     return Err(DirectIneligibleReason::new(
                         "set-concurrency-element",
                         "set elements containing concurrency handles are unsupported",
@@ -4071,7 +4073,7 @@ impl<'a> EligibilityChecker<'a> {
                 key_type,
                 value_type,
             } => {
-                if self.type_contains_concurrency_handle(key_type, &mut HashSet::new()) {
+                if self.type_contains_concurrency_handle(key_type, &mut HashSet::default()) {
                     return Err(DirectIneligibleReason::new(
                         "map-concurrency-key",
                         "map keys containing concurrency handles are unsupported",
@@ -4175,7 +4177,7 @@ impl<'a> EligibilityChecker<'a> {
         &self,
         mut type_id: LoweredTypeId,
     ) -> Result<LoweredTypeId, DirectIneligibleReason> {
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = fol_types::tables::HashSet::default();
         loop {
             type_id = self.resolve_type_id(type_id)?;
             if !seen.insert(type_id) {
@@ -4197,7 +4199,7 @@ impl<'a> EligibilityChecker<'a> {
         &self,
         mut type_id: LoweredTypeId,
     ) -> Result<LoweredTypeId, DirectIneligibleReason> {
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = fol_types::tables::HashSet::default();
         loop {
             type_id = self.resolve_type_id(type_id)?;
             if !seen.insert(type_id) {
@@ -4461,13 +4463,13 @@ impl<'a> EligibilityChecker<'a> {
                 ),
             ));
         }
-        if self.type_contains_concurrency_handle(lhs_peeled, &mut HashSet::new()) {
+        if self.type_contains_concurrency_handle(lhs_peeled, &mut HashSet::default()) {
             return Err(DirectIneligibleReason::new(
                 "cmp-concurrency-handle",
                 format!("comparison operator '{op_name}' on concurrency handles is unsupported"),
             ));
         }
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = fol_types::tables::HashSet::default();
         if self.type_contains_str(lhs_peeled, &mut seen) {
             self.needs_runtime_archive = true;
         }
@@ -4661,7 +4663,7 @@ impl<'a> EligibilityChecker<'a> {
             )) => true,
             Some(LoweredType::Pointer { raw: true, .. }) => true,
             Some(LoweredType::Borrowed { inner, .. }) if allow_borrowed && !allow_void => {
-                let mut visiting = HashSet::new();
+                let mut visiting = HashSet::default();
                 self.is_native_asm_borrowed_pointee(*inner, &mut visiting)?
             }
             _ => false,
@@ -5004,7 +5006,7 @@ impl<'a> EligibilityChecker<'a> {
     }
 
     fn is_c_ffi_record_type(&self, type_id: LoweredTypeId) -> Result<bool, DirectIneligibleReason> {
-        let mut active = HashSet::new();
+        let mut active = HashSet::default();
         self.is_c_ffi_record_type_inner(type_id, &mut active)
     }
 
@@ -5701,7 +5703,7 @@ mod tests {
         use fol_intrinsics::{
             intrinsics_for_lowering_mode, IntrinsicArity, IntrinsicCategory, IntrinsicLoweringMode,
         };
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = fol_types::tables::HashSet::default();
         for &name in super::SUPPORTED_RUNTIME_HOOKS {
             assert!(
                 seen.insert(name),

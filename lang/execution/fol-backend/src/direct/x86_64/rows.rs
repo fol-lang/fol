@@ -3,9 +3,12 @@
 //! that other code comes behind.
 
 use super::super::translate::flags::successors;
-use asma::arch::x86_64::encode::encode_inst;
-use asma::ir::{CfiOp, DataItem, Function, FunctionItem, Instruction, Operand, Reg, RegClass};
-use std::collections::HashMap;
+use super::encode::encode;
+use asma::diag::AsmaError;
+use asma::ir::{
+    AssembledFunction, CfiOp, Function, FunctionItem, Instruction, Operand, Reg, RegClass,
+};
+use fol_types::tables::HashMap;
 
 const RBP: u8 = 5;
 /// Registers that a function saves, with their DWARF numbers.
@@ -152,48 +155,29 @@ fn rows(items: &[FunctionItem]) -> Option<Vec<Option<Row>>> {
     Some(known)
 }
 
-/// Bytes that an item takes at an offset of the function's code.
-fn length(item: &FunctionItem, at: usize, code: &[u8]) -> Option<usize> {
-    let padding = |align: u64| at.next_multiple_of(align.max(1) as usize) - at;
-    Some(match item {
-        FunctionItem::Label { .. } => 0,
-        FunctionItem::Align { bytes, .. } => padding(*bytes),
-        FunctionItem::Data(data) => match data {
-            DataItem::Label { .. } => 0,
-            DataItem::Align(align) => padding(*align),
-            DataItem::Bytes(bytes) => bytes.len(),
-            DataItem::U8(_) => 1,
-            DataItem::U16(_) => 2,
-            DataItem::U32(_) => 4,
-            DataItem::U64(_) => 8,
-            DataItem::Zero(count) => *count,
-            DataItem::Ascii(text) => text.len(),
-        },
-        FunctionItem::Inst(inst) => {
-            let is_jump = inst.mnemonic.starts_with('j')
-                && matches!(inst.operands.first(), Some(Operand::Label(_)));
-            match code.get(at)? {
-                0x70..=0x7f | 0xeb if is_jump => 2,
-                0xe9 if is_jump => 5,
-                0x0f if is_jump => 6,
-                _ => encode_inst(inst, true, &HashMap::new()).ok()?.bytes.len(),
-            }
-        }
-    })
-}
-
-/// The unwind rows of a function that goes on after a return or a jump.
-pub fn flow_ops(function: &Function, code: &[u8]) -> Option<Vec<CfiOp>> {
-    let rows = rows(&function.items)?;
-    let mut ops = Vec::new();
+/// Assembles a function that goes on after a return or a jump, with unwind rows
+/// that follow its control flow, or returns none for any other function.
+pub fn assemble(function: &Function) -> Result<Option<AssembledFunction>, AsmaError> {
+    let Some(rows) = rows(&function.items) else {
+        return Ok(None);
+    };
+    let Some(code) = encode(function)? else {
+        return Ok(None);
+    };
+    let mut cfi_ops = Vec::new();
     let mut now = ENTRY;
-    let mut at = 0;
-    for (item, row) in function.items.iter().zip(&rows) {
+    for (row, at) in rows.iter().zip(&code.starts).take(function.items.len()) {
         if let Some(row) = row {
-            now.change_to(row, at as u32, &mut ops);
+            now.change_to(row, *at as u32, &mut cfi_ops);
             now = *row;
         }
-        at += length(item, at, code)?;
     }
-    (at == code.len()).then_some(ops)
+    Ok(Some(AssembledFunction {
+        name: function.name.clone(),
+        export: function.export,
+        arch: function.arch,
+        bytes: code.bytes,
+        relocations: code.relocations,
+        cfi_ops,
+    }))
 }

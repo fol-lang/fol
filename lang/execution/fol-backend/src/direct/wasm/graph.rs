@@ -5,7 +5,7 @@
 //! value becomes a narrow number, a float or a vector.
 
 use super::encode::{Access, Op, Type};
-use std::collections::HashMap;
+use fol_types::tables::HashMap;
 
 pub type Id = u32;
 /// A register, a flag or a place of the frame that a function keeps in locals.

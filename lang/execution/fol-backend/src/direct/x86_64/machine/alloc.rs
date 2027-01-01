@@ -5,7 +5,7 @@ use super::code::{
 };
 use super::passes::flags_needed;
 use super::ssa::{split_edges, Order, Rows};
-use super::table::HashMap;
+use fol_types::tables::HashMap;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
 

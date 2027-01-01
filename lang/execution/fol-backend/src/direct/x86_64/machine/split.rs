@@ -3,7 +3,7 @@
 
 use super::code::{Arg, Base, Class, Code, Ins, Mem, Op, Val, NO_VAL};
 use super::passes::{escaped, is_vector_access};
-use super::table::{HashMap, HashSet};
+use fol_types::tables::{HashMap, HashSet};
 
 type Window = (u32, i64);
 

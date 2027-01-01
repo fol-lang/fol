@@ -4,7 +4,7 @@
 use super::code::{Arg, Base, Class, Code, Ins, Mem, Op, Term, Val, NO_VAL};
 use super::passes::{given, is_vector_access, written, Places};
 use super::ssa::{loops, rename, split_edges, Order};
-use super::table::{HashMap, HashSet};
+use fol_types::tables::{HashMap, HashSet};
 
 type Key = (Mem, u16);
 

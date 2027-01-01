@@ -2,7 +2,7 @@
 //! what shared libraries offer.
 
 use super::machine::{Form, Machine};
-use std::collections::HashMap;
+use fol_types::tables::HashMap;
 
 /// Why a file cannot be linked here.
 pub type Refusal = String;
@@ -301,7 +301,7 @@ pub fn offers(file: &[u8]) -> Result<HashMap<&str, Option<&str>>, Refusal> {
         let names = headers.get(header.link);
         Bytes(names.map_or(&[][..], |names| names.bytes))
     };
-    let mut versions: HashMap<u16, &str> = HashMap::new();
+    let mut versions: HashMap<u16, &str> = HashMap::default();
     if let Some(table) = find(VERSIONS) {
         let (bytes, names) = (Bytes(table.bytes), names(table));
         let mut at = 0;
@@ -321,7 +321,7 @@ pub fn offers(file: &[u8]) -> Result<HashMap<&str, Option<&str>>, Refusal> {
     };
     let numbers = find(SYMBOL_VERSIONS).map(|header| Bytes(header.bytes));
     let names = names(table);
-    let mut found = HashMap::new();
+    let mut found = HashMap::default();
     for (index, entry) in table.bytes.chunks_exact(SYMBOL).map(Bytes).enumerate() {
         let version = numbers.map_or(1, |numbers| numbers.half(2 * index));
         let ([info], is_defined) = (entry.field(4), entry.half(6) != 0);

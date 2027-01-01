@@ -7,7 +7,7 @@ use asma::ir::{
     RelocKind, SectionKind,
 };
 use fol_lower::{LoweredWorkspace, SourcePlace};
-use std::collections::HashMap;
+use fol_types::tables::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 

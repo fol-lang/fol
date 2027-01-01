@@ -12,7 +12,8 @@ use fol_lower::{
     LoweredInstrKind, LoweredLocalId, LoweredOperand, LoweredRoutine, LoweredSwitchCase,
     LoweredTerminator, LoweredType, LoweredUnaryOp,
 };
-use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
+use fol_types::tables::{HashMap, HashSet};
+use std::collections::{BinaryHeap, VecDeque};
 
 pub const ALLOCATABLE_REGS_SRET: [u8; 3] = [R13, R14, R15];
 pub const ALLOCATABLE_REGS_NO_SRET: [u8; 4] = [R13, R14, R15, R12];
@@ -173,8 +174,8 @@ pub fn allocate_routine_registers_with_drops(
     let has_hoists = opt_hints.is_some_and(|h| !h.hoisted_ptrs.is_empty());
 
     // 1. Identify structurally eligible GPR and XMM candidate locals.
-    let mut gpr_candidates: HashMap<LoweredLocalId, bool> = HashMap::new();
-    let mut xmm_candidates: HashMap<LoweredLocalId, u16> = HashMap::new();
+    let mut gpr_candidates: HashMap<LoweredLocalId, bool> = HashMap::default();
+    let mut xmm_candidates: HashMap<LoweredLocalId, u16> = HashMap::default();
     let mut routine_has_sender_local = false;
 
     for local in routine.locals.iter() {
@@ -227,8 +228,8 @@ pub fn allocate_routine_registers_with_drops(
     }
 
     // 2. Disqualify locals used in stack-only or address-taken positions.
-    let mut gpr_disqualified: HashSet<LoweredLocalId> = HashSet::new();
-    let mut xmm_disqualified: HashSet<LoweredLocalId> = HashSet::new();
+    let mut gpr_disqualified: HashSet<LoweredLocalId> = HashSet::default();
+    let mut xmm_disqualified: HashSet<LoweredLocalId> = HashSet::default();
 
     for (&param_id, param_abi) in routine.params.iter().zip(frame.abi.params.iter()) {
         if param_abi.by_ptr || param_abi.is_mutex || matches!(param_abi.loc, ParamLoc::RegXmm(_)) {
@@ -287,7 +288,7 @@ pub fn allocate_routine_registers_with_drops(
     gpr_nodes.sort_unstable_by_key(|l| l.0);
     let n_gpr = gpr_nodes.len();
 
-    let mut instr_block: HashMap<LoweredInstrId, LoweredBlockId> = HashMap::new();
+    let mut instr_block: HashMap<LoweredInstrId, LoweredBlockId> = HashMap::default();
     for blk in routine.blocks.iter() {
         for &iid in &blk.instructions {
             instr_block.insert(iid, blk.id);
@@ -319,7 +320,8 @@ pub fn allocate_routine_registers_with_drops(
     let n_gpr_total = n_gpr + n_hoist;
     let n_total = n_gpr_total + n_xmm;
 
-    let mut local_to_node: HashMap<LoweredLocalId, usize> = HashMap::with_capacity(n_gpr + n_xmm);
+    let mut local_to_node: HashMap<LoweredLocalId, usize> =
+        HashMap::with_capacity_and_hasher(n_gpr + n_xmm, Default::default());
     for (idx, &lid) in gpr_nodes.iter().enumerate() {
         local_to_node.insert(lid, idx);
     }
@@ -328,8 +330,8 @@ pub fn allocate_routine_registers_with_drops(
     }
 
     let mut preheader_hoist_nodes: HashMap<LoweredBlockId, Vec<(usize, LoweredLocalId)>> =
-        HashMap::new();
-    let mut instr_hoist_reads: HashMap<LoweredInstrId, Vec<usize>> = HashMap::new();
+        HashMap::default();
+    let mut instr_hoist_reads: HashMap<LoweredInstrId, Vec<usize>> = HashMap::default();
     if let Some(hints) = opt_hints {
         for (h_pos, &(hint_idx, _, container, _)) in hoist_meta.iter().enumerate() {
             let node = n_gpr + h_pos;
@@ -350,9 +352,9 @@ pub fn allocate_routine_registers_with_drops(
         node_scores[n_gpr + h_pos] = sc;
     }
 
-    let mut affinity: Vec<HashMap<usize, u64>> = vec![HashMap::new(); n_total];
-    let mut instr_is_full_store: HashMap<LoweredInstrId, bool> = HashMap::new();
-    let mut instr_clobbers_xmm_map: HashMap<LoweredInstrId, bool> = HashMap::new();
+    let mut affinity: Vec<HashMap<usize, u64>> = vec![HashMap::default(); n_total];
+    let mut instr_is_full_store: HashMap<LoweredInstrId, bool> = HashMap::default();
+    let mut instr_clobbers_xmm_map: HashMap<LoweredInstrId, bool> = HashMap::default();
     let mut block_term_clobbers_xmm = vec![false; routine.blocks.len()];
 
     for blk in routine.blocks.iter() {
@@ -515,10 +517,10 @@ pub fn allocate_routine_registers_with_drops(
     };
 
     // 9. Color GPR locals and hoisted loop pointers with reuse and copy affinity.
-    let mut bindings = HashMap::new();
-    let mut hoisted_ptr_regs = HashMap::new();
-    let mut hoisted_instr_ptr = HashMap::new();
-    let mut preheader_hoists: HashMap<LoweredBlockId, Vec<(usize, u8)>> = HashMap::new();
+    let mut bindings = HashMap::default();
+    let mut hoisted_ptr_regs = HashMap::default();
+    let mut hoisted_instr_ptr = HashMap::default();
+    let mut preheader_hoists: HashMap<LoweredBlockId, Vec<(usize, u8)>> = HashMap::default();
     let mut used_callee_regs: Vec<u8> = Vec::new();
 
     let mut gpr_assigned: Vec<Option<u8>> = vec![None; n_gpr_total];
@@ -587,7 +589,7 @@ pub fn allocate_routine_registers_with_drops(
     }
 
     // 10. Color non-call-crossing XMM locals from XMM6..=XMM15 with reuse and copy affinity.
-    let mut xmm_bindings = HashMap::new();
+    let mut xmm_bindings = HashMap::default();
     let mut xmm_assigned: Vec<Option<u8>> = vec![None; n_xmm];
     let mut xmm_order: Vec<usize> = (0..n_xmm)
         .filter(|&i| !xmm_crosses_call[i] && node_scores[n_gpr_total + i] >= 2)
@@ -897,7 +899,7 @@ fn is_full_store_local(
 }
 
 fn type_contains_channel_sender(ctx: &ModuleContext<'_>, ty_id: fol_lower::LoweredTypeId) -> bool {
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     let mut work = vec![ty_id];
     while let Some(cur) = work.pop() {
         let Ok(resolved) = ctx.layout.resolve_type_id(cur) else {
@@ -1411,7 +1413,7 @@ fn compute_block_loop_depths(routine: &LoweredRoutine, cfg: &CfgInfo) -> Vec<u32
         if back_edges.is_empty() {
             continue;
         }
-        let mut loop_blocks = HashSet::new();
+        let mut loop_blocks = HashSet::default();
         loop_blocks.insert(header);
         let mut work = VecDeque::new();
         for latch in back_edges {

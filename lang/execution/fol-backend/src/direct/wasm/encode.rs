@@ -424,7 +424,7 @@ impl Module {
     pub fn write(&self) -> Vec<u8> {
         let mut out = b"\0asm\x01\0\0\0".to_vec();
         let mut types = self.signatures.clone();
-        let mut numbers: std::collections::HashMap<Signature, u32> = types
+        let mut numbers: fol_types::tables::HashMap<Signature, u32> = types
             .iter()
             .enumerate()
             .map(|(number, signature)| (signature.clone(), number as u32))

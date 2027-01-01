@@ -2,7 +2,7 @@
 
 use super::code::{Arg, Class, Code, Ins, Op, Val};
 use super::passes::sweep;
-use super::table::HashMap;
+use fol_types::tables::HashMap;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 

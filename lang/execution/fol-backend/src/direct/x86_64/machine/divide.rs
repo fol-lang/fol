@@ -4,7 +4,7 @@ use super::code::{Alu, Arg, Class, Code, Cond, Fixed, Ins, Op, Term, Val, NO_VAL
 use super::equal::{put_first, replace_behind, users};
 use super::passes::{flags_live_in, flags_needed};
 use super::ssa::Order;
-use super::table::HashMap;
+use fol_types::tables::HashMap;
 
 /// Replaces divisions of 64-bit numbers by constants.
 pub fn by_constants(code: &mut Code) -> bool {

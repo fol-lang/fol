@@ -1,8 +1,9 @@
 use crate::ids::LoweredTypeId;
 use crate::type_facts::{Fact, TypeFacts};
 use fol_resolver::{PackageIdentity, SymbolId};
+use fol_types::tables::HashMap;
 use fol_types::{FloatWidth, IntWidth};
-use std::collections::{btree_map::Entry, BTreeMap, BTreeSet, HashMap};
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LoweredBuiltinType {

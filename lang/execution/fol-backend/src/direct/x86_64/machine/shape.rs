@@ -5,8 +5,8 @@ use super::code::{Aim, Alu, Arg, Base, Block, Class, Code, Cond, Ins, Mem, Op, T
 use super::passes::{flags_live_in, flags_needed};
 use super::select::{end_of, inputs};
 use super::ssa::{loops, prune, rename, split_edges, Loop, Order};
-use super::table::HashSet;
 use asma::diag::Span;
+use fol_types::tables::HashSet;
 
 /// Which blocks are copied to the ends of the ones before them.
 #[derive(Clone, Copy, PartialEq, Eq)]

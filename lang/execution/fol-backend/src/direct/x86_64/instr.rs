@@ -31,7 +31,9 @@ use fol_lower::{
     LoweredRoutineId, LoweredSwitchCase, LoweredTerminator, LoweredType, LoweredTypeId,
     LoweredUnaryOp, RelationOp,
 };
-use std::collections::{BTreeSet, HashMap, HashSet};
+use fol_types::tables::{HashMap, HashSet};
+use std::collections::BTreeSet;
+use std::rc::Rc;
 
 pub struct RoutineEmitter<'a> {
     pub routine: &'a LoweredRoutine,
@@ -55,6 +57,8 @@ pub struct RoutineEmitter<'a> {
     ending: Vec<LoweredLocalId>,
     /// The locals of `ending` whose value was taken.
     taken: Vec<LoweredLocalId>,
+    /// The locals whose slots own memory, once they are known.
+    owners: Option<Rc<[LoweredLocalId]>>,
 }
 
 /// Bytes of a cleanup record, laid out as in the runtime's `cleanup.asm`.
@@ -463,8 +467,8 @@ fn analyze_routine_consts_and_reads(
     }
 
     let cfg = CfgInfo::build(routine);
-    let mut known_int_consts = HashMap::new();
-    let mut single_def_consts = HashSet::new();
+    let mut known_int_consts = HashMap::default();
+    let mut single_def_consts = HashSet::default();
     for blk in routine.blocks.iter() {
         for (pos, &iid) in blk.instructions.iter().enumerate() {
             let Some(instr) = routine.instructions.get(iid) else {
@@ -740,7 +744,7 @@ fn compute_zero_init_needs(
     let mut zero_stack_slots: Vec<(i64, u64)> = Vec::new();
     let mut zero_promoted_regs: Vec<u8> = Vec::new();
     let mut zero_promoted_xmm_regs: Vec<(u8, u16)> = Vec::new();
-    let mut unset_owners = HashMap::new();
+    let mut unset_owners = HashMap::default();
 
     for local in routine.locals.iter() {
         let id = local.id;
@@ -960,6 +964,7 @@ pub fn emit_routine_with_name(
         full: Bits::default(),
         ending: Vec::new(),
         taken: Vec::new(),
+        owners: None,
     };
     em.b.straight = ctx.optimizes;
 
@@ -4452,8 +4457,9 @@ pub fn emit_store_operand_to_mem(
 }
 
 pub fn type_needs_drop(ctx: &ModuleContext<'_>, type_id: LoweredTypeId) -> BackendResult<bool> {
-    let mut visited = HashSet::new();
-    type_needs_drop_inner(ctx, type_id, &mut visited)
+    ctx.needs_drop.get(type_id, || {
+        type_needs_drop_inner(ctx, type_id, &mut HashSet::default())
+    })
 }
 
 fn type_needs_drop_inner(
@@ -4518,8 +4524,9 @@ fn type_needs_drop_inner(
 }
 
 pub fn type_needs_clone(ctx: &ModuleContext<'_>, type_id: LoweredTypeId) -> BackendResult<bool> {
-    let mut visited = HashSet::new();
-    type_needs_clone_inner(ctx, type_id, &mut visited)
+    ctx.needs_clone.get(type_id, || {
+        type_needs_clone_inner(ctx, type_id, &mut HashSet::default())
+    })
 }
 
 fn type_needs_clone_inner(
@@ -4656,7 +4663,7 @@ fn is_recursive(ctx: &mut ModuleContext<'_>, type_id: LoweredTypeId) -> BackendR
     if let Some(&known) = ctx.recursive_types.get(&start) {
         return Ok(known);
     }
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut left = owned_types(ctx, start);
     let mut found = false;
     while let Some(ty) = left.pop() {
@@ -7459,18 +7466,32 @@ fn emit_routine_cleanup(
     Ok(make_asma_function(name, false, cleanup.items))
 }
 
+/// The locals of a routine whose slots own memory.
+fn slot_owners(
+    ctx: &ModuleContext<'_>,
+    em: &mut RoutineEmitter<'_>,
+) -> BackendResult<Rc<[LoweredLocalId]>> {
+    if let Some(owners) = &em.owners {
+        return Ok(Rc::clone(owners));
+    }
+    let mut owners = Vec::new();
+    for local in em.routine.locals.iter() {
+        if em.is_mutex_local(local.id) || local_owns(ctx, em.routine, local.id)? {
+            owners.push(local.id);
+        }
+    }
+    let owners = Rc::from(owners);
+    em.owners = Some(Rc::clone(&owners));
+    Ok(owners)
+}
+
 fn emit_drop_all_rc_locals_on_exit(
     ctx: &mut ModuleContext<'_>,
     em: &mut RoutineEmitter<'_>,
 ) -> BackendResult<()> {
-    let mut local_ids = Vec::new();
-    for local in em.routine.locals.iter() {
-        if !em.is_empty_slot(local.id)
-            && (em.is_mutex_local(local.id) || local_owns(ctx, em.routine, local.id)?)
-        {
-            local_ids.push(local.id);
-        }
-    }
+    let owners = slot_owners(ctx, em)?;
+    let owners = owners.iter().copied();
+    let local_ids: Vec<_> = owners.filter(|&id| !em.is_empty_slot(id)).collect();
     if em.cleanup_off.is_none() && local_ids.is_empty() {
         return Ok(());
     }
@@ -11314,14 +11335,14 @@ fn compute_sender_last_use_drops(
     HashMap<LoweredInstrId, Vec<LoweredLocalId>>,
     HashMap<LoweredBlockId, Vec<LoweredLocalId>>,
 )> {
-    let mut borrowed_owners: HashSet<LoweredLocalId> = HashSet::new();
+    let mut borrowed_owners: HashSet<LoweredLocalId> = HashSet::default();
     for instr in routine.instructions.iter() {
         if let LoweredInstrKind::ConstructBorrow { owner, .. } = instr.kind {
             borrowed_owners.insert(owner);
         }
     }
 
-    let mut sender_locals: HashSet<LoweredLocalId> = HashSet::new();
+    let mut sender_locals: HashSet<LoweredLocalId> = HashSet::default();
     for local in routine.locals.iter() {
         if borrowed_owners.contains(&local.id)
             || routine.mutex_params.contains(&local.id)
@@ -11341,12 +11362,12 @@ fn compute_sender_last_use_drops(
     }
 
     if sender_locals.is_empty() {
-        return Ok((HashMap::new(), HashMap::new()));
+        return Ok((HashMap::default(), HashMap::default()));
     }
 
     let block_count = routine.blocks.len();
-    let mut use_sets: Vec<HashSet<LoweredLocalId>> = vec![HashSet::new(); block_count];
-    let mut def_sets: Vec<HashSet<LoweredLocalId>> = vec![HashSet::new(); block_count];
+    let mut use_sets: Vec<HashSet<LoweredLocalId>> = vec![HashSet::default(); block_count];
+    let mut def_sets: Vec<HashSet<LoweredLocalId>> = vec![HashSet::default(); block_count];
     let mut succs: Vec<Vec<usize>> = vec![Vec::new(); block_count];
 
     for block in routine.blocks.iter() {
@@ -11402,13 +11423,13 @@ fn compute_sender_last_use_drops(
         }
     }
 
-    let mut live_in: Vec<HashSet<LoweredLocalId>> = vec![HashSet::new(); block_count];
-    let mut live_out: Vec<HashSet<LoweredLocalId>> = vec![HashSet::new(); block_count];
+    let mut live_in: Vec<HashSet<LoweredLocalId>> = vec![HashSet::default(); block_count];
+    let mut live_out: Vec<HashSet<LoweredLocalId>> = vec![HashSet::default(); block_count];
     let mut changed = true;
     while changed {
         changed = false;
         for b in (0..block_count).rev() {
-            let mut out = HashSet::new();
+            let mut out = HashSet::default();
             for &s in &succs[b] {
                 if s < block_count {
                     out.extend(live_in[s].iter().copied());
@@ -11428,7 +11449,7 @@ fn compute_sender_last_use_drops(
         }
     }
 
-    let mut drops: HashMap<LoweredInstrId, Vec<LoweredLocalId>> = HashMap::new();
+    let mut drops: HashMap<LoweredInstrId, Vec<LoweredLocalId>> = HashMap::default();
     for block in routine.blocks.iter() {
         let b = block.id.0;
         let mut live = live_out[b].clone();
@@ -11452,7 +11473,7 @@ fn compute_sender_last_use_drops(
             let mut reads = Vec::new();
             collect_sender_reads(instr, &mut reads);
             if !matches!(instr.kind, LoweredInstrKind::DropLocal { .. }) {
-                let mut seen = HashSet::new();
+                let mut seen = HashSet::default();
                 for &lid in &reads {
                     if sender_locals.contains(&lid)
                         && !live.contains(&lid)
@@ -11473,7 +11494,7 @@ fn compute_sender_last_use_drops(
 
     // Drop senders on block entries where a predecessor leaves the sender live or defined
     // while the successor block no longer uses it (e.g. loop exits and non-using branches).
-    let mut entry_sets: HashMap<LoweredBlockId, BTreeSet<LoweredLocalId>> = HashMap::new();
+    let mut entry_sets: HashMap<LoweredBlockId, BTreeSet<LoweredLocalId>> = HashMap::default();
     for (p, p_succs) in succs.iter().enumerate() {
         for &v in p_succs {
             if v >= block_count {

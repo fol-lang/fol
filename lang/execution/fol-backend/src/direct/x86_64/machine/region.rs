@@ -1,8 +1,8 @@
 //! Tells apart addresses by what the memory that they lead to holds.
 
 use super::code::{Alu, Arg, Base, Code, Ins, Mem, Op, Val, NO_VAL};
-use super::table::HashMap;
 use crate::direct::x86_64::emit::RDI;
+use fol_types::tables::HashMap;
 
 /// What the emitter knows about an access to the memory.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]

@@ -2,7 +2,7 @@
 
 use super::flags::successors;
 use asma::ir::{FunctionItem, Instruction, Operand};
-use std::collections::HashMap;
+use fol_types::tables::HashMap;
 
 const RSP: u8 = 4;
 const RBP: u8 = 5;

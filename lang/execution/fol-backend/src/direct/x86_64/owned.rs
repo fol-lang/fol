@@ -10,7 +10,7 @@ use fol_lower::{
     LoweredPlaceProj, LoweredRoutine, LoweredSwitchCase, LoweredTerminator, LoweredType,
     LoweredTypeId,
 };
-use std::collections::{HashMap, HashSet};
+use fol_types::tables::{HashMap, HashSet};
 
 /// A set of small numbers.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -84,7 +84,7 @@ pub(super) fn bound_locals(
     routine: &LoweredRoutine,
     cfg: &CfgInfo,
 ) -> HashMap<LoweredBlockId, LoweredLocalId> {
-    let mut bound = HashMap::new();
+    let mut bound = HashMap::default();
     for block in routine.blocks.iter() {
         let Some(LoweredTerminator::Switch { cases, .. }) = &block.terminator else {
             continue;
@@ -256,7 +256,7 @@ impl OwnedPlan {
         plan.last_field_reads = plan.find_last_field_reads(ctx, routine, &holders, &cfg, &ends)?;
 
         // Marks what each instruction uses last, whether or not it holds a value.
-        let mut last: HashMap<LoweredInstrId, Vec<usize>> = HashMap::new();
+        let mut last: HashMap<LoweredInstrId, Vec<usize>> = HashMap::default();
         for block in routine.blocks.iter() {
             let mut live = live_out(block.id.0);
             if let Some(LoweredTerminator::Switch { scrutinee, .. }) = &block.terminator {
@@ -436,7 +436,7 @@ impl OwnedPlan {
         ends: &Bits,
     ) -> BackendResult<HashSet<LoweredInstrId>> {
         let mut fields: Vec<(LoweredLocalId, usize, &str)> = Vec::new();
-        let mut reads: HashMap<LoweredInstrId, usize> = HashMap::new();
+        let mut reads: HashMap<LoweredInstrId, usize> = HashMap::default();
         for instr in routine.instructions.iter() {
             let LoweredInstrKind::FieldAccess { base, field } = &instr.kind else {
                 continue;
@@ -460,11 +460,11 @@ impl OwnedPlan {
             );
         }
         if fields.is_empty() {
-            return Ok(HashSet::new());
+            return Ok(HashSet::default());
         }
 
         // What each instruction replaces and what it reads.
-        let mut effects: HashMap<LoweredInstrId, (Vec<usize>, Vec<usize>)> = HashMap::new();
+        let mut effects: HashMap<LoweredInstrId, (Vec<usize>, Vec<usize>)> = HashMap::default();
         for instr in routine.instructions.iter() {
             let mut effect = (Vec::new(), Vec::new());
             let uses = holders.instr_uses(&instr.kind);
@@ -492,7 +492,7 @@ impl OwnedPlan {
 
         let blocks = routine.blocks.len();
         let mut live_in = vec![Bits::new(fields.len()); blocks];
-        let mut last = HashSet::new();
+        let mut last = HashSet::default();
         let mut changed = true;
         while changed {
             changed = false;
@@ -738,8 +738,8 @@ impl Holders {
         routine: &LoweredRoutine,
         index: &HashMap<LoweredLocalId, usize>,
     ) -> BackendResult<Self> {
-        let mut holding = HashSet::new();
-        let mut keeping = HashSet::new();
+        let mut holding = HashSet::default();
+        let mut keeping = HashSet::default();
         for local in routine.locals.iter() {
             for ty in local_types(routine, local.id) {
                 let facts = types.of(ctx, ty)?;
@@ -755,9 +755,9 @@ impl Holders {
         // Each flow leads from a local to one that gets what it holds, and its
         // address too unless the value moves.
         let mut flows: Vec<(LoweredLocalId, LoweredLocalId, bool)> = Vec::new();
-        let mut moved: HashMap<LoweredInstrId, Vec<usize>> = HashMap::new();
-        let mut parted = HashSet::new();
-        let mut escaping: HashSet<LoweredLocalId> = HashSet::new();
+        let mut moved: HashMap<LoweredInstrId, Vec<usize>> = HashMap::default();
+        let mut parted = HashSet::default();
+        let mut escaping: HashSet<LoweredLocalId> = HashSet::default();
         let mut reads = Vec::new();
         for instr in routine.instructions.iter() {
             reads.clear();
@@ -845,7 +845,7 @@ impl Holders {
 
         let mut roots: HashMap<LoweredLocalId, HashSet<usize>> = index
             .iter()
-            .map(|(&local, &at)| (local, HashSet::from([at])))
+            .map(|(&local, &at)| (local, HashSet::from_iter([at])))
             .collect();
         let mut changed = true;
         while changed {
@@ -1006,7 +1006,7 @@ impl TypeFacts {
             moves: ctx.workspace.type_table().moves_on_transfer(ty),
             ..TypeFact::default()
         };
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut open = vec![(ty, false)];
         while let Some((ty, written)) = open.pop() {
             let ty = ctx.layout.resolve_type_id(ty)?;

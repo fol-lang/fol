@@ -39,7 +39,6 @@ mod sieve;
 mod sign;
 mod split;
 mod ssa;
-mod table;
 mod twins;
 mod unite;
 
@@ -49,10 +48,10 @@ use asma::ir::FunctionItem;
 use code::decode;
 pub use code::{Aim, CallShape, Class, Frame, Reach};
 pub use encode::JUMP_TABLE;
+use fol_types::tables::HashMap;
 pub use inline::InlineBody;
 pub use place::{fill_borders, keep_borders};
 pub use region::{Kind, Region, Shape};
-use std::collections::HashMap;
 use std::sync::OnceLock;
 
 /// What the emitter knows about a call.

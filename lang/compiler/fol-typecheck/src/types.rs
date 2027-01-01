@@ -1,8 +1,8 @@
 use fol_parser::ast::AstNode;
-use fol_types::{FloatWidth, IntWidth};
+use fol_types::{tables::HashMap, FloatWidth, IntWidth};
 use std::{
     cmp::Ordering,
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     hash::{Hash, Hasher},
     sync::Arc,
 };

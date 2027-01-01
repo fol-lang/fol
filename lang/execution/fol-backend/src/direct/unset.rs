@@ -4,7 +4,7 @@ use super::opt::{collect_instr_reads, collect_term_reads, CfgInfo};
 use super::regalloc::BitSet;
 use crate::BackendResult;
 use fol_lower::{LoweredBlockId, LoweredInstr, LoweredInstrKind, LoweredLocalId, LoweredRoutine};
-use std::collections::{HashMap, HashSet};
+use fol_types::tables::{HashMap, HashSet};
 
 /// The locals that some path reads before it sets them. Releasing a local does
 /// not count as reading it, a store that is not full does. The locals in
@@ -34,7 +34,7 @@ pub(crate) fn locals_read_unset(
     }
 
     let starts = set_at_starts(routine, cfg, bound, &own);
-    let mut unset = HashSet::new();
+    let mut unset = HashSet::default();
     let mut reads = Vec::new();
     for block in routine.blocks.iter() {
         let Some(mut set) = starts[block.id.0].clone() else {

@@ -2,7 +2,7 @@
 
 use super::code::{Arg, Block, Class, Code, Ins, Mem, Op, Val, NO_VAL};
 use super::passes::{sweep, Places};
-use super::table::HashMap;
+use fol_types::tables::HashMap;
 
 /// Two values in one register.
 #[derive(Clone, Copy)]

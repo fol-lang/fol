@@ -7,8 +7,8 @@ use fol_lower::{
     LoweredType, LoweredTypeDeclKind, LoweredTypeId, LoweredVariantLayout, LoweredWorkspace,
 };
 use fol_resolver::{PackageIdentity, SymbolId};
+use fol_types::tables::{HashMap, HashSet};
 use fol_types::{FloatWidth, IntWidth, TargetArch};
-use std::collections::{HashMap, HashSet};
 
 const CALLEE_SAVED_BYTES: u64 = 16;
 
@@ -372,8 +372,10 @@ impl FrameLayout {
         routine: &LoweredRoutine,
         excluded: &HashSet<LoweredLocalId>,
     ) -> BackendResult<()> {
-        let mut local_offsets = HashMap::with_capacity(routine.locals.len());
-        let mut mutex_guard_offsets = HashMap::with_capacity(self.mutex_guard_offsets.len());
+        let mut local_offsets =
+            HashMap::with_capacity_and_hasher(routine.locals.len(), Default::default());
+        let mut mutex_guard_offsets =
+            HashMap::with_capacity_and_hasher(self.mutex_guard_offsets.len(), Default::default());
         let mut cursor = CALLEE_SAVED_BYTES;
 
         for local in routine.locals.iter() {
@@ -462,14 +464,14 @@ impl<'a> LayoutCache<'a> {
     }
 
     pub fn new_for_arch(workspace: &'a LoweredWorkspace, arch: TargetArch) -> Self {
-        let mut record_decls_by_type = HashMap::new();
-        let mut entry_decls_by_type = HashMap::new();
-        let mut record_decls_by_symbol = HashMap::new();
-        let mut entry_decls_by_symbol = HashMap::new();
-        let mut record_names_by_type = HashMap::new();
-        let mut entry_names_by_type = HashMap::new();
-        let mut record_names_by_symbol = HashMap::new();
-        let mut entry_names_by_symbol = HashMap::new();
+        let mut record_decls_by_type = HashMap::default();
+        let mut entry_decls_by_type = HashMap::default();
+        let mut record_decls_by_symbol = HashMap::default();
+        let mut entry_decls_by_symbol = HashMap::default();
+        let mut record_names_by_type = HashMap::default();
+        let mut entry_names_by_type = HashMap::default();
+        let mut record_names_by_symbol = HashMap::default();
+        let mut entry_names_by_symbol = HashMap::default();
 
         for package in workspace.packages() {
             for (&symbol_id, decl) in &package.type_decls {
@@ -519,10 +521,10 @@ impl<'a> LayoutCache<'a> {
             entry_names_by_type,
             record_names_by_symbol,
             entry_names_by_symbol,
-            types: HashMap::new(),
-            records: HashMap::new(),
-            entries: HashMap::new(),
-            shells: HashMap::new(),
+            types: HashMap::default(),
+            records: HashMap::default(),
+            entries: HashMap::default(),
+            shells: HashMap::default(),
         }
     }
 
@@ -560,20 +562,20 @@ impl<'a> LayoutCache<'a> {
     }
 
     pub fn resolve_type_id(&self, mut type_id: LoweredTypeId) -> BackendResult<LoweredTypeId> {
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         loop {
-            if !visited.insert(type_id) {
-                return Err(BackendError::new(
-                    BackendErrorKind::InvalidInput,
-                    format!("cyclic named type alias involving {:?}", type_id),
-                ));
-            }
             match self.workspace.type_table().get(type_id) {
                 Some(LoweredType::Named {
                     package,
                     symbol,
                     name,
                 }) => {
+                    if !visited.insert(type_id) {
+                        return Err(BackendError::new(
+                            BackendErrorKind::InvalidInput,
+                            format!("cyclic named type alias involving {:?}", type_id),
+                        ));
+                    }
                     let decl = self
                         .workspace
                         .package(package)
@@ -603,22 +605,22 @@ impl<'a> LayoutCache<'a> {
     }
 
     pub fn layout_of(&mut self, type_id: LoweredTypeId) -> BackendResult<TypeLayout> {
-        let mut visiting = HashSet::new();
+        let mut visiting = HashSet::default();
         self.layout_of_inner(type_id, &mut visiting)
     }
 
     pub fn record_layout(&mut self, type_id: LoweredTypeId) -> BackendResult<RecordLayout> {
-        let mut visiting = HashSet::new();
+        let mut visiting = HashSet::default();
         self.record_layout_inner(type_id, &mut visiting)
     }
 
     pub fn entry_layout(&mut self, type_id: LoweredTypeId) -> BackendResult<EntryLayout> {
-        let mut visiting = HashSet::new();
+        let mut visiting = HashSet::default();
         self.entry_layout_inner(type_id, &mut visiting)
     }
 
     pub fn shell_layout(&mut self, type_id: LoweredTypeId) -> BackendResult<ShellLayout> {
-        let mut visiting = HashSet::new();
+        let mut visiting = HashSet::default();
         self.shell_layout_inner(type_id, &mut visiting)
     }
 
@@ -748,7 +750,7 @@ impl<'a> LayoutCache<'a> {
         receiver_type: Option<LoweredTypeId>,
         sig: &LoweredRoutineType,
     ) -> BackendResult<RoutineAbi> {
-        self.signature_abi_with_mutex(receiver_type, sig, &HashSet::new())
+        self.signature_abi_with_mutex(receiver_type, sig, &HashSet::default())
     }
 
     fn signature_abi_with_mutex(
@@ -873,9 +875,12 @@ impl<'a> LayoutCache<'a> {
 
     pub fn frame_layout(&mut self, routine: &LoweredRoutine) -> BackendResult<FrameLayout> {
         let abi = self.routine_abi(routine)?;
-        let mut local_offsets = HashMap::with_capacity(routine.locals.len());
-        let mut local_layouts = HashMap::with_capacity(routine.locals.len());
-        let mut mutex_guard_offsets = HashMap::with_capacity(routine.mutex_params.len());
+        let mut local_offsets =
+            HashMap::with_capacity_and_hasher(routine.locals.len(), Default::default());
+        let mut local_layouts =
+            HashMap::with_capacity_and_hasher(routine.locals.len(), Default::default());
+        let mut mutex_guard_offsets =
+            HashMap::with_capacity_and_hasher(routine.mutex_params.len(), Default::default());
         let callee_saved_bytes = match self.arch {
             TargetArch::Riscv64Gc => 32u64,
             _ => CALLEE_SAVED_BYTES,
@@ -883,7 +888,7 @@ impl<'a> LayoutCache<'a> {
         let mut cursor = callee_saved_bytes;
         let mut shared = SharedSlots::default();
         if self.arch == TargetArch::Riscv64Gc {
-            let mut layouts = HashMap::new();
+            let mut layouts = HashMap::default();
             for local in routine.locals.iter() {
                 if let Some(ty) = local.type_id {
                     layouts.insert(local.id, self.layout_of(ty)?);
@@ -1383,20 +1388,20 @@ impl<'a> LayoutCache<'a> {
         &self,
         mut type_id: LoweredTypeId,
     ) -> BackendResult<LoweredTypeId> {
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         loop {
-            if !visited.insert(type_id) {
-                return Err(BackendError::new(
-                    BackendErrorKind::InvalidInput,
-                    format!("cyclic type reference involving {:?}", type_id),
-                ));
-            }
             match self.workspace.type_table().get(type_id) {
                 Some(LoweredType::Named {
                     package,
                     symbol,
                     name,
                 }) => {
+                    if !visited.insert(type_id) {
+                        return Err(BackendError::new(
+                            BackendErrorKind::InvalidInput,
+                            format!("cyclic type reference involving {:?}", type_id),
+                        ));
+                    }
                     let decl = self
                         .workspace
                         .package(package)
@@ -1484,7 +1489,7 @@ impl<'a> LayoutCache<'a> {
         let entry = self.resolve_type_id(entry)?;
         for variant in variants {
             if let Some(payload) = variant.payload_type {
-                if !self.default_holds(payload, entry, &mut HashSet::new())? {
+                if !self.default_holds(payload, entry, &mut HashSet::default())? {
                     return Ok(variant.discriminant);
                 }
             }
@@ -1544,7 +1549,7 @@ impl<'a> LayoutCache<'a> {
     /// Whether the default value of `type_id` owns memory, so that zeroed storage
     /// is not that value.
     pub fn default_allocates(&mut self, type_id: LoweredTypeId) -> BackendResult<bool> {
-        self.default_allocates_inner(type_id, &mut HashSet::new())
+        self.default_allocates_inner(type_id, &mut HashSet::default())
     }
 
     fn default_allocates_inner(
@@ -1606,7 +1611,7 @@ impl<'a> LayoutCache<'a> {
 
     /// Rejects a type whose default value would hold another one of its own.
     pub fn check_default_ends(&mut self, type_id: LoweredTypeId) -> BackendResult<()> {
-        self.check_default_ends_inner(type_id, &mut HashSet::new(), &mut HashSet::new())
+        self.check_default_ends_inner(type_id, &mut HashSet::default(), &mut HashSet::default())
     }
 
     fn check_default_ends_inner(

@@ -18,7 +18,7 @@ use asma::ir::{
     SymbolRef,
 };
 use asma::target::{CallingConv, TargetSpec};
-use std::collections::HashMap;
+use fol_types::tables::HashMap;
 use std::fmt::Write as _;
 
 /// The home of each general register by its x86-64 number.
@@ -285,7 +285,7 @@ impl<'a> Translator<'a> {
         loop {
             let mut at = 0_i64;
             let mut places = Vec::with_capacity(lines.len());
-            let mut labels: HashMap<&str, i64> = HashMap::new();
+            let mut labels: HashMap<&str, i64> = HashMap::default();
             for (line, is_far) in lines.iter().zip(&is_far) {
                 places.push(at);
                 at += match line {

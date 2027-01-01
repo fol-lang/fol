@@ -10,7 +10,8 @@ use crate::direct::translate::flags::{condition, Flags, CF, OF, PF, SF, ZF};
 use crate::direct::x86_64::machine::JUMP_TABLE;
 use crate::direct::x86_64::places::{packed, place_of};
 use asma::ir::{DataItem, Function, FunctionItem, Instruction, MemAddr, Operand, RegClass};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use fol_types::tables::HashMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub type Lifted<T> = Result<T, String>;
 
@@ -33,7 +34,7 @@ pub struct Names {
     /// The addresses of the functions that have one.
     pub addresses: HashMap<usize, u32>,
     /// Those of the runtime.
-    pub runtime: std::collections::HashSet<usize>,
+    pub runtime: fol_types::tables::HashSet<usize>,
     /// Where a program notes the place of its last call into the runtime.
     pub place: Option<u64>,
     /// The module of each function, of which the first is the program.
@@ -277,7 +278,7 @@ impl Cfg {
                 }));
             }
         }
-        let mut labels: HashMap<&str, usize> = HashMap::new();
+        let mut labels: HashMap<&str, usize> = HashMap::default();
         for (index, item) in items.iter().enumerate() {
             if let FunctionItem::Label { name, .. } = item {
                 if targets.contains(name.as_str()) {
@@ -390,7 +391,7 @@ impl Cfg {
         let Some(head) = head else {
             return false;
         };
-        let mut copies: HashMap<usize, usize> = HashMap::new();
+        let mut copies: HashMap<usize, usize> = HashMap::default();
         for &member in members.iter().filter(|&&member| member != head) {
             copies.insert(member, self.blocks.len() + copies.len());
         }

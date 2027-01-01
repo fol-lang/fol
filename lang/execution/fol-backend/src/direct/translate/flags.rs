@@ -6,7 +6,7 @@
 
 use crate::direct::x86_64::machine::JUMP_TABLE;
 use asma::ir::{FunctionItem, Instruction, Operand};
-use std::collections::HashMap;
+use fol_types::tables::HashMap;
 
 pub const CF: u8 = 1;
 pub const ZF: u8 = 2;

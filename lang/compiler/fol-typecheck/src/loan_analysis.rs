@@ -36,8 +36,9 @@ use fol_parser::ast::{
 use fol_parser::outline::BodyFacts;
 use fol_resolver::{ReferenceKind, ResolvedProgram, SymbolId, SymbolKind};
 use fol_types::canonical_identifier_key;
+use fol_types::tables::HashMap;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 type Checked<T> = Result<T, TypecheckError>;
@@ -418,8 +419,8 @@ type FoundFacts = BTreeMap<SyntaxNodeId, BodyFacts>;
 /// Check every routine of the program for loans that outlive their owners.
 pub(crate) fn validate_loans(typed: &TypedProgram) -> (Vec<TypecheckError>, FoundFacts) {
     let resolved = typed.resolved();
-    let mut bindings = BindingIndex::new();
-    let mut declared = BindingIndex::new();
+    let mut bindings = BindingIndex::default();
+    let mut declared = BindingIndex::default();
     for (id, symbol) in resolved.symbols.iter_with_ids() {
         let local = matches!(
             symbol.kind,

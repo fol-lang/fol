@@ -1,11 +1,11 @@
-//! Tables with a hash that is quick for the small keys of the optimizer.
+//! Tables with a hash that is quick for the small keys of the compiler.
 
 use std::hash::{BuildHasherDefault, Hasher};
 
 pub type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<Quick>>;
 pub type HashSet<K> = std::collections::HashSet<K, BuildHasherDefault<Quick>>;
 
-#[derive(Default)]
+#[derive(Debug, Default, Clone, Copy)]
 pub struct Quick(u64);
 
 impl Quick {

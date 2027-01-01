@@ -1,14 +1,14 @@
 //! Assembles the functions of a module, many at the same time.
 
 use super::places::{calls, Call};
-use super::rows::flow_ops;
+use super::rows;
 use asma::diag::AsmaError;
 use asma::ir::{
     AssembledFunction, AssembledModule, AssembledSection, DefinedSymbol, Function, FunctionUnwind,
     Module,
 };
 use asma::target::Arch;
-use std::collections::HashMap;
+use fol_types::tables::HashMap;
 
 /// The items of functions that are worth a thread.
 const LEAST_ITEMS: usize = 4_000;
@@ -52,12 +52,14 @@ fn assemble_function(
     function: Function,
     names: &HashMap<String, String>,
 ) -> Result<(AssembledFunction, Vec<Call>), AsmaError> {
-    let mut done = asma::arch::assemble_function(&function)?;
-    if function.arch == Arch::X86_64 && !done.bytes.is_empty() {
-        if let Some(ops) = flow_ops(&function, &done.bytes) {
-            done.cfi_ops = ops;
-        }
-    }
+    let followed = match function.arch {
+        Arch::X86_64 => rows::assemble(&function)?,
+        _ => None,
+    };
+    let mut done = match followed {
+        Some(done) => done,
+        None => asma::arch::assemble_function(&function)?,
+    };
     for found in &mut done.relocations {
         if let Some(name) = names.get(&found.symbol) {
             found.symbol.clone_from(name);
@@ -103,7 +105,7 @@ fn append(text: &mut AssembledSection, function: AssembledFunction) {
 #[cfg(test)]
 mod tests {
     use super::assemble;
-    use std::collections::HashMap;
+    use fol_types::tables::HashMap;
 
     const PLACES: &str = include_str!("../../../../fol-runtime/src/place.asm");
     const TEXTS: &str = include_str!("../../../../fol-runtime/src/str.asm");
@@ -113,7 +115,7 @@ mod tests {
         for source in [PLACES, TEXTS] {
             let module = asma::syntax::parse_module(source).expect("the module is valid");
             let mut expected = asma::assemble_module(&module).expect("the module assembles");
-            let done = assemble(module, &HashMap::new());
+            let done = assemble(module, &HashMap::default());
             let mut found = done.expect("the module assembles").module;
             let sections = found.sections.iter_mut().chain(&mut expected.sections);
             let rows = sections.flat_map(|section| &mut section.unwinds);

@@ -6,6 +6,7 @@ pub mod assemble;
 mod constants;
 pub mod default;
 pub mod emit;
+mod encode;
 pub mod entry;
 mod finish;
 pub mod foreign;
@@ -13,6 +14,7 @@ pub mod foreign_import;
 pub mod helpers;
 pub mod hooks;
 pub mod instr;
+mod known;
 pub mod logic;
 pub mod machine;
 mod owned;
@@ -44,8 +46,9 @@ use fol_lower::{
     LoweredType, LoweredTypeId, LoweredWorkspace, SourcePlace,
 };
 use fol_resolver::{PackageIdentity, SymbolId};
+use fol_types::tables::HashMap;
 use fol_types::{FloatWidth, IntWidth, TargetArch};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// Ends a program that runs without a system after a fault.
@@ -578,6 +581,9 @@ pub struct ModuleContext<'a> {
     pub env_drops: BTreeSet<LoweredRoutineId>,
     /// How many places of the values of a type own memory.
     pub owned_parts: HashMap<LoweredTypeId, usize>,
+    /// Whether a value of a type owns memory, and whether a copy of it does.
+    needs_drop: Arc<known::Known>,
+    needs_clone: Arc<known::Known>,
     /// Whether the values of a type may hold more of that type.
     pub recursive_types: HashMap<LoweredTypeId, bool>,
     /// Whether the routine being emitted counts the levels of a recursive type.
@@ -623,10 +629,10 @@ impl<'a> ModuleContext<'a> {
         plan: &'a DirectEligibilityPlan,
         overflow_checks: bool,
     ) -> Self {
-        let mut routines = HashMap::new();
-        let mut routine_packages = HashMap::new();
-        let mut globals = HashMap::new();
-        let mut globals_by_symbol = HashMap::new();
+        let mut routines = HashMap::default();
+        let mut routine_packages = HashMap::default();
+        let mut globals = HashMap::default();
+        let mut globals_by_symbol = HashMap::default();
         for package in workspace.packages() {
             for (&rid, routine) in &package.routine_decls {
                 routines.insert(rid, routine);
@@ -637,6 +643,7 @@ impl<'a> ModuleContext<'a> {
                 globals_by_symbol.insert((package.identity.clone(), global.symbol_id), gid);
             }
         }
+        let types = workspace.type_table().len();
         Self {
             arch: Arch::X86_64,
             share: 0,
@@ -665,8 +672,10 @@ impl<'a> ModuleContext<'a> {
             spawn_thunks: BTreeSet::new(),
             async_thunks: BTreeSet::new(),
             env_drops: BTreeSet::new(),
-            owned_parts: HashMap::new(),
-            recursive_types: HashMap::new(),
+            owned_parts: HashMap::default(),
+            needs_drop: Arc::new(known::Known::for_types(types)),
+            needs_clone: Arc::new(known::Known::for_types(types)),
+            recursive_types: HashMap::default(),
             counts_levels: false,
             pending_drop_types: Vec::new(),
             queued_drop_types: BTreeSet::new(),
@@ -1811,7 +1820,7 @@ fn inline_asm(
     ctx: &ModuleContext<'_>,
     routines: &[LoweredRoutineId],
 ) -> BackendResult<HashMap<String, machine::InlineBody>> {
-    let mut found = HashMap::new();
+    let mut found = HashMap::default();
     for &id in routines {
         let routine = ctx.routine(id)?;
         let plan = classify_native_asm(routine, ctx.plan.arch);

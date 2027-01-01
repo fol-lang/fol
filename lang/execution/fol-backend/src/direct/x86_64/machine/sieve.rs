@@ -2,7 +2,7 @@
 
 use super::code::{Alu, Arg, Base, Block, Class, Code, Cond, Ins, Mem, Op, Term, Val, NO_VAL};
 use super::ssa::Order;
-use super::table::HashMap;
+use fol_types::tables::HashMap;
 use std::collections::BTreeSet;
 
 /// A comparison of a value, moved by some distance, with a constant.

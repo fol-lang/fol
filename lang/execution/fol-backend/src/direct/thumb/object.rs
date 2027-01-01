@@ -2,7 +2,8 @@
 
 use super::encode::{far_bits, half_move, put_word, Assembled, RelocationKind};
 use super::{Program, CONSTANTS, GLOBALS};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use fol_types::tables::HashMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const PROGBITS: u32 = 1;
 const SYMTAB: u32 = 2;
@@ -248,7 +249,7 @@ pub(crate) fn write_object(program: Program) -> Result<Vec<u8>, String> {
         info: GLOBAL_LABEL,
         section: 0,
     }));
-    let mut numbers = HashMap::new();
+    let mut numbers = HashMap::default();
     for (number, symbol) in symbols.iter().enumerate() {
         if !matches!(symbol.name.as_str(), "" | "$t" | "$d")
             && numbers.insert(symbol.name.clone(), number as u32).is_some()

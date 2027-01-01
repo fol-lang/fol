@@ -18,11 +18,12 @@ use compile::{compile, Environment, Source, ROUTINES};
 use decode::operations;
 pub(crate) use encode::Assembled;
 use encode::{Access, Code, Cond, Op, LR, R0, R1, R12, R2, R3};
+use fol_types::tables::HashSet;
 #[cfg(test)]
 pub(crate) use graphs::wasm_reference;
 pub(crate) use graphs::{compile_graphs, compile_library};
 pub(crate) use object::write_object;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 pub(crate) const STACK_LIMIT: &str = "__fol_stack_limit";
 pub(crate) const ATOMIC_SWAP: &str = "__fol_atomic_swap";
@@ -265,7 +266,7 @@ fn fill_bytes() -> Code {
 impl Program {
     /// Drops the functions that nothing reaches from `roots`.
     pub fn keep_reachable(&mut self, roots: &[&str]) {
-        let mut reached: HashSet<String> = HashSet::new();
+        let mut reached: HashSet<String> = HashSet::default();
         let mut pending: Vec<String> = roots.iter().map(|root| root.to_string()).collect();
         while let Some(name) = pending.pop() {
             if !reached.insert(name.clone()) {

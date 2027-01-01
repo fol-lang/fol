@@ -4776,7 +4776,7 @@ pro[] main(): int = {
         target_routine,
         &frame,
         frame.abi.has_sret,
-        &std::collections::HashSet::new(),
+        &fol_types::tables::HashSet::default(),
         opt_hints.routines.get(&target_routine.id),
     )
     .expect("regalloc");
@@ -6090,7 +6090,7 @@ pro[] main(): int = {
         target_r,
         &frame,
         frame.abi.has_sret,
-        &std::collections::HashSet::new(),
+        &fol_types::tables::HashSet::default(),
         Some(target_hints),
     )
     .expect("regalloc");
@@ -6714,7 +6714,7 @@ pro[] main(): int = {
         multi_r,
         &multi_frame,
         multi_frame.abi.has_sret,
-        &std::collections::HashSet::new(),
+        &fol_types::tables::HashSet::default(),
         hints.routines.get(&multi_r.id),
     )
     .expect("multi regalloc");
@@ -6878,7 +6878,7 @@ pro[] main(): int = {
         dot_r,
         &dot_frame,
         dot_frame.abi.has_sret,
-        &std::collections::HashSet::new(),
+        &fol_types::tables::HashSet::default(),
         hints.routines.get(&dot_r.id),
     )
     .expect("dot regalloc");
@@ -7449,7 +7449,7 @@ pro[] main(): int = {
             r,
             &frame,
             frame.abi.has_sret,
-            &std::collections::HashSet::new(),
+            &fol_types::tables::HashSet::default(),
             None,
         )
         .expect("regalloc");
@@ -7785,7 +7785,7 @@ pro[] main(): int = {
             m_r,
             &m_frame,
             m_frame.abi.has_sret,
-            &std::collections::HashSet::new(),
+            &fol_types::tables::HashSet::default(),
             None,
         )
         .expect("m_ra");
@@ -13169,7 +13169,7 @@ mod riscv64_qemu_tests {
         emit_riscv64_object,
     };
     use crate::ResolvedTarget;
-    use std::collections::HashMap;
+    use fol_types::tables::HashMap;
     use std::os::unix::fs::PermissionsExt;
     use std::process::ExitStatus;
 
@@ -13486,7 +13486,7 @@ mod riscv64_qemu_tests {
         elf[rodata_off..rodata_off + obj_rodata.len()].copy_from_slice(obj_rodata);
         elf[seg2_off..seg2_off + obj_data.len()].copy_from_slice(obj_data);
 
-        let mut pcrel_hi_deltas: HashMap<u64, i64> = HashMap::new();
+        let mut pcrel_hi_deltas: HashMap<u64, i64> = HashMap::default();
         patch_riscv64_reloc(
             &mut elf,
             TEXT_OFF,

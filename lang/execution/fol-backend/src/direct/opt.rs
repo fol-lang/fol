@@ -12,8 +12,9 @@ use fol_lower::{
     LoweredTypeDeclKind, LoweredTypeId, LoweredTypeTable, LoweredUnaryOp, LoweredWorkspace,
 };
 use fol_resolver::{PackageIdentity, SymbolId};
+use fol_types::tables::{HashMap, HashSet};
 use fol_types::IntWidth;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[derive(Debug, Clone, Default)]
 pub struct DirectOptHints {
@@ -134,8 +135,8 @@ fn shorten_routines(
 
 /// Replaces the loads of globals that always hold the same number by the number.
 fn write_out_constants(workspace: &mut LoweredWorkspace, type_info: &TypeInfo) {
-    let mut known: HashMap<LoweredGlobalId, (LoweredTypeId, LoweredOperand)> = HashMap::new();
-    let mut names = HashMap::new();
+    let mut known: HashMap<LoweredGlobalId, (LoweredTypeId, LoweredOperand)> = HashMap::default();
+    let mut names = HashMap::default();
     let mut links = Vec::new();
     for package in workspace.packages() {
         for global in package.global_decls.values() {
@@ -206,7 +207,7 @@ pub(super) struct TypeInfo {
 
 impl TypeInfo {
     pub(super) fn from_workspace(workspace: &LoweredWorkspace) -> Self {
-        let mut named_targets = HashMap::new();
+        let mut named_targets = HashMap::default();
         for package in workspace.packages() {
             for (&symbol_id, decl) in &package.type_decls {
                 let target = match decl.kind {
@@ -225,7 +226,7 @@ impl TypeInfo {
     }
 
     pub(super) fn resolve(&self, mut type_id: LoweredTypeId) -> Option<LoweredTypeId> {
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         loop {
             match self.table.get(type_id)? {
                 LoweredType::Named {
@@ -287,7 +288,7 @@ impl TypeInfo {
 
     /// Whether nothing can observe the release of a value.
     fn is_released_quietly(&self, type_id: LoweredTypeId) -> bool {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut open = vec![type_id];
         while let Some(type_id) = open.pop() {
             let Some(type_id) = self.resolve(type_id) else {
@@ -486,7 +487,7 @@ impl TypeInfo {
     }
 
     fn needs_drop(&self, type_id: LoweredTypeId) -> bool {
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         self.needs_drop_inner(type_id, &mut visited)
     }
 
@@ -538,7 +539,7 @@ impl TypeInfo {
     }
 
     fn needs_clone(&self, type_id: LoweredTypeId) -> bool {
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         self.needs_clone_inner(type_id, &mut visited)
     }
 
@@ -604,7 +605,7 @@ impl TypeInfo {
 }
 
 pub(super) fn compute_recoverable_locals(routine: &LoweredRoutine) -> HashSet<LoweredLocalId> {
-    let mut found = HashSet::new();
+    let mut found = HashSet::default();
     let mut joins = Vec::new();
     for instr in routine.instructions.iter() {
         match &instr.kind {
@@ -830,7 +831,7 @@ fn is_inline_candidate(
     // Verify every local read is definitely initialized on all paths from entry,
     // since inlined locals persist across iterations when inlined into a loop.
     let cfg = CfgInfo::build(routine);
-    locals_read_unset(routine, &cfg, &HashMap::new(), |_, _| Ok(true))
+    locals_read_unset(routine, &cfg, &HashMap::default(), |_, _| Ok(true))
         .is_ok_and(|unset| unset.is_empty())
 }
 
@@ -858,8 +859,8 @@ fn break_cycles(candidates: &mut HashMap<LoweredRoutineId, LoweredRoutine>) {
     let mut starts: Vec<LoweredRoutineId> = candidates.keys().copied().collect();
     starts.sort_unstable();
     // Whether a routine that was reached is still on the way.
-    let mut on_way: HashMap<LoweredRoutineId, bool> = HashMap::new();
-    let mut dropped = HashSet::new();
+    let mut on_way: HashMap<LoweredRoutineId, bool> = HashMap::default();
+    let mut dropped = HashSet::default();
     for start in starts {
         let mut way = vec![(start, None)];
         while let Some((at, rest)) = way.pop() {
@@ -893,7 +894,7 @@ fn routines_called_once(
     workspace: &LoweredWorkspace,
     plan: &DirectEligibilityPlan,
 ) -> HashSet<LoweredRoutineId> {
-    let mut calls: HashMap<LoweredRoutineId, usize> = HashMap::new();
+    let mut calls: HashMap<LoweredRoutineId, usize> = HashMap::default();
     for package in workspace.packages() {
         for (rid, routine) in &package.routine_decls {
             if !plan.reachable_routines.contains(rid) {
@@ -928,9 +929,9 @@ fn inline_small_routines(
     for _ in 0..rounds {
         let once = match profile.is_release() {
             true => routines_called_once(workspace, plan),
-            false => HashSet::new(),
+            false => HashSet::default(),
         };
-        let mut candidates: HashMap<LoweredRoutineId, LoweredRoutine> = HashMap::new();
+        let mut candidates: HashMap<LoweredRoutineId, LoweredRoutine> = HashMap::default();
         for package in workspace.packages() {
             for (&rid, routine) in &package.routine_decls {
                 let max_callee_instrs = match once.contains(&rid) {
@@ -1020,7 +1021,7 @@ fn unroll_recursion(
                 && is_inline_candidate(routine, plan, type_info, ALWAYS_SMALL, false, true)
             {
                 let own = routine.instructions.len();
-                let body = HashMap::from([(*rid, routine.clone())]);
+                let body = HashMap::from_iter([(*rid, routine.clone())]);
                 inline_calls_in_routine(routine, &body, type_info, (MOST, usize::MAX), own);
             }
         }
@@ -1047,7 +1048,7 @@ fn inline_calls_in_routine(
 ) -> bool {
     let mut caller_recoverable = compute_recoverable_locals(caller);
     // The candidates that hold no recoverable value themselves.
-    let mut plain: HashMap<LoweredRoutineId, bool> = HashMap::new();
+    let mut plain: HashMap<LoweredRoutineId, bool> = HashMap::default();
     let mut changed = false;
     let mut caller_size = live_instr_count(caller);
     let mut b_idx = 0usize;
@@ -1353,7 +1354,7 @@ fn perform_inline(
 
     // Allocate remapped locals for every callee local.
     let mut local_map: HashMap<LoweredLocalId, LoweredLocalId> =
-        HashMap::with_capacity(callee.locals.len());
+        HashMap::with_capacity_and_hasher(callee.locals.len(), Default::default());
     for local in callee.locals.iter() {
         let new_id = LoweredLocalId(caller.locals.len());
         caller.locals.push(LoweredLocal {
@@ -1386,7 +1387,7 @@ fn perform_inline(
 
     // Reserve remapped block IDs for every callee block.
     let mut block_map: HashMap<LoweredBlockId, LoweredBlockId> =
-        HashMap::with_capacity(callee.blocks.len());
+        HashMap::with_capacity_and_hasher(callee.blocks.len(), Default::default());
     for blk in callee.blocks.iter() {
         let new_bid = LoweredBlockId(caller.blocks.len());
         caller.blocks.push(LoweredBlock {
@@ -1704,7 +1705,8 @@ fn remap_instr_kind(
 }
 
 fn recompute_reachable_routines(workspace: &LoweredWorkspace, plan: &mut DirectEligibilityPlan) {
-    let mut by_id: HashMap<LoweredRoutineId, (&PackageIdentity, &LoweredRoutine)> = HashMap::new();
+    let mut by_id: HashMap<LoweredRoutineId, (&PackageIdentity, &LoweredRoutine)> =
+        HashMap::default();
     for package in workspace.packages() {
         for (&rid, routine) in &package.routine_decls {
             by_id.insert(rid, (&package.identity, routine));
@@ -1942,9 +1944,9 @@ fn compact_blocks_and_instrs(routine: &mut LoweredRoutine) -> bool {
         return false;
     }
 
-    let mut block_map: HashMap<LoweredBlockId, LoweredBlockId> = HashMap::new();
+    let mut block_map: HashMap<LoweredBlockId, LoweredBlockId> = HashMap::default();
     let mut new_blocks = IdTable::new();
-    let mut instr_map: HashMap<LoweredInstrId, LoweredInstrId> = HashMap::new();
+    let mut instr_map: HashMap<LoweredInstrId, LoweredInstrId> = HashMap::default();
     let mut new_instrs = IdTable::new();
     let mut new_proven_safe = BTreeMap::new();
     let mut new_places = Vec::new();
@@ -2218,7 +2220,7 @@ fn propagate_copies_and_dce(routine: &mut LoweredRoutine, type_info: &TypeInfo) 
             .unwrap()
             .instructions
             .clone();
-        let mut removed = HashSet::new();
+        let mut removed = HashSet::default();
         for pair in instr_ids.windows(2) {
             let prod_id = pair[0];
             let store_id = pair[1];
@@ -2412,7 +2414,7 @@ fn propagate_global_single_def_copies(
             if latches.is_empty() {
                 continue;
             }
-            let mut visited = HashSet::new();
+            let mut visited = HashSet::default();
             visited.insert(header);
             let mut work = VecDeque::new();
             for latch in latches {
@@ -2433,7 +2435,7 @@ fn propagate_global_single_def_copies(
         }
     }
 
-    let mut global_alias: HashMap<LoweredLocalId, LoweredLocalId> = HashMap::new();
+    let mut global_alias: HashMap<LoweredLocalId, LoweredLocalId> = HashMap::default();
     for idx in 0..n_locals {
         let dst = LoweredLocalId(idx);
         if write_counts[idx] != 1
@@ -3258,13 +3260,13 @@ fn eliminate_self_tail_calls(routine: &mut LoweredRoutine, type_info: &TypeInfo)
         return false;
     }
     let is_full = |local, value| Ok(is_full_store_local(local, value));
-    let unset = locals_read_unset(routine, &cfg, &HashMap::new(), is_full);
+    let unset = locals_read_unset(routine, &cfg, &HashMap::default(), is_full);
     if !unset.is_ok_and(|unset| unset.is_empty()) {
         return false;
     }
 
     // Precompute pure return blocks (`Return` with optional single `LoadLocal`).
-    let mut pure_ret_blocks: HashMap<LoweredBlockId, Option<LoweredLocalId>> = HashMap::new();
+    let mut pure_ret_blocks: HashMap<LoweredBlockId, Option<LoweredLocalId>> = HashMap::default();
     for blk in routine.blocks.iter() {
         let Some(LoweredTerminator::Return { value }) = blk.terminator else {
             continue;
@@ -3444,9 +3446,9 @@ fn hoist_loop_checks(
     let cfg = CfgInfo::build(routine);
     let (def_counts, _) = count_defs_and_reads(routine);
     let read_sites = collect_all_read_sites(routine);
-    let mut single_int_consts: HashMap<LoweredLocalId, i128> = HashMap::new();
-    let mut address_taken = HashSet::new();
-    let mut mut_borrowed_owners = HashSet::new();
+    let mut single_int_consts: HashMap<LoweredLocalId, i128> = HashMap::default();
+    let mut address_taken = HashSet::default();
+    let mut mut_borrowed_owners = HashSet::default();
 
     for blk in routine.blocks.iter() {
         for (pos, &iid) in blk.instructions.iter().enumerate() {
@@ -3494,7 +3496,7 @@ fn hoist_loop_checks(
         }
 
         // Collect all blocks in the natural loop for header.
-        let mut loop_blocks = HashSet::new();
+        let mut loop_blocks = HashSet::default();
         loop_blocks.insert(header);
         let mut work = VecDeque::new();
         for latch in back_edges {
@@ -3589,7 +3591,7 @@ fn hoist_loop_checks(
             .get(container)
             .and_then(|l| l.type_id)
             .is_some_and(|t| type_info.is_borrowed(t));
-        let mut loop_proven_indexing = HashSet::new();
+        let mut loop_proven_indexing = HashSet::default();
         for &bid in &loop_blocks {
             if bid == header {
                 continue;
@@ -4204,7 +4206,7 @@ fn resolve_bound_container(
     let relevant_blocks: HashSet<LoweredBlockId> = if defined_in_header {
         loop_blocks.clone()
     } else {
-        let mut fwd = HashSet::new();
+        let mut fwd = HashSet::default();
         let mut q = VecDeque::new();
         for &s in &cfg.succs[def_blk.0] {
             if s != def_blk && fwd.insert(s) {
@@ -4219,7 +4221,7 @@ fn resolve_bound_container(
             }
         }
 
-        let mut bwd = HashSet::new();
+        let mut bwd = HashSet::default();
         let mut bq = VecDeque::new();
         for &lb in loop_blocks {
             if bwd.insert(lb) {
@@ -4267,7 +4269,7 @@ fn can_reach_without_header(
     start: LoweredBlockId,
     goal: LoweredBlockId,
 ) -> bool {
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     let mut queue = VecDeque::new();
     for &succ in &cfg.succs[start.0] {
         if succ != header && loop_blocks.contains(&succ) && visited.insert(succ) {

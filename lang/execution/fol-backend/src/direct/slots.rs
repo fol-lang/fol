@@ -3,7 +3,7 @@
 use super::layout::TypeLayout;
 use super::opt::{collect_instr_reads, collect_place_reads, collect_term_reads};
 use fol_lower::{LoweredInstrKind, LoweredLocalId, LoweredRoutine, LoweredType, LoweredTypeTable};
-use std::collections::{HashMap, HashSet};
+use fol_types::tables::{HashMap, HashSet};
 
 /// Offsets of the shared slots in a region, and the size of the region.
 #[derive(Default)]
@@ -23,7 +23,7 @@ impl SharedSlots {
         let candidates = candidates(routine, types);
         let mut read = Vec::new();
         for block in routine.blocks.iter() {
-            let mut last = HashMap::new();
+            let mut last = HashMap::default();
             for (at, &id) in block.instructions.iter().enumerate() {
                 let Some(instr) = routine.instructions.get(id) else {
                     continue;
@@ -77,7 +77,7 @@ impl SharedSlots {
 /// The locals whose every use is a read by value after a result in the same
 /// block.
 fn candidates(routine: &LoweredRoutine, types: &LoweredTypeTable) -> HashSet<LoweredLocalId> {
-    let mut homes = HashMap::new();
+    let mut homes = HashMap::default();
     let mut refused: HashSet<LoweredLocalId> = routine
         .params
         .iter()
@@ -98,9 +98,9 @@ fn candidates(routine: &LoweredRoutine, types: &LoweredTypeTable) -> HashSet<Low
         )
     };
     let mut read = Vec::new();
-    let mut taken: HashSet<LoweredLocalId> = HashSet::new();
+    let mut taken: HashSet<LoweredLocalId> = HashSet::default();
     for block in routine.blocks.iter() {
-        let mut set = HashSet::new();
+        let mut set = HashSet::default();
         let mut visit = |read: &[LoweredLocalId], set: &HashSet<LoweredLocalId>| {
             for &local in read {
                 if !set.contains(&local) || *homes.entry(local).or_insert(block.id) != block.id {
