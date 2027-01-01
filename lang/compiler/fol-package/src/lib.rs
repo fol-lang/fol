@@ -27,6 +27,7 @@ pub mod build_plan;
 pub mod build_runtime;
 pub mod build_semantic;
 pub mod build_step;
+pub mod compiler_version;
 pub mod config;
 pub mod errors;
 pub mod git;
@@ -147,6 +148,7 @@ pub use build_step::{
     BuildStepEventKind, BuildStepExecutionRequest, BuildStepExecutionResult, BuildStepPlanError,
     BuildStepReport,
 };
+pub use compiler_version::{FolVersions, COMPILER_VERSION};
 pub use config::{
     available_bundled_std_root, available_bundled_store_root, bundled_std_root,
     effective_package_store_root, effective_std_root, effective_std_root_path, home_git_cache_root,
@@ -176,8 +178,8 @@ pub use lockfile::{
 };
 pub use metadata::{
     extract_package_dependencies_from_build, extract_package_metadata_fields_from_build,
-    parse_package_metadata_from_build, PackageDependencyDecl, PackageDependencyOverride,
-    PackageDependencySourceKind, PackageMetadata,
+    parse_package_metadata_from_build, read_required_fol, PackageDependencyDecl,
+    PackageDependencyOverride, PackageDependencySourceKind, PackageMetadata,
 };
 pub use model::{PreparedExportMount, PreparedPackage};
 pub use paths::{git_cache_path, git_store_path};

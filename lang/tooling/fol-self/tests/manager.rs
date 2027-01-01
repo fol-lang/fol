@@ -25,6 +25,13 @@ fn write(path: &Path, contents: &str) {
     fs::write(path, contents).expect("file should be writable");
 }
 
+/// Writes a build file that asks for versions of FOL.
+fn write_build(project: &Path, field: &str, version: &str) {
+    let call = format!("build.require_fol({{ {field} = \"{version}\" }});");
+    let source = format!("pro[] build(): non = {{\n    var build = .build();\n    {call}\n}};\n");
+    write(&project.join("build.fol"), &source);
+}
+
 fn write_executable(path: &Path, contents: &str) {
     write(path, contents);
     fs::set_permissions(path, fs::Permissions::from_mode(0o755))
@@ -215,26 +222,26 @@ fn link_rejects_traversal_empty_and_version_shaped_names() {
 }
 
 #[test]
-fn a_repository_pin_cannot_smuggle_a_path_or_trigger_a_fetch() {
-    let root = temp_root("pin_validation");
+fn a_build_file_cannot_smuggle_a_path_or_trigger_a_fetch() {
+    let root = temp_root("version_validation");
     let home = root.join("home");
     let project = root.join("project");
-    write(&project.join("build.fol"), "//fol ../../evil\n");
+    write_build(&project, "exact", "../../evil");
     write(
         &project.join("main.fol"),
         "fun[] main(): int = { return 0; };\n",
     );
 
-    let pinned = fol(&home, &project, &["code", "build"]);
-    assert_failed(&pinned, "building with a traversal pin");
-    let message = stderr_of(&pinned);
+    let built = fol(&home, &project, &["code", "build"]);
+    assert_failed(&built, "building with a path as the version");
+    let message = stderr_of(&built);
     assert!(
-        message.contains("not a valid toolchain spec"),
-        "stderr should reject the pin: {message}"
+        message.contains("is not a version for `exact`"),
+        "stderr should reject the version: {message}"
     );
     assert!(
         !message.contains("fetching"),
-        "an invalid pin must never start a download: {message}"
+        "an invalid version must never start a download: {message}"
     );
 
     let overridden = fol(&home, &project, &["+../../evil", "code", "build"]);
@@ -1195,7 +1202,7 @@ fn self_subcommands_reject_stray_arguments() {
 fn a_project_without_fol_home_uses_its_own_dot_fol_directory() {
     let root = temp_root("project_home");
     let project = root.join("project");
-    write(&project.join("build.fol"), "//fol 0.2.0\n");
+    write_build(&project, "exact", "0.2.0");
     let repo = fake_repo(&root);
 
     let output = manager()
@@ -1417,6 +1424,87 @@ fn a_toolchain_in_fol_home_wins_over_the_system_one() {
         stdout_of(&listed)
     );
     assert!(!stdout_of(&listed).contains("(system"));
+}
+
+// ------------------------------------------------------- minimum versions
+
+#[test]
+fn a_minimum_version_takes_a_toolchain_that_is_new_enough() {
+    let root = temp_root("minimum");
+    let (home, project) = (root.join("home"), root.join("project"));
+    let repo = fake_repo(&root);
+    for version in ["0.9.0", "0.10.1", "0.10.0"] {
+        assert_succeeded(
+            &install_from(&home, &root, version, &repo),
+            "installing a toolchain",
+        );
+    }
+    let used = |field: &str, version: &str| {
+        write_build(&project, field, version);
+        stdout_of(&fol(&home, &project, &["self", "which"]))
+    };
+    assert!(used("minimum", "0.9").contains("v0.10.1/folc"));
+    assert_succeeded(
+        &fol(&home, &root, &["self", "default", "0.9.0"]),
+        "choosing a default",
+    );
+    for (field, asked, version) in [
+        ("minimum", "0.9", "0.9.0"),
+        ("minimum", "0.9.1", "0.10.1"),
+        ("minimum", "0.10", "0.10.1"),
+        ("exact", "0.10.0", "0.10.0"),
+    ] {
+        let which = used(field, asked);
+        assert!(
+            which.contains(&format!("v{version}/folc")),
+            "{field} {asked}: {which}"
+        );
+    }
+
+    write_build(&project, "minimum", ">=0.9");
+    let wrong = fol(&home, &project, &["code", "build"]);
+    assert_failed(&wrong, "building with a mistyped minimum");
+    assert!(stderr_of(&wrong).contains("is not a version for `minimum`"));
+}
+
+#[test]
+fn a_minimum_version_that_is_missing_is_fetched() {
+    let root = temp_root("minimum_missing");
+    let (home, project) = (root.join("home"), root.join("project"));
+    let repo = fake_repo(&root);
+    assert_succeeded(
+        &install_from(&home, &root, "0.9.0", &repo),
+        "installing a toolchain",
+    );
+    write_build(&project, "minimum", "98.7");
+    let which = fol(&home, &project, &["self", "which"]);
+    assert_failed(&which, "looking for a missing version");
+    let message = stderr_of(&which);
+    assert!(message.contains("fol self install 98.7.0"), "{message}");
+}
+
+#[test]
+fn a_minimum_version_accepts_the_engine_beside_the_manager() {
+    let root = temp_root("minimum_sibling");
+    let bin = manager_copy(&root);
+    write_executable(
+        &bin.parent().expect("bin dir").join("folc"),
+        "#!/bin/sh\necho \"sibling folc: $*\"\n",
+    );
+    let project = root.join("project");
+    for (field, version) in [("minimum", "0.1"), ("exact", env!("CARGO_PKG_VERSION"))] {
+        write_build(&project, field, version);
+        let output = Command::new(&bin)
+            .args(["code", "check"])
+            .env("FOL_HOME", root.join("home"))
+            .env_remove("FOL_TOOLCHAIN")
+            .env("FOL_SYSTEM_TOOLCHAINS", root.join("none"))
+            .current_dir(&project)
+            .output()
+            .expect("the manager copy should run");
+        assert_succeeded(&output, "dispatching to the engine beside the manager");
+        assert!(stdout_of(&output).contains("sibling folc: code check"));
+    }
 }
 
 // ------------------------------------------------------------- self update
@@ -1807,4 +1895,20 @@ fn archive_with_symlink_or_dot_slash_extra_file_is_rejected() {
     );
 
     fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_build_file_that_does_not_parse_is_left_to_the_engine() {
+    let root = temp_root("broken_build");
+    let (home, project) = (root.join("home"), root.join("project"));
+    let repo = fake_repo(&root);
+    assert_succeeded(
+        &install_from(&home, &root, "0.9.0", &repo),
+        "installing a toolchain",
+    );
+    write(&project.join("build.fol"), "pro[] build(: non = {\n");
+    let output = fol(&home, &project, &["code", "check"]);
+    assert_succeeded(&output, "dispatching with a broken build file");
+    assert!(stdout_of(&output).contains("args: code check"));
+    assert_eq!(stderr_of(&output).matches("does not parse").count(), 1);
 }

@@ -3,16 +3,18 @@
 //! This is the only binary a distribution packages. It owns `fol self …`
 //! (installing, linking, and selecting toolchains inside FOL_HOME) and
 //! forwards every other command to the selected toolchain's `folc` binary.
-//! It contains no language logic.
+//! It reads build.fol for the version that a project needs, and contains no
+//! other language logic.
 //!
 //! Every user-supplied toolchain spec passes through [`validated_spec`] before
 //! it can reach a path join, and every destructive filesystem operation is
 //! guarded by [`assert_removable_child`]: a spec is attacker-controlled the
-//! moment a cloned repository's `build.fol` carries a `//fol` pin.
+//! moment a cloned repository's build.fol calls `build.require_fol`.
 
 #[cfg(not(unix))]
 compile_error!("fol is linux-only");
 
+use fol_package::{FolVersions, PackageErrorKind};
 use std::env;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -417,7 +419,7 @@ fn print_self_help() {
     println!();
     println!(
         "{}",
-        dim("selection order: +<toolchain> arg, FOL_TOOLCHAIN env, `//fol <version>` pin in build.fol, configured default.")
+        dim("selection order: +<toolchain> arg, FOL_TOOLCHAIN env, build.require_fol in build.fol, configured default.")
     );
     println!(
         "{}",
@@ -785,7 +787,7 @@ fn default_spec(home: &Path) -> Option<Spec> {
     validated_spec(&stored).ok()
 }
 
-// ---------------------------------------------------------------- pin scan
+// ------------------------------------------------------- project version
 
 fn find_build_manifest(start: &Path) -> Option<PathBuf> {
     let mut dir = start.to_path_buf();
@@ -800,32 +802,29 @@ fn find_build_manifest(start: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Scan the leading comment/blank block of build.fol for a `//fol <version>`
-/// pin. Stops at the first line of real code.
-fn parse_toolchain_pin(content: &str) -> Option<String> {
-    for line in content.lines() {
-        let line = line.trim_start_matches('\u{feff}').trim();
-        if line.is_empty() {
-            continue;
+/// What `build.require_fol` in the nearest build.fol asks for. A file that does
+/// not parse asks for nothing here, as the engine reports it.
+fn required_fol() -> Result<Option<FolVersions>, String> {
+    let manifest = env::current_dir()
+        .ok()
+        .and_then(|cwd| find_build_manifest(&cwd));
+    let Some(manifest) = manifest else {
+        return Ok(None);
+    };
+    match fol_package::read_required_fol(&manifest) {
+        Ok(required) => Ok(required),
+        Err(error) if matches!(error.kind(), PackageErrorKind::Syntax(_)) => {
+            static NOTE: Once = Once::new();
+            NOTE.call_once(|| {
+                eprintln!(
+                    "note: {} does not parse, so its build.require_fol is not used",
+                    manifest.display()
+                )
+            });
+            Ok(None)
         }
-        // The first line of real code ends the pin block.
-        let comment = line.strip_prefix("//")?.trim_start();
-        if let Some(rest) = comment.strip_prefix("fol") {
-            if rest.starts_with(char::is_whitespace) {
-                if let Some(version) = rest.split_whitespace().next() {
-                    return Some(version.to_string());
-                }
-            }
-        }
+        Err(error) => Err(format!("{}\n  in {}", error.message(), manifest.display())),
     }
-    None
-}
-
-fn pinned_toolchain() -> Option<String> {
-    let cwd = env::current_dir().ok()?;
-    let manifest = find_build_manifest(&cwd)?;
-    let content = fs::read_to_string(manifest).ok()?;
-    parse_toolchain_pin(&content)
 }
 
 // ----------------------------------------------------------- toolchain model
@@ -973,6 +972,11 @@ fn resolve_toolchain(
     if let Some(system) = resolve_system(spec) {
         return Ok(system);
     }
+    if let Some(sibling) =
+        resolve_sibling_folc().filter(|sibling| sibling.spec.matches(spec.bare()))
+    {
+        return Ok(sibling);
+    }
     if spec.is_version() && allow_fetch {
         ensure_home_layout(home)?;
         eprintln!("toolchain {spec} not installed, fetching...");
@@ -1077,6 +1081,32 @@ fn home_toolchains(home: &Path) -> Vec<Toolchain> {
     toolchains
 }
 
+/// The toolchain for a project: the default if the project accepts it, else the
+/// newest installed one that it accepts, else the oldest version that it names.
+/// A linked toolchain as the default is accepted for a minimum, which its engine
+/// checks.
+fn select_for_project(home: &Path, required: &FolVersions) -> Result<Spec, String> {
+    let is_accepted = |spec: &Spec| required.accepts(spec.bare());
+    if let Some(default) = default_spec(home) {
+        let is_linked = !default.is_version() && matches!(required, FolVersions::Minimum(_));
+        if is_linked || is_accepted(&default) {
+            return Ok(default);
+        }
+    }
+    let newest = installed_toolchains(home)
+        .into_iter()
+        .rev()
+        .find(|toolchain| !toolchain.linked && is_accepted(&toolchain.spec));
+    if let Some(toolchain) = newest {
+        return Ok(toolchain.spec);
+    }
+    let sibling = resolve_sibling_folc().filter(|sibling| is_accepted(&sibling.spec));
+    if let Some(sibling) = sibling {
+        return Ok(sibling.spec);
+    }
+    validated_version(&required.oldest())
+}
+
 fn select_toolchain_spec(home: &Path, override_spec: Option<&str>) -> Result<Spec, String> {
     if let Some(spec) = override_spec {
         return validated_spec(spec);
@@ -1086,11 +1116,8 @@ fn select_toolchain_spec(home: &Path, override_spec: Option<&str>) -> Result<Spe
             return validated_spec(&spec);
         }
     }
-    // A pin comes from repository content, so it is validated exactly like a
-    // command-line argument before it can select or fetch anything.
-    if let Some(pin) = pinned_toolchain() {
-        return validated_spec(&pin)
-            .map_err(|error| format!("{error}\n  fix the `//fol <version>` pin in build.fol"));
+    if let Some(required) = required_fol()? {
+        return select_for_project(home, &required);
     }
     if let Some(default) = default_spec(home) {
         return Ok(default);
@@ -1190,7 +1217,7 @@ fn dispatch(override_spec: Option<&str>, rest: &[String]) -> i32 {
         || env::var(TOOLCHAIN_ENV)
             .ok()
             .is_some_and(|value| !value.is_empty())
-        || pinned_toolchain().is_some();
+        || !matches!(required_fol(), Ok(None));
 
     let resolved = match fol_home() {
         Ok(home) => match select_toolchain_spec(&home, override_spec) {
@@ -2268,48 +2295,6 @@ fn copy_tree(source: &Path, destination: &Path, depth: u32) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn pin_is_read_from_the_leading_comment_block() {
-        let content = "// build.fol — my project\n\n//fol 0.2.0\n\nvar build = graph.package(\"x\", \"1.0.0\")\n";
-        assert_eq!(parse_toolchain_pin(content), Some("0.2.0".to_string()));
-    }
-
-    #[test]
-    fn pin_accepts_spacing_variants() {
-        assert_eq!(
-            parse_toolchain_pin("//fol 0.4.0\n"),
-            Some("0.4.0".to_string())
-        );
-        assert_eq!(
-            parse_toolchain_pin("// fol   v0.4.0\n"),
-            Some("v0.4.0".to_string())
-        );
-        assert_eq!(
-            parse_toolchain_pin("//   fol\tdev\n"),
-            Some("dev".to_string())
-        );
-    }
-
-    #[test]
-    fn pin_survives_a_byte_order_mark() {
-        assert_eq!(
-            parse_toolchain_pin("\u{feff}//fol 0.2.0\n"),
-            Some("0.2.0".to_string())
-        );
-    }
-
-    #[test]
-    fn pin_stops_at_the_first_code_line() {
-        let content = "var build = graph.package(\"x\", \"1.0.0\")\n//fol 0.2.0\n";
-        assert_eq!(parse_toolchain_pin(content), None);
-    }
-
-    #[test]
-    fn pin_ignores_comments_that_merely_mention_fol() {
-        assert_eq!(parse_toolchain_pin("// the fol build manifest\n"), None);
-        assert_eq!(parse_toolchain_pin("//folly 1.0\n"), None);
-    }
 
     #[test]
     fn version_dirs_are_normalized_with_a_v_prefix() {

@@ -7,5 +7,8 @@ edition = "2021"
 name = "fol"
 path = "src/main.rs"
 
+[dependencies]
+fol-package = { path = "../../compiler/fol-package" }
+
 [dev-dependencies]
 fol-testkit = { path = "../fol-testkit" }

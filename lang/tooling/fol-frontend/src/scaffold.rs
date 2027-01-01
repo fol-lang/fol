@@ -157,14 +157,24 @@ fn starter_package_name(root: &Path) -> String {
         .unwrap_or_else(|| "app".to_string())
 }
 
+/// The release of this compiler, without the name of a preview.
+fn starter_minimum_version() -> &'static str {
+    let version = fol_package::COMPILER_VERSION;
+    version
+        .split_once('-')
+        .map_or(version, |(release, _)| release)
+}
+
 fn starter_build_file(root: &Path, target: PackageTargetKind) -> String {
     let package_name = starter_package_name(root);
+    let minimum = starter_minimum_version();
     match target {
         PackageTargetKind::Bin => format!(
             concat!(
                 "// build.fol is the package build entry file.\n",
                 "pro[] build(): non = {{\n",
                 "    var build = .build();\n",
+                "    build.require_fol({{ minimum = \"{minimum}\" }});\n",
                 "    build.meta({{ name = \"{package_name}\", version = \"0.1.0\" }});\n",
                 "    build.add_dep({{ alias = \"std\", source = \"internal\", target = \"standard\" }});\n",
                 "    var graph = build.graph();\n",
@@ -174,12 +184,14 @@ fn starter_build_file(root: &Path, target: PackageTargetKind) -> String {
                 "}};\n",
             ),
             package_name = package_name,
+            minimum = minimum,
         ),
         PackageTargetKind::Lib => format!(
             concat!(
                 "// build.fol is the package build entry file.\n",
                 "pro[] build(): non = {{\n",
                 "    var build = .build();\n",
+                "    build.require_fol({{ minimum = \"{minimum}\" }});\n",
                 "    build.meta({{ name = \"{package_name}\", version = \"0.1.0\" }});\n",
                 "    var graph = build.graph();\n",
                 "    var lib = graph.add_static_lib({{ name = \"{package_name}\", root = \"src/lib.fol\" }});\n",
@@ -187,6 +199,7 @@ fn starter_build_file(root: &Path, target: PackageTargetKind) -> String {
                 "}};\n",
             ),
             package_name = package_name,
+            minimum = minimum,
         ),
     }
 }
@@ -198,11 +211,13 @@ mod tests {
         new_project_with_mode, package_target_kind, starter_package_name, PackageTargetKind,
     };
     use crate::FrontendArtifactKind;
-    use std::{fs, path::PathBuf};
+    use std::fs;
 
     #[test]
     fn init_shell_returns_current_directory_summary() {
-        let root = PathBuf::from("/tmp/demo");
+        let root = fol_testkit::TempFixture::new("fol_frontend_init_shell")
+            .path()
+            .join("demo");
         let result = init_current_dir(&root).unwrap();
 
         assert_eq!(result.command, "init");
@@ -229,6 +244,7 @@ mod tests {
                     "// build.fol is the package build entry file.\n",
                     "pro[] build(): non = {{\n",
                     "    var build = .build();\n",
+                    "    build.require_fol({{ minimum = \"{minimum}\" }});\n",
                     "    build.meta({{ name = \"{package}\", version = \"0.1.0\" }});\n",
                     "    build.add_dep({{ alias = \"std\", source = \"internal\", target = \"standard\" }});\n",
                     "    var graph = build.graph();\n",
@@ -237,6 +253,7 @@ mod tests {
                     "    graph.add_run(app);\n",
                     "}};\n",
                 ),
+                minimum = super::starter_minimum_version(),
                 package = root
                     .file_name()
                     .and_then(|name| name.to_str())
@@ -336,6 +353,7 @@ mod tests {
                     "// build.fol is the package build entry file.\n",
                     "pro[] build(): non = {{\n",
                     "    var build = .build();\n",
+                    "    build.require_fol({{ minimum = \"{minimum}\" }});\n",
                     "    build.meta({{ name = \"{package}\", version = \"0.1.0\" }});\n",
                     "    build.add_dep({{ alias = \"std\", source = \"internal\", target = \"standard\" }});\n",
                     "    var graph = build.graph();\n",
@@ -344,6 +362,7 @@ mod tests {
                     "    graph.add_run(app);\n",
                     "}};\n",
                 ),
+                minimum = super::starter_minimum_version(),
                 package = root
                     .file_name()
                     .and_then(|name| name.to_str())
@@ -368,12 +387,14 @@ mod tests {
                     "// build.fol is the package build entry file.\n",
                     "pro[] build(): non = {{\n",
                     "    var build = .build();\n",
+                    "    build.require_fol({{ minimum = \"{minimum}\" }});\n",
                     "    build.meta({{ name = \"{package}\", version = \"0.1.0\" }});\n",
                     "    var graph = build.graph();\n",
                     "    var lib = graph.add_static_lib({{ name = \"{package}\", root = \"src/lib.fol\" }});\n",
                     "    graph.install(lib);\n",
                     "}};\n",
                 ),
+                minimum = super::starter_minimum_version(),
                 package = root
                     .file_name()
                     .and_then(|name| name.to_str())
@@ -417,6 +438,9 @@ mod tests {
                 "// build.fol is the package build entry file.\n",
                 "pro[] build(): non = {\n",
                 "    var build = .build();\n",
+                "    build.require_fol({ minimum = \"",
+                env!("CARGO_PKG_VERSION"),
+                "\" });\n",
                 "    build.meta({ name = \"demo\", version = \"0.1.0\" });\n",
                 "    build.add_dep({ alias = \"std\", source = \"internal\", target = \"standard\" });\n",
                 "    var graph = build.graph();\n",

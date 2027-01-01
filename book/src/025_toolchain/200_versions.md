@@ -31,8 +31,8 @@ fol [+<toolchain>] <anything else> …
       │
       ├─ `self …`?  → handled by the manager itself, never forwarded
       │
-      ├─ resolve:  +arg → FOL_TOOLCHAIN → //fol pin → config default
-      │            (a pinned version that is missing is fetched now)
+      ├─ resolve:  +arg → FOL_TOOLCHAIN → build.require_fol → config default
+      │            (a required version that is missing is fetched now)
       │
       └─ exec  $FOL_HOME/toolchains/v<X>/folc  <anything else> …
 ```
@@ -53,13 +53,13 @@ installed yet does the manager print its own copy of the help, with a hint to
 Two projects on one machine, different language versions, zero ceremony:
 
 ```console
-$ head -1 ~/work/legacy/build.fol
-//fol 0.2.1
-$ head -1 ~/work/greenfield/build.fol
-//fol 0.4.0
+$ grep require_fol ~/work/legacy/build.fol
+    build.require_fol({ exact = "0.11.1" });
+$ grep require_fol ~/work/greenfield/build.fol
+    build.require_fol({ minimum = "0.12" });
 
-$ cd ~/work/legacy     && fol code build     # runs the v0.2.1 engine
-$ cd ~/work/greenfield && fol code build     # runs the v0.4.0 engine
+$ cd ~/work/legacy     && fol code build     # runs the v0.11.1 engine
+$ cd ~/work/greenfield && fol code build     # runs v0.12.0 or newer
 ```
 
 Editors get the same guarantee for free: the language server is started as
@@ -69,7 +69,7 @@ compiler that builds the project.
 ## One-shot overrides
 
 ```console
-$ fol +0.4.0 code build        # try a newer engine without touching the pin
+$ fol +0.12.0 code build       # one command with another engine
 $ FOL_TOOLCHAIN=dev fol code test   # a whole shell session on the dev link
 $ fol self which               # show which folc the current directory gets
 ```

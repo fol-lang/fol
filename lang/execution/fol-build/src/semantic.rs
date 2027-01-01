@@ -380,6 +380,10 @@ pub fn canonical_build_context_method_signatures() -> Vec<BuildSemanticMethodSig
             .with_param(BuildSemanticMethodParameter::record("config"))
             .returning(BuildSemanticTypeFamily::BuildContext)
             .chainable(),
+        BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::BuildContext, "require_fol")
+            .with_param(BuildSemanticMethodParameter::record("config"))
+            .returning(BuildSemanticTypeFamily::BuildContext)
+            .chainable(),
         BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::BuildContext, "add_dep")
             .with_param(BuildSemanticMethodParameter::record("config"))
             .returning(BuildSemanticTypeFamily::DependencyHandle),
@@ -734,6 +738,13 @@ pub fn canonical_build_context_config_shapes() -> Vec<BuildSemanticRecordShape> 
             ],
         ),
         BuildSemanticRecordShape::build_context(
+            "BuildRequireFolConfig",
+            [
+                BuildSemanticRecordField::optional("minimum"),
+                BuildSemanticRecordField::optional("exact"),
+            ],
+        ),
+        BuildSemanticRecordShape::build_context(
             "BuildDependencyConfig",
             [
                 BuildSemanticRecordField::required("alias"),
@@ -1049,7 +1060,8 @@ mod tests {
             .map(|signature| signature.name.as_str())
             .collect::<Vec<_>>();
 
-        assert_eq!(signatures.len(), 12);
+        assert_eq!(signatures.len(), 13);
+        assert!(names.contains(&"require_fol"));
         assert!(names.contains(&"meta"));
         assert!(names.contains(&"add_dep"));
         assert!(names.contains(&"override_dep"));
@@ -1096,7 +1108,8 @@ mod tests {
             .map(|shape| shape.name.as_str())
             .collect::<Vec<_>>();
 
-        assert_eq!(shapes.len(), 10);
+        assert_eq!(shapes.len(), 11);
+        assert!(names.contains(&"BuildRequireFolConfig"));
         assert!(names.contains(&"BuildMetaConfig"));
         assert!(names.contains(&"BuildDependencyConfig"));
         assert!(names.contains(&"BuildOverrideDepConfig"));
@@ -1524,6 +1537,7 @@ pub fn config_shape_for_method(method: &str) -> Option<BuildSemanticRecordShape>
         "add_abi_export" => "AbiExportConfig",
         "add_abi_const" => "AbiConstConfig",
         "export_abi_module" => "AbiModuleConfig",
+        "require_fol" => "BuildRequireFolConfig",
         "add_dep" => "BuildDependencyConfig",
         "override_dep" => "BuildOverrideDepConfig",
         _ => return None,

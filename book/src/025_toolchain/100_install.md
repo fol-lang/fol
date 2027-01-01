@@ -8,12 +8,12 @@ your `PATH`, and set your home:
 
 ```console
 $ curl -fL -o ~/.local/bin/fol \
-    https://github.com/fol-lang/fol/releases/download/v0.11.0/fol-v0.11.0-x86_64-linux
+    https://github.com/fol-lang/fol/releases/download/v0.11.1/fol-v0.11.1-x86_64-linux
 $ chmod +x ~/.local/bin/fol
 $ export FOL_HOME="$HOME/.fol"        # add to your shell profile
 ```
 
-From that moment a plain `fol code run` inside any pinned project fetches the
+From that moment a plain `fol code run` inside any project with `build.require_fol` fetches the
 right toolchain automatically. To install one ahead of time:
 
 ```console

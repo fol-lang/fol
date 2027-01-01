@@ -85,24 +85,41 @@ in the shared store whole or not at all, so a fetch that dies half-way leaves
 nothing behind for the next one to trust. Without `FOL_HOME`, or with an
 explicit or declared store, the download stays in the project.
 
-## Pinning a version
+## Which versions a project needs
 
-A project declares which toolchain it wants on the **first comment line of
-`build.fol`**:
+`build.require_fol` in `build.fol` says which versions of FOL a package works
+with:
 
 <!-- fol: fragment -->
 ```fol
-//fol 0.2.1
-
 pro[] build(): non = {
+    var build = .build();
+    build.require_fol({ minimum = "0.11" });
     ...
 };
 ```
 
-The manager scans only the leading comment block (it never needs to *run* the
-build program to learn the version — that would be a chicken-and-egg problem),
-matching `//fol <version>`. Checking this one line into the repository means
-everyone who clones the project builds it with the same toolchain.
+| Field | Accepts |
+|-------|---------|
+| `minimum = "0.11"` | 0.11.0 and everything newer |
+| `minimum = "0.11.2"` | 0.11.2 and everything newer |
+| `exact = "0.11.2"` | 0.11.2 only |
+
+The call takes one of the two fields, and it stands directly in `build`, not in a
+condition or a loop. Without the call, a package accepts every version.
+`fol work init` writes it with the version that runs it.
+
+A library is compiled by the FOL of the project that uses it. The compiler reads
+the call in every package of a build, and stops when one of them does not accept
+it:
+
+```text
+'libhash' needs FOL 0.13 or newer, and this is FOL 0.12.0
+```
+
+For your own project, the manager picks a toolchain that fits: the default one,
+then the newest installed one, and otherwise it fetches the oldest one that the
+call names. Everyone who clones the project gets a toolchain that works.
 
 ## Selection order
 
@@ -110,13 +127,13 @@ For any forwarded command, the toolchain is chosen by the first match:
 
 1. `fol +0.1.4 code build` — explicit one-shot override, `+<version|name>`
 2. `FOL_TOOLCHAIN=dev` — environment override
-3. the `//fol <version>` pin in the nearest `build.fol`
+3. `build.require_fol` in the nearest `build.fol`
 4. the default recorded in `$FOL_HOME/config` (`fol self default …`)
 5. if exactly one toolchain is installed, it is used; otherwise an error
 
 ## Automatic fetching
 
-If a pinned version is not installed, `fol` downloads it on the spot and
+If the required version is not installed, `fol` downloads it on the spot and
 continues:
 
 ```console

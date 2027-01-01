@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.11.1] - 2027-01-01
+
+### <!-- 0 -->⛰️  Features
+
+- Write the FOL version into build.fol
+- [**breaking**] Read build.require_fol, not a comment
+- Name the FOL versions a package needs
+
+### <!-- 3 -->📚 Documentation
+
+- Describe build.require_fol
+
+### <!-- 7 -->⚙️ Miscellaneous Tasks
+
+- Sync docs and grammar for v0.11.1
+
 ## [0.11.0] - 2027-01-01
 
 ### <!-- 0 -->⛰️  Features

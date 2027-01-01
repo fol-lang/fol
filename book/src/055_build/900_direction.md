@@ -11,6 +11,7 @@ Today the public layering is:
 
 - `.build()` for the package build context
 - `build.meta({...})` for package metadata
+- `build.require_fol({...})` for the versions of FOL that the package accepts
 - `build.add_dep({...})` for direct dependencies
 - `build.graph()` for artifact and step graph mutation
 
