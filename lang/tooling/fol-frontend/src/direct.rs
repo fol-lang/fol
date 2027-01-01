@@ -618,8 +618,10 @@ fn compile_file_with_axioms(
                                             return Err(());
                                         }
                                         if frontend_config.proof_opt {
-                                            if let Err(error) = outcome.remove_checks(&mut lowered)
-                                            {
+                                            if let Err(error) = outcome.remove_checks(
+                                                &mut lowered,
+                                                frontend_config.sums_wrap,
+                                            ) {
                                                 diagnostics.add_from(&crate::FrontendError::new(
                                                     crate::FrontendErrorKind::Internal,
                                                     error,

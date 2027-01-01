@@ -3202,6 +3202,11 @@ fn compile_member_workspace_targeted_with_proofs(
     allow_proof_only: bool,
     purpose: Purpose<'_>,
 ) -> FrontendResult<(fol_lower::LoweredWorkspace, crate::proof::ProofSummary)> {
+    let profile = selection.backend_build_profile();
+    let config = &FrontendConfig {
+        sums_wrap: profile == fol_backend::BackendBuildProfile::ReleaseFast,
+        ..config.clone()
+    };
     let package_root = &selection.package_root;
     let fol_model = selection.fol_model;
     let Some(root_module) = selection.root_module.as_deref() else {

@@ -290,6 +290,8 @@ fn apply_proof_args(
     config.proof_recheck = recheck;
     config.proof_deny_admit = deny_admit || is_release;
     config.proof_opt = allow_proof_opt && is_release;
+    let optimize = config.build_optimize_override.as_deref();
+    config.sums_wrap = optimize.is_some_and(|mode| mode.eq_ignore_ascii_case("release-fast"));
 }
 
 fn apply_build_option_args(config: &mut FrontendConfig, options: &cli::BuildOptionArgs) {

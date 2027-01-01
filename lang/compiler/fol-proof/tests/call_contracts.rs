@@ -535,7 +535,7 @@ fn proved_contracts_take_checks_out_of_a_release_build() {
         "{MORE}pro[] main(): int = {{ var x: int = 5; if (0 <= x and x < 100) {{ return more(x); }}; return 0; }};"
     );
     let (mut outcome, mut lowered) = outcome_of("a_release_build", &source);
-    outcome.remove_checks(&mut lowered).expect("a proof");
+    outcome.remove_checks(&mut lowered, false).expect("a proof");
     let relied_on = lowered.theorems_relied_on();
     let relied_on: Vec<_> = relied_on.into_iter().collect();
     assert_eq!(relied_on.len(), 1, "{relied_on:?}");
@@ -613,7 +613,9 @@ fn checks_stay_in_routines_of_one_name() {
                fun[] other(x: int): int = { return help(x); };";
     let (mut outcome, mut lowered) = two_of_one_name("no_proof_for_either", one, two);
     assert!(outcome.is_ok());
-    outcome.remove_checks(&mut lowered).expect("no proof");
+    outcome
+        .remove_checks(&mut lowered, false)
+        .expect("no proof");
     let relied_on = lowered.theorems_relied_on();
     let is_help = |path: &&str| path.contains("::help");
     assert!(!relied_on.into_keys().any(|path| is_help(&path)));
@@ -696,5 +698,39 @@ fn what_arguments_are_worked_out_from_counts() {
         let source = format!("{MORE}{PARTS}\npro[] use(n: int, j: Job, v: vec[int]): int = {{ {body} }};\npro[] main(): int = {{ return 0; }};\n");
         let (outcome, _) = outcome_of(name, &source);
         assert_eq!(outcome.is_ok(), is_kept, "{name}");
+    }
+}
+
+#[test]
+fn sums_that_may_wrap_take_no_checks_out() {
+    const REST: &str = "
+        fun[req = 0 < d, ens = res == 100 % d] rest(d: int): int = { return 100 % d; };
+        fun[req = 0 < d and d < 50, ens = 0 < res] next(d: int): int = { return d + 1; };";
+    for (name, body, rests_on_sums) in [
+        ("a_guard", "if (n > 0) { return rest(n); }; return 0;", false),
+        ("a_negative_number", "if (n > -1 and n != 0) { return rest(n); }; return 0;", false),
+        ("a_product", "if (n > 0) { var k: int = n * 4; return rest(k); }; return 0;", true),
+        ("a_product_in_a_guard", "if (n > 0 and n * 4 == m) { return rest(m); }; return 0;", true),
+        ("a_negation", "if (n < 0 and -n == m) { return rest(m); }; return 0;", true),
+        (
+            "a_promise_of_a_call",
+            "if (n > 0 and n < 9) { return rest(next(n)); }; return 0;",
+            false,
+        ),
+        (
+            "a_promise_of_a_call_with_a_sum",
+            "if (n > 0) { var k: int = n * 4; if (k < 50) { var r: int = next(k); return rest(r); }; }; return 0;",
+            true,
+        ),
+    ] {
+        let source = format!("{REST}\npro[] use(n, m: int): int = {{ {body} }};\npro[] main(): int = {{ return 0; }};\n");
+        for sums_wrap in [false, true] {
+            let (mut outcome, mut lowered) = outcome_of(name, &source);
+            assert!(outcome.is_ok(), "{name}");
+            outcome.remove_checks(&mut lowered, sums_wrap).expect("proofs");
+            let relied_on = lowered.theorems_relied_on();
+            let is_checked = relied_on.is_empty();
+            assert_eq!(is_checked, sums_wrap && rests_on_sums, "{name}: {relied_on:?}");
+        }
     }
 }

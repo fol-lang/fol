@@ -132,7 +132,7 @@ pub fn run_proof_pass(
         .map_err(FrontendError::from_errors)?;
     if config.proof_opt {
         outcome
-            .remove_checks(lowered)
+            .remove_checks(lowered, config.sums_wrap)
             .map_err(|error| FrontendError::new(FrontendErrorKind::Internal, error))?;
     }
     let mut summary = summary_of(&outcome);

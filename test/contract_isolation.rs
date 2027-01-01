@@ -473,3 +473,25 @@ fn a_package_named_std_is_checked_like_any_other() {
         }
     }
 }
+
+#[test]
+fn a_division_keeps_its_check_where_products_wrap() {
+    const SOURCE: &str =
+        "fun[req = 0 < d, ens = res == 100 % d] rest(d: int): int = { return 100 % d; };
+pro[] show(n: int): int = { if (n > 0) { var k: int = n * 4; return rest(k); }; return 0; };
+pro[] main(): int = { return show(4611686018427387904); };
+";
+    let fixture = TempFixture::new("fol-wrapped-contract");
+    let build = BUILD.replace(
+        "    build.add_dep({ alias = \"kit\", source = \"loc\", target = \"deps/kit\" });\n",
+        "",
+    );
+    std::fs::create_dir_all(fixture.join("src")).unwrap();
+    std::fs::write(fixture.join("build.fol"), build).unwrap();
+    std::fs::write(fixture.join("src/main.fol"), SOURCE).unwrap();
+    for (mode, fault) in [("release-safe", "overflow"), ("release-fast", "zero")] {
+        let (_, text) = folc(fixture.path(), &["run", "--optimize", mode]);
+        assert!(text.contains("fol runtime fault"), "{mode}: {text}");
+        assert!(text.contains(fault), "{mode}: {text}");
+    }
+}

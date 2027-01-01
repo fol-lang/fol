@@ -89,6 +89,8 @@ pub struct ProofOutcome {
     /// Kernel-verified call sites (`caller_path -> call instr ids`) whose arguments
     /// satisfy the callee's `req` precondition under the caller's path condition.
     pub verified_call_sites: BTreeMap<String, BTreeSet<LoweredInstrId>>,
+    /// Those of them that are shown only if no sum, difference or product wraps.
+    pub call_sites_with_sums: BTreeMap<String, BTreeSet<LoweredInstrId>>,
     /// Explicitly trusted `asm[req = ..., ens = ...]` contracts surfaced during proof audit.
     pub trusted_asm_contracts: Vec<super::TrustedAsmContract>,
 }
@@ -128,12 +130,23 @@ impl ProofOutcome {
 
     /// Takes the checks out of a program that proofs make needless. Every one of
     /// these instructions names its theorem, and each theorem is looked up among
-    /// those that the kernel accepted without an axiom.
-    pub fn remove_checks(&mut self, lowered: &mut LoweredWorkspace) -> Result<(), String> {
+    /// those that the kernel accepted without an axiom. Where sums wrap,
+    /// calls that are shown with the help of one keep their checks.
+    pub fn remove_checks(
+        &mut self,
+        lowered: &mut LoweredWorkspace,
+        sums_wrap: bool,
+    ) -> Result<(), String> {
+        let mut calls = self.verified_call_sites.clone();
+        for (caller, with_sums) in self.call_sites_with_sums.iter().filter(|_| sums_wrap) {
+            if let Some(calls) = calls.get_mut(caller) {
+                calls.retain(|call| !with_sums.contains(call));
+            }
+        }
         lowered.mark_proven_safe_workspace(
             &self.verified_total_routines,
             &self.verified_guarded_routines,
-            &self.verified_call_sites,
+            &calls,
         );
         for (theorem, routine) in lowered.theorems_relied_on() {
             let is_accepted = self
@@ -365,6 +378,7 @@ pub fn check(
         verified_total_routines: BTreeMap::new(),
         verified_guarded_routines: BTreeMap::new(),
         verified_call_sites: BTreeMap::new(),
+        call_sites_with_sums: BTreeMap::new(),
         trusted_asm_contracts: input.trusted_asm_contracts.clone(),
     };
     for (_, file, e) in &input.errors {

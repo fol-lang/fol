@@ -1,6 +1,7 @@
 //! Proves at every call that the `req` of the callee holds, and collects the
 //! calls that a release build may send to a copy without checks.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use fol_kernel::{BinderInfo, ExprId, ExprKind, NameId};
@@ -80,7 +81,6 @@ pub(super) fn verify_call_site_reqs(
     }
 
     let proved = proved_specs(session, out);
-    let has_assumed = specs.values().any(|spec| !proved.contains(spec));
     let entry_pkg = ws.entry_package();
     for (routine, rule) in entry_pkg.logic.iter().flat_map(rules_that_call) {
         if let Some(callee) = callees.get(&routine) {
@@ -118,22 +118,25 @@ pub(super) fn verify_call_site_reqs(
         let has_contract = contracts.contains_key(caller_path.as_str());
         let is_proved = !has_contract || out.verified_guarded_routines.contains_key(&caller_path);
         let is_kept = is_proved && paths[&caller_path] == 1;
-        let caller = Caller {
+        let mut caller = Caller {
             ws,
             cfg: CallerCfgInfo::build(caller),
             premise,
             specs: &specs,
             proved: &proved,
             records: records_of(&mut session.engine, ws, caller),
+            shown: BTreeMap::new(),
+            has_left_out: Cell::new(false),
         };
         let mut open = Vec::new();
-        for site in sites {
+        for site in caller.cfg.in_order(sites) {
             let callee = &callees[&site.callee];
-            let mut prove =
-                |wanted| prove_call(&mut session.engine, &site, callee, &caller, wanted);
-            match prove(Wanted::Proved) {
-                Ok(()) => keep_call(out, &caller_path, callee, &site, is_kept),
-                Err(_) if has_assumed && prove(Wanted::Kept).is_ok() => {}
+            let shown = show_call(&mut session.engine, &site, callee, &caller);
+            let wanted = shown.as_ref().map_or(Wanted::Kept, |wanted| *wanted);
+            caller.shown.insert(site.instr, wanted);
+            match shown {
+                Ok(Wanted::Kept) => {}
+                Ok(wanted) => keep_call(out, &caller_path, callee, &site, is_kept, wanted),
                 Err(goal) => open.push((site, goal)),
             }
         }
@@ -157,13 +160,34 @@ pub(super) fn verify_call_site_reqs(
                 && prove_call(engine, &site, callee, &caller, Wanted::Broken).is_err()
             {
                 let is_kept = is_kept && !proof.is_assumed;
-                keep_call(out, &caller_path, callee, &site, is_kept);
+                keep_call(out, &caller_path, callee, &site, is_kept, Wanted::Proved);
                 continue;
             }
             let error = unproved_call(&caller_path, callee, &goal);
             report(out, input, &caller_file, callee, error);
         }
     }
+}
+
+/// The least that shows the `req` of the callee at a call, or the goal that is left.
+fn show_call(
+    e: &mut Engine,
+    site: &CallSite,
+    callee: &CalleeReqInfo,
+    caller: &Caller<'_>,
+) -> Result<Wanted, String> {
+    let mut left = String::new();
+    for wanted in [Wanted::Proved, Wanted::WithSums, Wanted::Kept] {
+        caller.has_left_out.set(false);
+        match prove_call(e, site, callee, caller, wanted) {
+            Ok(()) => return Ok(wanted),
+            Err(goal) => left = goal,
+        }
+        if !caller.has_left_out.get() {
+            break;
+        }
+    }
+    Err(left)
 }
 
 /// Notes that a call may run without checks.
@@ -173,10 +197,15 @@ fn keep_call(
     callee: &CalleeReqInfo,
     site: &CallSite,
     is_kept: bool,
+    wanted: Wanted,
 ) {
     if callee.is_verified_guarded && is_kept && site.is_direct {
         let calls = out.verified_call_sites.entry(caller.to_string());
         calls.or_default().insert(site.instr);
+        if wanted == Wanted::WithSums {
+            let calls = out.call_sites_with_sums.entry(caller.to_string());
+            calls.or_default().insert(site.instr);
+        }
     }
 }
 
@@ -262,6 +291,10 @@ struct Caller<'a> {
     premise: Option<NameId>,
     specs: &'a Specs,
     proved: &'a BTreeSet<NameId>,
+    /// How the calls before were shown.
+    shown: BTreeMap<LoweredInstrId, Wanted>,
+    /// Whether the last attempt went without something that may hold.
+    has_left_out: Cell<bool>,
     /// Its locals that hold records.
     records: BTreeMap<LoweredLocalId, Record>,
 }
@@ -806,6 +839,12 @@ impl<'a> CallerCfgInfo<'a> {
         param.map_or(ArgKind::Other, ArgKind::Param)
     }
 
+    fn is_literal(&self, local: LoweredLocalId, at: Place) -> bool {
+        let value = self.only_change(local, at);
+        let value = value.and_then(|change| self.instr_at(change));
+        matches!(value, Some(LoweredInstrKind::Const(_)))
+    }
+
     fn is_constant(&self, local: LoweredLocalId, at: Place) -> bool {
         let Some(change) = self.only_change(local, at) else {
             return false;
@@ -843,6 +882,19 @@ impl<'a> CallerCfgInfo<'a> {
         };
         let is_field = matches!(self.instr(id), Some(LoweredInstrKind::FieldAccess { .. }));
         is_field.then(|| Place::new(block, id))
+    }
+
+    /// The calls with each after those that are passed on every way to it.
+    fn in_order(&self, mut sites: Vec<CallSite>) -> Vec<CallSite> {
+        let depth = |mut block| {
+            let mut depth = 0;
+            while let Some(&above) = self.idom.get(&block) {
+                (block, depth) = (above, depth + 1);
+            }
+            depth
+        };
+        sites.sort_by_key(|site| depth(site.block));
+        sites
     }
 
     /// Whether nothing between a read and the call changes what was read. What
@@ -993,13 +1045,17 @@ impl<'a> TermBuilder<'a> {
             LoweredInstrKind::LoadGlobal { global } => self.types.constant(*global).map(number),
             LoweredInstrKind::Const(LoweredOperand::Bool(b)) => Some(term(TermKind::Bool(*b))),
             LoweredInstrKind::BinaryOp { op, left, right } => {
-                let op = map_bin_op(*op).filter(|_| !is_arith(*op) || self.is_guard)?;
+                let op = map_bin_op(*op)
+                    .filter(|_| !is_arith(*op) || self.is_guard && self.types.counts_sums())?;
                 let left = self.term_for_local(*left, change, depth)?;
                 let right = self.term_for_local(*right, change, depth)?;
                 Some(binary(op, left, right))
             }
             LoweredInstrKind::UnaryOp { op, operand } => {
-                let operand = self.term_for_local(*operand, change, depth)?;
+                let is_exact = *op == LoweredUnaryOp::Not
+                    || cfg.is_literal(*operand, change)
+                    || self.types.counts_sums();
+                let operand = is_exact.then(|| self.term_for_local(*operand, change, depth))??;
                 Some(unary(map_un_op(*op), operand))
             }
             LoweredInstrKind::ConstructRecord { fields, .. } => {
@@ -1045,13 +1101,20 @@ impl<'a> TermBuilder<'a> {
 struct LocalTypes<'a> {
     caller: &'a Caller<'a>,
     ints: Vec<(IntWidth, ExprId)>,
+    wanted: Wanted,
     boolean: ExprId,
     /// Those that the callee gives to its arguments and what they are copies of.
     of_args: BTreeMap<LoweredLocalId, ExprId>,
 }
 
 impl<'a> LocalTypes<'a> {
-    fn new(e: &mut Engine, caller: &'a Caller<'a>, site: &CallSite, params: &[ExprId]) -> Self {
+    fn new(
+        e: &mut Engine,
+        caller: &'a Caller<'a>,
+        site: &CallSite,
+        params: &[ExprId],
+        wanted: Wanted,
+    ) -> Self {
         let ints = crate::widths::all().into_iter().map(|width| {
             let name = e.k.store.name(width.kernel);
             (width.int, e.k.store.mk_const(name, &[]))
@@ -1068,9 +1131,19 @@ impl<'a> LocalTypes<'a> {
         Self {
             caller,
             ints,
+            wanted,
             boolean: e.cnst(e.n.bool_, &[]),
             of_args,
         }
+    }
+
+    /// Whether a sum, a difference or a product counts as the exact number.
+    fn counts_sums(&self) -> bool {
+        let is_exact = self.wanted != Wanted::Proved;
+        self.caller
+            .has_left_out
+            .set(self.caller.has_left_out.get() || !is_exact);
+        is_exact
     }
 
     /// The number that a global constant is.
@@ -1177,10 +1250,12 @@ fn map_un_op(op: LoweredUnaryOp) -> UnOp {
 }
 
 /// What is to be shown about the `req` of a callee at a call.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
 enum Wanted {
     /// It holds, without an axiom.
     Proved,
+    /// It holds if no sum, difference or product before the call wraps.
+    WithSums,
     /// It holds if the axioms do.
     Kept,
     Broken,
@@ -1269,7 +1344,7 @@ fn facts_of(
                 seen.map(|other| binary(BinOp::Eq, value, other))
             }
             Some(LoweredInstrKind::BinaryOp { op, left, right }) => {
-                let op = map_bin_op(*op).filter(|_| is_arith(*op));
+                let op = map_bin_op(*op).filter(|_| is_arith(*op) && types.counts_sums());
                 let left = builder.term_for_local(*left, made, 0);
                 let right = builder.term_for_local(*right, made, 0);
                 let parts = op.zip(left.zip(right));
@@ -1320,13 +1395,13 @@ fn prove_call_inner(
     }
 
     let mut free: BTreeSet<LoweredLocalId> = BTreeSet::new();
-    let types = LocalTypes::new(e, caller, site, &params);
+    let types = LocalTypes::new(e, caller, site, &params, wanted);
     let (arg_terms, named) = args_of(&site.args, site.place(), site, &types)
         .ok_or_else(|| "an argument without a type".to_string())?;
     free.extend(named);
     let mut guards = guards_of(site, &types, &mut free);
     guards.extend(facts_of(site, &types, &mut free));
-    let promises = promises_of(site, &types, wanted, &mut free);
+    let promises = promises_of(site, &types, &mut free);
 
     // The terms name only locals and what the prelude has.
     let mut sc = Scope::new(&[]);
@@ -1380,7 +1455,10 @@ fn prove_call_inner(
         }
     }
     for promise in &promises {
-        hyps.extend(promised(e, &mut sc, promise, &known));
+        match promised(e, &mut sc, promise, &known) {
+            Some(promise) => hyps.push(promise),
+            None => caller.has_left_out.set(true),
+        }
     }
     let premises = caller
         .premise
@@ -1399,7 +1477,7 @@ fn prove_call_inner(
     let mut left = Err(String::new());
     for req in req_props {
         let req = match wanted {
-            Wanted::Proved | Wanted::Kept => req,
+            Wanted::Proved | Wanted::WithSums | Wanted::Kept => req,
             Wanted::Broken => e.mk_not(req),
         };
         let goal = e.new_goal(sc.clone(), req);
@@ -1438,18 +1516,24 @@ struct Promise {
     spec: NameId,
     args: Vec<Term>,
     result: LoweredLocalId,
+    /// Whether the call is known to have kept the `req`.
+    is_kept: bool,
 }
 
 /// The calls that gave the free locals their values, and those before them.
 fn promises_of(
     site: &CallSite,
     types: &LocalTypes,
-    wanted: Wanted,
     free: &mut BTreeSet<LoweredLocalId>,
 ) -> Vec<Promise> {
     const MOST: usize = 16;
     let Caller {
-        cfg, specs, proved, ..
+        cfg,
+        specs,
+        proved,
+        shown,
+        has_left_out,
+        ..
     } = types.caller;
     let mut promises = Vec::new();
     let mut open: Vec<LoweredLocalId> = free.iter().copied().collect();
@@ -1466,14 +1550,24 @@ fn promises_of(
             continue;
         };
         let spec = specs.get(callee);
-        let Some(&spec) = spec.filter(|spec| wanted != Wanted::Proved || proved.contains(spec))
-        else {
+        let Some(&spec) = spec else {
             continue;
         };
+        if types.wanted < Wanted::Kept && !proved.contains(&spec) {
+            has_left_out.set(true);
+            continue;
+        }
+        let shown = call.instr.and_then(|instr| shown.get(&instr));
+        let is_kept = types.wanted >= Wanted::Kept || shown.is_some_and(|by| *by <= types.wanted);
         if let Some((args, named)) = args_of(args, call, site, types) {
             open.extend(named.iter().filter(|&local| !free.contains(local)));
             free.extend(named);
-            promises.push(Promise { spec, args, result });
+            promises.push(Promise {
+                spec,
+                args,
+                result,
+                is_kept,
+            });
         }
     }
     promises
@@ -1490,6 +1584,7 @@ fn promised(
     let mut args = promise.args.iter();
     while let ExprKind::Pi(_, bi, d, b) = e.k.store.kind(ty) {
         if is_premise(e, d, b) {
+            promise.is_kept.then_some(())?;
             ty = b;
             continue;
         }

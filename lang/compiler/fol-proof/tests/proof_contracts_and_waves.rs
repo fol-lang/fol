@@ -297,7 +297,7 @@ pro[] main(): int = {
 
     // 2. Apply release proof optimization: the verified clones run unchecked, the
     //    exported routines stay checked, and verified callers call the clones.
-    out.remove_checks(&mut lowered).expect("proofs");
+    out.remove_checks(&mut lowered, false).expect("proofs");
     let routines = &lowered.entry_package().routine_decls;
     let named = |name: &str| {
         let found = routines.values().find(|it| it.name == name);
