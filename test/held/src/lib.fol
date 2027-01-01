@@ -1,0 +1,112 @@
+use std: pkg = {"std"};
+
+typ Counter: rec = { value: int };
+typ Note: rec = { count: int, text: str };
+
+pro[] emit(line: chn[tx, int], by: int): non = {
+    var sent: err[int] = 10 / by | line;
+    return;
+};
+
+pro[exp] relay(by: int): int = {
+    var channel: chn[int];
+    [>]emit(channel[tx], by);
+    var[mut] total: int = 0;
+    for (value in channel[rx]) { total = total + value; };
+    return total;
+};
+
+pro[] emit_one(line: chn[tx, int], by: int): int = {
+    var sent: err[int] = 10 / by | line;
+    return 1;
+};
+
+pro[exp] single(by: int): int = {
+    var channel: chn[int];
+    var pending = emit_one(channel[tx], by) | async;
+    var got: opt[int] = channel[rx];
+    when (got) { on(value) { return value; } * { return 77; } };
+    return 0;
+};
+
+pro[] worker(state: mux[Counter], by: int): int = {
+    var[mut, bor] guard: Counter = ([bor]state).lock();
+    guard.value = guard.value + 100 / by;
+    return guard.value;
+};
+
+pro[] coordinate(state: mux[Counter], by: int): int = {
+    var first = worker(state, by) | async;
+    var second = worker(state, 1) | async;
+    var b: int = second | await;
+    var a: int = first | await;
+    return a + b;
+};
+
+pro[exp] tally(by: int): int = {
+    var counter: Counter = { value = 1 };
+    return coordinate([mov]counter, by);
+};
+
+pro[] eat(source: chn[rx, int], by: int): int = {
+    var got: opt[int] = source[rx];
+    return got[] / by;
+};
+
+pro[exp] refuse(by: int): int = {
+    var channel: chn[int];
+    var line: chn[tx, int] = channel[tx];
+    var receiver: chn[rx, int] = channel[rx];
+    var pending = eat([mov]receiver, by) | async;
+    var first: err[int] = 5 | line;
+    var[mut] tries: int = 0;
+    loop (tries < 1000) {
+        std::time::sleep_ms(10);
+        var again: err[int] = 6 | line;
+        when (again) { on(reason) { return 1; } * { } };
+        tries = tries + 1;
+    };
+    return 2;
+};
+
+fun[exp] weigh(text: str, by: int): int = {
+    return .len(text) / by;
+};
+
+fun[] join(note: Note, words: vec[str], by: int): int = {
+    var joined: str = note.text + words[0];
+    var measure: {fun (n: int): int} = fun(n: int)[joined[cln]]: int = {
+        var longer: str = joined + joined;
+        return .len(longer) / n;
+    };
+    return measure(by);
+};
+
+pro[] start_once(once: std::sync::Once, runs: std::sync::Counter, by: int): non = {
+    std::sync::once_call(once, pro()[runs[cpy], by[cpy]]: non = {
+        std::time::sleep_ms(50);
+        if (std::sync::next(runs) == 0) { std::sync::add(runs, 10 / by); };
+        return;
+    });
+    return;
+};
+
+pro[exp] begin(by: int): int = {
+    var once: std::sync::Once = std::sync::once_new();
+    var runs: std::sync::Counter = std::sync::counter(0);
+    [>]start_once(once, runs, by);
+    [>]start_once(once, runs, by);
+    std::time::sleep_ms(20);
+    start_once(once, runs, by);
+    if (std::sync::once_is_done(once) == false) { return 0; };
+    return std::sync::read(runs);
+};
+
+pro[exp] gather(text: str, by: int): int = {
+    var[mut] words: vec[str] = { text + "one", text + "two" };
+    var note: Note = { count = 2, text = text + "note" };
+    var total: int = join([cln]note, [cln]words, 1 + by * by);
+    when (by) { is(0) { return join([mov]note, [mov]words, by); } * { } };
+    words.insert_at(by, [mov]text);
+    return .len(words);
+};

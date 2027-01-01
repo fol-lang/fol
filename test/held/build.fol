@@ -1,0 +1,17 @@
+pro[] build(): non = {
+    var build = .build();
+    build.meta({ name = "held", version = "0.1.0", kind = "lib" });
+    build.add_dep({ alias = "std", source = "internal", target = "standard" });
+    var graph = build.graph();
+    var lib = graph.add_static_lib({ name = "held", root = "src/lib.fol", fol_model = "memo" });
+    lib.set_abi_version({ major = 1, minor = 0 });
+    lib.add_abi_export({ routine = "relay", symbol = "held_relay" });
+    lib.add_abi_export({ routine = "single", symbol = "held_single" });
+    lib.add_abi_export({ routine = "tally", symbol = "held_tally" });
+    lib.add_abi_export({ routine = "refuse", symbol = "held_refuse" });
+    lib.add_abi_export({ routine = "weigh", symbol = "held_weigh" });
+    lib.add_abi_export({ routine = "gather", symbol = "held_gather" });
+    lib.add_abi_export({ routine = "begin", symbol = "held_begin" });
+    graph.install(lib);
+    return;
+};

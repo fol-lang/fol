@@ -34,7 +34,12 @@ fn text_of(output: &Output) -> String {
 /// Builds an example for a target without a compiler of C, and gives the
 /// directory where it is installed.
 fn install(root: &Path, example: &str, target: &str, kind: &str) -> Result<PathBuf, String> {
-    copy_tree(&repo_root().join("examples").join(example), root);
+    let folder = if example == "held" {
+        "test"
+    } else {
+        "examples"
+    };
+    copy_tree(&repo_root().join(folder).join(example), root);
     let build = root.join("build.fol");
     let text = std::fs::read_to_string(&build).unwrap();
     assert!(text.contains("add_static_lib"), "{example}");
@@ -169,15 +174,20 @@ fn c_programs_use_libraries_on_windows() {
     // The first start makes the folder that the others share.
     std::fs::create_dir_all(fixture.path()).unwrap();
     wine(Path::new("wineboot")).output().unwrap();
-    each_example(|example, last_line| {
+    let check = |example: &str, last_line: &str| {
         let root = fixture.path().join(example);
         let prefix = install(&root, example, WINDOWS, "add_shared_lib").unwrap();
         // Windows finds the library beside the program.
         let program = prefix.join("bin/consumer.exe");
         let library = prefix.join(format!("lib/{example}.lib"));
-        let inputs = [library.to_str().unwrap(), "-static"];
+        let inputs = [library.to_str().unwrap(), "-static", "-lpsapi"];
         compile(&compiler, &prefix, &root, &inputs, &program);
         expect(wine(&program), last_line);
+    };
+    std::thread::scope(|scope| {
+        // Faults, locks and tasks inside a library.
+        scope.spawn(|| check("held", "all cleanup checks passed"));
+        each_example(check);
     });
 }
 
