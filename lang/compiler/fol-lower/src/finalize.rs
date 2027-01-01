@@ -11,6 +11,7 @@ use crate::{
         LoweredTerminator,
     },
     ids::{LoweredBlockId, LoweredInstrId, LoweredLocalId, LoweredRoutineId, LoweredTypeId},
+    keys::RoutineKey,
     payloads::{payload_origins, tested_origins, Origin},
     type_facts::{Fact, TypeFacts},
     types::{LoweredBuiltinType, LoweredRoutineType, LoweredType, LoweredTypeTable},
@@ -719,6 +720,7 @@ impl Inserter<'_> {
         let id = LoweredRoutineId(*self.next_routine_index);
         *self.next_routine_index += 1;
         let mut routine = LoweredRoutine::new(id, format!("__release_{}", id.0), LoweredBlockId(0));
+        routine.key = Some(RoutineKey::Release(resolved));
         routine.source_unit_id = source_unit_id;
         routine.signature = Some(self.table.intern(LoweredType::Routine(LoweredRoutineType {
             params: vec![type_id],

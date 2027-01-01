@@ -86,8 +86,10 @@ pub(crate) fn lower_routine_bodies<'a>(
                 let package = packages
                     .get_mut(owner)
                     .expect("the package was found before");
+                let owner = routine.id;
                 package.routine_decls.insert(routine.id, routine);
-                for closure in closures {
+                for (number, mut closure) in closures.into_iter().enumerate() {
+                    closure.key = Some(crate::RoutineKey::Inner(owner, number));
                     package.routines.push(closure.id);
                     package.routine_decls.insert(closure.id, closure);
                 }

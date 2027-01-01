@@ -753,6 +753,7 @@ impl LoweredWorkspace {
             clone.id = clone_id;
             clone.name = format!("{}__fol_verified", clone.name);
             clone.symbol_id = None;
+            clone.key = None;
             Self::populate_proven_safe_instrs(&mut clone, &verified_guarded[path]);
             if let Some(pkg) = self.packages.get_mut(pkg_id) {
                 pkg.routine_decls.insert(clone_id, clone);
@@ -852,6 +853,7 @@ impl LoweredWorkspace {
                 fb.id = fb_id;
                 fb.name = format!("{}__fol_verify_fallback", fb.name);
                 fb.symbol_id = None;
+                fb.key = None;
                 fb.asm_spec = None;
                 pkg.routine_decls.insert(fb_id, fb);
                 pairs.push((pkg_id.clone(), asm_id, fb_id));

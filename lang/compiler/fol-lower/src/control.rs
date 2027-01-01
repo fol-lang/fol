@@ -2,6 +2,7 @@ use crate::ids::{
     IdTable, LoweredBlockId, LoweredGlobalId, LoweredInstrId, LoweredLocalId, LoweredRoutineId,
     LoweredTypeId,
 };
+use crate::keys::RoutineKey;
 use fol_intrinsics::IntrinsicId;
 use fol_parser::ast::{Promise, SyntaxOrigin};
 use fol_resolver::{PackageIdentity, SourceUnitId, SymbolId};
@@ -824,6 +825,8 @@ pub struct LoweredRoutine {
     pub body_left_out: bool,
     /// Where the routine is declared.
     pub declared_at: Option<fol_parser::ast::SyntaxOrigin>,
+    /// What the routine is, or nothing for a copy made for a proof.
+    pub key: Option<RoutineKey>,
     recoverable_locals: RecoverableLocals,
 }
 
@@ -883,6 +886,7 @@ impl LoweredRoutine {
             promises: BTreeSet::new(),
             body_left_out: false,
             declared_at: None,
+            key: None,
             recoverable_locals: RecoverableLocals::default(),
         }
     }

@@ -9,6 +9,7 @@ mod errors;
 pub mod exprs;
 mod finalize;
 pub mod ids;
+mod keys;
 pub mod model;
 mod mono;
 pub mod opt;
@@ -33,6 +34,7 @@ pub use ids::{
     IdTable, LoweredBlockId, LoweredGlobalId, LoweredInstrId, LoweredLocalId, LoweredPackageId,
     LoweredRoutineId, LoweredTypeId,
 };
+pub use keys::RoutineKey;
 pub use model::{
     LoweredConformance, LoweredEntryCandidate, LoweredExportMount, LoweredFieldLayout,
     LoweredGenericType, LoweredGlobal, LoweredGlobalInit, LoweredLogic, LoweredLogicImport,

@@ -383,6 +383,7 @@ pub fn lower_routine_decl(
         crate::LoweredBlockId(0),
     );
     *next_routine_index += 1;
+    routine.key = Some(crate::RoutineKey::Declared(routine.id));
     routine.symbol_id = Some(symbol_id);
     routine.source_unit_id = Some(source_unit_id);
     routine.signature = Some(signature);
