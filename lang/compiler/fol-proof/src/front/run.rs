@@ -667,6 +667,15 @@ pub fn check(
         true,
     );
     flush(&mut session, reflector.as_mut(), &mut out, true);
+    for contract in &input.contracts {
+        let path = format!("{}::spec", contract.routine);
+        let axioms = session.axioms_of_memoized(&path, &mut axiom_memo);
+        let mut verdicts = out.verdicts.iter_mut();
+        let verdict = verdicts.find(|verdict| verdict.path == path && verdict.accepted);
+        if let (Some(verdict), Some(axioms)) = (verdict, axioms) {
+            verdict.axioms = axioms;
+        }
+    }
     if std::env::var_os("FOL_NO_COUNTEREXAMPLE").is_none() {
         if let Some(r) = reflector.as_mut() {
             for diag in &mut out.diagnostics {
