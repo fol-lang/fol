@@ -208,7 +208,7 @@ no status, which sets three limits:
 | `share/fol/abi/<name>.folabi.json` | the tools that compare interfaces |
 | `share/fol/abi/<name>.symbols` | the list of exported symbols |
 
-Libraries for C are built for these systems:
+FOL can build these libraries for C:
 
 | OS | Architecture | Static | Shared |
 |---|---|---|---|
@@ -216,11 +216,16 @@ Libraries for C are built for these systems:
 | Linux | ARM64 | `.a` | `.so` |
 | Linux | RISC-V 64 | `.a` | `.so` |
 | Windows | x86-64 | no | [`.dll` and `.lib`](#libraries-for-windows-x86-64) |
+| WASI, or a web page | WebAssembly (`wasm32`, `wasm64`) | no | no |
 
 A `.so` is linked with a C compiler for its architecture and libc. The other
 files need none. There are no libraries for macOS, nor for Windows on ARM64. For
 a board without an OS, see
 [static libraries for Cortex-M](../055_build/200_graph_api.md#graphadd_static_lib).
+
+WebAssembly has no libraries for C. A program for it offers routines
+[to JavaScript](../055_build/700_cross_compilation.md#calling-routines-from-javascript)
+instead.
 
 On Linux a shared library with an ABI version is installed as
 `lib<name>.so.<major>.<minor>`. The names `lib<name>.so.<major>`, which programs

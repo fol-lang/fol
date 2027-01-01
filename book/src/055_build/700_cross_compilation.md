@@ -15,7 +15,7 @@ outside linker it also links:
 
 - programs for Linux with glibc, on x86-64, ARM64 and RISC-V 64
 - programs and shared libraries for Windows, on x86-64
-- WebAssembly programs
+- programs for WebAssembly (`wasm32`, `wasm64`), which run under WASI or in a web page
 - board images for Cortex-M and RISC-V 64, and the Cortex-M static library
 
 Other programs for Linux are linked with the target's C compiler driver. No Rust toolchain

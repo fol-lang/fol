@@ -45,7 +45,8 @@ Format: `arch-os-env` triple. Examples:
 | `wasm32` | WASI, or a web page | WebAssembly, 32-bit addresses | |
 | `wasm64` | WASI, or a web page | WebAssembly, 64-bit addresses | |
 
-Accepted architectures: `x86_64`, `aarch64`, `riscv64`.
+Accepted architectures: `x86_64`, `aarch64`, `riscv64`, and WebAssembly, which is
+written `wasm32` or `wasm64` without a system or environment.
 Accepted operating systems: `linux`, `macos`, `windows`.
 Accepted environments: `gnu`, `musl`, `msvc`.
 
