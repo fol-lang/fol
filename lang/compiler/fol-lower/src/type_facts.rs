@@ -1,7 +1,7 @@
 //! Answers about types that are kept once they are found.
 
 use crate::LoweredTypeId;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering::Relaxed};
 
 /// A question about a type.
 #[derive(Debug, Clone, Copy)]
@@ -10,13 +10,14 @@ pub(crate) enum Fact {
     Moves = 1,
     Finalized = 2,
     Linear = 3,
+    GenericStructure = 4,
 }
 
 /// The known answers for the types of one table.
 #[derive(Debug, Default)]
 pub(crate) struct TypeFacts {
     /// Two bits for each fact: whether it is known, and its answer.
-    known: Vec<AtomicU8>,
+    known: Vec<AtomicU16>,
     used: AtomicBool,
 }
 
@@ -29,7 +30,7 @@ impl TypeFacts {
 
     /// Makes room for the answers of `count` types.
     pub(crate) fn grow(&mut self, count: usize) {
-        self.known.resize_with(count, AtomicU8::default);
+        self.known.resize_with(count, AtomicU16::default);
     }
 
     /// The answer for `id`, from `find` when it is not known.
@@ -37,13 +38,13 @@ impl TypeFacts {
         let Some(known) = self.known.get(id.0) else {
             return find();
         };
-        let shift = fact as u8 * 2;
+        let shift = fact as u16 * 2;
         match known.load(Relaxed) >> shift & 0b11 {
             0b01 => false,
             0b11 => true,
             _ => {
                 let answer = find();
-                known.fetch_or((0b01 | u8::from(answer) << 1) << shift, Relaxed);
+                known.fetch_or((0b01 | u16::from(answer) << 1) << shift, Relaxed);
                 self.used.store(true, Relaxed);
                 answer
             }

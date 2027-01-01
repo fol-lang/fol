@@ -349,6 +349,36 @@ pub struct LoweredPackage {
 }
 
 impl LoweredPackage {
+    fn copied(&self) -> Self {
+        const LEAST_INSTRUCTIONS: usize = 4_000;
+        let routine_decls = fol_stack::map_weighed(
+            self.routine_decls.iter().collect(),
+            LEAST_INSTRUCTIONS,
+            |(_, routine)| 1 + routine.instructions.len(),
+            |(id, routine)| (*id, routine.clone()),
+        );
+        Self {
+            id: self.id,
+            identity: self.identity.clone(),
+            globals: self.globals.clone(),
+            routines: self.routines.clone(),
+            types: self.types.clone(),
+            exports: self.exports.clone(),
+            source_units: self.source_units.clone(),
+            symbol_ownership: self.symbol_ownership.clone(),
+            checked_type_map: self.checked_type_map.clone(),
+            routine_signatures: self.routine_signatures.clone(),
+            standards: self.standards.clone(),
+            conformances: self.conformances.clone(),
+            type_decls: self.type_decls.clone(),
+            global_decls: self.global_decls.clone(),
+            routine_decls: routine_decls.into_iter().collect(),
+            logic: self.logic.clone(),
+            generic_types: self.generic_types.clone(),
+            generic_routines: self.generic_routines.clone(),
+        }
+    }
+
     pub fn new(id: LoweredPackageId, identity: PackageIdentity) -> Self {
         Self {
             id,
@@ -496,17 +526,27 @@ impl LoweredWorkspace {
         &self.entry_candidates
     }
 
-    pub fn with_entry_candidates(&self, entry_candidates: Vec<LoweredEntryCandidate>) -> Self {
+    pub fn with_entry_candidates(mut self, entry_candidates: Vec<LoweredEntryCandidate>) -> Self {
+        self.entry_candidates = entry_candidates;
+        self
+    }
+
+    /// A copy whose routines are copied on several threads.
+    pub fn copied(&self) -> Self {
         Self {
             entry_identity: self.entry_identity.clone(),
-            packages: self.packages.clone(),
-            entry_candidates,
+            packages: self
+                .packages
+                .iter()
+                .map(|(identity, package)| (identity.clone(), package.copied()))
+                .collect(),
+            entry_candidates: self.entry_candidates.clone(),
             type_table: self.type_table.clone(),
             source_map: self.source_map.clone(),
             recoverable_abi: self.recoverable_abi.clone(),
             pointer_width: self.pointer_width,
             foreign_record_decls: self.foreign_record_decls.clone(),
-            copy_cache: LoweredCopyCache::default(),
+            copy_cache: self.copy_cache.clone(),
         }
     }
 

@@ -213,7 +213,7 @@ fn emit_module(
     let mut workspace = plan
         .monomorphized_workspace
         .clone()
-        .unwrap_or_else(|| session.workspace().clone());
+        .unwrap_or_else(|| session.workspace().copied());
     let mut opt_plan = plan.clone();
     opt_plan.monomorphized_workspace = None;
     let opt_hints =

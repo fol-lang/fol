@@ -60,23 +60,48 @@ pub(crate) struct ActiveDeferScope {
     pub statement_from: usize,
 }
 
+/// What bodies need to know of the declarations of one package.
+#[derive(Debug, Default)]
+struct PackageDecls {
+    globals: BTreeMap<SymbolId, LoweredGlobalId>,
+    const_ints: BTreeMap<SymbolId, i64>,
+    routines: BTreeMap<SymbolId, LoweredRoutineId>,
+    headers: BTreeMap<LoweredRoutineId, RoutineHeader>,
+    param_defaults: BTreeMap<LoweredRoutineId, RoutineDefaultLowering>,
+    entry_variants: BTreeMap<SymbolId, BTreeMap<String, EntryVariantLowering>>,
+    entry_runtime_types: BTreeMap<SymbolId, LoweredTypeId>,
+    alias_targets: BTreeMap<SymbolId, LoweredTypeId>,
+    record_fields: BTreeMap<SymbolId, BTreeMap<String, LoweredTypeId>>,
+    record_runtime_types: BTreeMap<SymbolId, LoweredTypeId>,
+}
+
+#[derive(Debug)]
+struct RoutineHeader {
+    param_types: Vec<LoweredTypeId>,
+    param_names: Vec<String>,
+    has_receiver: bool,
+}
+
+impl RoutineHeader {
+    fn of(routine: &LoweredRoutine) -> Self {
+        let params = || {
+            let ids = routine.params.iter();
+            ids.filter_map(|param| routine.locals.get(*param))
+        };
+        Self {
+            param_types: params().filter_map(|local| local.type_id).collect(),
+            param_names: params().filter_map(|local| local.name.clone()).collect(),
+            has_receiver: routine.receiver_type.is_some(),
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct WorkspaceDeclIndex<'a> {
     typed_packages: BTreeMap<PackageIdentity, &'a fol_typecheck::TypedPackage>,
-    globals: BTreeMap<(PackageIdentity, SymbolId), LoweredGlobalId>,
-    global_const_ints: BTreeMap<(PackageIdentity, SymbolId), i64>,
-    routines: BTreeMap<(PackageIdentity, SymbolId), LoweredRoutineId>,
-    routine_params: BTreeMap<(PackageIdentity, LoweredRoutineId), Vec<LoweredTypeId>>,
-    routine_param_names: BTreeMap<(PackageIdentity, LoweredRoutineId), Vec<String>>,
-    routine_param_defaults: BTreeMap<(PackageIdentity, LoweredRoutineId), RoutineDefaultLowering>,
-    routine_has_receiver: BTreeMap<(PackageIdentity, LoweredRoutineId), bool>,
-    entry_variants: BTreeMap<(PackageIdentity, SymbolId, String), EntryVariantLowering>,
-    entry_runtime_types: BTreeMap<(PackageIdentity, SymbolId), LoweredTypeId>,
-    alias_targets: BTreeMap<(PackageIdentity, SymbolId), LoweredTypeId>,
-    record_fields: BTreeMap<(PackageIdentity, SymbolId, String), LoweredTypeId>,
-    record_runtime_types: BTreeMap<(PackageIdentity, SymbolId), LoweredTypeId>,
-    needs_releases: std::cell::OnceCell<bool>,
-    release_owners: std::cell::RefCell<BTreeMap<LoweredTypeId, bool>>,
+    packages: BTreeMap<PackageIdentity, PackageDecls>,
+    needs_releases: std::sync::OnceLock<bool>,
+    release_owners: std::sync::RwLock<BTreeMap<LoweredTypeId, bool>>,
 }
 
 impl<'a> WorkspaceDeclIndex<'a> {
@@ -100,6 +125,7 @@ impl<'a> WorkspaceDeclIndex<'a> {
 
     fn populate_global_const_ints(&mut self, packages: &BTreeMap<PackageIdentity, LoweredPackage>) {
         for (identity, package) in packages {
+            let decls = self.packages.entry(identity.clone()).or_default();
             for global in package.global_decls.values() {
                 if global.mutable {
                     continue;
@@ -108,8 +134,7 @@ impl<'a> WorkspaceDeclIndex<'a> {
                 if let Some(value) =
                     Self::resolve_global_const_int(packages, identity, global.symbol_id, &mut seen)
                 {
-                    self.global_const_ints
-                        .insert((identity.clone(), global.symbol_id), value);
+                    decls.const_ints.insert(global.symbol_id, value);
                 }
             }
         }
@@ -150,41 +175,8 @@ impl<'a> WorkspaceDeclIndex<'a> {
     pub(crate) fn build(workspace: &crate::LoweredWorkspace) -> Self {
         let mut index = Self::default();
         for package in workspace.packages() {
-            for global in package.global_decls.values() {
-                index
-                    .globals
-                    .insert((package.identity.clone(), global.symbol_id), global.id);
-            }
-            for routine in package.routine_decls.values() {
-                if let Some(symbol_id) = routine.symbol_id {
-                    index
-                        .routines
-                        .insert((package.identity.clone(), symbol_id), routine.id);
-                }
-                let params = routine
-                    .params
-                    .iter()
-                    .filter_map(|param| routine.locals.get(*param).and_then(|local| local.type_id))
-                    .collect::<Vec<_>>();
-                let param_names = routine
-                    .params
-                    .iter()
-                    .filter_map(|param| {
-                        routine
-                            .locals
-                            .get(*param)
-                            .and_then(|local| local.name.clone())
-                    })
-                    .collect::<Vec<_>>();
-                let routine_key = (package.identity.clone(), routine.id);
-                index.routine_params.insert(routine_key.clone(), params);
-                index
-                    .routine_param_names
-                    .insert(routine_key.clone(), param_names);
-                index
-                    .routine_has_receiver
-                    .insert(routine_key, routine.receiver_type.is_some());
-            }
+            let decls = PackageDecls::of_values(package);
+            index.packages.insert(package.identity.clone(), decls);
         }
         index
     }
@@ -194,87 +186,63 @@ impl<'a> WorkspaceDeclIndex<'a> {
         typed_package: &fol_typecheck::TypedPackage,
         package: &LoweredPackage,
     ) {
-        for global in package.global_decls.values() {
-            self.globals
-                .insert((package.identity.clone(), global.symbol_id), global.id);
-        }
+        let mut decls = PackageDecls::of_values(package);
+        let program = &typed_package.program;
         for routine in package.routine_decls.values() {
-            if let Some(symbol_id) = routine.symbol_id {
-                self.routines
-                    .insert((package.identity.clone(), symbol_id), routine.id);
-                if let Some(typed_symbol) = typed_package.program.typed_symbol(symbol_id) {
-                    if let Some(fol_typecheck::CheckedType::Routine(signature)) = typed_symbol
-                        .declared_type
-                        .and_then(|type_id| typed_package.program.type_table().get(type_id))
-                    {
-                        let mut defaults = typed_symbol.param_defaults.clone();
-                        let mut variadic_index = signature.variadic_index;
-                        if typed_symbol.receiver_type.is_some() {
-                            defaults.insert(0, None);
-                            variadic_index = variadic_index.map(|index| index + 1);
-                        }
-                        self.routine_param_defaults.insert(
-                            (package.identity.clone(), routine.id),
-                            RoutineDefaultLowering {
-                                package_identity: package.identity.clone(),
-                                source_unit_id: typed_symbol.source_unit_id,
-                                scope_id: typed_symbol.scope_id,
-                                defaults,
-                                variadic_index,
-                            },
-                        );
-                    }
-                }
+            let Some(typed_symbol) = routine.symbol_id.and_then(|id| program.typed_symbol(id))
+            else {
+                continue;
+            };
+            let declared = typed_symbol.declared_type;
+            let Some(fol_typecheck::CheckedType::Routine(signature)) =
+                declared.and_then(|type_id| program.type_table().get(type_id))
+            else {
+                continue;
+            };
+            let mut defaults = typed_symbol.param_defaults.clone();
+            let mut variadic_index = signature.variadic_index;
+            if typed_symbol.receiver_type.is_some() {
+                defaults.insert(0, None);
+                variadic_index = variadic_index.map(|index| index + 1);
             }
-            let params = routine
-                .params
-                .iter()
-                .filter_map(|param| routine.locals.get(*param).and_then(|local| local.type_id))
-                .collect::<Vec<_>>();
-            let param_names = routine
-                .params
-                .iter()
-                .filter_map(|param| {
-                    routine
-                        .locals
-                        .get(*param)
-                        .and_then(|local| local.name.clone())
-                })
-                .collect::<Vec<_>>();
-            let routine_key = (package.identity.clone(), routine.id);
-            self.routine_params.insert(routine_key.clone(), params);
-            self.routine_param_names
-                .insert(routine_key.clone(), param_names);
-            self.routine_has_receiver
-                .insert(routine_key, routine.receiver_type.is_some());
+            decls.param_defaults.insert(
+                routine.id,
+                RoutineDefaultLowering {
+                    package_identity: package.identity.clone(),
+                    source_unit_id: typed_symbol.source_unit_id,
+                    scope_id: typed_symbol.scope_id,
+                    defaults,
+                    variadic_index,
+                },
+            );
         }
-        self.extend_entry_variants(typed_package, package);
+        decls.extend_entry_variants(typed_package, package);
         for (symbol_id, type_decl) in &package.type_decls {
+            let runtime_type = type_decl.runtime_type;
             match &type_decl.kind {
                 crate::LoweredTypeDeclKind::Record { fields } => {
-                    self.record_runtime_types.insert(
-                        (package.identity.clone(), *symbol_id),
-                        type_decl.runtime_type,
-                    );
-                    for field in fields {
-                        self.record_fields.insert(
-                            (package.identity.clone(), *symbol_id, field.name.clone()),
-                            field.type_id,
-                        );
-                    }
+                    decls.record_runtime_types.insert(*symbol_id, runtime_type);
+                    let fields = fields.iter();
+                    let fields = fields.map(|field| (field.name.clone(), field.type_id));
+                    decls.record_fields.insert(*symbol_id, fields.collect());
                 }
                 crate::LoweredTypeDeclKind::Entry { .. } => {
-                    self.entry_runtime_types.insert(
-                        (package.identity.clone(), *symbol_id),
-                        type_decl.runtime_type,
-                    );
+                    decls.entry_runtime_types.insert(*symbol_id, runtime_type);
                 }
                 crate::LoweredTypeDeclKind::Alias { target_type } => {
-                    self.alias_targets
-                        .insert((package.identity.clone(), *symbol_id), *target_type);
+                    decls.alias_targets.insert(*symbol_id, *target_type);
                 }
             }
         }
+        self.packages.insert(package.identity.clone(), decls);
+    }
+
+    fn header(
+        &self,
+        identity: &PackageIdentity,
+        routine_id: LoweredRoutineId,
+    ) -> Option<&RoutineHeader> {
+        self.packages.get(identity)?.headers.get(&routine_id)
     }
 
     pub(crate) fn routine_has_receiver(
@@ -282,10 +250,8 @@ impl<'a> WorkspaceDeclIndex<'a> {
         identity: &PackageIdentity,
         routine_id: LoweredRoutineId,
     ) -> bool {
-        self.routine_has_receiver
-            .get(&(identity.clone(), routine_id))
-            .copied()
-            .unwrap_or(false)
+        self.header(identity, routine_id)
+            .is_some_and(|header| header.has_receiver)
     }
 
     pub(crate) fn global_id_for_symbol(
@@ -293,7 +259,8 @@ impl<'a> WorkspaceDeclIndex<'a> {
         identity: &PackageIdentity,
         symbol_id: SymbolId,
     ) -> Option<LoweredGlobalId> {
-        self.globals.get(&(identity.clone(), symbol_id)).copied()
+        let decls = self.packages.get(identity)?;
+        decls.globals.get(&symbol_id).copied()
     }
 
     pub(crate) fn global_const_int(
@@ -301,9 +268,8 @@ impl<'a> WorkspaceDeclIndex<'a> {
         identity: &PackageIdentity,
         symbol_id: SymbolId,
     ) -> Option<i64> {
-        self.global_const_ints
-            .get(&(identity.clone(), symbol_id))
-            .copied()
+        let decls = self.packages.get(identity)?;
+        decls.const_ints.get(&symbol_id).copied()
     }
 
     pub(crate) fn routine_id_for_symbol(
@@ -311,7 +277,8 @@ impl<'a> WorkspaceDeclIndex<'a> {
         identity: &PackageIdentity,
         symbol_id: SymbolId,
     ) -> Option<LoweredRoutineId> {
-        self.routines.get(&(identity.clone(), symbol_id)).copied()
+        let decls = self.packages.get(identity)?;
+        decls.routines.get(&symbol_id).copied()
     }
 
     pub(crate) fn routine_param_types(
@@ -319,9 +286,8 @@ impl<'a> WorkspaceDeclIndex<'a> {
         identity: &PackageIdentity,
         routine_id: LoweredRoutineId,
     ) -> Option<&[LoweredTypeId]> {
-        self.routine_params
-            .get(&(identity.clone(), routine_id))
-            .map(Vec::as_slice)
+        let header = self.header(identity, routine_id)?;
+        Some(&header.param_types)
     }
 
     pub(crate) fn routine_param_names(
@@ -329,9 +295,8 @@ impl<'a> WorkspaceDeclIndex<'a> {
         identity: &PackageIdentity,
         routine_id: LoweredRoutineId,
     ) -> Option<&[String]> {
-        self.routine_param_names
-            .get(&(identity.clone(), routine_id))
-            .map(Vec::as_slice)
+        let header = self.header(identity, routine_id)?;
+        Some(&header.param_names)
     }
 
     pub(crate) fn routine_param_defaults(
@@ -339,8 +304,7 @@ impl<'a> WorkspaceDeclIndex<'a> {
         identity: &PackageIdentity,
         routine_id: LoweredRoutineId,
     ) -> Option<&RoutineDefaultLowering> {
-        self.routine_param_defaults
-            .get(&(identity.clone(), routine_id))
+        self.packages.get(identity)?.param_defaults.get(&routine_id)
     }
 
     pub(crate) fn typed_package(
@@ -356,13 +320,13 @@ impl<'a> WorkspaceDeclIndex<'a> {
         symbol_id: SymbolId,
         variant: &str,
     ) -> Option<&EntryVariantLowering> {
-        self.entry_variants
-            .get(&(identity.clone(), symbol_id, variant.to_string()))
+        let decls = self.packages.get(identity)?;
+        decls.entry_variants.get(&symbol_id)?.get(variant)
     }
 
     pub(crate) fn is_entry_type(&self, identity: &PackageIdentity, symbol_id: SymbolId) -> bool {
-        self.entry_runtime_types
-            .contains_key(&(identity.clone(), symbol_id))
+        let decls = self.packages.get(identity);
+        decls.is_some_and(|decls| decls.entry_runtime_types.contains_key(&symbol_id))
     }
 
     /// The structural type behind a named type, or the type itself.
@@ -375,12 +339,12 @@ impl<'a> WorkspaceDeclIndex<'a> {
             package, symbol, ..
         }) = type_table.get(type_id)
         {
-            let key = (package.clone(), *symbol);
-            let target = self
-                .alias_targets
-                .get(&key)
-                .or_else(|| self.record_runtime_types.get(&key))
-                .or_else(|| self.entry_runtime_types.get(&key));
+            let target = self.packages.get(package).and_then(|decls| {
+                let aliased = decls.alias_targets.get(symbol);
+                aliased
+                    .or_else(|| decls.record_runtime_types.get(symbol))
+                    .or_else(|| decls.entry_runtime_types.get(symbol))
+            });
             match target {
                 Some(target) if *target != type_id => type_id = *target,
                 _ => break,
@@ -401,15 +365,18 @@ impl<'a> WorkspaceDeclIndex<'a> {
         {
             return false;
         }
-        if let Some(known) = self.release_owners.borrow().get(&type_id) {
+        let known = self.release_owners.read().expect("the known owners");
+        if let Some(known) = known.get(&type_id) {
             return *known;
         }
+        drop(known);
         let owns = crate::finalize::owns_release(
             type_table,
             &|id| self.resolve_named(type_table, id),
             type_id,
         );
-        self.release_owners.borrow_mut().insert(type_id, owns);
+        let mut known = self.release_owners.write().expect("the known owners");
+        known.insert(type_id, owns);
         owns
     }
 
@@ -418,9 +385,8 @@ impl<'a> WorkspaceDeclIndex<'a> {
         identity: &PackageIdentity,
         symbol_id: SymbolId,
     ) -> Option<LoweredTypeId> {
-        self.alias_targets
-            .get(&(identity.clone(), symbol_id))
-            .copied()
+        let decls = self.packages.get(identity)?;
+        decls.alias_targets.get(&symbol_id).copied()
     }
 
     pub(crate) fn record_field(
@@ -429,9 +395,8 @@ impl<'a> WorkspaceDeclIndex<'a> {
         symbol_id: SymbolId,
         field: &str,
     ) -> Option<LoweredTypeId> {
-        self.record_fields
-            .get(&(identity.clone(), symbol_id, field.to_string()))
-            .copied()
+        let decls = self.packages.get(identity)?;
+        decls.record_fields.get(&symbol_id)?.get(field).copied()
     }
 
     pub(crate) fn record_runtime_type(
@@ -439,9 +404,8 @@ impl<'a> WorkspaceDeclIndex<'a> {
         identity: &PackageIdentity,
         symbol_id: SymbolId,
     ) -> Option<LoweredTypeId> {
-        self.record_runtime_types
-            .get(&(identity.clone(), symbol_id))
-            .copied()
+        let decls = self.packages.get(identity)?;
+        decls.record_runtime_types.get(&symbol_id).copied()
     }
 
     pub(crate) fn record_fields(
@@ -449,12 +413,29 @@ impl<'a> WorkspaceDeclIndex<'a> {
         identity: &PackageIdentity,
         symbol_id: SymbolId,
     ) -> BTreeMap<String, LoweredTypeId> {
-        self.record_fields
-            .iter()
-            .filter_map(|((package, symbol, field), type_id)| {
-                (package == identity && *symbol == symbol_id).then_some((field.clone(), *type_id))
-            })
-            .collect()
+        let decls = self.packages.get(identity);
+        let fields = decls.and_then(|decls| decls.record_fields.get(&symbol_id));
+        fields.cloned().unwrap_or_default()
+    }
+}
+
+impl PackageDecls {
+    /// The globals and routines of `package`.
+    fn of_values(package: &LoweredPackage) -> Self {
+        let globals = package.global_decls.values();
+        let routines = || package.routine_decls.values();
+        Self {
+            globals: globals
+                .map(|global| (global.symbol_id, global.id))
+                .collect(),
+            routines: routines()
+                .filter_map(|routine| Some((routine.symbol_id?, routine.id)))
+                .collect(),
+            headers: routines()
+                .map(|routine| (routine.id, RoutineHeader::of(routine)))
+                .collect(),
+            ..Self::default()
+        }
     }
 
     fn extend_entry_variants(
@@ -505,8 +486,9 @@ impl<'a> WorkspaceDeclIndex<'a> {
                     let default = variant_meta
                         .get(&variant.name)
                         .and_then(|meta| meta.default.clone());
-                    self.entry_variants.insert(
-                        (package.identity.clone(), symbol_id, variant.name.clone()),
+                    let known = self.entry_variants.entry(symbol_id).or_default();
+                    known.insert(
+                        variant.name.clone(),
                         EntryVariantLowering {
                             type_id: type_decl.runtime_type,
                             payload_type: variant.payload_type,

@@ -3020,143 +3020,102 @@ pub(crate) fn direct_local_identifier_value(
     })
 }
 
-/// Pre-intern the FULL internal signature (captures + params) of every
-/// anonymous routine that declares captures. The expression's checked type is
-/// the visible call signature only, so the internal leading-parameter
-/// signature never reaches the lowered type table through checked-type
-/// translation; `lower_anonymous_routine` then finds it here. Resolution
-/// failures are skipped: only checker-approved programs reach lowering, and
-/// the body-lowering pass reports its own precise errors.
+/// Interns the signatures that the routines with captures are lowered to.
 pub(crate) fn pre_intern_anonymous_capture_signatures(
     typed_package: &fol_typecheck::TypedPackage,
     type_table: &mut crate::LoweredTypeTable,
     checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
 ) {
-    fn visit(
-        typed_package: &fol_typecheck::TypedPackage,
-        type_table: &mut crate::LoweredTypeTable,
-        checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
-        source_unit_id: SourceUnitId,
-        node: &AstNode,
-    ) {
-        if let AstNode::AnonymousFun {
-            syntax_id,
-            captures,
-            params,
-            return_type,
-            error_type,
-            ..
-        }
-        | AstNode::AnonymousPro {
-            syntax_id,
-            captures,
-            params,
-            return_type,
-            error_type,
-            ..
-        } = node
-        {
-            if !captures.is_empty() {
-                let routine_scope_id = syntax_id
-                    .and_then(|sid| typed_package.program.resolved().scope_for_syntax(sid));
-                let mut lowered_params = Vec::with_capacity(captures.len() + params.len());
-                let mut complete = true;
-                for capture in captures {
-                    let capture_type = routine_scope_id
-                        .and_then(|scope_id| {
-                            crate::decls::find_symbol_in_scope_or_descendants(
-                                &typed_package.program,
-                                source_unit_id,
-                                scope_id,
-                                SymbolKind::Capture,
-                                &capture.name,
-                            )
-                        })
-                        .and_then(|symbol| typed_package.program.typed_symbol(symbol))
-                        .and_then(|symbol| symbol.declared_type)
-                        .and_then(|checked| checked_type_map.get(&checked).copied());
-                    match capture_type {
-                        Some(type_id) => lowered_params.push(type_id),
-                        None => {
-                            complete = false;
-                            break;
-                        }
-                    }
-                }
-                if complete {
-                    for param in params {
-                        match resolve_fol_type_to_lowered(
-                            typed_package,
-                            checked_type_map,
-                            &param.param_type,
-                        ) {
-                            Ok(type_id) => lowered_params.push(type_id),
-                            Err(_) => {
-                                complete = false;
-                                break;
-                            }
-                        }
-                    }
-                }
-                let lowered_return_type = match return_type {
-                    None | Some(FolType::None) => Ok(None),
-                    Some(ty) => {
-                        resolve_fol_type_to_lowered(typed_package, checked_type_map, ty).map(Some)
-                    }
-                };
-                let lowered_error_type = match error_type {
-                    None | Some(FolType::None) => Ok(None),
-                    Some(ty) => {
-                        resolve_fol_type_to_lowered(typed_package, checked_type_map, ty).map(Some)
-                    }
-                };
-                if let (true, Ok(return_type), Ok(error_type)) =
-                    (complete, lowered_return_type, lowered_error_type)
-                {
-                    type_table.intern(crate::LoweredType::Routine(crate::LoweredRoutineType {
-                        params: lowered_params,
-                        return_type,
-                        error_type,
-                    }));
-                }
-            }
-        }
-        for child in node.children() {
-            visit(
-                typed_package,
-                type_table,
-                checked_type_map,
-                source_unit_id,
-                child,
-            );
-        }
+    const LEAST_ITEMS: usize = 64;
+    let syntax = typed_package.program.resolved().syntax();
+    let units = syntax.source_units.iter().enumerate();
+    let units = units.filter(|(_, unit)| unit.kind != fol_parser::ast::ParsedSourceUnitKind::Build);
+    let items = units.flat_map(|(index, unit)| {
+        let items = unit.items.iter();
+        let items = items.filter(|item| !item.node.is_erased_declaration());
+        items.map(move |item| (SourceUnitId(index), &item.node))
+    });
+    let signatures = fol_stack::map_weighed(
+        items.collect(),
+        LEAST_ITEMS,
+        |_| 1,
+        |(source_unit_id, item)| {
+            let mut found = Vec::new();
+            capturing_routines(item, &mut found);
+            found
+                .into_iter()
+                .filter_map(|node| {
+                    capture_signature(typed_package, checked_type_map, source_unit_id, node)
+                })
+                .collect::<Vec<_>>()
+        },
+    );
+    for signature in signatures.into_iter().flatten() {
+        type_table.intern(crate::LoweredType::Routine(signature));
     }
+}
 
-    for (source_unit_index, source_unit) in typed_package
-        .program
-        .resolved()
-        .syntax()
-        .source_units
-        .iter()
-        .enumerate()
-    {
-        if source_unit.kind == fol_parser::ast::ParsedSourceUnitKind::Build {
-            continue;
-        }
-        for item in source_unit
-            .items
-            .iter()
-            .filter(|item| !item.node.is_erased_declaration())
-        {
-            visit(
-                typed_package,
-                type_table,
-                checked_type_map,
-                SourceUnitId(source_unit_index),
-                &item.node,
-            );
+/// The anonymous routines with captures inside of `node`, outer ones first.
+fn capturing_routines<'a>(node: &'a AstNode, found: &mut Vec<&'a AstNode>) {
+    if let AstNode::AnonymousFun { captures, .. } | AstNode::AnonymousPro { captures, .. } = node {
+        if !captures.is_empty() {
+            found.push(node);
         }
     }
+    node.for_each_child(&mut |child| capturing_routines(child, found));
+}
+
+/// The signature of an anonymous routine with its captures as first parameters.
+fn capture_signature(
+    typed_package: &fol_typecheck::TypedPackage,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    source_unit_id: SourceUnitId,
+    node: &AstNode,
+) -> Option<crate::LoweredRoutineType> {
+    let (AstNode::AnonymousFun {
+        syntax_id,
+        captures,
+        params,
+        return_type,
+        error_type,
+        ..
+    }
+    | AstNode::AnonymousPro {
+        syntax_id,
+        captures,
+        params,
+        return_type,
+        error_type,
+        ..
+    }) = node
+    else {
+        return None;
+    };
+    let program = &typed_package.program;
+    let scope_id = program.resolved().scope_for_syntax((*syntax_id)?)?;
+    let of_type =
+        |ty: &FolType| resolve_fol_type_to_lowered(typed_package, checked_type_map, ty).ok();
+    let of_optional = |ty: &Option<FolType>| match ty {
+        None | Some(FolType::None) => Some(None),
+        Some(ty) => of_type(ty).map(Some),
+    };
+    let captured = captures.iter().map(|capture| {
+        let symbol = crate::decls::find_symbol_in_scope_or_descendants(
+            program,
+            source_unit_id,
+            scope_id,
+            SymbolKind::Capture,
+            &capture.name,
+        )?;
+        let declared = program.typed_symbol(symbol)?.declared_type?;
+        checked_type_map.get(&declared).copied()
+    });
+    let params = params.iter().map(|param| of_type(&param.param_type));
+    Some(crate::LoweredRoutineType {
+        params: captured.chain(params).collect::<Option<_>>()?,
+        return_type: of_optional(return_type)?,
+        error_type: of_optional(error_type)?,
+    })
 }
 
 fn resolve_fol_type_to_lowered(

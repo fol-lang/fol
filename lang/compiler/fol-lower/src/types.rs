@@ -747,12 +747,14 @@ impl LoweredTypeTable {
     /// parameters and runtime containers (`seq[T]`, `opt[T]`, ...) do not count:
     /// those ride the ordinary Rust-generics path.
     pub(crate) fn contains_generic_structural_type(&self, id: LoweredTypeId) -> bool {
-        self.any_part(id, |part, ty| match ty {
-            LoweredType::ForeignRecord { .. } => Some(false),
-            LoweredType::Record { .. } | LoweredType::Entry { .. } => {
-                Some(self.contains_generic_parameter(part))
-            }
-            _ => None,
+        self.facts.get(id, Fact::GenericStructure, || {
+            self.any_part(id, |part, ty| match ty {
+                LoweredType::ForeignRecord { .. } => Some(false),
+                LoweredType::Record { .. } | LoweredType::Entry { .. } => {
+                    Some(self.contains_generic_parameter(part))
+                }
+                _ => None,
+            })
         })
     }
 

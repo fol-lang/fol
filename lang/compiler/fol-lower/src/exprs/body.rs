@@ -11,165 +11,192 @@ use super::expressions::{
 use super::flow::{lower_loop_statement, lower_when_statement};
 use crate::{ids::LoweredTypeId, LoweredPackage, LoweredRoutine, LoweringError, LoweringErrorKind};
 use fol_intrinsics::{select_intrinsic, IntrinsicSurface};
-use fol_parser::ast::{AstNode, BinaryOperator, ChannelEndpoint};
+use fol_parser::ast::{AstNode, BinaryOperator, ChannelEndpoint, SyntaxNodeId};
 use fol_resolver::{PackageIdentity, ReferenceKind, ScopeId, SourceUnitId, SymbolId, SymbolKind};
 use std::collections::BTreeMap;
 
-pub(crate) fn lower_routine_bodies(
-    typed_package: &fol_typecheck::TypedPackage,
+/// A routine whose body waits to be lowered.
+struct PendingBody<'a> {
+    package: &'a fol_typecheck::TypedPackage,
+    routine: crate::LoweredRoutineId,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    nodes: &'a [AstNode],
+}
+
+/// Lowers the bodies of all routines, on several threads where it pays off.
+///
+/// The closures of a body are numbered after those of the bodies before it: a
+/// body with closures is lowered once to count them and again with the numbers.
+pub(crate) fn lower_routine_bodies<'a>(
+    typed_packages: impl Iterator<Item = &'a fol_typecheck::TypedPackage>,
     type_table: &crate::LoweredTypeTable,
     decl_index: &WorkspaceDeclIndex,
-    lowered_package: &mut LoweredPackage,
+    packages: &mut BTreeMap<PackageIdentity, LoweredPackage>,
     next_routine_index: &mut usize,
 ) -> Result<(), Vec<LoweringError>> {
-    let mut errors = Vec::new();
+    const LEAST_NODES: usize = 64;
+    let mut owners = Vec::new();
+    let mut pending = Vec::new();
+    for package in typed_packages {
+        if let Some(lowered) = packages.get(&package.identity) {
+            pending.extend(pending_bodies(package, decl_index, lowered));
+            owners.resize(pending.len(), &package.identity);
+        }
+    }
 
-    for (source_unit_index, source_unit) in typed_package
-        .program
-        .resolved()
-        .syntax()
-        .source_units
-        .iter()
-        .enumerate()
-    {
+    let lower = |body: &PendingBody, first: usize| {
+        let package = &packages[&body.package.identity];
+        let mut routine = package.routine_decls[&body.routine].clone();
+        let types = &package.checked_type_map;
+        let closures = lower_body_nodes(type_table, types, decl_index, body, &mut routine, first)?;
+        Ok((routine, closures))
+    };
+    let first = *next_routine_index;
+    let weight = |body: &&Result<PendingBody, _>| body.as_ref().map_or(1, |it| 1 + it.nodes.len());
+    let bodies = pending.iter().collect();
+    let lowered = fol_stack::map_weighed(bodies, LEAST_NODES, weight, |body| {
+        body.as_ref()
+            .map_err(LoweringError::clone)
+            .and_then(|body| lower(body, first))
+    });
+
+    let mut numbered = Vec::new();
+    for (body, lowered) in pending.iter().zip(lowered) {
+        let start = *next_routine_index;
+        *next_routine_index += lowered
+            .as_ref()
+            .map_or(0, |(_, closures): &(_, Vec<_>)| closures.len());
+        let is_moved = start != first && start != *next_routine_index;
+        let again = body.as_ref().ok().filter(|_| is_moved);
+        numbered.push((lowered, again.map(|body| (body, start))));
+    }
+    let weight = |(_, again): &(_, Option<(&PendingBody, _)>)| {
+        again.as_ref().map_or(0, |(body, _)| 1 + body.nodes.len())
+    };
+    let lowered = fol_stack::map_weighed(numbered, LEAST_NODES, weight, |(lowered, again)| {
+        again.map_or(lowered, |(body, start)| lower(body, start))
+    });
+
+    let mut errors = Vec::new();
+    let mut failed = None;
+    for (owner, lowered) in owners.into_iter().zip(lowered) {
+        match lowered {
+            Ok((routine, closures)) => {
+                let package = packages
+                    .get_mut(owner)
+                    .expect("the package was found before");
+                package.routine_decls.insert(routine.id, routine);
+                for closure in closures {
+                    package.routines.push(closure.id);
+                    package.routine_decls.insert(closure.id, closure);
+                }
+            }
+            Err(error) if *failed.get_or_insert(owner) == owner => errors.push(error),
+            Err(_) => {}
+        }
+    }
+    match errors.is_empty() {
+        true => Ok(()),
+        false => Err(errors),
+    }
+}
+
+/// Finds the bodies to lower in a package, or why one cannot be lowered.
+fn pending_bodies<'a>(
+    package: &'a fol_typecheck::TypedPackage,
+    decl_index: &WorkspaceDeclIndex,
+    lowered: &LoweredPackage,
+) -> Vec<Result<PendingBody<'a>, LoweringError>> {
+    let resolved = package.program.resolved();
+    let mut found = Vec::new();
+    for (index, source_unit) in resolved.syntax().source_units.iter().enumerate() {
         if source_unit.kind == fol_parser::ast::ParsedSourceUnitKind::Build {
             continue;
         }
-        let source_unit_id = SourceUnitId(source_unit_index);
-        for item in source_unit
-            .items
-            .iter()
-            .filter(|item| !item.node.is_erased_declaration())
-        {
-            // Collect routine bodies to lower. Most come from top-level
-            // routine decls, but standard default bodies are nested inside
-            // `std` decls and need the same treatment so method resolution
-            // can reach their bodies at call sites.
-            let member_iter: Vec<&AstNode> = if let AstNode::StdDecl { body, .. } = &item.node {
-                body.iter().collect()
-            } else {
-                vec![&item.node]
+        let source_unit_id = SourceUnitId(index);
+        let items = source_unit.items.iter();
+        for item in items.filter(|item| !item.node.is_erased_declaration()) {
+            // The default bodies of a standard lie inside of its declaration.
+            let members = match &item.node {
+                AstNode::StdDecl { body, .. } => body.as_slice(),
+                node => std::slice::from_ref(node),
             };
-            for member in member_iter {
-                let (name, syntax_id, body) = match member {
-                    AstNode::FunDecl {
+            for (name, syntax_id, nodes) in members.iter().filter_map(routine_body) {
+                let invalid = |lacks: &str| {
+                    let message = format!("routine '{name}' does not {lacks}");
+                    LoweringError::with_kind(LoweringErrorKind::InvalidInput, message)
+                };
+                let find = || {
+                    let symbol_id = crate::decls::find_routine_symbol_for_item(
+                        &package.program,
+                        source_unit_id,
                         name,
                         syntax_id,
-                        body,
-                        ..
-                    }
-                    | AstNode::ProDecl {
-                        name,
-                        syntax_id,
-                        body,
-                        ..
-                    } => (name.as_str(), *syntax_id, body.as_slice()),
-                    AstNode::AsmDecl {
-                        name,
-                        syntax_id,
-                        fallback: Some(body),
-                        ..
-                    } => (name.as_str(), *syntax_id, body.as_slice()),
-                    AstNode::AsmDecl { fallback: None, .. } => continue,
-                    AstNode::Commented { node, .. } => match node.as_ref() {
-                        AstNode::FunDecl {
-                            name,
-                            syntax_id,
-                            body,
-                            ..
-                        }
-                        | AstNode::ProDecl {
-                            name,
-                            syntax_id,
-                            body,
-                            ..
-                        } => (name.as_str(), *syntax_id, body.as_slice()),
-                        _ => continue,
-                    },
-                    _ => continue,
+                    )
+                    .ok_or_else(|| invalid("retain a local lowering symbol"))?;
+                    let scope_id = syntax_id
+                        .and_then(|syntax_id| resolved.scope_for_syntax(syntax_id))
+                        .ok_or_else(|| invalid("retain typed scope information"))?;
+                    let routine = decl_index
+                        .routine_id_for_symbol(&package.identity, symbol_id)
+                        .ok_or_else(|| invalid("map to a lowered routine shell"))?;
+                    Ok(PendingBody {
+                        package,
+                        routine,
+                        source_unit_id,
+                        scope_id,
+                        nodes,
+                    })
                 };
-                if body.is_empty() {
-                    // Signature-only members (e.g., bare protocol standard
-                    // requirements with no default body) have nothing to
-                    // lower into a routine body.
-                    continue;
-                }
-                let Some(symbol_id) = crate::decls::find_routine_symbol_for_item(
-                    &typed_package.program,
-                    source_unit_id,
-                    name,
-                    syntax_id,
-                ) else {
-                    errors.push(LoweringError::with_kind(
-                        LoweringErrorKind::InvalidInput,
-                        format!("routine '{name}' does not retain a local lowering symbol"),
-                    ));
-                    continue;
-                };
-                let Some(scope_id) = syntax_id.and_then(|syntax_id| {
-                    typed_package.program.resolved().scope_for_syntax(syntax_id)
-                }) else {
-                    errors.push(LoweringError::with_kind(
-                        LoweringErrorKind::InvalidInput,
-                        format!("routine '{name}' does not retain typed scope information"),
-                    ));
-                    continue;
-                };
-                let Some(routine_id) =
-                    decl_index.routine_id_for_symbol(&lowered_package.identity, symbol_id)
-                else {
-                    errors.push(LoweringError::with_kind(
-                        LoweringErrorKind::InvalidInput,
-                        format!("routine '{name}' does not map to a lowered routine shell"),
-                    ));
-                    continue;
-                };
-                let Some(routine) = lowered_package.routine_decls.get_mut(&routine_id) else {
-                    continue;
-                };
-                match lower_body_nodes(
-                    typed_package,
-                    type_table,
-                    &lowered_package.checked_type_map,
-                    lowered_package.identity.clone(),
-                    decl_index,
-                    routine,
-                    source_unit_id,
-                    scope_id,
-                    body,
-                    next_routine_index,
-                ) {
-                    Ok(anonymous_routines) => {
-                        for anon in anonymous_routines {
-                            lowered_package.routines.push(anon.id);
-                            lowered_package.routine_decls.insert(anon.id, anon);
-                        }
-                    }
-                    Err(error) => errors.push(error),
+                let body = find();
+                let is_absent =
+                    |body: &PendingBody| !lowered.routine_decls.contains_key(&body.routine);
+                if !body.as_ref().is_ok_and(is_absent) {
+                    found.push(body);
                 }
             }
         }
     }
-
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors)
-    }
+    found
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The name, the syntax and the body of a routine that has one.
+fn routine_body(node: &AstNode) -> Option<(&str, Option<SyntaxNodeId>, &[AstNode])> {
+    let (name, syntax_id, body) = match node {
+        AstNode::FunDecl {
+            name,
+            syntax_id,
+            body,
+            ..
+        }
+        | AstNode::ProDecl {
+            name,
+            syntax_id,
+            body,
+            ..
+        }
+        | AstNode::AsmDecl {
+            name,
+            syntax_id,
+            fallback: Some(body),
+            ..
+        } => (name, syntax_id, body),
+        AstNode::Commented { node, .. } => {
+            return routine_body(node);
+        }
+        _ => return None,
+    };
+    (!body.is_empty()).then_some((name, *syntax_id, body))
+}
+
 fn lower_body_nodes(
-    typed_package: &fol_typecheck::TypedPackage,
     type_table: &crate::LoweredTypeTable,
     checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
-    current_identity: PackageIdentity,
     decl_index: &WorkspaceDeclIndex,
+    body: &PendingBody,
     routine: &mut LoweredRoutine,
-    source_unit_id: SourceUnitId,
-    scope_id: ScopeId,
-    nodes: &[AstNode],
-    next_routine_index: &mut usize,
+    next_routine_index: usize,
 ) -> Result<Vec<LoweredRoutine>, LoweringError> {
     let entry_block = routine.entry_block;
     let returns_unit = matches!(
@@ -177,17 +204,17 @@ fn lower_body_nodes(
         Some(crate::LoweredType::Routine(signature)) if signature.return_type.is_none()
     );
     let mut cursor = RoutineCursor::new(routine, entry_block);
-    cursor.next_routine_index = *next_routine_index;
+    cursor.next_routine_index = next_routine_index;
     cursor.routine.body_result = lower_sequence(
-        typed_package,
+        body.package,
         type_table,
         checked_type_map,
-        &current_identity,
+        &body.package.identity,
         decl_index,
         &mut cursor,
-        source_unit_id,
-        scope_id,
-        nodes,
+        body.source_unit_id,
+        body.scope_id,
+        body.nodes,
         DeferScopeKind::Ordinary,
         !returns_unit,
     )?
@@ -195,8 +222,6 @@ fn lower_body_nodes(
     if returns_unit && !cursor.current_block_terminated()? {
         cursor.terminate_current_block(crate::LoweredTerminator::Return { value: None })?;
     }
-
-    *next_routine_index = cursor.next_routine_index;
     Ok(cursor.anonymous_routines)
 }
 

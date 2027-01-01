@@ -76,8 +76,20 @@ pub(crate) fn verify_workspace(workspace: &LoweredWorkspace) -> Result<(), Vec<L
                 ));
             }
         }
+    }
 
-        for routine in package.routine_decls.values() {
+    const LEAST_INSTRUCTIONS: usize = 2_000;
+    let routines = workspace.packages().flat_map(|package| {
+        let routines = package.routine_decls.values();
+        routines.map(move |routine| (package, routine))
+    });
+    let weight = |(_, routine): &(_, &crate::LoweredRoutine)| 8 + routine.instructions.len();
+    let found = fol_stack::map_weighed(
+        routines.collect(),
+        LEAST_INSTRUCTIONS,
+        weight,
+        |(package, routine)| {
+            let mut errors = Vec::new();
             verify_routine(
                 workspace,
                 package,
@@ -86,8 +98,10 @@ pub(crate) fn verify_workspace(workspace: &LoweredWorkspace) -> Result<(), Vec<L
                 &valid_routine_ids,
                 &mut errors,
             );
-        }
-    }
+            errors
+        },
+    );
+    errors.extend(found.into_iter().flatten());
 
     if errors.is_empty() {
         Ok(())
@@ -206,7 +220,11 @@ fn verify_no_generic_parameter_leak(
     }
 
     let mut leaked = BTreeSet::new();
-    let check = |type_id: crate::LoweredTypeId, leaked: &mut BTreeSet<String>| {
+    let mut checked = BTreeSet::new();
+    let mut check = |type_id: crate::LoweredTypeId, leaked: &mut BTreeSet<String>| {
+        if !checked.insert(type_id) {
+            return;
+        }
         let mut names = BTreeSet::new();
         type_table.collect_generic_parameter_names(type_id, &mut names);
         for name in names {

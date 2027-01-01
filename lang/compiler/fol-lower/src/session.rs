@@ -117,18 +117,13 @@ impl LoweringSession {
             }
         }
 
-        for package in self.typed.packages() {
-            let Some(lowered) = packages.get_mut(&package.identity) else {
-                continue;
-            };
-            exprs::lower_routine_bodies(
-                package,
-                &type_table,
-                &decl_index,
-                lowered,
-                &mut next_routine_index,
-            )?;
-        }
+        exprs::lower_routine_bodies(
+            self.typed.packages(),
+            &type_table,
+            &decl_index,
+            &mut packages,
+            &mut next_routine_index,
+        )?;
 
         for package in self.typed.packages() {
             if let Some(lowered) = packages.get_mut(&package.identity) {
@@ -199,6 +194,7 @@ impl LoweringSession {
         )
         .with_pointer_width(self.typed.pointer_width());
         verify::verify_workspace(&workspace)?;
+        fol_stack::free_aside(self.typed);
         Ok(workspace)
     }
 }
