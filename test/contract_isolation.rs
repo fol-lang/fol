@@ -2,7 +2,7 @@
 //! theorem, and mean the same whatever else is proved in the package.
 
 use fol_testkit::{strip_ansi, TempFixture};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const BUILD: &str = r#"
@@ -65,12 +65,17 @@ fn run(source: &str, (name, kit): (&str, &str), command: &str) -> (bool, String)
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
+    folc(&root, &[command])
+}
+
+fn folc(root: &Path, args: &[&str]) -> (bool, String) {
     let std_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("lang/library/std");
     let output = Command::new(env!("CARGO_BIN_EXE_folc"))
-        .current_dir(&root)
+        .current_dir(root)
         .arg("--std-root")
         .arg(std_root)
-        .args(["code", command])
+        .arg("code")
+        .args(args)
         .output()
         .expect("folc runs");
     let out = String::from_utf8_lossy(&output.stdout);
@@ -360,5 +365,36 @@ pro[] main(): int = {{ if (own::crc32(\"abc\") == 4242) {{ return 0; }}; return 
         );
         let (ok, text) = run(&main, (name, OWN), "run");
         assert!(ok, "{name}: {text}");
+    }
+}
+
+#[test]
+fn the_standard_library_has_fast_routines() {
+    let fixture = TempFixture::new("fol-fast-routines");
+    let std_dep = "source = \"internal\", target = \"standard\"";
+    let build = BUILD.replace("source = \"loc\", target = \"deps/kit\"", std_dep);
+    let main = "use own: pkg = {\"kit\"};
+pro[] main(): int = { if (own::codec::crc32(\"abc\") == 891568578) { return 0; }; return 3; };\n";
+    std::fs::create_dir_all(fixture.join("src")).unwrap();
+    std::fs::write(fixture.join("build.fol"), build).unwrap();
+    std::fs::write(fixture.join("src/main.fol"), main).unwrap();
+    let (ok, text) = folc(fixture.path(), &["build"]);
+    assert!(ok, "{text}");
+    let mut programs = Vec::new();
+    files_under(&fixture.join(".fol"), &mut programs);
+    let name = b"fol_rt_fast_crc32";
+    let has_name = |path: &PathBuf| {
+        let bytes = std::fs::read(path).unwrap();
+        path.ends_with("app") && bytes.windows(name.len()).any(|part| part == name)
+    };
+    assert!(programs.iter().any(has_name), "{programs:?}");
+}
+
+fn files_under(folder: &Path, files: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(folder).unwrap().flatten() {
+        match entry.path() {
+            path if path.is_dir() => files_under(&path, files),
+            path => files.push(path),
+        }
     }
 }

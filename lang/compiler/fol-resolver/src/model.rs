@@ -1014,8 +1014,10 @@ impl ResolvedProgram {
         self.namespace_scopes
             .insert(canonical_namespace_key(&root_name), root_scope);
 
-        if loaded.identity.source_kind == crate::PackageSourceKind::Package
-            && !loaded.prepared.exports.is_empty()
+        if matches!(
+            loaded.identity.source_kind,
+            crate::PackageSourceKind::Package | crate::PackageSourceKind::Standard
+        ) && !loaded.prepared.exports.is_empty()
         {
             self.mount_declared_package_exports(loaded, source_unit_id, root_scope, &root_name)?;
             self.mounted_package_roots
