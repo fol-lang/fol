@@ -1533,7 +1533,7 @@ fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectInelig
         _ if is_windows => {
             return Err(DirectIneligibleReason::new(
                 "windows-product",
-                "a library for Windows is a shared one; build it with add_shared_lib",
+                "C libraries for Windows (x86-64) can only be shared; build it with add_shared_lib",
             ));
         }
         _ => false,

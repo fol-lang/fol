@@ -264,16 +264,18 @@ fn c_driver(target: &ResolvedTarget) -> BackendResult<String> {
     if target.runs_on_host().unwrap_or(false) {
         return Ok(env_tool("CC").unwrap_or_else(|| "cc".to_string()));
     }
-    let short = triple.replacen("-unknown", "", 1);
+    // Compilers leave the extensions out of the name of RISC-V.
+    let long = triple.replacen("riscv64gc", "riscv64", 1);
+    let short = long.replacen("-unknown", "", 1);
     let wrapper = "musl-gcc".to_string();
     if short == format!("{}-linux-musl", std::env::consts::ARCH) && program_on_path(&wrapper) {
         return Ok(wrapper);
     }
     [
         format!("{short}-gcc"),
-        format!("{triple}-gcc"),
+        format!("{long}-gcc"),
         format!("{short}-cc"),
-        format!("{triple}-cc"),
+        format!("{long}-cc"),
     ]
     .into_iter()
     .find(|name| program_on_path(name))
