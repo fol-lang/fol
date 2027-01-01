@@ -20,7 +20,6 @@ libfoo/
 `abi/lib.fol` imports the library and offers what makes sense in C. A shared
 library is built from it:
 
-<!-- fol: fragment -->
 ```fol
 var lib = graph.add_shared_lib({
     name = "foo", root = "abi/lib.fol", fol_model = "memo",
@@ -130,7 +129,6 @@ library's, are refused.
 
 With `buffer_mode = "caller"` a routine writes into memory that C brings:
 
-<!-- fol: fragment -->
 ```fol
 lib.add_abi_export({
     routine = "to_hex", symbol = "foo_to_hex", buffer_mode = "caller",
@@ -151,7 +149,6 @@ asks for the length. The routine itself still makes its text or list first.
 `c_string` names the text parameters that are a `const char *` with a zero at the
 end. A null address and text that is not UTF-8 are refused.
 
-<!-- fol: fragment -->
 ```fol
 lib.add_abi_export({ routine = "greet", symbol = "foo_greet", c_string = { "name" } });
 ```
@@ -165,7 +162,6 @@ fol_status_t foo_greet(const char *name, fol_owned_str_t *out_result);
 `add_abi_const` puts a constant into the header as a `#define`, which C can also
 use in an `#if`:
 
-<!-- fol: fragment -->
 ```fol
 lib.add_abi_const({ constant = "LIMIT", symbol = "FOO_LIMIT" });
 ```
@@ -184,7 +180,6 @@ A plugin host, or any other C program that calls into a library, may have fixed
 the signature already. With `style = "direct"` the C function returns the result
 itself: a C function that returns its result, for a host that fixed the signature.
 
-<!-- fol: fragment -->
 ```fol
 lib.add_abi_export({
     routine = "init", symbol = "host_plugin_init", style = "direct",
