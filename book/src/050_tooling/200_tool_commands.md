@@ -103,6 +103,22 @@ After an edit it checks a routine again only when the routine changed, or the
 header of something that it can reach by name. Removing the directory has the
 next run check everything.
 
+A debug build of a Linux x86-64 program also keeps its machine code there. After
+edits inside of routine bodies the next build compiles only these routines and
+links them with the kept code. The program does the same as one that was built
+from nothing. All of it is built again when
+
+- a header, type, global, import, source file or build setting changed, or the
+  compiler itself
+- a body changed that counts as part of its header: one of a generic routine or
+  its receiver, one behind `=>`, one of a routine with a contract, a promise, a
+  `chn`, `mux` or `evt` in its header, or one with a `where`
+- the program uses logic, `.backtrace()`, assembly from files, C, a sanitizer or a
+  linker other than the internal one
+- the kept code is missing or damaged
+- no source of the program changed, but the program is missing or something else
+  in its package changed
+
 Use `code` for:
 
 - driving the compile pipeline
