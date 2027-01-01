@@ -4,7 +4,7 @@ use crate::{
     LspWorkspaceEdit,
 };
 use fol_intrinsics::IntrinsicSurface;
-use fol_parser::ast::{AstNode, ParsedSourceUnitKind, SyntaxNodeId};
+use fol_parser::ast::{AstNode, ParsedSourceUnitKind, Promise, SyntaxNodeId};
 use fol_typecheck::{
     editor_builtin_type_names, editor_container_builtin_methods, editor_container_type_names,
     editor_implemented_intrinsics, editor_intrinsic_available_for_board, editor_model_capability,
@@ -1415,6 +1415,9 @@ impl SemanticSnapshot {
             } => {
                 return self.parameter_option_completion_items(allow_borrow, allow_mut);
             }
+            CompletionContext::RoutineOption { words } => {
+                return routine_option_completion_items(&words);
+            }
             CompletionContext::PointerTypePosition { allow_shared } => {
                 let mut items = self.type_surface_completion_items_for_target(true);
                 items.extend(self.visible_named_type_completion_items());
@@ -1664,6 +1667,7 @@ impl SemanticSnapshot {
                 allow_borrow,
                 allow_mut,
             } => self.parameter_option_completion_items(allow_borrow, allow_mut),
+            CompletionContext::RoutineOption { words } => routine_option_completion_items(&words),
             CompletionContext::PointerTypePosition { allow_shared } => {
                 let mut items = self.type_surface_completion_items_for_target(true);
                 items.extend(self.fallback_local_named_type_items(document));
@@ -5465,6 +5469,18 @@ fn shell_type_family(name: &str) -> EditorTypeFamily {
         "err" => EditorTypeFamily::ErrorShell,
         _ => EditorTypeFamily::RecordLike,
     }
+}
+
+/// The options of a routine; a promise says what it means.
+fn routine_option_completion_items(words: &[&str]) -> Vec<EditorCompletionItem> {
+    let item = |word: &&str| EditorCompletionItem {
+        detail: Some(match Promise::of_word(word) {
+            Some(promise) => promise.meaning().to_string(),
+            None => "routine option".to_string(),
+        }),
+        ..completion_keyword_item(word)
+    };
+    words.iter().map(item).collect()
 }
 
 fn completion_keyword_item(keyword: &str) -> EditorCompletionItem {

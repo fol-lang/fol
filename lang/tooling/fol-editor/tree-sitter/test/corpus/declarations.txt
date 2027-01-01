@@ -284,3 +284,89 @@ typ[exp] Lookup: ent = {
             (integer_literal)))
         (typed_binding
           name: (identifier))))))
+
+==================
+Promises of routines
+==================
+
+fun[no_panic, no_alloc] half(x: int): int = { return x; };
+
+pro[exp; no_io] (Box)clear(): non = { return; };
+
+asm[x86_64, no_io] nop(): non = {
+    ret
+};
+
+fun[] no_panic(no_io: int): int = { return no_io; };
+
+---
+
+(source_file
+  (fun_decl
+    (decl_modifiers
+      (modifier_list
+        (identifier)
+        (identifier)))
+    (plain_fun_decl
+      (identifier)
+      (params
+        (param
+          (identifier)
+          (type_expr
+            (identifier))))
+      (return_type
+        (type_expr
+          (identifier)))
+      (block
+        (stmt
+          (return_stmt
+            (expr
+              (expr_atom
+                (identifier))))))))
+  (pro_decl
+    (decl_modifiers
+      (modifier_list
+        (identifier)
+        (identifier)))
+    (method_decl
+      (receiver
+        (type_expr
+          (identifier)))
+      (identifier)
+      (params)
+      (return_type
+        (type_expr
+          (identifier)))
+      (block
+        (stmt
+          (return_stmt)))))
+  (asm_decl
+    (decl_modifiers
+      (modifier_list
+        (identifier)
+        (identifier)))
+    (identifier)
+    (params)
+    (return_type
+      (type_expr
+        (identifier)))
+    (asm_raw_block
+      (identifier)))
+  (fun_decl
+    (decl_modifiers)
+    (plain_fun_decl
+      (identifier)
+      (params
+        (param
+          (identifier)
+          (type_expr
+            (identifier))))
+      (return_type
+        (type_expr
+          (identifier)))
+      (block
+        (stmt
+          (return_stmt
+            (expr
+              (expr_atom
+                (identifier)))))))))
