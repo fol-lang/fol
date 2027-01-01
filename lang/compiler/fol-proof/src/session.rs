@@ -89,6 +89,20 @@ impl ModuleReport {
     }
 }
 
+/// What an argument is: always the same, a parameter of the caller, or neither.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ArgKind {
+    Constant,
+    Param(usize),
+    Other,
+}
+
+/// A contract that a proof applies to arguments.
+pub(crate) struct Applied {
+    pub contract: NameId,
+    pub args: Vec<ArgKind>,
+}
+
 #[derive(Clone)]
 pub struct Session {
     pub engine: Engine,
@@ -622,8 +636,25 @@ impl Session {
     }
 
     /// The contracts that a proof applies in full, outside of the proofs of
-    /// other contracts, each with how many constants its arguments start with.
-    pub(crate) fn applied_contracts(&self, proof: ExprId) -> Vec<(NameId, usize)> {
+    /// other contracts, each with its arguments. The proof is about so many
+    /// parameters.
+    pub(crate) fn applied_contracts(&mut self, proof: ExprId, params: usize) -> Vec<Applied> {
+        let mark = self.engine.statement_checkpoint();
+        let (mut proof, mut locals) = (proof, Vec::new());
+        while let ExprKind::Lam(_, bi, d, body) = self.engine.k.store.kind(proof) {
+            if locals.len() == params {
+                break;
+            }
+            let local = self.engine.mk_local("_p", d, bi);
+            proof = self.engine.k.store.instantiate1(body, local);
+            locals.push(local);
+        }
+        let applied = self.applied_in(proof, &locals);
+        self.engine.discard_statement(mark);
+        applied
+    }
+
+    fn applied_in(&self, proof: ExprId, params: &[ExprId]) -> Vec<Applied> {
         let k = &self.engine.k;
         let contracts: FxSet<NameId> = self.engine.globals.specs.values().copied().collect();
         let (mut applied, mut seen) = (Vec::new(), FxSet::default());
@@ -639,9 +670,20 @@ impl Session {
                     let value = info.filter(|_| seen.insert(name));
                     open.extend(value.and_then(ConstantInfo::value));
                 } else if info.is_some_and(|info| args.len() >= self.binders_of(info.ty)) {
-                    let is_constant =
-                        |arg: &&ExprId| !store.has_loose_bvars(**arg) && !store.has_fvar(**arg);
-                    applied.push((name, args.iter().take_while(is_constant).count()));
+                    let args = args.iter().map(|&arg| {
+                        match params.iter().position(|&param| param == arg) {
+                            Some(at) => ArgKind::Param(at),
+                            None if store.has_loose_bvars(arg) || store.has_fvar(arg) => {
+                                ArgKind::Other
+                            }
+                            None => ArgKind::Constant,
+                        }
+                    });
+                    let args = args.collect();
+                    applied.push(Applied {
+                        contract: name,
+                        args,
+                    });
                 }
                 false
             });

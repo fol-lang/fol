@@ -379,6 +379,139 @@ fn a_contract_that_a_proof_only_names_is_not_kept() {
 }
 
 #[test]
+fn a_call_that_runs_again_needs_its_guard_again() {
+    const LEAP: &str = "
+pro[req = 0 <= x and x < 100, ens = x.new == x.old + 50] leap(x[mut, bor]: int): non = { x = x + 50; return; };
+pro[req = lst::len(v) <= 2] add(v[mut, bor]: vec[int]): non = { v.push(1); return; };
+";
+    let twice = |call: &str| format!("var[mut] i: int = 0; loop (i < 2) {{ {call} i = i + 1; }};");
+    for (name, body, are_kept) in [
+        (
+            "its_own_loan",
+            format!(
+                "if (0 <= k and k < 100) {{ {} }};",
+                twice("leap([mut, bor]k);")
+            ),
+            false,
+        ),
+        (
+            "its_own_loan_of_a_container",
+            format!(
+                "var[mut] v: vec[int] = {{ 1 }}; if (.len(v) <= 2) {{ {} }};",
+                twice("add([mut, bor]v);")
+            ),
+            false,
+        ),
+        (
+            "a_guard_in_every_round",
+            twice("if (0 <= k and k < 100) { leap([mut, bor]k); };"),
+            true,
+        ),
+        (
+            "one_call",
+            "if (0 <= k and k < 100) { leap([mut, bor]k); };".to_string(),
+            true,
+        ),
+    ] {
+        let routine =
+            format!("{LEAP}pro[] use(s: int): int = {{ var[mut] k: int = s; {body} return k; }};");
+        expect_calls(name, &routine, are_kept);
+    }
+}
+
+#[test]
+fn guards_with_parts_of_other_types_count() {
+    for (name, body) in [
+        (
+            "a_float_first",
+            "if (f > 1.0 and 0 <= n and n < 100) { return more(n); };",
+        ),
+        (
+            "text_last",
+            "if (0 <= n and n < 100 and s == \"a\") { return more(n); };",
+        ),
+        (
+            "text_in_the_other_way",
+            "if (s == \"\" or n < 0 or n >= 100) { return 0; }; return more(n);",
+        ),
+        (
+            "a_group_on_the_right",
+            "if (n != 3 and (0 <= n and n < 7)) { return more(n); };",
+        ),
+        (
+            "other_ways_on_the_right",
+            "if (0 <= n and (n == 7 or n < 50)) { return more(n); };",
+        ),
+        (
+            "a_variable",
+            "var fits: bol = 0 <= n and n < 100; if (fits) { return more(n); };",
+        ),
+        (
+            "a_promise_about_a_number",
+            "var t: int = small_one(n); .echo(1); return more(t);",
+        ),
+    ] {
+        let small = "fun[ens = 0 <= res and res <= 5] small_one(s: int): int = { if (0 <= s and s <= 5) { return s; }; return 0; };";
+        let routine =
+            format!("{small}\npro[] use(f: flt, s: str, n: int): int = {{ {body} return 0; }};");
+        expect_calls(name, &routine, true);
+    }
+    for (name, body) in [
+        ("a_variable_from_before", "var[mut] m: int = n; var fits: bol = 0 <= m and m < 100; m = 900; if (fits) { return more(m); };"),
+        ("a_group_that_is_not_enough", "if (n != 3 and (0 <= n or n < 7)) { return more(n); };"),
+        ("either_way", "if (f > 1.0 or (0 <= n and n < 100)) { return more(n); };"),
+    ] {
+        let routine = format!("pro[] use(f: flt, n: int): int = {{ {body} return 0; }};");
+        expect_calls(name, &routine, false);
+    }
+}
+
+#[test]
+fn calls_of_one_name_keep_their_checks_apart() {
+    let source = format!(
+        "{MORE}{ASSUMED}
+fun[ens = 0 <= res and res < 100] good(x: int): int = {{ return 7; }};
+pro[] main(): int = {{ return one(4) + two(4); }};"
+    );
+    let one = "fun[hid] help(n: int): int = { return more(good(n)); };
+fun[] one(n: int): int = { return help(n); };";
+    let two = "fun[hid] help(n: int): int = { return more(lie(n)); };
+fun[] two(n: int): int = { return help(n); };";
+    let files = [
+        ("main.fol", source.as_str()),
+        ("one.fol", one),
+        ("two.fol", two),
+    ];
+    let (outcome, _) = outcome_of_files("two_helpers", &files);
+    assert!(outcome.is_ok(), "{:?}", outcome.diagnostics);
+    let mut kept = outcome.verified_call_sites.keys();
+    assert!(!kept.any(|path| path.ends_with("::help")));
+}
+
+#[test]
+fn a_proof_about_one_parameter_is_not_about_another() {
+    let source = format!(
+        "{MORE}fun[req = x > 10, ens = res == x] big_only(x: int): int = {{ return x; }};
+fun[req = n > 10, ens = res == m] use(n, m: int): int = {{ return second(big_only(n), big_only(m)); }};
+thm (use)spec(n, m: int): n > 10 -> out::holds(use(n, m), fun(res: int) => res == m) = prf {{
+    fix h; hav k: out::holds(big_only(n), fun(res: int) => res == n) = big_only::spec(n, h);
+    unf use, big_only, second; aut;
+}};
+pro[] main(): int = {{ return 0; }};\n"
+    );
+    let (outcome, _) = outcome_of("the_other_parameter", &source);
+    let found: Vec<&str> = outcome
+        .diagnostics
+        .iter()
+        .map(|d| d.error.decl.as_str())
+        .collect();
+    assert!(
+        matches!(found.as_slice(), [one] if one.contains("::use -> ")),
+        "{found:?}"
+    );
+}
+
+#[test]
 fn proved_contracts_take_checks_out_of_a_release_build() {
     let source = format!(
         "{MORE}pro[] main(): int = {{ var x: int = 5; if (0 <= x and x < 100) {{ return more(x); }}; return 0; }};"
