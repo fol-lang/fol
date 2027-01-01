@@ -13,13 +13,43 @@ pub fn resolve_visible_symbol(
     name: &str,
     origin: Option<fol_parser::ast::SyntaxOrigin>,
 ) -> Result<SymbolId, ResolverError> {
-    match resolve_lexical_symbol_of_kinds(program, starting_scope, name, &[], None, None) {
-        Ok(symbol_id) => Ok(symbol_id),
-        Err(error) if error.kind() == ResolverErrorKind::UnresolvedName => {
-            resolve_imported_symbol_of_kinds(program, starting_scope, name, &[], None, origin)
+    resolve_visible_or_imported_symbol_of_kinds(program, starting_scope, name, &[], None, origin)
+}
+
+/// Finds the symbol that `name` stands for in the scopes from `starting_scope`
+/// outwards. Gives the candidates when there is more than one.
+///
+/// Types and values have separate names: a symbol of another kind, such as a
+/// value `node` beside a type `Node`, does not end the search.
+fn find_lexical_symbol<'a>(
+    program: &'a ResolvedProgram,
+    starting_scope: ScopeId,
+    name: &str,
+    allowed_kinds: &[SymbolKind],
+) -> Result<Option<SymbolId>, Vec<&'a ResolvedSymbol>> {
+    let canonical_name = fol_types::canonical_identifier_key(name);
+    let mut current_scope = Some(starting_scope);
+    while let Some(scope_id) = current_scope {
+        let mut symbols = program.symbols_named_in_scope(scope_id, &canonical_name);
+        symbols.retain(|symbol| allowed_kinds.is_empty() || allowed_kinds.contains(&symbol.kind));
+        match symbols.as_slice() {
+            [] => {}
+            [symbol] => return Ok(Some(symbol.id)),
+            _ => return Err(symbols),
         }
-        Err(_) => resolve_lexical_symbol_of_kinds(program, starting_scope, name, &[], None, origin),
+        current_scope = program.scope(scope_id).and_then(|scope| scope.parent);
     }
+    Ok(None)
+}
+
+/// The one symbol of the allowed kinds that `name` stands for, if there is one.
+pub(super) fn visible_symbol(
+    program: &ResolvedProgram,
+    starting_scope: ScopeId,
+    name: &str,
+    allowed_kinds: &[SymbolKind],
+) -> Option<SymbolId> {
+    find_lexical_symbol(program, starting_scope, name, allowed_kinds).ok()?
 }
 
 pub fn resolve_lexical_symbol_of_kinds(
@@ -30,41 +60,16 @@ pub fn resolve_lexical_symbol_of_kinds(
     missing_role: Option<&str>,
     origin: Option<fol_parser::ast::SyntaxOrigin>,
 ) -> Result<SymbolId, ResolverError> {
-    let canonical_name = fol_types::canonical_identifier_key(name);
-    let mut current_scope = Some(starting_scope);
-
-    while let Some(scope_id) = current_scope {
-        let symbols = program.symbols_named_in_scope(scope_id, &canonical_name);
-        if !symbols.is_empty() {
-            let matching_symbols = if allowed_kinds.is_empty() {
-                symbols
-            } else {
-                symbols
-                    .into_iter()
-                    .filter(|symbol| allowed_kinds.contains(&symbol.kind))
-                    .collect::<Vec<_>>()
-            };
-
-            if matching_symbols.len() == 1 {
-                return Ok(matching_symbols[0].id);
-            }
-            if matching_symbols.len() > 1 {
-                return Err(ambiguity_error_with_optional_origin(
-                    lexical_ambiguity_message(name, missing_role, &matching_symbols),
-                    origin,
-                    &matching_symbols,
-                ));
-            }
-
-            // This scope has a symbol with the same (case-folded) name but of a
-            // non-matching kind — e.g. a value binding `node` shadowing the type
-            // `Node`. Types and values occupy distinct namespaces, so a wrong-kind
-            // symbol must not halt the lookup: fall through to the enclosing
-            // scope, where a matching-kind symbol may live. If none is found in
-            // any scope, the post-loop error reports the unresolved name.
+    match find_lexical_symbol(program, starting_scope, name, allowed_kinds) {
+        Ok(Some(symbol_id)) => return Ok(symbol_id),
+        Ok(None) => {}
+        Err(symbols) => {
+            return Err(ambiguity_error_with_optional_origin(
+                lexical_ambiguity_message(name, missing_role, &symbols),
+                origin,
+                &symbols,
+            ));
         }
-
-        current_scope = program.scope(scope_id).and_then(|scope| scope.parent);
     }
 
     if let Some(error) = withheld_name_error(
@@ -178,26 +183,9 @@ pub fn resolve_visible_or_imported_symbol_of_kinds(
     missing_role: Option<&str>,
     origin: Option<fol_parser::ast::SyntaxOrigin>,
 ) -> Result<SymbolId, ResolverError> {
-    match resolve_lexical_symbol_of_kinds(
-        program,
-        starting_scope,
-        name,
-        allowed_kinds,
-        missing_role,
-        None,
-    ) {
-        Ok(symbol_id) => Ok(symbol_id),
-        Err(error) if error.kind() == ResolverErrorKind::UnresolvedName => {
-            resolve_imported_symbol_of_kinds(
-                program,
-                starting_scope,
-                name,
-                allowed_kinds,
-                missing_role,
-                origin,
-            )
-        }
-        Err(_) => resolve_lexical_symbol_of_kinds(
+    match find_lexical_symbol(program, starting_scope, name, allowed_kinds) {
+        Ok(Some(symbol_id)) => Ok(symbol_id),
+        Ok(None) => resolve_imported_symbol_of_kinds(
             program,
             starting_scope,
             name,
@@ -205,6 +193,11 @@ pub fn resolve_visible_or_imported_symbol_of_kinds(
             missing_role,
             origin,
         ),
+        Err(symbols) => Err(ambiguity_error_with_optional_origin(
+            lexical_ambiguity_message(name, missing_role, &symbols),
+            origin,
+            &symbols,
+        )),
     }
 }
 
@@ -260,8 +253,7 @@ pub fn resolve_qualified_symbol(
             // `icetea` library). The self-name root shadows the alias, so
             // when nothing resolves under the package root, retry through
             // the import alias before reporting.
-            let Some(alias_root) =
-                import_alias_root(program, starting_scope, &path.segments[0], &origin)
+            let Some(alias_root) = import_alias_root(program, starting_scope, &path.segments[0])
             else {
                 return Err(error);
             };
@@ -325,17 +317,13 @@ fn import_alias_root(
     program: &ResolvedProgram,
     starting_scope: ScopeId,
     root_segment: &str,
-    origin: &Option<fol_parser::ast::SyntaxOrigin>,
 ) -> Option<(ScopeId, String, bool)> {
-    let import_symbol = resolve_visible_symbol_of_kinds(
+    let import_symbol = visible_symbol(
         program,
         starting_scope,
         root_segment,
         &[SymbolKind::ImportAlias],
-        Some("import alias"),
-        origin.clone(),
-    )
-    .ok()?;
+    )?;
     let target_scope = program
         .imports
         .iter()
@@ -363,22 +351,8 @@ fn resolve_qualified_root(
         ));
     }
 
-    if let Ok(import_symbol) = resolve_visible_symbol_of_kinds(
-        program,
-        starting_scope,
-        root_segment,
-        &[SymbolKind::ImportAlias],
-        Some("import alias"),
-        origin.clone(),
-    ) {
-        let import = program
-            .imports
-            .iter()
-            .find(|import| import.alias_symbol == import_symbol)
-            .and_then(|import| import.target_scope);
-        if let Some(target_scope) = import {
-            return Ok((target_scope, scope_namespace(program, target_scope)?, true));
-        }
+    if let Some(root) = import_alias_root(program, starting_scope, root_segment) {
+        return Ok(root);
     }
 
     let namespace = format!("{}::{}", program.package_name(), root_segment);
