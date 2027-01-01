@@ -182,7 +182,9 @@ pub(super) fn check_contracts(
     for (idx, c) in input.contracts.iter().enumerate() {
         contracted_routines.insert(c.routine.clone());
         if c.is_taken {
-            take_contract(session, r, c);
+            if let Err(error) = take_contract(session, r, c) {
+                out.diagnostics.push(locate(input, &c.file, error));
+            }
             continue;
         }
         let awaited = awaited_proofs_for_contract(&c.routine, &loop_invs_by_routine, &user_thms);
@@ -409,22 +411,33 @@ pub(crate) fn kernel_return_ty(e: &mut Engine, rfn: &ReflectedFn) -> ExprId {
 }
 
 /// States the contract of a routine without a proof, for its calls alone.
-fn take_contract(session: &mut Session, r: &mut Reflector<'_>, c: &FunContract) {
-    if r.reflect(session, &c.routine).is_err() {
-        return;
+fn take_contract(
+    session: &mut Session,
+    r: &mut Reflector<'_>,
+    c: &FunContract,
+) -> Result<(), ProofError> {
+    let refused = |kind| ProofError {
+        decl: format!("{}::spec", c.routine),
+        span: c.span,
+        kind,
+    };
+    if let Err(error) = r.reflect(session, &c.routine) {
+        return Err(refused(error.to_proof_error().kind));
     }
     let Some(rfn) = r.reflected(&c.routine).cloned() else {
-        return;
+        return Ok(());
     };
     let e = &mut session.engine;
-    if let Ok((_, _, _, _, ty)) = build_contract_statement(e, &rfn, c) {
-        let axiom = Declaration::Axiom {
-            name: e.k.store.name_append(rfn.kernel, "spec"),
-            level_params: Vec::new(),
-            ty,
-        };
-        let _ = e.add_decl(axiom, kernel_limits(DEFAULT_FUEL));
-    }
+    let (_, _, _, _, ty) = build_contract_statement(e, &rfn, c)
+        .map_err(|message| refused(ProofErrorKind::Elaboration { message }))?;
+    let axiom = Declaration::Axiom {
+        name: e.k.store.name_append(rfn.kernel, "spec"),
+        level_params: Vec::new(),
+        ty,
+    };
+    let added = e.add_decl(axiom, kernel_limits(DEFAULT_FUEL));
+    debug_assert!(added.is_ok(), "{}", c.routine);
+    Ok(())
 }
 
 /// Lets other proofs use the proved contract of a routine.
