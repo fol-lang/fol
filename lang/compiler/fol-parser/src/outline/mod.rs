@@ -15,9 +15,9 @@ pub use scan::Place;
 /// A name as the resolver compares it, by its hash.
 pub type NameKey = u64;
 
-/// The body of a routine between its braces.
+/// A part of a source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BodySpan {
+pub struct Span {
     pub start: Place,
     pub end: Place,
 }
@@ -25,6 +25,10 @@ pub struct BodySpan {
 /// One declaration at the root of a source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeclOutline {
+    /// From its first to its last character.
+    pub span: Span,
+    /// A hash of all characters in between.
+    pub text: u64,
     /// The names under which others can reach the declaration.
     pub names: Vec<NameKey>,
     /// Where the name of a routine with a separate body stands.
@@ -34,7 +38,7 @@ pub struct DeclOutline {
     /// A hash of the declaration without a separate body.
     pub surface: u64,
     /// The body, for a routine that others know by its header alone.
-    pub body: Option<BodySpan>,
+    pub body: Option<Span>,
     /// The names that a separate body uses.
     pub body_uses: Vec<NameKey>,
     /// A hash of a separate body.
@@ -67,6 +71,13 @@ pub fn hash_bytes(hash: u64, bytes: &[u8]) -> u64 {
 /// The hash of `bytes` alone.
 pub fn hash_of(bytes: &[u8]) -> u64 {
     hash_bytes(HASH_START, bytes)
+}
+
+/// The hash of characters, each at once.
+fn hash_chars(chars: &[char]) -> u64 {
+    chars.iter().fold(HASH_START, |hash, &one| {
+        (hash ^ u64::from(one)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 /// The key of a name.
@@ -215,17 +226,25 @@ impl Outliner<'_> {
         let promises = self.has_word(&crate::ast::Promise::ALL.map(crate::ast::Promise::word));
         let proves = promises || self.proves();
         let requires = self.states(&["req"]);
+        let (first, last) = (self.tokens[0], self.tokens[self.tokens.len() - 1]);
+        let span = Span {
+            start: first.start,
+            end: last.end,
+        };
+        let text = hash_chars(&self.chars[first.start.at..last.end.at]);
         if let Some(routine) = self.routine().filter(|_| !proves) {
             let (header, rest) = self.tokens.split_at(routine.body.start);
             let (body, tail) = rest.split_at(routine.body.len());
             let mut names = routine.receiver;
             names.push(name_key(&self.text(&self.tokens[routine.name])));
             return DeclOutline {
+                span,
+                text,
                 names,
                 name_place: Some(self.tokens[routine.name].start),
                 uses: self.uses(header),
                 surface: self.hash(self.hash(HASH_START, header), tail),
-                body: Some(BodySpan {
+                body: Some(Span {
                     start: body[0].end,
                     end: body[body.len() - 1].start,
                 }),
@@ -239,6 +258,8 @@ impl Outliner<'_> {
         }
         let uses = self.uses(self.tokens);
         DeclOutline {
+            span,
+            text,
             names: self.declared_names().unwrap_or_else(|| uses.clone()),
             name_place: None,
             surface: self.hash(HASH_START, self.tokens),
@@ -359,7 +380,9 @@ mod tests {
         assert_eq!((place.row, place.col), (1, 10));
         let body = one.body.unwrap();
         assert_eq!((body.start.row, body.end.row), (1, 3));
-        assert_eq!(before.decls[1], after.decls[1]);
+        let (one, two) = (&before.decls[1], &after.decls[1]);
+        assert_eq!((one.surface, one.text), (two.surface, two.text));
+        assert_eq!((one.span.start.row, two.span.start.row), (4, 2));
     }
 
     #[test]

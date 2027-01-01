@@ -63,18 +63,22 @@ fn parse_planned_source(
 ) -> (ParsedPackage, Vec<ParseError>) {
     let key = SourceKey::of(&source);
     let text = hash_of(source.data.as_bytes());
-    let characters = source.characters();
-    let outline = outline(&characters).map(Arc::new);
-    plan.note(SeenSource {
-        key: key.clone(),
-        text,
-        outline: outline.clone(),
-    });
-    let left_out = outline
-        .zip(plan.source(&key, text))
-        .map(|(outline, plan)| Shortened::new(&outline, &plan.left_out));
+    let planned = plan.source(&key, text);
+    let seen = planned.map_or_else(
+        || SeenSource {
+            outline: outline(&source.characters()).map(Arc::new),
+            key: key.clone(),
+            text,
+        },
+        |plan| plan.source.clone(),
+    );
+    let left_out = planned
+        .zip(seen.outline.as_ref())
+        .map(|(plan, outline)| Shortened::new(outline, &plan.left_out));
+    plan.note(seen);
     if let Some(short) = left_out.filter(|short| !short.gaps.is_empty()) {
-        let mut stream = FileStream::with_gaps(source.clone(), characters, short.gaps.clone());
+        let mut stream =
+            FileStream::with_gaps(source.clone(), source.characters(), short.gaps.clone());
         let mut tokens = Elements::init(&mut stream);
         let (mut package, errors) = AstParser::new().parse_unit(unit, &mut tokens);
         if errors.is_empty() && short.mark(&mut package) {
