@@ -713,17 +713,7 @@ pub(crate) fn classify_hosted_std_fast_path(
     if sig.error_type.is_some() || sig.params.len() != 1 {
         return None;
     }
-    let is_std_pkg = matches!(
-        package_identity.source_kind,
-        fol_resolver::PackageSourceKind::Standard | fol_resolver::PackageSourceKind::Package
-    ) && (matches!(
-        package_identity.display_name.as_str(),
-        "std" | "hash" | "codec"
-    ) || package_identity.canonical_root.ends_with("/std")
-        || package_identity.canonical_root.ends_with("\\std")
-        || package_identity.canonical_root.ends_with("/std/hash")
-        || package_identity.canonical_root.ends_with("/std/codec"));
-    if !is_std_pkg {
+    if package_identity.source_kind != fol_resolver::PackageSourceKind::Standard {
         return None;
     }
     let is_str = |ty: LoweredTypeId| {

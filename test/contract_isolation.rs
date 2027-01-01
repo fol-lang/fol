@@ -48,15 +48,18 @@ thm (decoy)spec(n: int): decoy(n) == 0 = prf { unf decoy; smp; };
 const TRUTH: &str = "thm truth: 1 == 1 = prf { rfl; };\n";
 const SMALL: &str = "fun[gho] small(n: big): prp = 0 <= n;\n";
 
-/// `folc code check` on a package with `source` and the imported package `kit`.
-fn check(source: &str) -> (bool, String) {
+/// Runs `folc code` on a package with `source` and the imported package `name`.
+fn run(source: &str, (name, kit): (&str, &str), command: &str) -> (bool, String) {
     let fixture = TempFixture::new("fol-contract-isolation");
     let root = fixture.join("app");
     for (path, text) in [
-        ("build.fol", BUILD),
+        ("build.fol", BUILD.replace("kit", name).as_str()),
         ("src/main.fol", source),
-        ("deps/kit/build.fol", KIT_BUILD),
-        ("deps/kit/src/lib.fol", KIT),
+        (
+            &format!("deps/{name}/build.fol"),
+            &KIT_BUILD.replace("kit", name),
+        ),
+        (&format!("deps/{name}/src/lib.fol"), kit),
     ] {
         let path = root.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -67,7 +70,7 @@ fn check(source: &str) -> (bool, String) {
         .current_dir(&root)
         .arg("--std-root")
         .arg(std_root)
-        .args(["code", "check"])
+        .args(["code", command])
         .output()
         .expect("folc runs");
     let out = String::from_utf8_lossy(&output.stdout);
@@ -76,6 +79,10 @@ fn check(source: &str) -> (bool, String) {
         output.status.success(),
         strip_ansi(&format!("{out}\n{err}")),
     )
+}
+
+fn check(source: &str) -> (bool, String) {
+    run(source, ("kit", KIT), "check")
 }
 
 /// Checks `source` alone and next to an unrelated proof: both are accepted.
@@ -338,5 +345,20 @@ fn executable_code_cannot_name_proofs_or_ghosts() {
                  lowering"
             ),
         );
+    }
+}
+
+#[test]
+fn a_package_is_not_taken_for_the_standard_library() {
+    const OWN: &str = "fun[exp] crc32(text: str): int = { return 4242; };
+thm[exp] always: crc32(\"abc\") == 4242 = prf { evl; };
+";
+    for name in ["hash", "codec", "kit"] {
+        let main = format!(
+            "use own: pkg = {{\"{name}\"}};
+pro[] main(): int = {{ if (own::crc32(\"abc\") == 4242) {{ return 0; }}; return 3; }};\n"
+        );
+        let (ok, text) = run(&main, (name, OWN), "run");
+        assert!(ok, "{name}: {text}");
     }
 }
