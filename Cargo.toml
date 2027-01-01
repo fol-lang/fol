@@ -68,6 +68,7 @@ path = "lang/tooling/fol-frontend/src/main.rs"
 
 [dependencies]
 fol-frontend = { path = "lang/tooling/fol-frontend" }
+fol-stack = { path = "lang/compiler/fol-stack" }
 
 [features]
 tree-sitter = ["fol-frontend/tree-sitter"]

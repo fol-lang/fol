@@ -17,8 +17,12 @@ mod imp;
 #[path = "fallback.rs"]
 mod imp;
 
+#[cfg(unix)]
+mod heap;
 mod parallel;
 
+#[cfg(unix)]
+pub use heap::Heap;
 pub use parallel::{
     free_aside, map_parallel, map_parallel_with, map_weighed, split_shares, workers_for,
 };

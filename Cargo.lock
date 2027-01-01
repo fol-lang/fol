@@ -16,6 +16,7 @@ dependencies = [
  "fol-package",
  "fol-parser",
  "fol-resolver",
+ "fol-stack",
  "fol-stream",
  "fol-testkit",
  "fol-typecheck",
