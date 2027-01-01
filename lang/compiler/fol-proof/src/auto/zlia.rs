@@ -19,6 +19,8 @@ use crate::tactic::{AtT, Goal, TF};
 
 const MAX_OR_SPLITS: usize = 7;
 const MAX_GOAL_SPLITS: u32 = 96;
+/// How many goals can each be a premise for the one before.
+const MAX_CHAINS: usize = 64;
 const SPLIT_RECS: &[&str] = &["Decidable.rec", "Bool.rec", "out.rec", "opt.rec", "res.rec"];
 
 /// `t == subNatNat p n`.
@@ -239,6 +241,11 @@ impl Engine {
                 }
             }
         }
+        for &(h, ht) in hyps {
+            if self.instantiate(ht) == t {
+                return Ok(Some(h));
+            }
+        }
         if let Some(p) = self.zl_chain(hyps, t, budget)? {
             return Ok(Some(p));
         }
@@ -457,6 +464,14 @@ impl Engine {
                 self.meta.rollback(snap);
                 continue;
             }
+            // A hypothesis such as `P -> P` leads back to the goal it is for.
+            let here = (t, hyps.iter().map(|&(_, ty)| ty).collect());
+            let depth = self.open_chains.len();
+            let is_open = depth == MAX_CHAINS || self.open_chains.contains(&here);
+            if is_open && !premises.is_empty() {
+                self.meta.rollback(snap);
+                continue;
+            }
             let mut solved = true;
             for (m, d) in premises {
                 let d = self.instantiate(d);
@@ -464,7 +479,10 @@ impl Engine {
                     solved = false;
                     break;
                 }
-                match self.zl_goal(hyps, d, budget)? {
+                self.open_chains.push(here.clone());
+                let found = self.zl_goal(hyps, d, budget);
+                self.open_chains.truncate(depth);
+                match found? {
                     Some(p) => {
                         if !self.unify(m, p)? {
                             solved = false;

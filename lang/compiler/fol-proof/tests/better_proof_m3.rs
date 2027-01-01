@@ -149,3 +149,36 @@ thm missing_upper_bound(a: int, b: int):
         "expected counterexample witness in V1004 diagnostic, got:\n{msg}"
     );
 }
+
+#[test]
+fn m3_lia_uses_hypotheses_that_lead_back_to_the_goal() {
+    let theorem = |statement: &str| {
+        format!("thm chained(f: {{fun (x: big): prp}}): {statement} = prf {{ lia; }};\n")
+    };
+    for statement in [
+        "f(1) -> f(1)",
+        "f(3) -> (f(3) -> f(2)) -> (f(2) -> f(1)) -> f(1)",
+        "f(1) -> (f(1) -> f(2)) -> (f(2) -> f(1)) -> f(2)",
+        "((f(1) -> f(2)) -> f(2)) -> (f(1) -> f(2)) -> f(2)",
+    ] {
+        assert_ok("m3_lia_chain", &theorem(statement));
+    }
+    for statement in [
+        "(f(1) -> f(1)) -> f(1)",
+        "(f(1) -> f(2)) -> (f(2) -> f(1)) -> f(1)",
+        "(all x: big, f(x + 1) -> f(x)) -> f(0)",
+        "((f(1) -> f(2)) -> f(1)) -> f(1)",
+    ] {
+        let source = theorem(statement);
+        let out = check_with_opts("m3_lia_circle", &source, ProofOptions::default());
+        let errors: Vec<String> = out
+            .diagnostics
+            .iter()
+            .map(|d| d.error.to_string())
+            .collect();
+        assert!(
+            errors.iter().any(|error| error.contains("found no linear")),
+            "{statement}: {errors:?}"
+        );
+    }
+}
