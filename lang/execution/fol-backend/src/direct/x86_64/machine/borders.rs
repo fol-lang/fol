@@ -1,9 +1,9 @@
 //! Checks where the parts of assembly files start and what fills the room
-//! before them.
+//! before them, and that jumps into tables stay whole.
 
-use super::super::emit::{inst0, inst1, label_item};
-use super::place::{fill_borders, offsets};
-use asma::ir::{FunctionItem, Operand};
+use super::super::emit::{inst0, inst1, inst2, label_item, reg64, RAX, RCX};
+use super::place::{fill_borders, offsets, spread_jumps};
+use asma::ir::{FunctionItem, MemAddr, Operand};
 
 const WAY: i64 = 32;
 
@@ -41,5 +41,49 @@ fn parts_start_at_borders_behind_few_instructions() {
             .expect("code")
             .bytes;
         assert!(!bytes.windows(2).any(|pair| pair == [0x90, 0x90]));
+    }
+}
+
+/// A jump into the table behind it, which is found by its distance.
+fn table_jump() -> Vec<FunctionItem> {
+    let reg = |reg| Operand::Reg(reg64(reg));
+    let near = MemAddr {
+        disp: 9,
+        rip_relative: true,
+        ..MemAddr::default()
+    };
+    let place = MemAddr {
+        size_hint: Some(32),
+        base: Some(reg64(RAX)),
+        index: Some(reg64(RCX)),
+        scale: 4,
+        ..MemAddr::default()
+    };
+    vec![
+        inst2("lea", reg(RAX), Operand::Mem(near)),
+        inst2("movsxd", reg(RCX), Operand::Mem(place)),
+        inst2("add", reg(RAX), reg(RCX)),
+        inst1("jmp", reg(RAX)),
+    ]
+}
+
+#[test]
+fn nothing_comes_between_a_jump_and_its_table() {
+    let function = |items| {
+        let function = super::super::make_asma_function("jump".to_string(), false, items);
+        asma::arch::assemble_function(&function)
+            .expect("code")
+            .bytes
+    };
+    let whole = function(table_jump());
+    for before in 0..2 * WAY as usize {
+        let mut items: Vec<FunctionItem> = (0..before).map(|_| inst0("ret")).collect();
+        items.extend(table_jump());
+        let part = before..items.len();
+        let (items, _) = spread_jumps(items, &[part]).expect("code");
+        let bytes = function(items);
+        assert!(bytes.ends_with(&whole), "{before}: {bytes:02x?}");
+        let start = bytes.len() - 2;
+        assert_eq!(start / WAY as usize, bytes.len() / WAY as usize, "{before}");
     }
 }

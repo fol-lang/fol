@@ -14,6 +14,8 @@ mod random;
 mod rounds;
 #[path = "native_optimizer/shapes.rs"]
 mod shapes;
+#[path = "native_optimizer/tables.rs"]
+mod tables;
 #[path = "native_optimizer/wide.rs"]
 mod wide;
 
@@ -268,6 +270,11 @@ fn rows_end_at_the_same_number() {
             });
         }
     });
+}
+
+#[test]
+fn tables_of_jumps_are_found_wherever_they_lie() {
+    compare_random("table_programs", 12, &[0], tables::program);
 }
 
 #[test]
