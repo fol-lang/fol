@@ -1203,6 +1203,20 @@ fn build_selected_artifacts_inner(
                     Some(script.clone()),
                 ));
             }
+            // Programs for Windows are linked with a library of its own.
+            let is_windows_library = selection.target.os() == fol_types::TargetOs::Windows
+                && selected_backend_config.product_kind()
+                    == fol_backend::BackendProductKind::SharedLibrary;
+            let import_library = is_windows_library.then(|| {
+                fol_backend::direct::link::import_library_of(std::path::Path::new(&binary_path))
+            });
+            if let Some(library) = &import_library {
+                result.artifacts.push(FrontendArtifactSummary::new(
+                    FrontendArtifactKind::ImportLibrary,
+                    selection.label.clone(),
+                    Some(library.clone()),
+                ));
+            }
             // The C surface's own roles: header, manifest, and symbol allowlist,
             // all rendered from one resolved surface so they cannot disagree.
             let surface_request = selected_backend_config.abi_exports.as_ref();
@@ -1275,7 +1289,11 @@ fn build_selected_artifacts_inner(
                     files.push((
                         FrontendArtifactKind::PkgConfig,
                         format!("lib/pkgconfig/{}.pc", selection.label),
-                        c_package::pkg_config(&selection.package_root, &selection.label)?,
+                        c_package::pkg_config(
+                            &selection.package_root,
+                            &selection.label,
+                            &selection.target,
+                        )?,
                     ));
                 }
                 for (role, relative, contents) in files {
@@ -1348,6 +1366,12 @@ fn build_selected_artifacts_inner(
                             let script = script
                                 .as_ref()
                                 .map(|from| (from.clone(), destination.with_extension("js")));
+                            if let Some(from) = &import_library {
+                                let to = install_prefix
+                                    .join("lib")
+                                    .join(format!("{}.lib", selection.label));
+                                c_package::install_import_library(from, &to)?;
+                            }
                             let versioned = binding
                                 .graph
                                 .artifact(binding.artifact_id)

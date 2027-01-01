@@ -844,7 +844,12 @@ pub fn install_destination_for_role(
         }
         OutputRole::StaticArchive => format!("lib/{}", target.archive_file_name(artifact)),
         OutputRole::SharedLibrary => {
-            format!("lib/{}", target.shared_library_file_name(artifact))
+            // Windows looks for a library beside the program.
+            let directory = match target.os() {
+                fol_types::TargetOs::Windows => "bin",
+                _ => "lib",
+            };
+            format!("{directory}/{}", target.shared_library_file_name(artifact))
         }
         OutputRole::CHeader => format!("include/{artifact}.h"),
         OutputRole::AbiManifest => format!("share/fol/abi/{artifact}.folabi.json"),
@@ -911,7 +916,7 @@ mod install_role_tests {
         );
         assert_eq!(
             install_destination_for_role(OutputRole::SharedLibrary, "core", &mingw),
-            Some("lib/core.dll".to_string())
+            Some("bin/core.dll".to_string())
         );
     }
 

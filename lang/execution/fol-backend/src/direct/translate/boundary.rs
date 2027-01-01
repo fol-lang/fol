@@ -456,13 +456,13 @@ impl CShape {
 }
 
 /// The memory of an adapter: outgoing arguments, then a copy of each value.
-pub(super) struct Images {
-    pub(super) params: Vec<u64>,
-    pub(super) result: u64,
-    pub(super) end: u64,
+pub(crate) struct Images {
+    pub(crate) params: Vec<u64>,
+    pub(crate) result: u64,
+    pub(crate) end: u64,
 }
 
-pub(super) fn images(shape: &CShape, outgoing: u64) -> Images {
+pub(crate) fn images(shape: &CShape, outgoing: u64) -> Images {
     let mut end = outgoing;
     let mut take = |size: u64| {
         let start = end;
@@ -576,7 +576,7 @@ fn copy(out: &mut String, from: &str, to: &str, at: u64, size: u64) {
 }
 
 /// Stacked pieces first, since moving them uses a register.
-pub(super) fn stacked_first(passings: &[Passing], images: &[u64]) -> Vec<(Piece, u64)> {
+pub(crate) fn stacked_first(passings: &[Passing], images: &[u64]) -> Vec<(Piece, u64)> {
     let mut pieces: Vec<(Piece, u64)> = passings
         .iter()
         .zip(images)

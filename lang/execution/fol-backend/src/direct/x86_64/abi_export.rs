@@ -1913,8 +1913,7 @@ fn emit_export_callback_thunk(
     );
     let mut shape = std::mem::take(&mut c_alloc.shape);
     shape.result = c_value(table, c_ret)?;
-    ctx.mark_c_call(&mut b, shape);
-    b.call_reg(RAX);
+    ctx.call_c(&mut b, shape);
 
     if c_out_stack > 0 {
         b.emit_add_rsp(c_out_stack);

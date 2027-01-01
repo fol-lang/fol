@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 
 const PAGE: u64 = 4096;
 const FILE_BLOCK: u64 = 512;
-const BASE: u64 = 0x1_4000_0000;
+const PROGRAM_BASE: u64 = 0x1_4000_0000;
+const LIBRARY_BASE: u64 = 0x1_8000_0000;
 const HEADERS: u64 = 1024;
 /// What the name of a function starts with where a program reads its address.
 const IMPORTED: &str = "__imp_";
@@ -45,6 +46,8 @@ const LIBRARIES: [(&str, &[&str]); 3] = [
     ),
 ];
 const USUAL_LIBRARY: &str = "KERNEL32.dll";
+/// Where Windows starts a library.
+pub const LIBRARY_START: &str = "__fol_win_attach";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Part {
@@ -160,25 +163,78 @@ impl<'a> Imports<'a> {
     }
 }
 
+/// A shared library: its file name, and the functions it offers by the names of
+/// the symbols that define them.
+pub struct Library<'a> {
+    pub name: &'a str,
+    pub functions: BTreeMap<&'a str, &'a str>,
+}
+
+impl Library<'_> {
+    /// The directory, then an address, a name and a number for each function.
+    const DIRECTORY: usize = 40;
+
+    fn table_size(&self) -> usize {
+        let names = self.functions.keys().map(|name| name.len() + 1);
+        Self::DIRECTORY + 10 * self.functions.len() + names.sum::<usize>() + self.name.len() + 1
+    }
+
+    /// Writes the table of the functions for a place in memory.
+    fn table(&self, place: u64, address: impl Fn(&str) -> Option<u64>) -> Result<Vec<u8>, Refusal> {
+        let (count, place) = (self.functions.len() as u32, place as u32);
+        let addresses = place + Self::DIRECTORY as u32;
+        let (names, numbers) = (addresses + 4 * count, addresses + 8 * count);
+        let mut texts = Vec::new();
+        let mut text = |text: &str| {
+            let at = numbers + 2 * count + texts.len() as u32;
+            texts.extend_from_slice(text.as_bytes());
+            texts.push(0);
+            at
+        };
+        let mut table = Fields(Vec::new());
+        table.word(0).word(0).word(0).word(text(self.name)).word(1);
+        table.word(count).word(count);
+        table.word(addresses).word(names).word(numbers);
+        for symbol in self.functions.values() {
+            let address = address(symbol);
+            table.word(address.ok_or_else(|| format!("nothing defines '{symbol}'"))? as u32);
+        }
+        for name in self.functions.keys() {
+            table.word(text(name));
+        }
+        for number in 0..count {
+            table.half(number as u16);
+        }
+        table.0.extend(texts);
+        Ok(table.0)
+    }
+}
+
 struct Image<'a> {
     program: &'a Program<'a>,
+    library: Option<&'a Library<'a>>,
     /// The offset of each section of each object in its part.
     offsets: Vec<Vec<u64>>,
     spans: [Span; PARTS.len()],
     /// Where the tables of the imports start in memory.
     tables: u64,
     imports: Imports<'a>,
+    /// Where the table of the offered functions starts in memory.
+    exports: u64,
 }
 
-/// Writes the file of a program that starts at `_start`.
-pub fn write<'a>(program: &'a Program<'a>) -> Result<Vec<u8>, Refusal> {
+/// Writes the file of a program that starts at `_start`, or of a library.
+pub fn write<'a>(
+    program: &'a Program<'a>,
+    library: Option<&'a Library<'a>>,
+) -> Result<Vec<u8>, Refusal> {
     let missing = program.missing();
     let functions = missing.iter().map(|name| {
         let function = name.strip_prefix(IMPORTED);
         function.ok_or_else(|| format!("nothing defines '{name}' on Windows"))
     });
     let functions = functions.collect::<Result<Vec<_>, _>>()?;
-    let image = Image::new(program, &functions);
+    let image = Image::new(program, library, &functions);
     let mut file = vec![0; image.span(Part::Moves).offset as usize + FILE_BLOCK as usize];
     image.write_sections(&mut file)?;
     image.write_headers(&mut file)?;
@@ -186,7 +242,11 @@ pub fn write<'a>(program: &'a Program<'a>) -> Result<Vec<u8>, Refusal> {
 }
 
 impl<'a> Image<'a> {
-    fn new(program: &'a Program<'a>, functions: &[&'a str]) -> Self {
+    fn new(
+        program: &'a Program<'a>,
+        library: Option<&'a Library<'a>>,
+        functions: &[&'a str],
+    ) -> Self {
         let mut sizes = [0; PARTS.len()];
         sizes[Part::Frames as usize] = FRAME_HEADERS;
         let place = |section: &super::object::Section<'_>| {
@@ -205,10 +265,12 @@ impl<'a> Image<'a> {
         let offsets = offsets.collect();
         let mut image = Self {
             program,
+            library,
             offsets,
             spans: Default::default(),
             tables: 0,
             imports: Imports::default(),
+            exports: 0,
         };
         // A block that moves nothing lets Windows choose the address.
         const NO_MOVES: u64 = 12;
@@ -221,7 +283,10 @@ impl<'a> Image<'a> {
                 let within = u64::next_multiple_of(sizes[at], 8);
                 image.tables = address + within;
                 image.imports = Imports::new(functions, image.tables);
-                sizes[at] = within + image.imports.bytes.len() as u64;
+                let end = within + image.imports.bytes.len() as u64;
+                let end = end.next_multiple_of(8);
+                image.exports = address + end;
+                sizes[at] = end + library.map_or(0, |library| library.table_size() as u64);
             }
             let size = sizes[at];
             image.spans[at] = Span {
@@ -282,6 +347,11 @@ impl<'a> Image<'a> {
         let constants = self.span(Part::Constants);
         let tables = (constants.offset + self.tables - constants.address) as usize;
         file[tables..tables + self.imports.bytes.len()].copy_from_slice(&self.imports.bytes);
+        if let Some(library) = self.library {
+            let table = library.table(self.exports, |symbol| self.address_of(symbol))?;
+            let start = (constants.offset + self.exports - constants.address) as usize;
+            file[start..start + table.len()].copy_from_slice(&table);
+        }
         let moves = self.span(Part::Moves);
         let at = moves.offset as usize;
         file[at..at + 4].copy_from_slice(&(PAGE as u32).to_le_bytes());
@@ -349,6 +419,7 @@ impl<'a> Image<'a> {
         const OPTIONAL_HEADER: u16 = 240;
         // Runnable, and with addresses beyond two gigabytes.
         const KIND: u16 = 0x22;
+        const IS_LIBRARY: u16 = 0x2000;
         const DIRECTORIES: usize = 16;
         // Windows adds pages to a stack one by one, so all of it is there from
         // the start for frames that skip some.
@@ -359,9 +430,12 @@ impl<'a> Image<'a> {
         const CONSOLE: u16 = 3;
         const NEEDED_VERSION: u16 = 10;
 
-        let entry = self
-            .address_of("_start")
-            .ok_or("the program has no start")?;
+        let (start, base, kind) = match self.library {
+            Some(_) => (LIBRARY_START, LIBRARY_BASE, KIND | IS_LIBRARY),
+            None => ("_start", PROGRAM_BASE, KIND),
+        };
+        let entry = self.address_of(start);
+        let entry = entry.ok_or_else(|| format!("nothing defines '{start}'"))?;
         let last = self.span(Part::Moves);
         let end = (last.address + last.size).next_multiple_of(PAGE);
         let mut header = Fields(b"MZ".to_vec());
@@ -370,7 +444,7 @@ impl<'a> Image<'a> {
         header.0.extend_from_slice(b"PE\0\0");
         header.half(X86_64).half(PARTS.len() as u16);
         header.word(0).word(0).word(0);
-        header.half(OPTIONAL_HEADER).half(KIND);
+        header.half(OPTIONAL_HEADER).half(kind);
 
         let in_file = |part| self.span(part).size.next_multiple_of(FILE_BLOCK) as u32;
         let code = self.span(Part::Code);
@@ -378,7 +452,7 @@ impl<'a> Image<'a> {
         header.word(in_file(Part::Constants) + in_file(Part::Data));
         header.word(self.span(Part::Zeroed).size as u32);
         header.word(entry as u32).word(code.address as u32);
-        header.wide(BASE).word(PAGE as u32).word(FILE_BLOCK as u32);
+        header.wide(base).word(PAGE as u32).word(FILE_BLOCK as u32);
         header.half(NEEDED_VERSION).half(0).half(0).half(0);
         header.half(NEEDED_VERSION).half(0).word(0);
         header.word(end as u32).word(HEADERS as u32).word(0);
@@ -386,6 +460,9 @@ impl<'a> Image<'a> {
         header.wide(STACK).wide(STACK).wide(HEAP).wide(PAGE);
         header.word(0).word(DIRECTORIES as u32);
         let mut directories = [(0, 0); DIRECTORIES];
+        if let Some(library) = self.library {
+            directories[0] = (self.exports, library.table_size() as u64);
+        }
         if !self.imports.addresses.is_empty() {
             directories[1] = (self.tables, self.imports.directory);
             let (table, size) = self.imports.table;

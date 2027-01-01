@@ -59,6 +59,20 @@ pub fn abi_package_command(
     // command's own idea of what was built.
     let manifest_path = sole_manifest(&prefix)?;
     let manifest = read_manifest(&manifest_path)?;
+    // On Windows the library itself lies among the programs.
+    let surface = &manifest.surface;
+    if surface.interface.target.os() == fol_types::TargetOs::Windows {
+        let name = surface
+            .interface
+            .target
+            .shared_library_file_name(&surface.artifact);
+        let library = Path::new("bin").join(name);
+        if !prefix.join(&library).is_file() {
+            return Err(invalid(format!("{} is missing", library.display())));
+        }
+        files.push(library);
+        files.sort();
+    }
 
     let license = command
         .license

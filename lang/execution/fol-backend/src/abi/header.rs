@@ -180,6 +180,15 @@ fn shared_definition(name: &str, definition: &str) -> String {
     format!("#ifndef {guard}\n#define {guard}\n{definition}#endif\n\n")
 }
 
+/// What a declaration starts with: on Windows, that the function lies in a
+/// library of its own.
+fn storage(surface: &ResolvedAbiSurface) -> &'static str {
+    match surface.interface.target.os() {
+        fol_types::TargetOs::Windows => "__declspec(dllimport) ",
+        _ => "",
+    }
+}
+
 /// The routines that take back what the library allocated.
 fn render_releases(surface: &ResolvedAbiSurface) -> String {
     let table = &surface.interface.types;
@@ -190,7 +199,8 @@ fn render_releases(surface: &ResolvedAbiSurface) -> String {
         out.push_str(&format!(
             "/* Releases one value. A second release, and an address that is not the\n \
              * library's, are refused with FOL_STATUS_INVALID_ARGUMENT. */\n\
-             fol_status_t {}({} value);\n\n",
+             {}fol_status_t {}({} value);\n\n",
+            storage(surface),
             release.symbol,
             c_type(table, release.type_id)
         ));
@@ -666,8 +676,9 @@ pub fn render_header(surface: &ResolvedAbiSurface) -> String {
             false => "fol_status_t".to_string(),
         };
         out.push_str(&format!(
-            "/* {} */\n{}({});\n\n",
+            "/* {} */\n{}{}({});\n\n",
             routine.fol_path,
+            storage(surface),
             spaced(&result, &routine.symbol),
             params.join(", ")
         ));

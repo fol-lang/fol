@@ -136,6 +136,12 @@ pub fn riscv64_c_compiler() -> Option<String> {
         .or_else(|| runnable_tool("riscv64-unknown-linux-gnu-gcc"))
 }
 
+/// Resolve a C compiler for 64-bit Windows, whose programs `wine` runs.
+pub fn windows_c_compiler() -> Option<String> {
+    runnable_tool("wine")?;
+    non_empty_env("FOL_WINDOWS_GCC").or_else(|| runnable_tool("x86_64-w64-mingw32-gcc"))
+}
+
 /// Resolve a C compiler for Cortex-M firmware, which `qemu-system-arm` runs.
 pub fn cortex_m_c_compiler() -> Option<String> {
     runnable_tool("qemu-system-arm")?;

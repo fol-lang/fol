@@ -409,13 +409,15 @@ fn link_direct_dev_binary_inner(
     let asm_objects = assemble_standalone_asm_objects(session, config, paths, plan, seq)?;
     let sanitizer_flag = crate::config::sanitizer_driver_flag(config)?;
     // Libraries share the allocator of the C programs that link them.
+    let is_windows = config.machine_target.os() == fol_types::TargetOs::Windows;
     let c_heap = sanitizer_flag.is_some()
-        || matches!(
-            product_kind,
-            BackendProductKind::StaticLibrary
-                | BackendProductKind::SharedLibrary
-                | BackendProductKind::Object
-        );
+        || !is_windows
+            && matches!(
+                product_kind,
+                BackendProductKind::StaticLibrary
+                    | BackendProductKind::SharedLibrary
+                    | BackendProductKind::Object
+            );
 
     if product_kind == BackendProductKind::Object {
         crate::progress::notify(crate::BackendProgressEvent::CompileAndLink {
@@ -553,7 +555,6 @@ fn link_direct_dev_binary_inner(
         });
     }
 
-    let is_windows = config.machine_target.os() == fol_types::TargetOs::Windows;
     let runtime_archive = if plan.needs_runtime_archive || is_windows {
         Some(cached_runtime_archive(
             paths,
@@ -579,6 +580,14 @@ fn link_direct_dev_binary_inner(
             return Err(BackendError::new(BackendErrorKind::Unsupported, message));
         }
         Some(reason) => Err(reason.to_string()),
+        None if is_windows => link_for_windows(
+            config,
+            obj_path,
+            &asm_objects,
+            runtime_archive.as_deref(),
+            &staged_binary,
+            &import_library_of(&final_binary),
+        ),
         None => link_program(
             obj_path,
             &asm_objects,
@@ -641,7 +650,8 @@ fn needs_driver(config: &BackendConfig) -> Option<&'static str> {
             "aarch64-unknown-linux-gnu" | "riscv64gc-unknown-linux-gnu" => true,
             _ => false,
         };
-    if config.product_kind() == BackendProductKind::SharedLibrary {
+    let is_shared = config.product_kind() == BackendProductKind::SharedLibrary;
+    if is_shared && target.os() != fol_types::TargetOs::Windows {
         Some("it is a shared library")
     } else if has_libraries || config.linked_imports.is_some() {
         Some("it uses C libraries")
@@ -668,6 +678,50 @@ fn machine_of(
     }
 }
 
+/// Where the library lies that programs for Windows are linked with to use a
+/// shared one.
+pub fn import_library_of(library: &Path) -> PathBuf {
+    library.with_extension("lib")
+}
+
+/// Links a program or a shared library for Windows.
+fn link_for_windows(
+    config: &BackendConfig,
+    object: &Path,
+    assembly: &[PathBuf],
+    runtime: Option<&Path>,
+    output: &Path,
+    import_library: &Path,
+) -> Result<(), String> {
+    let assembly = assembly.iter().map(PathBuf::as_path);
+    let objects = std::iter::once(object).chain(assembly).map(read_input);
+    let objects = objects.collect::<Result<Vec<_>, _>>()?;
+    let runtime = runtime.ok_or("the runtime is missing")?;
+    let runtime = read_input(runtime)?;
+    let write = |path: &Path, bytes: &[u8]| {
+        super::hosted::write_program(path, bytes)
+            .map_err(|error| format!("'{}' cannot be written: {error}", path.display()))
+    };
+    let plan = config.artifact_plan.as_ref();
+    match plan.filter(|_| config.product_kind() == BackendProductKind::SharedLibrary) {
+        Some(plan) => {
+            let name = plan.primary_output_file_name();
+            let (library, imports) =
+                super::hosted::link_library_for_windows(&objects, &runtime, &name)?;
+            write(import_library, &imports)?;
+            write(output, &library)
+        }
+        None => write(
+            output,
+            &super::hosted::link_for_windows(&objects, &runtime)?,
+        ),
+    }
+}
+
+fn read_input(path: &Path) -> Result<Vec<u8>, String> {
+    fs::read(path).map_err(|error| format!("'{}' cannot be read: {error}", path.display()))
+}
+
 /// Links a program here. The reason of a failure is one for a full linker.
 fn link_program(
     object: &Path,
@@ -676,19 +730,11 @@ fn link_program(
     output: &Path,
     target: &fol_types::ResolvedTarget,
 ) -> Result<(), String> {
-    let read = |path: &Path| {
-        fs::read(path).map_err(|error| format!("'{}' cannot be read: {error}", path.display()))
-    };
     let assembly = assembly.iter().map(PathBuf::as_path);
-    let objects = std::iter::once(object).chain(assembly).map(read);
-    let runtime = runtime.map(read).transpose()?;
+    let objects = std::iter::once(object).chain(assembly).map(read_input);
+    let runtime = runtime.map(read_input).transpose()?;
     let objects = objects.collect::<Result<Vec<_>, _>>()?;
-    let program = match runtime.as_deref() {
-        Some(runtime) if target.os() == fol_types::TargetOs::Windows => {
-            super::hosted::link_for_windows(&objects, runtime)?
-        }
-        runtime => super::hosted::link(&objects, runtime, machine_of(target)?)?,
-    };
+    let program = super::hosted::link(&objects, runtime.as_deref(), machine_of(target)?)?;
     super::hosted::write_program(output, &program)
         .map_err(|error| format!("'{}' cannot be written: {error}", output.display()))
 }

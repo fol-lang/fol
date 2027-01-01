@@ -1450,7 +1450,10 @@ fn check_workspace_eligibility(
         let checker = EligibilityChecker::new(workspace, arch, !is_pure)
             .with_pure(is_pure)
             .with_linked_imports(config.linked_imports.as_deref());
-        checker.validate_abi_exports_and_walk(exported_routines, surface_needs_runtime)?
+        // On Windows the runtime also starts the library.
+        let is_windows = config.machine_target.os() == fol_types::TargetOs::Windows;
+        checker
+            .validate_abi_exports_and_walk(exported_routines, surface_needs_runtime || is_windows)?
     } else {
         let checker = EligibilityChecker::new(workspace, arch, false)
             .with_pure(is_pure)
@@ -1522,13 +1525,23 @@ fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectInelig
             ),
         ));
     }
-    let is_windows_program = config.machine_target.object_format() == ObjectFormat::Pe
-        && config.machine_target.arch() == TargetArch::X86_64
-        && config.product_kind() == BackendProductKind::Executable;
+    let is_windows = config.machine_target.object_format() == ObjectFormat::Pe
+        && config.machine_target.arch() == TargetArch::X86_64;
+    let is_windows_product = match config.product_kind() {
+        BackendProductKind::Executable => is_windows,
+        BackendProductKind::SharedLibrary => is_windows && config.abi_exports.is_some(),
+        _ if is_windows => {
+            return Err(DirectIneligibleReason::new(
+                "windows-product",
+                "a library for Windows is a shared one; build it with add_shared_lib",
+            ));
+        }
+        _ => false,
+    };
     let is_wasm_program = config.machine_target.arch() == TargetArch::Wasm
         && config.product_kind() == BackendProductKind::Executable;
-    let is_program = is_windows_program || is_wasm_program;
-    if config.machine_target.object_format() != ObjectFormat::Elf && !is_program {
+    let is_own_format = is_windows_product || is_wasm_program;
+    if config.machine_target.object_format() != ObjectFormat::Elf && !is_own_format {
         return Err(DirectIneligibleReason::new(
             "target-format",
             format!(

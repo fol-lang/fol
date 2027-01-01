@@ -36,14 +36,32 @@ fn lead(name: &Path, target: &str) -> std::io::Result<()> {
     return std::fs::copy(name.with_file_name(target), name).map(drop);
 }
 
+/// Copies the library that programs for Windows are linked with.
+pub(super) fn install_import_library(from: &Path, to: &Path) -> FrontendResult<()> {
+    let directory = to.parent().map_or(Ok(()), std::fs::create_dir_all);
+    let copied = directory.and_then(|()| std::fs::copy(from, to));
+    copied.map(drop).map_err(|error| {
+        let message = format!("could not write '{}': {error}", to.display());
+        FrontendError::new(FrontendErrorKind::CommandFailed, message)
+    })
+}
+
 /// The description of a library for `pkg-config`. Its paths follow the file,
 /// so the installed directory can move.
-pub(super) fn pkg_config(package_root: &Path, library: &str) -> FrontendResult<String> {
+pub(super) fn pkg_config(
+    package_root: &Path,
+    library: &str,
+    target: &fol_types::ResolvedTarget,
+) -> FrontendResult<String> {
     let build = package_root.join("build.fol");
     let package = fol_package::parse_package_metadata_from_build(&build)
         .map_err(|error| FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string()))?;
     let described = package.description.unwrap_or_else(|| package.name.clone());
     let description = described.split_whitespace().collect::<Vec<_>>().join(" ");
+    let private = match target.os() {
+        fol_types::TargetOs::Windows => "",
+        _ => "Libs.private: -lpthread -ldl -lm\n",
+    };
     Ok(format!(
         "prefix=${{pcfiledir}}/../..\n\
          libdir=${{prefix}}/lib\n\
@@ -52,7 +70,7 @@ pub(super) fn pkg_config(package_root: &Path, library: &str) -> FrontendResult<S
          Description: {description}\n\
          Version: {}\n\
          Libs: -L${{libdir}} -l{library}\n\
-         Libs.private: -lpthread -ldl -lm\n\
+         {private}\
          Cflags: -I${{includedir}}\n",
         package.version
     ))
