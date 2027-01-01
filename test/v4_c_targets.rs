@@ -1,5 +1,5 @@
-//! The export examples on other systems: libraries for AArch64 and RISC-V, and for
-//! Windows, whose C programs run in an emulator and in Wine.
+//! The export examples away from Linux on x86-64: for Linux on ARM64 and RISC-V,
+//! whose C programs run in QEMU, and for Windows on x86-64, where Wine runs them.
 //!
 //! Run by `make test-v4-c`.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -114,20 +114,20 @@ fn static_libraries_work(target: &str, compiler: Option<String>, emulator: &str)
 }
 
 #[test]
-fn c_programs_use_static_libraries_on_aarch64() {
+fn c_programs_use_static_libraries_on_linux_arm64() {
     let compiler = fol_testkit::aarch64_c_compiler();
     static_libraries_work("aarch64-linux-gnu", compiler, "qemu-aarch64");
 }
 
 #[test]
-fn c_programs_use_static_libraries_on_riscv64() {
+fn c_programs_use_static_libraries_on_linux_riscv64() {
     let compiler = fol_testkit::riscv64_c_compiler();
     static_libraries_work("riscv64-linux-gnu", compiler, "qemu-riscv64");
 }
 
 /// C programs for musl need a system of its own, so they are not run here.
 #[test]
-fn static_libraries_are_built_for_musl_on_aarch64() {
+fn static_libraries_are_built_for_linux_musl_on_arm64() {
     let fixture = TempFixture::new("fol_v4_c_aarch64_musl");
     each_example(|example, _| {
         let root = fixture.path().join(example);
@@ -136,16 +136,16 @@ fn static_libraries_are_built_for_musl_on_aarch64() {
     });
 }
 
-#[test]
-fn a_c_program_uses_a_shared_library_on_aarch64() {
-    let Some(compiler) = fol_testkit::aarch64_c_compiler() else {
-        fol_testkit::skip("no C compiler for AArch64");
+/// Runs an example with a versioned shared library for another processor.
+fn a_shared_library_works(target: &str, compiler: Option<String>, emulator: &str) {
+    let Some(compiler) = compiler else {
+        fol_testkit::skip(&format!("no C compiler for {target}"));
         return;
     };
     let example = "v4_c_export_module";
-    let fixture = TempFixture::new("fol_v4_c_aarch64_shared");
+    let fixture = TempFixture::new(&format!("fol_v4_c_shared_{target}"));
     let root = fixture.path().join(example);
-    let prefix = install(&root, example, "aarch64-linux-gnu", "add_shared_lib").unwrap();
+    let prefix = install(&root, example, target, "add_shared_lib").unwrap();
     let libraries = prefix.join("lib");
     assert!(libraries.join(format!("lib{example}.so.1")).is_symlink());
     let library = libraries.join(format!("lib{example}.so"));
@@ -153,13 +153,25 @@ fn a_c_program_uses_a_shared_library_on_aarch64() {
     let inputs = [library.to_str().unwrap(), &search];
     let program = root.join("consumer");
     compile(&compiler, &prefix, &root, &inputs, &program);
-    let mut run = Command::new("qemu-aarch64");
+    let mut run = Command::new(emulator);
     run.arg(program);
     expect(run, "all module checks passed");
 }
 
 #[test]
-fn c_programs_use_libraries_on_windows() {
+fn a_c_program_uses_a_shared_library_on_linux_arm64() {
+    let compiler = fol_testkit::aarch64_c_compiler();
+    a_shared_library_works("aarch64-linux-gnu", compiler, "qemu-aarch64");
+}
+
+#[test]
+fn a_c_program_uses_a_shared_library_on_linux_riscv64() {
+    let compiler = fol_testkit::riscv64_c_compiler();
+    a_shared_library_works("riscv64-linux-gnu", compiler, "qemu-riscv64");
+}
+
+#[test]
+fn c_programs_use_libraries_on_windows_x86_64() {
     let Some(compiler) = fol_testkit::windows_c_compiler() else {
         fol_testkit::skip("no C compiler for Windows, or no Wine");
         return;
