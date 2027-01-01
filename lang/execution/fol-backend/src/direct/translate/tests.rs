@@ -472,6 +472,35 @@ impl Case<'_> {
         let _ = writeln!(self.text, "{label}:");
     }
 
+    /// Operations on rows of numbers that only loops over them use.
+    fn lanes(&mut self, [a, b, c]: [usize; 3], at: usize) {
+        let word = self.random.pick(&[
+            "paddd", "paddq", "psubb", "psubd", "psubq", "pandn", "pminub", "pmaxub",
+        ]);
+        match self.random.below(2) {
+            0 => self.line(format_args!("{word} xmm{a}, xmm{b}")),
+            _ => {
+                self.line(format_args!("movups xmm{b}, [rbp + {at}]"));
+                self.line(format_args!("{word} xmm{a}, xmm{b}"));
+            }
+        }
+        let word = self.random.pick(&["psrad", "psrlq"]);
+        let count = 1 + self.random.below(if word == "psrad" { 31 } else { 63 });
+        self.line(format_args!("{word} xmm{c}, {count}"));
+        let word = self.random.pick(&["cmppd", "cmpps"]);
+        let kind = 1 + self.random.below(3);
+        self.line(format_args!("{word} xmm{b}, xmm{a}, {kind}"));
+        if a != c {
+            // Zero stands for results that are no number, whose bits may differ.
+            let word = self.random.pick(&["addps", "subps", "mulps"]);
+            self.line(format_args!("{word} xmm{a}, xmm{b}"));
+            self.line(format_args!("movaps xmm{c}, xmm{a}"));
+            self.line(format_args!("cmpps xmm{c}, xmm{c}, 3"));
+            self.line(format_args!("pandn xmm{c}, xmm{a}"));
+            self.line(format_args!("movaps xmm{a}, xmm{c}"));
+        }
+    }
+
     fn vector(&mut self) {
         let action = self.random.below(11);
         let count = if action < 7 { 16 } else { self.wide };
@@ -536,6 +565,9 @@ impl Case<'_> {
                 let word = self.random.pick(&["psrlw", "psllw"]);
                 let count = 1 + self.random.below(15);
                 self.line(format_args!("{word} xmm{c}, {count}"));
+                if self.wide == 16 {
+                    self.lanes([a, b, c], at);
+                }
             }
             9 => {
                 let word = self.random.pick(&["pshufd", "pshuflw"]);

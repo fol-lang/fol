@@ -17,9 +17,15 @@ mod imp;
 #[path = "fallback.rs"]
 mod imp;
 
+#[cfg(unix)]
+mod heap;
 mod parallel;
 
-pub use parallel::{map_parallel, map_parallel_with, map_weighed, split_shares, workers_for};
+#[cfg(unix)]
+pub use heap::Heap;
+pub use parallel::{
+    free_aside, map_parallel, map_parallel_with, map_weighed, split_shares, workers_for,
+};
 
 /// Runs `callback`, on a new stack of at least `stack_size` bytes when fewer
 /// than `red_zone` bytes of the current stack remain.

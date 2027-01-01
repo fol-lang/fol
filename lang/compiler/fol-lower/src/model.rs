@@ -1,3 +1,4 @@
+use crate::type_facts::{Fact, TypeFacts};
 use crate::{
     ids::{LoweredGlobalId, LoweredPackageId, LoweredRoutineId, LoweredTypeId},
     types::LoweredTypeTable,
@@ -349,6 +350,36 @@ pub struct LoweredPackage {
 }
 
 impl LoweredPackage {
+    fn copied(&self) -> Self {
+        const LEAST_INSTRUCTIONS: usize = 4_000;
+        let routine_decls = fol_stack::map_weighed(
+            self.routine_decls.iter().collect(),
+            LEAST_INSTRUCTIONS,
+            |(_, routine)| 1 + routine.instructions.len(),
+            |(id, routine)| (*id, routine.clone()),
+        );
+        Self {
+            id: self.id,
+            identity: self.identity.clone(),
+            globals: self.globals.clone(),
+            routines: self.routines.clone(),
+            types: self.types.clone(),
+            exports: self.exports.clone(),
+            source_units: self.source_units.clone(),
+            symbol_ownership: self.symbol_ownership.clone(),
+            checked_type_map: self.checked_type_map.clone(),
+            routine_signatures: self.routine_signatures.clone(),
+            standards: self.standards.clone(),
+            conformances: self.conformances.clone(),
+            type_decls: self.type_decls.clone(),
+            global_decls: self.global_decls.clone(),
+            routine_decls: routine_decls.into_iter().collect(),
+            logic: self.logic.clone(),
+            generic_types: self.generic_types.clone(),
+            generic_routines: self.generic_routines.clone(),
+        }
+    }
+
     pub fn new(id: LoweredPackageId, identity: PackageIdentity) -> Self {
         Self {
             id,
@@ -373,23 +404,6 @@ impl LoweredPackage {
     }
 }
 
-#[derive(Debug, Default)]
-struct LoweredCopyCache(std::sync::Mutex<std::collections::HashMap<LoweredTypeId, bool>>);
-
-impl Clone for LoweredCopyCache {
-    fn clone(&self) -> Self {
-        Self::default()
-    }
-}
-
-impl PartialEq for LoweredCopyCache {
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
-}
-
-impl Eq for LoweredCopyCache {}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoweredWorkspace {
     entry_identity: PackageIdentity,
@@ -400,7 +414,7 @@ pub struct LoweredWorkspace {
     recoverable_abi: LoweredRecoverableAbi,
     pointer_width: u16,
     foreign_record_decls: BTreeMap<LoweredTypeId, (PackageIdentity, SymbolId)>,
-    copy_cache: LoweredCopyCache,
+    copy_cache: TypeFacts,
 }
 
 impl LoweredWorkspace {
@@ -412,6 +426,7 @@ impl LoweredWorkspace {
         source_map: LoweredSourceMap,
         recoverable_abi: LoweredRecoverableAbi,
     ) -> Self {
+        let copy_cache = TypeFacts::for_types(type_table.len());
         let mut foreign_record_decls = BTreeMap::new();
         for (pkg_id, pkg) in &packages {
             for (&sym_id, decl) in &pkg.type_decls {
@@ -434,7 +449,7 @@ impl LoweredWorkspace {
             recoverable_abi,
             pointer_width: fol_types::IntWidth::DEFAULT_POINTER_WIDTH,
             foreign_record_decls,
-            copy_cache: LoweredCopyCache::default(),
+            copy_cache,
         }
     }
 
@@ -444,17 +459,11 @@ impl LoweredWorkspace {
     }
 
     pub fn cached_type_is_copy(&self, type_id: LoweredTypeId) -> Option<bool> {
-        self.copy_cache
-            .0
-            .lock()
-            .ok()
-            .and_then(|map| map.get(&type_id).copied())
+        self.copy_cache.known(type_id, Fact::Copies)
     }
 
     pub fn cache_type_is_copy(&self, type_id: LoweredTypeId, value: bool) {
-        if let Ok(mut map) = self.copy_cache.0.lock() {
-            map.insert(type_id, value);
-        }
+        self.copy_cache.note(type_id, Fact::Copies, value);
     }
 
     pub fn pointer_width(&self) -> u16 {
@@ -496,17 +505,27 @@ impl LoweredWorkspace {
         &self.entry_candidates
     }
 
-    pub fn with_entry_candidates(&self, entry_candidates: Vec<LoweredEntryCandidate>) -> Self {
+    pub fn with_entry_candidates(mut self, entry_candidates: Vec<LoweredEntryCandidate>) -> Self {
+        self.entry_candidates = entry_candidates;
+        self
+    }
+
+    /// A copy whose routines are copied on several threads.
+    pub fn copied(&self) -> Self {
         Self {
             entry_identity: self.entry_identity.clone(),
-            packages: self.packages.clone(),
-            entry_candidates,
+            packages: self
+                .packages
+                .iter()
+                .map(|(identity, package)| (identity.clone(), package.copied()))
+                .collect(),
+            entry_candidates: self.entry_candidates.clone(),
             type_table: self.type_table.clone(),
             source_map: self.source_map.clone(),
             recoverable_abi: self.recoverable_abi.clone(),
             pointer_width: self.pointer_width,
             foreign_record_decls: self.foreign_record_decls.clone(),
-            copy_cache: LoweredCopyCache::default(),
+            copy_cache: TypeFacts::for_types(self.type_table.len()),
         }
     }
 
@@ -524,6 +543,30 @@ impl LoweredWorkspace {
 
     pub fn recoverable_abi(&self) -> &LoweredRecoverableAbi {
         &self.recoverable_abi
+    }
+
+    /// The name of a source that messages show: its path from the root of the
+    /// package, after the name of a package that is not the program's own.
+    pub fn shown_file(&self, file: &str) -> String {
+        let path = std::path::Path::new(file);
+        let inside = self.packages().filter_map(|package| {
+            let root = &package.identity.canonical_root;
+            let rest = path.strip_prefix(root).ok()?;
+            Some((root.len(), &package.identity, rest.display().to_string()))
+        });
+        match inside.max_by_key(|(length, _, _)| *length) {
+            Some((_, package, rest)) if *package == self.entry_package().identity => rest,
+            Some((_, package, rest)) => format!("{}/{rest}", package.display_name),
+            None => path.file_name().map_or_else(
+                || file.to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            ),
+        }
+    }
+
+    /// What the types mean that stand only for a declaration.
+    pub(crate) fn named_targets(&self) -> BTreeMap<LoweredTypeId, LoweredTypeId> {
+        crate::finalize::named_targets(&self.packages, &self.type_table)
     }
 
     /// Monomorphizes every remaining generic routine into concrete clones and
@@ -710,6 +753,7 @@ impl LoweredWorkspace {
             clone.id = clone_id;
             clone.name = format!("{}__fol_verified", clone.name);
             clone.symbol_id = None;
+            clone.key = None;
             Self::populate_proven_safe_instrs(&mut clone, &verified_guarded[path]);
             if let Some(pkg) = self.packages.get_mut(pkg_id) {
                 pkg.routine_decls.insert(clone_id, clone);
@@ -809,12 +853,40 @@ impl LoweredWorkspace {
                 fb.id = fb_id;
                 fb.name = format!("{}__fol_verify_fallback", fb.name);
                 fb.symbol_id = None;
+                fb.key = None;
                 fb.asm_spec = None;
                 pkg.routine_decls.insert(fb_id, fb);
                 pairs.push((pkg_id.clone(), asm_id, fb_id));
             }
         }
         pairs
+    }
+
+    /// The paths that routines at different places share, such as hidden ones of
+    /// two files. Such a path says nothing of any of them.
+    pub fn shared_routine_paths(&self) -> std::collections::BTreeSet<String> {
+        let mut places = std::collections::BTreeMap::new();
+        let mut shared = std::collections::BTreeSet::new();
+        for package in self.packages.values() {
+            let generic = package.generic_routines.values();
+            for routine in generic.chain(package.routine_decls.values()) {
+                let Some(path) = self.routine_fol_path(package, routine) else {
+                    continue;
+                };
+                let at = routine.declared_at.as_ref();
+                let at = at.map(|at| (&at.file, at.line, at.column));
+                match places.entry(path) {
+                    std::collections::btree_map::Entry::Vacant(free) => {
+                        free.insert(at);
+                    }
+                    std::collections::btree_map::Entry::Occupied(taken) if *taken.get() != at => {
+                        shared.insert(taken.key().clone());
+                    }
+                    std::collections::btree_map::Entry::Occupied(_) => {}
+                }
+            }
+        }
+        shared
     }
 
     pub fn routine_fol_path(

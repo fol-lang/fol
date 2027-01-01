@@ -26,12 +26,9 @@ impl std::default::Default for Element {
 }
 
 impl From<stage1::Element> for Element {
-    fn from(stg1: stage1::Element) -> Self {
-        Self {
-            key: stg1.key().clone(),
-            loc: stg1.loc().clone(),
-            con: stg1.con().clone(),
-        }
+    fn from(token: stage1::Element) -> Self {
+        let (key, loc, con) = token.into_parts();
+        Self { key, loc, con }
     }
 }
 
@@ -76,6 +73,10 @@ impl Element {
         self.con = c;
     }
 
+    pub fn into_parts(self) -> (KEYWORD, point::Location, String) {
+        (self.key, self.loc, self.con)
+    }
+
     pub fn append(&mut self, other: &Element) {
         self.con.push_str(&other.con);
         self.loc.longer(&other.loc.len())
@@ -105,22 +106,22 @@ impl Element {
         else if matches!(el.curr()?.key(), KEYWORD::Symbol(SYMBOL::Semi))
             && Self::is_soft_layout_void(el.peek(0)?.key())
         {
-            self.append(&el.peek(0)?.into());
+            self.append(&el.peek(0)?.clone().into());
             self.bump(el);
         }
         // EOL or SPACE => EOF
         else if Self::is_soft_layout_void(el.curr()?.key()) && el.peek(0)?.key().is_eof() {
-            self.append(&el.peek(0)?.into());
+            self.append(&el.peek(0)?.clone().into());
             self.set_key(Void(VOID::EndFile));
             self.bump(el);
         }
         // operators
         else if el.curr()?.key().is_dot() && el.peek(0)?.key().is_dot() {
-            self.append(&el.peek(0)?.into());
+            self.append(&el.peek(0)?.clone().into());
             self.bump(el);
             self.set_key(Operator(OPERATOR::Dotdot));
             if el.peek(0)?.key().is_dot() {
-                self.append(&el.peek(0)?.into());
+                self.append(&el.peek(0)?.clone().into());
                 self.bump(el);
                 self.set_key(Operator(OPERATOR::Dotdotdot));
             }
@@ -143,7 +144,7 @@ impl Element {
         if content == "<-" && el.peek(1)?.con() == ">" {
             self.set_key(Operator(OPERATOR::Iff));
             for _ in 0..2 {
-                self.append(&el.peek(0)?.into());
+                self.append(&el.peek(0)?.clone().into());
                 self.bump(el);
             }
             return Ok(());
@@ -165,12 +166,12 @@ impl Element {
             ">>" => self.set_key(Operator(OPERATOR::Greater)),
             _ => return Ok(()),
         }
-        self.append(&el.peek(0)?.into());
+        self.append(&el.peek(0)?.clone().into());
         self.bump(el);
         Ok(())
     }
 
     pub fn bump(&mut self, el: &mut stage1::Elements) {
-        el.bump();
+        el.advance();
     }
 }

@@ -5,9 +5,10 @@ use crate::{PackageError, PackageErrorKind};
 use fol_build::DependencyBuildEvaluationMode;
 use fol_lexer::lexer::stage3::Elements;
 use fol_parser::ast::{AstNode, AstParser, CallSurface, ParsedPackage, SyntaxOrigin};
-use fol_stream::FileStream;
-use std::collections::{BTreeMap, BTreeSet};
+use fol_stream::{load_sources, FileStream, Source, SourceType};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtractedPackageMetadataField {
@@ -194,7 +195,7 @@ fn extract_package_dependency_overrides_from_parsed(
 }
 
 /// Parses a build file that accepts this compiler.
-fn parse_build_package_for_metadata(path: &Path) -> Result<ParsedPackage, PackageError> {
+fn parse_build_package_for_metadata(path: &Path) -> Result<Arc<ParsedPackage>, PackageError> {
     let parsed = parse_build_file(path)?;
     let name = || {
         let fields = extract_package_metadata_fields_from_parsed(path, &parsed).ok()?;
@@ -207,26 +208,43 @@ fn parse_build_package_for_metadata(path: &Path) -> Result<ParsedPackage, Packag
 
 /// The versions of FOL that the build file at `path` asks for.
 pub fn read_required_fol(path: &Path) -> Result<Option<FolVersions>, PackageError> {
-    let required = required_versions(&parse_build_file(path)?)?;
+    let parsed = parse_build_file(path)?;
+    let required = required_versions(&parsed)?;
     Ok(required.map(|(versions, _)| versions))
 }
 
-pub(crate) fn parse_build_file(path: &Path) -> Result<ParsedPackage, PackageError> {
+/// The build files that were parsed last by path, each with its text.
+type ParsedFiles = HashMap<String, (String, Arc<ParsedPackage>)>;
+
+/// Parses the build file at `path`, unless its text was parsed before.
+pub(crate) fn parse_build_file(path: &Path) -> Result<Arc<ParsedPackage>, PackageError> {
+    static PARSED: Mutex<Option<ParsedFiles>> = Mutex::new(None);
     let path_str = path.to_str().ok_or_else(|| {
         PackageError::new(
             PackageErrorKind::InvalidInput,
             format!("package build file '{}' is not valid UTF-8", path.display()),
         )
     })?;
-    let mut stream = FileStream::from_file(path_str).map_err(|error| {
+    let read_error = |error| {
         let context = format!("could not read the build file '{}'", path.display());
         PackageError::from_stream(&error, &context)
-    })?;
+    };
+    let sources = Source::init(path_str, SourceType::File).and_then(load_sources);
+    let sources = sources.map_err(read_error)?;
+    let source = sources.first().cloned().unwrap_or_default();
+    let parsed = || PARSED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((known, package)) = parsed().as_ref().and_then(|files| files.get(&source.path)) {
+        if *known == source.data {
+            return Ok(package.clone());
+        }
+    }
+    let mut stream = FileStream::from_preloaded(sources).map_err(read_error)?;
     let mut lexer = Elements::init(&mut stream);
-    let mut parser = AstParser::new();
-    parser
-        .parse_package(&mut lexer)
-        .map_err(PackageError::from_syntax)
+    let package = AstParser::new().parse_package(&mut lexer);
+    let package = Arc::new(package.map_err(PackageError::from_syntax)?);
+    let now = (source.data, package.clone());
+    parsed().get_or_insert_default().insert(source.path, now);
+    Ok(package)
 }
 
 pub(crate) fn canonical_build_body(parsed: &ParsedPackage) -> Option<&[AstNode]> {
@@ -1232,6 +1250,20 @@ mod tests {
 
     fn unique_temp_root(label: &str) -> fol_testkit::TempFixture {
         fol_testkit::TempFixture::new(&format!("fol_package_metadata_{label}"))
+    }
+
+    #[test]
+    fn a_build_file_is_parsed_again_after_an_edit() {
+        let root = unique_temp_root("edited");
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("build.fol");
+        let version = |now: &str| {
+            let meta = format!("    .build().meta({{ name = \"app\", version = \"{now}\" }});\n");
+            fs::write(&path, format!("pro[] build(): non = {{\n{meta}}};\n")).unwrap();
+            parse_package_metadata_from_build(&path).unwrap().version
+        };
+        let found = ["0.1.0", "0.2.0", "0.2.0", "0.1.0"].map(version);
+        assert_eq!(found, ["0.1.0", "0.2.0", "0.2.0", "0.1.0"]);
     }
 
     /// Returns the build file itself, still owning the directory around it so

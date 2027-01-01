@@ -9,7 +9,8 @@ use super::lift::{effects_of, is_system_call, Effects, Lift, Lifter, Names};
 use super::needs::{Needs, Surface};
 use super::{Fixed, Width, Work};
 use asma::ir::{AbiType, DataItem, Function, FunctionItem, Module, Operand, SectionKind};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use fol_types::tables::{HashMap, HashSet};
+use std::collections::BTreeSet;
 
 const PAGE: u64 = 65536;
 /// Nothing is below this, so that wrong addresses near zero meet no data.
@@ -59,7 +60,7 @@ struct Text<'a> {
 
 /// Gives names that only their own module knows the name of that module.
 pub fn qualify(name: &str, module: &mut Module) {
-    let mut own: HashSet<String> = HashSet::new();
+    let mut own: HashSet<String> = HashSet::default();
     for section in &module.sections {
         for function in section.functions.iter().filter(|one| !one.export) {
             own.insert(function.name.clone());
@@ -180,7 +181,7 @@ type Placed = (Vec<(u64, Vec<u8>)>, HashMap<String, u64>, u64, u64);
 fn place_data(modules: &[&Module], used: &HashSet<(usize, usize)>, start: u64) -> Placed {
     let mut at = start;
     let mut parts: Vec<(u64, Vec<u8>)> = Vec::new();
-    let mut places = HashMap::new();
+    let mut places = HashMap::default();
     let order = [SectionKind::Rodata, SectionKind::Data, SectionKind::Bss];
     let mut constants = start;
     for kind in order {
@@ -292,7 +293,7 @@ pub fn build(mut input: Input<'_>) -> Result<Output, String> {
 
     // What the exports reach.
     let mut found: BTreeSet<&str> = BTreeSet::new();
-    let mut used_sections = HashSet::new();
+    let mut used_sections = HashSet::default();
     let mut used_fixed = BTreeSet::new();
     let mut with_address: BTreeSet<&str> = BTreeSet::new();
     let mut missing = BTreeSet::new();

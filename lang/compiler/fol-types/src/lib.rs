@@ -2,7 +2,9 @@
 
 #[macro_use]
 pub mod r#mod;
+pub mod bytes;
 pub mod scalar;
+pub mod tables;
 pub mod target;
 
 // Basic types
@@ -15,16 +17,10 @@ pub use target::{
 };
 
 pub fn canonical_identifier_key(name: &str) -> String {
-    name.chars()
-        .filter(|ch| *ch != '_')
-        .map(|ch| {
-            if ch.is_ascii() {
-                ch.to_ascii_lowercase()
-            } else {
-                ch
-            }
-        })
-        .collect()
+    let mut key = String::with_capacity(name.len());
+    let kept = name.chars().filter(|ch| *ch != '_');
+    key.extend(kept.map(|ch| ch.to_ascii_lowercase()));
+    key
 }
 
 #[cfg(test)]

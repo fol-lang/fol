@@ -97,7 +97,9 @@ whether the artifact uses the debug or release output directory, so the
 directory identity cannot disagree with the profile the code was built with.
 
 Every mode keeps the bounds, division, and `assert` checks, except where a
-[checked proof](../925_proofs/_index.md) lets a release build drop one. Artifacts
+[checked proof](../925_proofs/_index.md) lets a release build drop one. In
+`release-fast` a proof that counts on a sum, difference or product drops none at the
+call it is about. Artifacts
 that use C imports, C ABI library exports, Wasm, or freestanding targets require
 `debug` or `release-safe`.
 

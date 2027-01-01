@@ -10,7 +10,8 @@ use crate::direct::translate::flags::{condition, Flags, CF, OF, PF, SF, ZF};
 use crate::direct::x86_64::machine::JUMP_TABLE;
 use crate::direct::x86_64::places::{packed, place_of};
 use asma::ir::{DataItem, Function, FunctionItem, Instruction, MemAddr, Operand, RegClass};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use fol_types::tables::HashMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub type Lifted<T> = Result<T, String>;
 
@@ -33,7 +34,7 @@ pub struct Names {
     /// The addresses of the functions that have one.
     pub addresses: HashMap<usize, u32>,
     /// Those of the runtime.
-    pub runtime: std::collections::HashSet<usize>,
+    pub runtime: fol_types::tables::HashSet<usize>,
     /// Where a program notes the place of its last call into the runtime.
     pub place: Option<u64>,
     /// The module of each function, of which the first is the program.
@@ -277,7 +278,7 @@ impl Cfg {
                 }));
             }
         }
-        let mut labels: HashMap<&str, usize> = HashMap::new();
+        let mut labels: HashMap<&str, usize> = HashMap::default();
         for (index, item) in items.iter().enumerate() {
             if let FunctionItem::Label { name, .. } = item {
                 if targets.contains(name.as_str()) {
@@ -390,7 +391,7 @@ impl Cfg {
         let Some(head) = head else {
             return false;
         };
-        let mut copies: HashMap<usize, usize> = HashMap::new();
+        let mut copies: HashMap<usize, usize> = HashMap::default();
         for &member in members.iter().filter(|&&member| member != head) {
             copies.insert(member, self.blocks.len() + copies.len());
         }
@@ -2410,7 +2411,8 @@ impl Lifting<'_> {
             }
             "xorpd" | "xorps" | "pxor" | "andpd" | "andps" | "pand" | "orpd" | "orps" | "por"
             | "addpd" | "subpd" | "mulpd" | "divpd" | "pcmpeqb" | "pcmpgtb" | "pcmpeqd"
-            | "paddb" | "paddw" | "paddd" | "psubw" | "pmullw" | "packuswb" => {
+            | "paddb" | "paddw" | "paddd" | "paddq" | "psubb" | "psubw" | "psubd" | "psubq"
+            | "pminub" | "pmaxub" | "addps" | "subps" | "mulps" | "pmullw" | "packuswb" => {
                 let op = match word {
                     "xorpd" | "xorps" | "pxor" => Op::V_XOR,
                     "andpd" | "andps" | "pand" => Op::V_AND,
@@ -2425,7 +2427,16 @@ impl Lifting<'_> {
                     "paddb" => Op::I8X16_ADD,
                     "paddw" => Op::I16X8_ADD,
                     "paddd" => Op::I32X4_ADD,
+                    "paddq" => Op::I64X2_ADD,
+                    "psubb" => Op::I8X16_SUB,
                     "psubw" => Op::I16X8_SUB,
+                    "psubd" => Op::I32X4_SUB,
+                    "psubq" => Op::I64X2_SUB,
+                    "pminub" => Op::I8X16_MIN_U,
+                    "pmaxub" => Op::I8X16_MAX_U,
+                    "addps" => Op::F32X4_ADD,
+                    "subps" => Op::F32X4_SUB,
+                    "mulps" => Op::F32X4_MUL,
                     "pmullw" => Op::I16X8_MUL,
                     _ => Op::I8X16_NARROW_U,
                 };
@@ -2458,6 +2469,45 @@ impl Lifting<'_> {
                     };
                     let by = self.graph.int32(by as i32);
                     self.graph.bin(op, a, by)
+                };
+                self.set(to, value);
+            }
+            "psrad" | "psrlq" => {
+                let Operand::Imm(by) = ops[1] else {
+                    return Err("a vector shift by a register".to_string());
+                };
+                let a = self.read_vector(&ops[0])?;
+                let to = self.vector_var(&ops[0])?;
+                let (op, width) = match word {
+                    "psrad" => (Op::I32X4_SHR_S, 32),
+                    _ => (Op::I64X2_SHR_U, 64),
+                };
+                if !(0..width).contains(&by) {
+                    return Err("a vector shift past the end".to_string());
+                }
+                let by = self.graph.int32(by as i32);
+                let value = self.graph.bin(op, a, by);
+                self.set(to, value);
+            }
+            "cmppd" | "cmpps" => {
+                let Some(Operand::Imm(kind)) = ops.get(2) else {
+                    return Err("a comparison without a kind".to_string());
+                };
+                let wide = word == "cmppd";
+                let of = |wide_op: Op, narrow: Op| if wide { wide_op } else { narrow };
+                let b = self.read_vector(&ops[1])?;
+                let a = self.read_vector(&ops[0])?;
+                let to = self.vector_var(&ops[0])?;
+                let value = match kind {
+                    1 => self.graph.bin(of(Op::F64X2_LT, Op::F32X4_LT), a, b),
+                    2 => self.graph.bin(of(Op::F64X2_LE, Op::F32X4_LE), a, b),
+                    3 => {
+                        let differs = of(Op::F64X2_NE, Op::F32X4_NE);
+                        let a = self.graph.bin(differs, a, a);
+                        let b = self.graph.bin(differs, b, b);
+                        self.graph.bin(Op::V_OR, a, b)
+                    }
+                    other => return Err(format!("comparison {other} of floats")),
                 };
                 self.set(to, value);
             }

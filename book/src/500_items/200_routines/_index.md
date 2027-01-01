@@ -44,6 +44,72 @@ Current `V1` routine model:
 - a routine that declares a recoverable error type (`: T / E`) must have both a
   return path and a `report` path
 
+## Promises
+
+A `fun`, a `pro`, an `asm`, or a method may promise in its options what it never
+does:
+
+| Option | What the routine promises |
+|---|---|
+| `no_panic` | nothing it reaches can stop the program with a fault: no overflow, no division by zero, no index out of range, no empty shell that is unwrapped, no `panic` |
+| `no_alloc` | nothing it reaches takes heap memory |
+| `no_io` | nothing it reaches talks to the world outside of the program: files, the terminal, the clock, randomness, the network, other programs, C functions |
+
+```fol
+fun[exp, no_panic, no_alloc, no_io] clamp(x, low, high: int): int = {
+    if (x < low) {
+        return low;
+    } else {
+    };
+    if (x > high) {
+        return high;
+    } else {
+    };
+    return x;
+};
+```
+
+The compiler follows every call and refuses a routine that breaks its promise
+with error L1003. The message names the way to the instruction:
+
+```text
+`step` promises `no_alloc`, but it calls `grow`, which pushes to a vector (src/main.fol:4)
+```
+
+`fol code check`, `build`, `run`, and `test` all check the promises, and the
+answer is the same in a debug and in a release build. `report` is an ordinary
+result, so it breaks no promise.
+
+An operation that a proof has shown to be safe cannot fault. With a contract, a
+routine may compute and still promise `no_panic`:
+
+```fol
+fun[no_panic, req = 0 <= x and x <= 1000, ens = res == x + 1] bump(x: int): int = {
+    return x + 1;
+};
+```
+
+The promise then holds for callers that keep `req`. A caller that makes the same
+promise has to have that proved of its call.
+
+Some calls cannot be followed: a routine that is a value or an argument, and a C
+function. They break every promise. A call of an `asm` routine breaks each
+promise that the `asm` routine does not make itself. What an `asm` routine
+promises is taken on trust, and `fol tool proof audit` lists it. A generic routine is
+checked for each of the types that the program uses it with.
+
+The compiler keeps to what it can show and refuses the rest. A value such as a
+`vec[int]` that is passed or returned as a whole counts as a copy on the heap,
+so a `no_alloc` routine takes it as a borrow (`xs[bor]: vec[int]`). The arm of a
+`when` that names such a payload counts as a copy too.
+
+The promises do not cover a stack that runs out, a loop that does not end, or
+the globals of a library, which are set when C calls it for the first time. They
+do not cover what a fault does on its way out either: it prints its message, and
+a `panic` with a value other than a text takes memory to write it.
+
+`no_panic`, `no_alloc`, and `no_io` are ordinary names everywhere else.
+
 ## Types
 There are two main types of routines in fol:
 

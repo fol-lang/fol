@@ -3,7 +3,7 @@
 use super::code::{Aim, Arg, Base, Block, Class, Code, Fixed, Ins, Mem, Object, Op, Term, Val};
 use super::code::{Cond, FIRST_VALUE, NO_VAL};
 use super::passes::{hoist, may_alias, reuse, Places};
-use std::collections::HashMap;
+use fol_types::tables::HashMap;
 
 const DISTANCE: Val = FIRST_VALUE;
 const FIRST: Val = FIRST_VALUE + 1;
@@ -64,7 +64,7 @@ fn routine(lent: u32, body: Vec<Ins>) -> Code {
         returns_into: false,
         objects: vec![object(), object()],
         symbols: Vec::new(),
-        inlines: HashMap::new(),
+        inlines: HashMap::default(),
         classes: vec![Class::Gpr; VALUES],
         aim: Aim::Machine,
     }

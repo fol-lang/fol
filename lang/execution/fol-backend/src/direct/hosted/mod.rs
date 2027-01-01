@@ -15,12 +15,13 @@ mod windows;
 
 use super::x86_64::win64;
 use super::{ar, translate};
+use fol_types::tables::HashMap;
 use image::Image;
 use library::{Host, Import};
 use machine::Machine;
 use object::{Object, Refusal};
 pub use publish::write_program;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
 /// The name of the first header of the program.
 const HEADER: &str = "__ehdr_start";
@@ -59,6 +60,11 @@ impl<'a> Program<'a> {
     }
 }
 
+/// The C library of this computer that programs are linked with.
+pub fn system() -> Option<String> {
+    Host::find().map(|host| host.name())
+}
+
 /// Links objects and the members of an archive that they need into a program for
 /// Linux.
 pub fn link(
@@ -84,7 +90,7 @@ pub fn link(
     let mut program = Program {
         machine,
         objects: Vec::new(),
-        known: HashMap::new(),
+        known: HashMap::default(),
     };
     for file in objects.iter().chain([&start]) {
         program.add(Object::read(file, machine)?)?;
@@ -152,7 +158,7 @@ fn windows_program<'a>(
     let mut program = Program {
         machine,
         objects: Vec::new(),
-        known: HashMap::new(),
+        known: HashMap::default(),
     };
     for file in objects {
         program.add(Object::read(file, machine)?)?;
@@ -170,7 +176,7 @@ fn add_needed<'a>(
     members: Vec<Object<'a>>,
     also: &[&'a str],
 ) -> Result<(), Refusal> {
-    let mut makers: HashMap<&str, usize> = HashMap::new();
+    let mut makers: HashMap<&str, usize> = HashMap::default();
     for (number, member) in members.iter().enumerate() {
         for symbol in &member.symbols {
             if symbol.is_global && symbol.section.is_some() {

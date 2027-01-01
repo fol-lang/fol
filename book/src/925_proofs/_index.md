@@ -371,6 +371,35 @@ hit_all(c[mut, bor]: Counter, n: int): non = {
 };
 ```
 
+### What a contract may use
+
+A contract says what a program does, so no edit of a proof may change what it
+says. `req`, `ens`, `inv`, and `dec` may use executable routines and ghost
+definitions (`fun[gho]`, `typ[gho]`, `log[gho]`), which are nothing but names for
+what they say. A theorem is refused there with V1007, and so is a ghost
+definition that rests on one, at any depth and across packages. Names from
+inside a `prf { ... }` are not known outside of it. The invariant of a type is
+known before every ghost definition, so it has to be written out.
+
+The automatic proof of a contract does not look into a ghost definition. When a
+part rests on what one says, prove the contract with a theorem that unfolds it:
+
+```fol
+fun[gho] is_small(x: big): prp = 0 <= x and x <= 1000;
+
+fun[req = is_small(x), ens = res == x + 1] next_small(x: int): int = {
+    return x + 1;
+};
+
+thm (next_small)spec(x: int):
+    is_small(x) -> out::holds(next_small(x), fun(res: int) => res == x + 1) = prf {
+    unf is_small, next_small;
+    lia;
+};
+```
+
+### Functions as arguments
+
 A function that is written where it is passed on needs no contract: what its
 body does is its contract, and the values it captures are known. The routine it
 is passed to is opened as well, unless it has a contract of its own. A function
@@ -387,6 +416,8 @@ add_twice(x: int, by: int): int = {
     return apply_two(fun(value: int)[by[mov]]: int = { return value + by; }, x);
 };
 ```
+
+### When a contract is not proved
 
 When a contract is not proved, the message names the part that is missing by its
 role and what it is about, and shows the goal of that part alone. The name stays
@@ -687,9 +718,29 @@ committing verdicts in deterministic source order (`FOL_PROOF_JOBS=1` forces
 single-threaded checking).
 `--recheck` ignores the cache. `--deny-admit` rejects any theorem that relies on
 `Proof::admit` (also enforced automatically on `fol code build --release`).
-Every call site to a `fun[req = ...]` routine is checked automatically to prove
-its precondition under the caller's path conditions, emitting `V1008` on
-unverified calls.
+Every direct call of a `fun[req = ...]` routine has to keep that contract, and a
+call that is not shown to keep it is refused with `V1008`. The check uses the
+conditions on the way to the call, the caller's own `req`, what the `ens` of
+earlier calls says about their results, and the proof of the caller where that
+proof applies the contract. A condition counts only while its value stays the
+same: a store to the variable, or a mutable loan of it, between the condition and
+the call ends it. It also counts only if it is about whole numbers, `bol` values
+or arguments of the call. A record counts when the call before it, a copy or its
+own literal says what its fields are; a record from a routine without an `ens` is
+not known to keep the invariant of its type. Of an argument the check knows sums,
+differences and products, that a length is not negative, and, when the field itself
+is passed, what a condition says about it. For anything else, store the value in a
+variable and check that first. A call that is shown only with the
+help of `thm[axm]` is accepted, but keeps its checks in a release build. The
+contract holds for calls with `| async` as well. A routine with a `req` cannot be
+stored in a variable, passed as an argument, called in a `log` clause or finalize
+the values of a container, since nothing could check those calls: use a routine
+without one, which calls it once the `req` holds. A build checks the calls in its
+own package, not those inside of its dependencies. Calls of `std` are checked as
+well. Its contracts are proved with FOL itself, so a program takes them as they
+are stated, and the routines of `std` keep their checks.
+A proof names a routine by its path. Two files of a package may each have a hidden
+routine of the same name, but then neither can be proved or have a contract.
 On release builds (`--release` or `--optimize release-*`), `fol code build`
 automatically elides redundant integer overflow, division/modulo, and container
 bounds checks in non-`asm` routines backed by an unconditional, strictly
@@ -706,8 +757,8 @@ reason beside the instruction, as `unchecked by theorem app::safe_bump_total`.
 Standard library modules (`std::math`, `std::chars`, `std::grid`, `std::strn`,
 `std::fmt`, `std::heap`, `std::vecs`, `std::iter`, `std::path`, `std::codec`)
 ship kernel-checked exported theorems
-that downstream proofs can reuse directly, while proof-free packages skip
-imported standard library proofs with zero compile-time overhead.
+that downstream proofs can reuse directly, while packages without proofs skip
+imported standard library proofs.
 
 | Code | Meaning |
 |---|---|
@@ -746,6 +797,7 @@ the file and the line:
 | `assumed-theorem` | a theorem that `thm[axm]` assumes |
 | `asm-contract` | the `req` and `ens` of an `asm` routine |
 | `asm` | the code of an `asm` routine without a contract |
+| `asm-promise` | a [promise](../500_items/200_routines/_index.md#promises) that an `asm` routine makes |
 | `c-function` | a C function that the program calls, with its declared signature |
 
 Imported packages are listed with the program that imports them. After the list

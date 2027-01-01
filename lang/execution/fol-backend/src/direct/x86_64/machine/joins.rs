@@ -5,7 +5,7 @@ use super::code::{Reach, Term, Val, FIRST_VALUE, NO_VAL};
 use super::passes::reuse;
 use super::region::Kind;
 use super::unite::unite;
-use std::collections::HashMap;
+use fol_types::tables::HashMap;
 
 const ONE: Val = FIRST_VALUE;
 const LENT: Val = FIRST_VALUE + 1;
@@ -80,7 +80,7 @@ fn routine(tests: [Vec<Ins>; 2], cond: Cond, read: [Val; 2]) -> Code {
             incoming: false,
         }],
         symbols: Vec::new(),
-        inlines: HashMap::new(),
+        inlines: HashMap::default(),
         classes: vec![Class::Gpr; 6],
         aim: Aim::Machine,
     }

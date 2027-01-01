@@ -257,7 +257,7 @@ pro[] main(): int = {
     let mut lowered = lowered.expect("lower");
 
     // 1. Default check (no flags): all guarded/constant callers pass and enter verified_call_sites.
-    let out = check(&input, Some(&lowered), &ProofOptions::default());
+    let mut out = check(&input, Some(&lowered), &ProofOptions::default());
     assert!(out.is_ok(), "default check failed: {:?}", out.diagnostics);
     assert!(
         out.verified_guarded_routines
@@ -297,11 +297,7 @@ pro[] main(): int = {
 
     // 2. Apply release proof optimization: the verified clones run unchecked, the
     //    exported routines stay checked, and verified callers call the clones.
-    lowered.mark_proven_safe_workspace(
-        &out.verified_total_routines,
-        &out.verified_guarded_routines,
-        &out.verified_call_sites,
-    );
+    out.remove_checks(&mut lowered, false).expect("proofs");
     let routines = &lowered.entry_package().routine_decls;
     let named = |name: &str| {
         let found = routines.values().find(|it| it.name == name);

@@ -26,12 +26,9 @@ impl std::default::Default for Element {
 }
 
 impl From<stage2::Element> for Element {
-    fn from(stg1: stage2::Element) -> Self {
-        Self {
-            key: stg1.key().clone(),
-            loc: stg1.loc().clone(),
-            con: stg1.con().clone(),
-        }
+    fn from(token: stage2::Element) -> Self {
+        let (key, loc, con) = token.into_parts();
+        Self { key, loc, con }
     }
 }
 
@@ -151,30 +148,30 @@ impl Element {
             && el.peek(1, false)?.key().is_decimal()
         {
             self.set_key(Literal(LITERAL::Float));
-            self.append(&el.peek(0, false)?.into());
+            self.append(&el.peek(0, false)?.clone().into());
             self.bump(el);
-            self.append(&el.peek(0, false)?.into());
+            self.append(&el.peek(0, false)?.clone().into());
             self.bump(el);
         } else if el.curr(false)?.key().is_decimal()
             && el.peek(0, false)?.key().is_dot()
             && Self::is_trailing_float_terminator(&el.peek(1, false)?.key())
         {
             self.set_key(Literal(LITERAL::Float));
-            self.append(&el.peek(0, false)?.into());
+            self.append(&el.peek(0, false)?.clone().into());
             self.bump(el);
         }
 
         if el.curr(false)?.key().is_dot() && el.peek(0, false)?.key().is_decimal() {
             self.set_key(Literal(LITERAL::Float));
-            self.append(&el.peek(0, false)?.into());
+            self.append(&el.peek(0, false)?.clone().into());
             self.bump(el);
         }
 
         if el.peek(0, false)?.key().is_dot()
             && !(el.peek(1, false)?.key().is_ident() || el.peek(1, false)?.key().is_buildin())
         {
-            let mut elem = el.peek(0, false)?;
-            elem.append(&el.peek(1, false)?);
+            let mut elem = el.peek(0, false)?.clone();
+            elem.append(el.peek(1, false)?);
             self.bump(el);
             return Err(LexerError::new(
                 "a number has at most one '.'",
@@ -184,6 +181,6 @@ impl Element {
         Ok(())
     }
     pub fn bump(&mut self, el: &mut stage2::Elements) {
-        el.bump();
+        el.advance();
     }
 }

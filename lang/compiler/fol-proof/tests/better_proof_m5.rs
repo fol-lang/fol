@@ -393,7 +393,7 @@ fun[] main(n: int): int = {
     assert!(outcome.is_ok(), "{:?}", outcome.diagnostics);
     let untouched = lowered.clone();
     outcome
-        .remove_checks(&mut lowered)
+        .remove_checks(&mut lowered, false)
         .expect("the theorem is accepted");
     let relied_on = lowered.theorems_relied_on();
     let relied_on: Vec<_> = relied_on.into_iter().collect();
@@ -420,7 +420,7 @@ fun[] main(n: int): int = {
         for known in outcome.verified_total_routines.values_mut() {
             known.clone_from(&made_up);
         }
-        let error = outcome.remove_checks(&mut lowered).unwrap_err();
+        let error = outcome.remove_checks(&mut lowered, false).unwrap_err();
         assert!(
             error.contains(&made_up) && error.contains("not proved"),
             "{error}"

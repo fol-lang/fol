@@ -2481,12 +2481,8 @@ impl Tx<'_> {
                     let on_true = me.e.k.store.mk_lambda_fvars(&[h], on_true_body?);
                     let np = me.capp("Not", &[p]);
                     let hn = me.e.mk_local("h_tr", np, BinderInfo::Default);
-                    let nil = me.cl("List.nil", &[0]);
-                    let empty = me.app(nil, &[elem]);
-                    let mut env_f = env.clone();
-                    let on_false_body =
-                        me.update_place_cps(base, path, empty, b, i, &mut env_f, depth)?;
-                    let on_false = me.e.k.store.mk_lambda_fvars(&[hn], on_false_body);
+                    let brk = me.brk();
+                    let on_false = me.e.k.store.mk_lambda_fvars(&[hn], brk);
                     Ok(me.dec_rec(p, inst, on_false, on_true))
                 }
                 Op::VecInsertAt => {

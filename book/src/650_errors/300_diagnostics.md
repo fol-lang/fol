@@ -65,7 +65,7 @@ Current code families:
 | `T1xxx`| type checker    | `T1003` type mismatch           |
 | `O1xxx`| ownership checker | `O1001` move, task, or resource-state violation |
 | `O2xxx`| lexical borrow checker | `O2001` owner borrowed, `O2002` conflict, `O2003` mutability, `O2004` returned borrow reused |
-| `L1xxx`| lowering        | `L1001` unsupported surface     |
+| `L1xxx`| lowering        | `L1001` unsupported surface, `L1003` broken promise |
 | `F1xxx`| frontend        | `F1001` invalid input, `F1002` workspace not found |
 | `K11xx`| build evaluator | `K1101` build failure           |
 

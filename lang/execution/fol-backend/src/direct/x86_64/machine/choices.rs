@@ -5,7 +5,7 @@ use super::code::{Aim, Alu, Arg, Base, Block, Class, Code, Cond, Fixed, Ins, Mem
 use super::code::{Reach, Term, Val, FIRST_VALUE, NO_VAL};
 use super::keep::keep;
 use super::passes::{join_sums, may_alias, Places};
-use std::collections::HashMap;
+use fol_types::tables::HashMap;
 
 const NUMBER: Val = FIRST_VALUE;
 const LENT: Val = FIRST_VALUE + 1;
@@ -70,7 +70,7 @@ fn routine(steady: bool, mut blocks: Vec<Block>) -> Code {
             incoming: false,
         }],
         symbols: Vec::new(),
-        inlines: HashMap::new(),
+        inlines: HashMap::default(),
         classes: vec![Class::Gpr; VALUES],
         aim: Aim::Machine,
     }

@@ -16,7 +16,7 @@ pub use options::{
     is_compiler_owned_generic_constraint, type_decl_visibility, use_decl_visibility,
     var_decl_visibility, AsmOption, AsmTargetArm, BinaryOperator, CallSurface, CharEncoding,
     CommentKind, ContainerType, DeclOption, FloatSize, FunOption, IntSize, Literal,
-    OwnershipOption, StandardKind, TypeOption, UnaryOperator, UseOption, UsePathSegment,
+    OwnershipOption, Promise, StandardKind, TypeOption, UnaryOperator, UseOption, UsePathSegment,
     UsePathSeparator, VarOption, CAPABILITY_STANDARDS,
 };
 pub use source_parsing::{parse_planned_sources, parse_sources};

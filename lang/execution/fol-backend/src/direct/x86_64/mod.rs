@@ -6,6 +6,7 @@ pub mod assemble;
 mod constants;
 pub mod default;
 pub mod emit;
+mod encode;
 pub mod entry;
 mod finish;
 pub mod foreign;
@@ -13,6 +14,8 @@ pub mod foreign_import;
 pub mod helpers;
 pub mod hooks;
 pub mod instr;
+pub mod kept;
+mod known;
 pub mod logic;
 pub mod machine;
 mod owned;
@@ -44,8 +47,9 @@ use fol_lower::{
     LoweredType, LoweredTypeId, LoweredWorkspace, SourcePlace,
 };
 use fol_resolver::{PackageIdentity, SymbolId};
+use fol_types::tables::HashMap;
 use fol_types::{FloatWidth, IntWidth, TargetArch};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// Ends a program that runs without a system after a fault.
@@ -55,14 +59,29 @@ pub const BOARD_FAULT: &str = "__fol_board_fault";
 struct Emitted {
     module: Module,
     target: TargetSpec,
+    constants: Constants,
     /// The names of the constants, by content.
     names: HashMap<String, String>,
-    /// The files that calls come from, if the program tells places.
-    files: Option<Vec<String>>,
+    /// The files that calls come from.
+    files: Vec<places::SourceFile>,
+    /// Whether the program tells places.
+    has_table: bool,
     public_abi_symbols: BTreeSet<String>,
+    /// The workspace as it was emitted, and the routines that were written into
+    /// others.
+    workspace: LoweredWorkspace,
+    inlined: BTreeMap<LoweredRoutineId, BTreeSet<LoweredRoutineId>>,
     /// What JavaScript may call.
     exports: super::wasm::exports::Exports,
     boundary: CBoundary,
+}
+
+impl Emitted {
+    /// The names of the files for the table of places, if the program has one.
+    fn shown_files(&self) -> Option<Vec<String>> {
+        let names = self.files.iter().map(|file| file.shown.clone());
+        self.has_table.then(|| names.collect())
+    }
 }
 
 /// Emits the module of a program that runs without a system.
@@ -129,15 +148,10 @@ pub fn emit_wasm_module(
     config: &BackendConfig,
     plan: &DirectEligibilityPlan,
 ) -> BackendResult<(Module, Vec<String>, super::wasm::exports::Exports)> {
-    let Emitted {
-        mut module,
-        names,
-        files,
-        exports,
-        ..
-    } = emit_module(session, config, plan)?;
-    name_constants(&mut module, &names);
-    Ok((module, files.unwrap_or_default(), exports))
+    let mut emitted = emit_module(session, config, plan)?;
+    name_constants(&mut emitted.module, &emitted.names);
+    let files = emitted.shown_files().unwrap_or_default();
+    Ok((emitted.module, files, emitted.exports))
 }
 
 /// Emits the module of a C library for a processor without a system, with the
@@ -189,20 +203,28 @@ pub fn emit_native_object(
     plan: &DirectEligibilityPlan,
 ) -> BackendResult<Vec<u8>> {
     let emitted = emit_module(session, config, plan)?;
-    let assemble::Assembled {
-        module: mut assembled,
-        calls,
-    } = assemble::assemble(emitted.module, &emitted.names)
+    let files = emitted.shown_files();
+    let assembled = assemble::assemble(emitted.module, &emitted.names)
         .map_err(|error| emission_failure("assembly", &error))?;
-    if let Some(files) = emitted.files {
-        places::add_table(calls, &mut assembled, &files);
-    }
-    let mut object = emit(&mut assembled, emitted.target)
-        .map_err(|error| emission_failure("ELF emission", &error))?;
+    let mut object = object_of(assembled, files, emitted.target)?;
     if !emitted.public_abi_symbols.is_empty() {
         super::link::patch_elf64_symbol_visibility(&mut object, &emitted.public_abi_symbols)?;
     }
     Ok(object)
+}
+
+/// Writes the object of an assembled module, with the table of the places that its
+/// calls come from if it has files for one.
+fn object_of(
+    assembled: assemble::Assembled,
+    files: Option<Vec<String>>,
+    target: TargetSpec,
+) -> BackendResult<Vec<u8>> {
+    let assemble::Assembled { mut module, calls } = assembled;
+    if let Some(files) = files {
+        places::add_table(calls, &mut module, &files);
+    }
+    emit(&mut module, target).map_err(|error| emission_failure("ELF emission", &error))
 }
 
 fn emit_module(
@@ -213,10 +235,10 @@ fn emit_module(
     let mut workspace = plan
         .monomorphized_workspace
         .clone()
-        .unwrap_or_else(|| session.workspace().clone());
+        .unwrap_or_else(|| session.workspace().copied());
     let mut opt_plan = plan.clone();
     opt_plan.monomorphized_workspace = None;
-    let opt_hints =
+    let mut opt_hints =
         super::opt::optimize_direct_workspace(&mut workspace, &mut opt_plan, config.build_profile);
     let overflow_checks = config.build_profile != crate::BackendBuildProfile::ReleaseFast;
     let has_abi_exports = config.abi_exports.is_some();
@@ -234,6 +256,7 @@ fn emit_module(
     ctx.abi_trap_containment = has_abi_exports && !is_hosted;
     ctx.contained_cleanup = has_abi_exports && is_hosted;
     ctx.is_windows = config.machine_target.os() == fol_types::TargetOs::Windows;
+    let inlined = std::mem::take(&mut opt_hints.inlined);
     ctx.opt_hints = Arc::new(opt_hints);
     if let Some(linked) = &config.linked_imports {
         ctx.link_imports(linked);
@@ -311,7 +334,7 @@ fn emit_module(
         let functions = functions.map_err(|error| emission_failure("the adapters", &error))?;
         ctx.text.functions.extend(functions);
     }
-    let files = ctx.files.shown(&workspace);
+    let files = ctx.files.sources(&workspace);
     let mut module = Module::new(Arch::X86_64, CallingConv::SysV64);
     // Every routine ends where the next may start, for loops that are aligned.
     if ctx.optimizes && ctx.arch == Arch::X86_64 {
@@ -333,7 +356,7 @@ fn emit_module(
         }
     }
     module.sections.push(ctx.text);
-    let (constants, names) = ctx.constants.into_section();
+    let (constants, names) = ctx.constants.section();
     if !fixed_globals.is_empty() {
         module.sections.push(Section {
             align: 8,
@@ -367,10 +390,14 @@ fn emit_module(
         module,
         target,
         names,
-        files: has_table.then_some(files),
+        constants: ctx.constants,
+        files,
+        has_table,
         public_abi_symbols,
         boundary: ctx.c_boundary,
         exports,
+        workspace,
+        inlined,
     })
 }
 
@@ -578,6 +605,9 @@ pub struct ModuleContext<'a> {
     pub env_drops: BTreeSet<LoweredRoutineId>,
     /// How many places of the values of a type own memory.
     pub owned_parts: HashMap<LoweredTypeId, usize>,
+    /// Whether a value of a type owns memory, and whether a copy of it does.
+    needs_drop: Arc<known::Known>,
+    needs_clone: Arc<known::Known>,
     /// Whether the values of a type may hold more of that type.
     pub recursive_types: HashMap<LoweredTypeId, bool>,
     /// Whether the routine being emitted counts the levels of a recursive type.
@@ -623,10 +653,10 @@ impl<'a> ModuleContext<'a> {
         plan: &'a DirectEligibilityPlan,
         overflow_checks: bool,
     ) -> Self {
-        let mut routines = HashMap::new();
-        let mut routine_packages = HashMap::new();
-        let mut globals = HashMap::new();
-        let mut globals_by_symbol = HashMap::new();
+        let mut routines = HashMap::default();
+        let mut routine_packages = HashMap::default();
+        let mut globals = HashMap::default();
+        let mut globals_by_symbol = HashMap::default();
         for package in workspace.packages() {
             for (&rid, routine) in &package.routine_decls {
                 routines.insert(rid, routine);
@@ -637,6 +667,7 @@ impl<'a> ModuleContext<'a> {
                 globals_by_symbol.insert((package.identity.clone(), global.symbol_id), gid);
             }
         }
+        let types = workspace.type_table().len();
         Self {
             arch: Arch::X86_64,
             share: 0,
@@ -665,8 +696,10 @@ impl<'a> ModuleContext<'a> {
             spawn_thunks: BTreeSet::new(),
             async_thunks: BTreeSet::new(),
             env_drops: BTreeSet::new(),
-            owned_parts: HashMap::new(),
-            recursive_types: HashMap::new(),
+            owned_parts: HashMap::default(),
+            needs_drop: Arc::new(known::Known::for_types(types)),
+            needs_clone: Arc::new(known::Known::for_types(types)),
+            recursive_types: HashMap::default(),
             counts_levels: false,
             pending_drop_types: Vec::new(),
             queued_drop_types: BTreeSet::new(),
@@ -1811,7 +1844,7 @@ fn inline_asm(
     ctx: &ModuleContext<'_>,
     routines: &[LoweredRoutineId],
 ) -> BackendResult<HashMap<String, machine::InlineBody>> {
-    let mut found = HashMap::new();
+    let mut found = HashMap::default();
     for &id in routines {
         let routine = ctx.routine(id)?;
         let plan = classify_native_asm(routine, ctx.plan.arch);

@@ -1,14 +1,14 @@
 //! Assembles the functions of a module, many at the same time.
 
 use super::places::{calls, Call};
-use super::rows::flow_ops;
+use super::rows;
 use asma::diag::AsmaError;
 use asma::ir::{
     AssembledFunction, AssembledModule, AssembledSection, DefinedSymbol, Function, FunctionUnwind,
     Module,
 };
 use asma::target::Arch;
-use std::collections::HashMap;
+use fol_types::tables::HashMap;
 
 /// The items of functions that are worth a thread.
 const LEAST_ITEMS: usize = 4_000;
@@ -20,50 +20,76 @@ pub struct Assembled {
     pub calls: Vec<Vec<Call>>,
 }
 
+/// A function in machine code with its calls.
+pub struct Piece {
+    pub section: usize,
+    pub function: AssembledFunction,
+    pub calls: Vec<Call>,
+}
+
+/// A module in machine code whose functions lie apart.
+pub struct Pieces {
+    pub data: AssembledModule,
+    pub functions: Vec<Piece>,
+}
+
 /// Assembles a module in which functions know some symbols by other names. The
 /// unwind rows of x86-64 functions follow their control flow.
-pub fn assemble(
-    mut module: Module,
-    names: &HashMap<String, String>,
-) -> Result<Assembled, AsmaError> {
+pub fn assemble(module: Module, names: &HashMap<String, String>) -> Result<Assembled, AsmaError> {
+    assemble_pieces(module).map(|pieces| pieces.join(names))
+}
+
+pub fn assemble_pieces(mut module: Module) -> Result<Pieces, AsmaError> {
     let sections = module.sections.iter_mut().enumerate();
     let functions: Vec<(usize, Function)> = sections
         .flat_map(|(at, section)| section.functions.drain(..).map(move |one| (at, one)))
         .collect();
-    let mut module = asma::assemble_module(&module)?;
+    let data = asma::assemble_module(&module)?;
     let done = fol_stack::map_weighed(
         functions,
         LEAST_ITEMS,
         |(_, function)| function.items.len(),
-        |(at, function)| assemble_function(function, names).map(|done| (at, done)),
+        |(section, function)| assemble_function(section, function),
     );
-    let mut calls = Vec::new();
-    for function in done {
-        let (at, (function, found)) = function?;
-        append(&mut module.sections[at], function);
-        if at == 0 {
-            calls.push(found);
-        }
-    }
-    Ok(Assembled { module, calls })
+    let functions = done.into_iter().collect::<Result<_, _>>()?;
+    Ok(Pieces { data, functions })
 }
 
-fn assemble_function(
-    function: Function,
-    names: &HashMap<String, String>,
-) -> Result<(AssembledFunction, Vec<Call>), AsmaError> {
-    let mut done = asma::arch::assemble_function(&function)?;
-    if function.arch == Arch::X86_64 && !done.bytes.is_empty() {
-        if let Some(ops) = flow_ops(&function, &done.bytes) {
-            done.cfi_ops = ops;
+impl Pieces {
+    /// Puts the functions into their sections, with the names that `names` has
+    /// for the symbols they use.
+    pub fn join(self, names: &HashMap<String, String>) -> Assembled {
+        let mut module = self.data;
+        let mut calls = Vec::new();
+        for mut piece in self.functions {
+            for found in &mut piece.function.relocations {
+                if let Some(name) = names.get(&found.symbol) {
+                    found.symbol.clone_from(name);
+                }
+            }
+            append(&mut module.sections[piece.section], piece.function);
+            if piece.section == 0 {
+                calls.push(piece.calls);
+            }
         }
+        Assembled { module, calls }
     }
-    for found in &mut done.relocations {
-        if let Some(name) = names.get(&found.symbol) {
-            found.symbol.clone_from(name);
-        }
-    }
-    Ok((done, calls(&function.items)))
+}
+
+fn assemble_function(section: usize, function: Function) -> Result<Piece, AsmaError> {
+    let followed = match function.arch {
+        Arch::X86_64 => rows::assemble(&function)?,
+        _ => None,
+    };
+    let done = match followed {
+        Some(done) => done,
+        None => asma::arch::assemble_function(&function)?,
+    };
+    Ok(Piece {
+        section,
+        function: done,
+        calls: calls(&function.items),
+    })
 }
 
 /// Puts a function behind the code of a section.
@@ -103,7 +129,7 @@ fn append(text: &mut AssembledSection, function: AssembledFunction) {
 #[cfg(test)]
 mod tests {
     use super::assemble;
-    use std::collections::HashMap;
+    use fol_types::tables::HashMap;
 
     const PLACES: &str = include_str!("../../../../fol-runtime/src/place.asm");
     const TEXTS: &str = include_str!("../../../../fol-runtime/src/str.asm");
@@ -113,7 +139,7 @@ mod tests {
         for source in [PLACES, TEXTS] {
             let module = asma::syntax::parse_module(source).expect("the module is valid");
             let mut expected = asma::assemble_module(&module).expect("the module assembles");
-            let done = assemble(module, &HashMap::new());
+            let done = assemble(module, &HashMap::default());
             let mut found = done.expect("the module assembles").module;
             let sections = found.sections.iter_mut().chain(&mut expected.sections);
             let rows = sections.flat_map(|section| &mut section.unwinds);

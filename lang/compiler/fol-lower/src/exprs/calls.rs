@@ -1698,6 +1698,7 @@ pub(crate) fn lower_spawn_call(
             source_unit_id,
             scope_id,
             *syntax_id,
+            task.promises(),
             captures,
             params,
             return_type.as_ref(),

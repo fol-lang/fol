@@ -197,6 +197,27 @@ fn is_jump(item: &FunctionItem) -> bool {
     matches!(item, FunctionItem::Inst(inst) if inst.mnemonic.starts_with('j'))
 }
 
+/// Where the instructions start that have to stay together with the jump at a
+/// place: one that it may join, or those that find the table behind it.
+fn start_of(items: &[FunctionItem], jump: usize) -> usize {
+    const BEFORE_JUMP: usize = 3;
+    let finds_table = |at: &usize| {
+        let FunctionItem::Inst(inst) = &items[*at] else {
+            return false;
+        };
+        let mut places = inst.operands.iter().filter_map(|operand| match operand {
+            Operand::Mem(mem) => Some(mem),
+            _ => None,
+        });
+        places.any(|mem| mem.rip_relative && mem.symbol.is_none())
+    };
+    let is_joined = |at: &usize| joins(&items[*at]);
+    let table = jump.checked_sub(BEFORE_JUMP).filter(finds_table);
+    table
+        .or(jump.checked_sub(1).filter(is_joined))
+        .unwrap_or(jump)
+}
+
 /// Fills the room before the borders of a routine with long instructions.
 pub fn fill_borders(items: &mut Vec<FunctionItem>) {
     if let Ok((filled, _)) = spread_jumps(items.clone(), &[]) {
@@ -240,8 +261,7 @@ pub fn spread_jumps(
     let mut spans: Vec<(usize, usize)> = Vec::new();
     for at in parts.iter().cloned().flatten() {
         if is_jump(&items[at]) {
-            let joined = at > 0 && joins(&items[at - 1]);
-            spans.push((at - usize::from(joined), at + 1));
+            spans.push((start_of(&items, at), at + 1));
         }
     }
     let borders = items.iter().enumerate();

@@ -472,7 +472,8 @@ fn source(
     Ok(sources)
 }
 
-fn is_ignored_dir_name(filename: &str) -> bool {
+/// Whether a folder of this name holds no sources of its package.
+pub fn is_ignored_dir_name(filename: &str) -> bool {
     filename.ends_with(".mod")
         || matches!(
             filename,

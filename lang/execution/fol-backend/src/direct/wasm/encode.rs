@@ -88,6 +88,12 @@ ops! {
     I16X8_SUB = VECTOR | 145; I16X8_MUL = VECTOR | 149; I32X4_ADD = VECTOR | 174;
     F64X2_SQRT = VECTOR | 239; F64X2_ADD = VECTOR | 240; F64X2_SUB = VECTOR | 241;
     F64X2_MUL = VECTOR | 242; F64X2_DIV = VECTOR | 243;
+    F32X4_NE = VECTOR | 66; F32X4_LT = VECTOR | 67; F32X4_LE = VECTOR | 69;
+    F64X2_NE = VECTOR | 72; F64X2_LT = VECTOR | 73; F64X2_LE = VECTOR | 75;
+    I8X16_SUB = VECTOR | 113; I8X16_MIN_U = VECTOR | 119; I8X16_MAX_U = VECTOR | 121;
+    I32X4_SHR_S = VECTOR | 172; I32X4_SUB = VECTOR | 177; I64X2_SHR_U = VECTOR | 205;
+    I64X2_ADD = VECTOR | 206; I64X2_SUB = VECTOR | 209; F32X4_ADD = VECTOR | 228;
+    F32X4_SUB = VECTOR | 229; F32X4_MUL = VECTOR | 230;
     SWIZZLE = VECTOR | 14; F64X2_SPLAT = VECTOR | 20; F32X4_SPLAT = VECTOR | 19;
 }
 
@@ -424,7 +430,7 @@ impl Module {
     pub fn write(&self) -> Vec<u8> {
         let mut out = b"\0asm\x01\0\0\0".to_vec();
         let mut types = self.signatures.clone();
-        let mut numbers: std::collections::HashMap<Signature, u32> = types
+        let mut numbers: fol_types::tables::HashMap<Signature, u32> = types
             .iter()
             .enumerate()
             .map(|(number, signature)| (signature.clone(), number as u32))

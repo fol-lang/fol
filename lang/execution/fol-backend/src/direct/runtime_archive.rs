@@ -6,8 +6,8 @@ use super::translate::{self, Ordering};
 use super::x86_64::assemble::assemble as assemble_text;
 use crate::{BackendBuildPaths, BackendError, BackendErrorKind, BackendResult, ResolvedTarget};
 use asma::target::{Arch, TargetSpec};
+use fol_types::tables::HashMap;
 use fol_types::{TargetArch, TargetOs};
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{self, AtomicU64};
@@ -359,7 +359,7 @@ fn assemble(
                 .map_err(|error| error.to_string())?,
             false => module,
         };
-        let done = assemble_text(module, &HashMap::new()).map_err(|error| error.to_string())?;
+        let done = assemble_text(module, &HashMap::default()).map_err(|error| error.to_string())?;
         return asma::object::emit_object(&done.module, spec).map_err(|error| error.to_string());
     }
     let ordering = if UNSHARED_MODULES.contains(&name) {

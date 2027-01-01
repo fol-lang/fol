@@ -110,7 +110,7 @@ pub fn keeps_values(code: &Code, homes: &[u8]) -> bool {
 mod tests {
     use super::super::code::{Aim, Alu, Block, Class, Term};
     use super::*;
-    use std::collections::HashMap;
+    use fol_types::tables::HashMap;
 
     #[test]
     fn two_values_in_one_register_are_found() {
@@ -134,7 +134,7 @@ mod tests {
             returns_into: false,
             objects: Vec::new(),
             symbols: Vec::new(),
-            inlines: HashMap::new(),
+            inlines: HashMap::default(),
             classes: vec![Class::Gpr; 3],
             aim: Aim::Machine,
         };

@@ -280,7 +280,7 @@ impl ResolverSession {
         let candidate = store_root.join(segments.next().unwrap_or_default());
         let std_root = self.config.std_root.as_deref().map(std::fs::canonicalize);
         if let (Ok(candidate), Some(Ok(std_root))) = (std::fs::canonicalize(&candidate), std_root) {
-            if candidate == std_root && self.config.allowed_std_submodules.is_some() {
+            if candidate == std_root {
                 let loaded = self.load_dependency_root(&std_root, Some(store_root))?;
                 let rest: Vec<&str> = segments.collect();
                 let subpath = (!rest.is_empty()).then(|| rest.join("::"));
@@ -383,7 +383,8 @@ impl ResolverSession {
             .filter(|std_root| {
                 canonical.is_some() && std::fs::canonicalize(std_root).ok() == canonical
             });
-        let prepared = match (std_root, self.config.allowed_std_submodules.as_ref()) {
+        let is_standard = std_root.is_some();
+        let mut prepared = match (std_root, self.config.allowed_std_submodules.as_ref()) {
             (Some(std_root), Some(allowed)) => {
                 let excluded_dirs: Vec<PathBuf> = std::fs::read_dir(&std_root)
                     .into_iter()
@@ -410,6 +411,9 @@ impl ResolverSession {
                 .package_session
                 .load_formal_package_directory(root, store_root)?,
         };
+        if is_standard {
+            prepared.identity.source_kind = fol_package::PackageSourceKind::Standard;
+        }
         self.load_prepared_package(prepared)
     }
 

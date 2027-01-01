@@ -110,6 +110,15 @@ pub fn map_weighed<T: Send, R: Send>(
     done.into_iter().flatten().collect()
 }
 
+/// Frees `value` on a thread of its own, which nobody waits for.
+pub fn free_aside<T: Send + 'static>(value: T) {
+    let thread = std::thread::Builder::new()
+        .name("fol-free".to_string())
+        .stack_size(WORKER_STACK);
+    // Without a thread the value is freed here.
+    drop(thread.spawn(move || drop(value)));
+}
+
 #[cfg(test)]
 mod tests {
     use super::{map_parallel, map_parallel_with, map_weighed, split_shares};

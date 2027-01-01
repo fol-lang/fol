@@ -18,7 +18,7 @@ use crate::direct::wasm::tests::write_jumps;
 use crate::direct::x86_64::emit_reference_module;
 use crate::{BackendConfig, BackendSession};
 use asma::target::TargetSpec;
-use std::collections::HashMap;
+use fol_types::tables::HashMap;
 use std::process::{Command, Output};
 
 const TEXT: u32 = 0x0001_0000;
@@ -589,7 +589,7 @@ fn link(program: Program, data: &[u64], room: usize) -> Vec<u8> {
         true => DATA,
         false => (results + room as u32).next_multiple_of(16),
     };
-    let mut addresses = HashMap::from([(super::GLOBALS.to_string(), globals)]);
+    let mut addresses = HashMap::from_iter([(super::GLOBALS.to_string(), globals)]);
     let mut end = TEXT + 0x1000;
     for piece in &pieces {
         let is_data = [super::ROUTINES, super::CONSTANTS].contains(&piece.name.as_str());

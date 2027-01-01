@@ -695,14 +695,24 @@ impl AstParser {
                         "Expected ',', ';', or ']' in routine options".to_string(),
                     ));
                 }
-                _ => {
-                    return Err(ParseError::from_token(
-                        &token,
-                        "Unknown routine option".to_string(),
-                    ))
-                }
+                name => match Promise::of_word(name) {
+                    Some(promise) if !logical => FunOption::Promise(promise),
+                    _ => {
+                        return Err(ParseError::from_token(
+                            &token,
+                            "Unknown routine option".to_string(),
+                        ))
+                    }
+                },
             };
             options.push(option);
+            let promises = |one: &FunOption| matches!(one, FunOption::Promise(_));
+            if fun_options_are_ghost(&options) && options.iter().any(promises) {
+                return Err(ParseError::from_token(
+                    &token,
+                    "A ghost routine never runs, so it cannot promise anything".to_string(),
+                ));
+            }
             let _ = tokens.bump();
 
             self.skip_ignorable(tokens)?;

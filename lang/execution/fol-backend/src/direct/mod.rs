@@ -32,6 +32,7 @@ pub use eligibility::{
     check_direct_eligibility, check_riscv64_object_entry_eligibility, is_supported_runtime_hook,
     DirectEligibilityPlan, DirectIneligibleReason, SUPPORTED_RUNTIME_HOOKS,
 };
+pub use hosted::system;
 pub use layout::{
     align_up, checked_align_up, EntryLayout, EntryVariantLayout, FieldOffset, FrameLayout,
     LayoutCache, ParamAbi, ParamLoc, RecordLayout, RecoverLayout, ReturnLoc, RoutineAbi,
@@ -42,6 +43,7 @@ pub use riscv64::emit_riscv64_object;
 pub use runtime_archive::{cached_runtime_archive, RUNTIME_ARCHIVE_NAME};
 
 pub use x86_64::emit_native_object;
+pub use x86_64::kept;
 
 use crate::{
     BackendArtifact, BackendConfig, BackendError, BackendErrorKind, BackendResult, BackendSession,

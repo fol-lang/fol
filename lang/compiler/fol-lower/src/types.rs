@@ -1,8 +1,9 @@
 use crate::ids::LoweredTypeId;
 use crate::type_facts::{Fact, TypeFacts};
 use fol_resolver::{PackageIdentity, SymbolId};
+use fol_types::tables::HashMap;
 use fol_types::{FloatWidth, IntWidth};
-use std::collections::{btree_map::Entry, BTreeMap, BTreeSet, HashMap};
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LoweredBuiltinType {
@@ -615,7 +616,7 @@ impl LoweredTypeTable {
     }
 
     /// The types that the type `id` is made of.
-    fn parts(&self, id: LoweredTypeId) -> Vec<LoweredTypeId> {
+    pub(crate) fn parts(&self, id: LoweredTypeId) -> Vec<LoweredTypeId> {
         let Some(ty) = self.get(id) else {
             return Vec::new();
         };
@@ -747,12 +748,14 @@ impl LoweredTypeTable {
     /// parameters and runtime containers (`seq[T]`, `opt[T]`, ...) do not count:
     /// those ride the ordinary Rust-generics path.
     pub(crate) fn contains_generic_structural_type(&self, id: LoweredTypeId) -> bool {
-        self.any_part(id, |part, ty| match ty {
-            LoweredType::ForeignRecord { .. } => Some(false),
-            LoweredType::Record { .. } | LoweredType::Entry { .. } => {
-                Some(self.contains_generic_parameter(part))
-            }
-            _ => None,
+        self.facts.get(id, Fact::GenericStructure, || {
+            self.any_part(id, |part, ty| match ty {
+                LoweredType::ForeignRecord { .. } => Some(false),
+                LoweredType::Record { .. } | LoweredType::Entry { .. } => {
+                    Some(self.contains_generic_parameter(part))
+                }
+                _ => None,
+            })
         })
     }
 

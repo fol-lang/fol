@@ -6,6 +6,7 @@ use fol_parser::ast::{
     AstNode, FolType, ParsedDeclScope, ParsedDeclVisibility, ParsedPackage, ParsedSourceUnitKind,
     SyntaxIndex, SyntaxNodeId, SyntaxOrigin, UsePathSegment,
 };
+use fol_types::tables::HashMap;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -423,7 +424,7 @@ pub struct ResolvedProgram {
     references: IdTable<ReferenceId, ResolvedReference>,
     /// Every reference made at a syntax node, so a use site is found without
     /// scanning the whole table.
-    references_by_syntax: BTreeMap<SyntaxNodeId, Vec<ReferenceId>>,
+    references_by_syntax: HashMap<SyntaxNodeId, Vec<ReferenceId>>,
     pub imports: IdTable<ImportId, ResolvedImport>,
     imports_by_scope: BTreeMap<ScopeId, Vec<ImportId>>,
     unmounted_symbol_index: UnmountedSymbolIndex,
@@ -538,7 +539,7 @@ impl ResolvedProgram {
             scopes,
             symbols: IdTable::new(),
             references: IdTable::new(),
-            references_by_syntax: BTreeMap::new(),
+            references_by_syntax: HashMap::default(),
             imports: IdTable::new(),
             imports_by_scope: BTreeMap::new(),
             unmounted_symbol_index: UnmountedSymbolIndex::default(),
@@ -1013,8 +1014,10 @@ impl ResolvedProgram {
         self.namespace_scopes
             .insert(canonical_namespace_key(&root_name), root_scope);
 
-        if loaded.identity.source_kind == crate::PackageSourceKind::Package
-            && !loaded.prepared.exports.is_empty()
+        if matches!(
+            loaded.identity.source_kind,
+            crate::PackageSourceKind::Package | crate::PackageSourceKind::Standard
+        ) && !loaded.prepared.exports.is_empty()
         {
             self.mount_declared_package_exports(loaded, source_unit_id, root_scope, &root_name)?;
             self.mounted_package_roots

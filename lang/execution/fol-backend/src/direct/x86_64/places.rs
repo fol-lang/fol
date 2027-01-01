@@ -7,8 +7,7 @@ use asma::ir::{
     RelocKind, SectionKind,
 };
 use fol_lower::{LoweredWorkspace, SourcePlace};
-use std::collections::HashMap;
-use std::path::Path;
+use fol_types::tables::HashMap;
 use std::sync::Arc;
 
 /// The table and the start of the code that its offsets count from.
@@ -22,6 +21,25 @@ const MARK: &str = ".Lplace_";
 const ALONE: u32 = 1 << 31;
 const LINE_BITS: u32 = 20;
 const FILE_BITS: u32 = 11;
+
+/// A source file, and its name in messages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceFile {
+    pub path: Arc<str>,
+    pub shown: String,
+}
+
+/// Adds the files of `more`, and returns the number of each.
+pub fn join(files: &mut Vec<SourceFile>, more: &[SourceFile]) -> Vec<usize> {
+    let numbers = more.iter().map(|one| {
+        let known = files.iter().position(|file| file.path == one.path);
+        known.unwrap_or_else(|| {
+            files.push(one.clone());
+            files.len() - 1
+        })
+    });
+    numbers.collect()
+}
 
 /// The files that calls come from, numbered as they are met.
 #[derive(Clone, Default)]
@@ -53,27 +71,13 @@ impl Files {
         part.names.iter().map(|name| self.number(name)).collect()
     }
 
-    /// The names that messages show: paths from the root of the package, after
-    /// the name of a package that is not the program's own.
-    pub fn shown(&self, workspace: &LoweredWorkspace) -> Vec<String> {
-        let own = &workspace.entry_package().identity;
-        let show = |name: &Arc<str>| {
-            let path = Path::new(name.as_ref());
-            let inside = workspace.packages().filter_map(|package| {
-                let root = &package.identity.canonical_root;
-                let rest = path.strip_prefix(root).ok()?;
-                Some((root.len(), &package.identity, rest.display().to_string()))
-            });
-            match inside.max_by_key(|(length, _, _)| *length) {
-                Some((_, package, rest)) if package == own => rest,
-                Some((_, package, rest)) => format!("{}/{rest}", package.display_name),
-                None => path.file_name().map_or_else(
-                    || name.to_string(),
-                    |name| name.to_string_lossy().into_owned(),
-                ),
-            }
-        };
-        self.names.iter().map(show).collect()
+    /// The files with the names that messages show.
+    pub fn sources(&self, workspace: &LoweredWorkspace) -> Vec<SourceFile> {
+        let names = self.names.iter().map(|path| SourceFile {
+            path: path.clone(),
+            shown: workspace.shown_file(path),
+        });
+        names.collect()
     }
 }
 
@@ -111,9 +115,23 @@ pub fn packed(line: u32, file: usize) -> u32 {
 }
 
 /// A call to a symbol, or to an address, with its place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Call {
-    direct: bool,
-    place: u32,
+    pub(super) direct: bool,
+    pub(super) place: u32,
+}
+
+impl Call {
+    /// The call with its place where `find` has the file and the line now.
+    pub fn moved(self, find: impl FnOnce(usize, u32) -> Option<(usize, u32)>) -> Option<Self> {
+        if self.place == 0 {
+            return Some(self);
+        }
+        let (file, line) = (self.place >> LINE_BITS, self.place & ((1 << LINE_BITS) - 1));
+        let (file, line) = find(file as usize, line)?;
+        let place = packed(line, file);
+        Some(Self { place, ..self })
+    }
 }
 
 pub fn calls(items: &[FunctionItem]) -> Vec<Call> {

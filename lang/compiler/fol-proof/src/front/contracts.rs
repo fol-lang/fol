@@ -21,7 +21,7 @@ use crate::names::is_loop_segment;
 use crate::pre::{Span, Term};
 use crate::reflect::{ReflectedFn, Reflector};
 use crate::scope::{LocalKind, Scope};
-use crate::session::Session;
+use crate::session::{DeclRecord, Session};
 use crate::tactic::Goal;
 
 /// How contracts and invariants are proved.
@@ -181,6 +181,12 @@ pub(super) fn check_contracts(
     let mut immediate: Vec<usize> = Vec::new();
     for (idx, c) in input.contracts.iter().enumerate() {
         contracted_routines.insert(c.routine.clone());
+        if c.is_taken {
+            if let Err(error) = take_contract(session, r, c) {
+                out.diagnostics.push(locate(input, &c.file, error));
+            }
+            continue;
+        }
         let awaited = awaited_proofs_for_contract(&c.routine, &loop_invs_by_routine, &user_thms);
         if !awaited.is_empty() && !all_present(session, &awaited) {
             pending.contracts.push((idx, awaited));
@@ -404,13 +410,46 @@ pub(crate) fn kernel_return_ty(e: &mut Engine, rfn: &ReflectedFn) -> ExprId {
     e.cnst(unt, &[])
 }
 
-fn record_contract_spec_fingerprint(
+/// States the contract of a routine without a proof, for its calls alone.
+fn take_contract(
+    session: &mut Session,
+    r: &mut Reflector<'_>,
+    c: &FunContract,
+) -> Result<(), ProofError> {
+    let refused = |kind| ProofError {
+        decl: format!("{}::spec", c.routine),
+        span: c.span,
+        kind,
+    };
+    if let Err(error) = r.reflect(session, &c.routine) {
+        return Err(refused(error.to_proof_error().kind));
+    }
+    let Some(rfn) = r.reflected(&c.routine).cloned() else {
+        return Ok(());
+    };
+    let e = &mut session.engine;
+    let (_, _, _, _, ty) = build_contract_statement(e, &rfn, c)
+        .map_err(|message| refused(ProofErrorKind::Elaboration { message }))?;
+    let axiom = Declaration::Axiom {
+        name: e.k.store.name_append(rfn.kernel, "spec"),
+        level_params: Vec::new(),
+        ty,
+    };
+    let added = e.add_decl(axiom, kernel_limits(DEFAULT_FUEL));
+    debug_assert!(added.is_ok(), "{}", c.routine);
+    Ok(())
+}
+
+/// Lets other proofs use the proved contract of a routine.
+fn accept_contract(
     session: &mut Session,
     r: &mut Reflector<'_>,
     c: &FunContract,
     rfn: &ReflectedFn,
+    spec_kname: NameId,
     spec_path: &str,
-) -> u64 {
+) {
+    session.engine.globals.specs.insert(rfn.kernel, spec_kname);
     let spec_fp = crate::cache::fingerprint_contract_spec(
         &mut session.engine,
         &c.routine,
@@ -434,7 +473,19 @@ fn record_contract_spec_fingerprint(
         .fingerprints
         .insert(spec_path.to_string(), spec_fp);
     r.clear_fingerprint_cache();
-    spec_fp
+    let record = DeclRecord {
+        fol_name: spec_path.to_string(),
+        kernel: spec_kname,
+        file: c.file.clone(),
+        span: c.span,
+        trace: Vec::new(),
+        tactic_count: 0,
+        fingerprint: spec_fp,
+        accepted: true,
+        cached: false,
+    };
+    let records = &mut session.records;
+    records.entry(spec_path.to_string()).or_insert(record);
 }
 
 fn replay_cached_contract(
@@ -654,9 +705,7 @@ fn check_contract_batch(
                 .and_then(|vc| vc.lookup(&spec_path, contract_cache_fp))
             {
                 if replay_cached_contract(session, spec_kname, spec_ty, &text).is_ok() {
-                    session.engine.globals.specs.insert(rfn.kernel, spec_kname);
-                    record_contract_spec_fingerprint(session, r, c, &rfn, &spec_path);
-                    let axioms = session.axioms_of(&spec_path).unwrap_or_default();
+                    accept_contract(session, r, c, &rfn, spec_kname, &spec_path);
                     out.verdicts.push(Verdict {
                         path: spec_path,
                         package: c.package.clone(),
@@ -664,7 +713,7 @@ fn check_contract_batch(
                         accepted: true,
                         cached: true,
                         assumed: false,
-                        axioms,
+                        axioms: Vec::new(),
                     });
                     slots.push(ContractSlot::Done);
                     continue;
@@ -793,12 +842,7 @@ fn check_contract_batch(
                     )
                     .is_ok() =>
                 {
-                    session
-                        .engine
-                        .globals
-                        .specs
-                        .insert(job.rfn.kernel, job.spec_kname);
-                    record_contract_spec_fingerprint(session, r, c, &job.rfn, &job.spec_path);
+                    accept_contract(session, r, c, &job.rfn, job.spec_kname, &job.spec_path);
                     if let Some(vc) = cache.as_deref_mut() {
                         if let Some(last) = session.engine.emitted.last() {
                             let export_text = fol_kernel::write_export(
@@ -808,7 +852,6 @@ fn check_contract_batch(
                             vc.store(&job.spec_path, job.contract_cache_fp, export_text);
                         }
                     }
-                    let axioms = session.axioms_of(&job.spec_path).unwrap_or_default();
                     out.verdicts.push(Verdict {
                         path: job.spec_path,
                         package: c.package.clone(),
@@ -816,7 +859,7 @@ fn check_contract_batch(
                         accepted: true,
                         cached: false,
                         assumed: false,
-                        axioms,
+                        axioms: Vec::new(),
                     });
                 }
                 Some(Err(fault)) => {
@@ -973,10 +1016,8 @@ fn check_one_contract(
             .with_tc(|tc| tc.is_def_eq(existing_ty, spec_ty))
             .unwrap_or(false);
         if ok {
-            session.engine.globals.specs.insert(rfn.kernel, spec_kname);
-            record_contract_spec_fingerprint(session, r, c, &rfn, &spec_path);
+            accept_contract(session, r, c, &rfn, spec_kname, &spec_path);
             verdict.accepted = true;
-            verdict.axioms = session.axioms_of(&spec_path).unwrap_or_default();
         } else {
             let expected = session.engine.show(spec_ty);
             let actual = session.engine.show(existing_ty);
@@ -1021,11 +1062,9 @@ fn check_one_contract(
             .and_then(|vc| vc.lookup(&spec_path, contract_cache_fp))
         {
             if replay_cached_contract(session, spec_kname, spec_ty, &text).is_ok() {
-                session.engine.globals.specs.insert(rfn.kernel, spec_kname);
-                record_contract_spec_fingerprint(session, r, c, &rfn, &spec_path);
+                accept_contract(session, r, c, &rfn, spec_kname, &spec_path);
                 verdict.accepted = true;
                 verdict.cached = true;
-                verdict.axioms = session.axioms_of(&spec_path).unwrap_or_default();
                 out.verdicts.push(verdict);
                 return;
             }
@@ -1053,8 +1092,7 @@ fn check_one_contract(
             let export_decl = decl.clone();
             match session.engine.add_decl(decl, kernel_limits(DEFAULT_FUEL)) {
                 Ok(()) => {
-                    session.engine.globals.specs.insert(rfn.kernel, spec_kname);
-                    record_contract_spec_fingerprint(session, r, c, &rfn, &spec_path);
+                    accept_contract(session, r, c, &rfn, spec_kname, &spec_path);
                     if loop_lemmas.is_empty() {
                         if let Some(vc) = cache {
                             let text = fol_kernel::write_export(
@@ -1065,7 +1103,6 @@ fn check_one_contract(
                         }
                     }
                     verdict.accepted = true;
-                    verdict.axioms = session.axioms_of(&spec_path).unwrap_or_default();
                 }
                 Err(k) => {
                     out.diagnostics.push(locate(

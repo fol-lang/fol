@@ -1861,6 +1861,35 @@ impl<'a> Translator<'a> {
         Ok(())
     }
 
+    /// Compares the floats of two registers by the number of the comparison.
+    fn compare_floats(&mut self, ops: &[Operand], double: bool) -> Translated<()> {
+        let size = if double { 0x0040_0000 } else { 0 };
+        match ops.get(2) {
+            // fcmgt and fcmge with the operands the other way around
+            Some(Operand::Imm(1)) => self.three_same(0x6ea0_e400 | size, ops, true),
+            Some(Operand::Imm(2)) => self.three_same(0x6e20_e400 | size, ops, true),
+            Some(Operand::Imm(3)) => {
+                let Operand::Reg(dst) = &ops[0] else {
+                    return Err("vector result".to_string());
+                };
+                let dst = vec_home(dst)?;
+                let right = self.read_vector(&ops[1], 16, 24)?;
+                // fcmeq of each register with itself
+                for (to, from) in [(25, right), (dst, dst)] {
+                    let from = u32::from(from);
+                    let word = 0x4e20_e400 | size | (from << 16) | (from << 5) | u32::from(to);
+                    put!(self, ".u32 {word}");
+                }
+                // and vD, vD, v25; not vD, vD
+                let dst = u32::from(dst);
+                put!(self, ".u32 {}", 0x4e39_1c00 | (dst << 5) | dst);
+                put!(self, ".u32 {}", 0x6e20_5800 | (dst << 5) | dst);
+                Ok(())
+            }
+            other => Err(format!("comparison {other:?} of floats")),
+        }
+    }
+
     fn vector(&mut self, inst: &Instruction) -> Translated<()> {
         let ops = &inst.operands;
         let word = inst.mnemonic.as_str();
@@ -1924,7 +1953,8 @@ impl<'a> Translator<'a> {
             "divps" => self.three_same(0x6e20_fc00, ops, false),
             "unpcklpd" => self.three_same(0x4ec0_3800, ops, false),
             "unpckhpd" => self.three_same(0x4ec0_7800, ops, false),
-            "andnpd" | "andnps" => self.three_same(0x4e60_1c00, ops, true),
+            "cmppd" | "cmpps" => self.compare_floats(ops, double),
+            "andnpd" | "andnps" | "pandn" => self.three_same(0x4e60_1c00, ops, true),
             "ucomisd" | "ucomiss" | "comisd" | "comiss" => {
                 let left = vector(&ops[0])?;
                 let right = self.read_vector(&ops[1], bytes, 24)?;
@@ -1955,7 +1985,14 @@ impl<'a> Translator<'a> {
             "orpd" | "orps" | "por" => self.three_same(0x4ea0_1c00, ops, false),
             "paddb" => self.three_same(0x4e20_8400, ops, false),
             "paddw" => self.three_same(0x4e60_8400, ops, false),
+            "paddd" => self.three_same(0x4ea0_8400, ops, false),
+            "paddq" => self.three_same(0x4ee0_8400, ops, false),
+            "psubb" => self.three_same(0x6e20_8400, ops, false),
             "psubw" => self.three_same(0x6e60_8400, ops, false),
+            "psubd" => self.three_same(0x6ea0_8400, ops, false),
+            "psubq" => self.three_same(0x6ee0_8400, ops, false),
+            "pminub" => self.three_same(0x6e20_6c00, ops, false),
+            "pmaxub" => self.three_same(0x6e20_6400, ops, false),
             "pmullw" => self.three_same(0x4e60_9c00, ops, false),
             "pcmpeqb" => self.three_same(0x6e20_8c00, ops, false),
             "pcmpeqd" => self.three_same(0x6ea0_8c00, ops, false),
@@ -1995,6 +2032,23 @@ impl<'a> Translator<'a> {
                 };
                 let register = u32::from(dst);
                 put!(self, ".u32 {}", encoding | (register << 5) | register);
+                Ok(())
+            }
+            "psrad" | "psrlq" => {
+                let dst = u32::from(vector(&ops[0])?);
+                let Operand::Imm(count) = ops[1] else {
+                    return Err("variable vector shift".to_string());
+                };
+                // sshr on words or ushr on double words
+                let (encoding, width) = match word {
+                    "psrad" => (0x4f00_0400_u32, 32),
+                    _ => (0x6f00_0400, 64),
+                };
+                if !(1..width).contains(&count) {
+                    return Err("vector shift past the end".to_string());
+                }
+                let amount = ((2 * width - count) as u32) << 16;
+                put!(self, ".u32 {}", encoding | amount | (dst << 5) | dst);
                 Ok(())
             }
             "pshufd" | "pshuflw" => {

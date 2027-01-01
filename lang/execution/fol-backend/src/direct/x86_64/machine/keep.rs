@@ -5,7 +5,7 @@ use super::alloc::NO_REG;
 use super::code::{Arg, Base, Class, Code, Ins, Mem, Op, Term, NO_VAL, RSP};
 use super::encode::registers_in;
 use super::ssa::{loops, Loop, Order};
-use super::table::HashMap;
+use fol_types::tables::HashMap;
 
 /// The general registers, except the one that leads to the frame.
 const GENERAL: u32 = 0xffff & !(1 << RSP);

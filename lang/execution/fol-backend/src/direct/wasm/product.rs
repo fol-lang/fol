@@ -5,6 +5,7 @@ use super::link::{link, Input, Public};
 use super::{Fixed, Kind, Width, Work};
 use crate::direct::x86_64::{emission_failure, emit_wasm_module};
 use crate::direct::DirectEligibilityPlan;
+use crate::identity::product_name;
 use crate::{
     BackendArtifact, BackendConfig, BackendError, BackendErrorKind, BackendResult, BackendSession,
 };
@@ -213,11 +214,11 @@ fn publish(
 ) -> BackendResult<BackendArtifact> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let paths = crate::BackendBuildPaths::prepare(output_root)?;
-    let artifact = config.artifact_plan.as_ref().map(|plan| &plan.name);
-    let name = artifact.unwrap_or(&session.workspace_identity().artifact_name);
+    let named = config.artifact_plan.as_ref().map(|plan| plan.name.clone());
+    let name = named.unwrap_or_else(|| product_name(session.workspace(), bytes));
     let name = config
         .product_kind()
-        .output_file_name(name, &config.machine_target);
+        .output_file_name(&name, &config.machine_target);
     let dir =
         PathBuf::from(&paths.bin_root).join(config.machine_target.rust_target_directory_name());
     let place = dir.join(&name);

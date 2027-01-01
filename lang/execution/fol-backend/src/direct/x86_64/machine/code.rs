@@ -6,7 +6,7 @@ use super::region::Kind;
 use super::CallNote;
 use asma::diag::Span;
 use asma::ir::{FunctionItem, Instruction, MemAddr, Operand, Reg, RegClass};
-use std::collections::HashMap;
+use fol_types::tables::HashMap;
 
 /// A value or, below `FIRST_VALUE`, a variable that is set more than once.
 pub type Val = u32;
@@ -460,6 +460,8 @@ pub enum Aim {
     /// Translation for another processor, for which places and distances in x86-64
     /// code mean nothing.
     Processor,
+    /// The same for one that works out each half of a vector on its own.
+    Halves,
     /// The same for one without vectors, or jumps by a table.
     Small,
     /// The same for WebAssembly, which has jumps by a table of its own.
@@ -610,17 +612,17 @@ pub fn decode(items: &[FunctionItem], frame: &Frame<'_>) -> Result<Code, String>
             returns_into: frame.returns_into,
             objects: Vec::new(),
             symbols: Vec::new(),
-            inlines: HashMap::new(),
+            inlines: HashMap::default(),
             classes: Vec::new(),
             aim: frame.aim,
         },
-        symbols: HashMap::new(),
+        symbols: HashMap::default(),
         scopes: vec![Scope {
             parent: TOP,
             object: 0,
             size: 0,
         }],
-        scope_of: HashMap::new(),
+        scope_of: HashMap::default(),
         locals: Vec::new(),
         incoming: 0,
     };
@@ -698,7 +700,7 @@ impl Decoder<'_> {
     fn run(&mut self) -> Decoded<()> {
         // Finds the blocks: a label or the instruction after a jump starts one.
         let mut starts: Vec<usize> = vec![0];
-        let mut labels: HashMap<&str, usize> = HashMap::new();
+        let mut labels: HashMap<&str, usize> = HashMap::default();
         for (at, item) in self.items.iter().enumerate() {
             match item {
                 FunctionItem::Label { name, .. } => {

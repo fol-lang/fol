@@ -62,14 +62,21 @@ fun[exp,
 // Equal jitter: keep the base delay and swing it by at most `jitter_pct`
 // either way. Spreading around the curve rather than truncating it is what
 // stops a fleet of clients from re-colliding on every retry round.
+// A seed or an attempt that `spread` does not take leaves the delay as it is.
 fun[exp] jittered(pol: Policy, delay: int, attempt: int): int = {
     var span: int = delay * pol.jitter_pct / 100;
     when(span <= 0) {
         case(true) { return delay; }
         * { }
     }
-    var offset: int = spread(pol.seed, attempt) % (span * 2 + 1);
-    return delay - span + offset;
+    var seed: int = pol.seed;
+    when(-1000000 <= seed and seed <= 1000000 and 0 <= attempt and attempt <= 1000000) {
+        case(true) {
+            var offset: int = spread(seed, attempt) % (span * 2 + 1);
+            return delay - span + offset;
+        }
+        * { return delay; }
+    }
 };
 
 // The delay actually used before `attempt`, after the peer's own cool-down has

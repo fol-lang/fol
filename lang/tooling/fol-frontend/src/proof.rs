@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// What the proof pass of one or more source scopes found.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ProofSummary {
     pub theorems: usize,
     pub cached: usize,
@@ -103,6 +103,8 @@ pub fn run_proof_pass(
     lowered: &mut fol_lower::LoweredWorkspace,
 ) -> FrontendResult<ProofSummary> {
     if input.is_empty() {
+        fol_lower::check_promises(lowered, &Default::default())
+            .map_err(FrontendError::from_errors)?;
         return Ok(ProofSummary::default());
     }
     let mut fuzz_samples = 0usize;
@@ -126,9 +128,11 @@ pub fn run_proof_pass(
     if !outcome.is_ok() {
         return Err(FrontendError::from_errors(outcome.diagnostics));
     }
+    fol_lower::check_promises(lowered, &outcome.proven_routines(input))
+        .map_err(FrontendError::from_errors)?;
     if config.proof_opt {
         outcome
-            .remove_checks(lowered)
+            .remove_checks(lowered, config.sums_wrap)
             .map_err(|error| FrontendError::new(FrontendErrorKind::Internal, error))?;
     }
     let mut summary = summary_of(&outcome);

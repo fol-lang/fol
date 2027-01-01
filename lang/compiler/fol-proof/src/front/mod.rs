@@ -9,6 +9,7 @@ pub mod collect;
 pub mod contracts;
 pub mod convert;
 pub mod diag;
+mod isolation;
 pub mod laws;
 mod obligations;
 pub mod run;
@@ -21,6 +22,7 @@ pub use collect::{
     ProofInput, TrustedAsmContract, TypeInvariant,
 };
 pub use convert::{ConvertError, Converter};
+pub use isolation::Refusal;
 pub use run::{check, goals_at, ProofDiagnostic, ProofOptions, ProofOutcome, Verdict};
 pub use source::SourceText;
 

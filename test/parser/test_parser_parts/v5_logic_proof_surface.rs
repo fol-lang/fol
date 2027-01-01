@@ -646,3 +646,102 @@ fn test_calc_steps_are_arguments_and_numbered_arms_justify_them() {
     assert_eq!(numbers, ["1", "2"]);
     assert!(clc.arms.iter().all(|arm| arm.body.len() == 1));
 }
+
+#[test]
+fn routines_take_promises() {
+    use fol_parser::ast::Promise;
+
+    let all = "no_panic, no_alloc, no_io";
+    for source in [
+        format!("fun[{all}] f(x: int): int = {{ return x; }};"),
+        format!("pro[exp; no_panic; no_alloc; no_io] f(): non = {{ return; }};"),
+        format!("fun[{all}, req = x > 0, ens = res > 0] f(x: int): int = {{ return x; }};"),
+        format!("pro[{all}] (Box[mut, bor])f(): non = {{ return; }};"),
+        format!("asm[x86_64, {all}] f(): non = {{\n    ret\n}};"),
+    ] {
+        let declarations = inline_declarations(&source);
+        let promises = declarations[0].promises();
+        assert!(promises.into_iter().eq(Promise::ALL), "{source}");
+    }
+
+    let source = "fun[no_io] f(x: int): int = { return x; };";
+    let declarations = inline_declarations(source);
+    assert!(declarations[0].promises().into_iter().eq([Promise::NoIo]));
+    let plain = inline_declarations("fun[] f(x: int): int = { return x; };");
+    assert!(plain[0].promises().is_empty());
+}
+
+#[test]
+fn anonymous_routines_take_promises() {
+    use fol_parser::ast::Promise;
+
+    for kind in ["fun", "pro"] {
+        let source = format!(
+            "fun[] f(): int = {{ var g = {kind}[no_alloc] (x: int): int = {{ return x; }}; return 0; }};"
+        );
+        let declarations = inline_declarations(&source);
+        let AstNode::FunDecl { body, .. } = &declarations[0] else {
+            panic!("expected the routine");
+        };
+        let inner = body.iter().find_map(|node| match node {
+            AstNode::VarDecl { value, .. } => value.as_ref().map(|value| value.promises()),
+            _ => None,
+        });
+        let promises = inner.expect("expected the binding");
+        assert!(promises.into_iter().eq([Promise::NoAlloc]), "{source}");
+    }
+}
+
+#[test]
+fn a_promise_needs_a_routine_that_runs() {
+    for word in ["no_panic", "no_alloc", "no_io"] {
+        for (source, message) in [
+            (
+                format!("log[{word}] even(n: nat) = {{ zero => n == 0; }};"),
+                "Unknown routine option",
+            ),
+            (
+                format!("fun[gho, {word}] twice(n: nat): nat = n + n;"),
+                "A ghost routine never runs, so it cannot promise anything",
+            ),
+            (
+                format!("fun[{word}, gho] twice(n: nat): nat = n + n;"),
+                "A ghost routine never runs, so it cannot promise anything",
+            ),
+            (
+                format!("std shape: pro = {{ fun[{word}] area(): int; }};"),
+                "A required routine has no body, so it cannot promise anything",
+            ),
+            (
+                format!("fun[{word}, {word}] f(): int = {{ return 0; }};"),
+                "Duplicate",
+            ),
+        ] {
+            let error = inline_error(&source);
+            assert!(error.contains(message), "{source}: {error}");
+        }
+    }
+    let with_body = "std shape: pro = { fun[no_io] area(): int = { return 7; }; };";
+    assert_eq!(inline_declarations(with_body).len(), 1);
+}
+
+#[test]
+fn promises_stay_ordinary_names() {
+    for word in ["no_panic", "no_alloc", "no_io"] {
+        let source = format!(
+            "typ Box: rec = {{ {word}: int }};
+fun[] {word}({word}: int): int = {{
+    var[mut] other: int = {word};
+    {{ var {word}: Box = {{ {word} = other }}; other = {word}.{word}; }};
+    return {word};
+}};"
+        );
+        let declarations = inline_declarations(&source);
+        assert!(
+            declarations
+                .iter()
+                .any(|node| matches!(node, AstNode::FunDecl { name, .. } if name == word)),
+            "{source}"
+        );
+    }
+}

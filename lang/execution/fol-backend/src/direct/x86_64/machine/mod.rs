@@ -26,6 +26,7 @@ mod inline;
 #[cfg(test)]
 mod joins;
 mod keep;
+mod lanes;
 mod multiply;
 mod pack;
 mod passes;
@@ -39,9 +40,9 @@ mod sieve;
 mod sign;
 mod split;
 mod ssa;
-mod table;
 mod twins;
 mod unite;
+mod wide;
 
 use super::super::layout::{ParamLoc, ReturnLoc, RoutineAbi};
 use super::super::runtime_archive::runtime_sources;
@@ -49,10 +50,10 @@ use asma::ir::FunctionItem;
 use code::decode;
 pub use code::{Aim, CallShape, Class, Frame, Reach};
 pub use encode::JUMP_TABLE;
+use fol_types::tables::HashMap;
 pub use inline::InlineBody;
 pub use place::{fill_borders, keep_borders};
 pub use region::{Kind, Region, Shape};
-use std::collections::HashMap;
 use std::sync::OnceLock;
 
 /// What the emitter knows about a call.
@@ -213,6 +214,10 @@ pub fn optimize(
         passes::merge(&mut code);
     }
     if sign::settle(&mut code) {
+        tidy(&mut code);
+        passes::merge(&mut code);
+    }
+    if wide::widen(&mut code)? {
         tidy(&mut code);
         passes::merge(&mut code);
     }

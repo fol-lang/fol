@@ -202,6 +202,38 @@ fn a_body_that_begins_to_keep_a_loan_is_told_to_its_callers() {
 }
 
 #[test]
+fn a_callee_that_breaks_a_promise_is_noticed() {
+    let package = Package::new("fol_frontend_verdict_promises");
+    let helper = |body: &str| format!("fun[] low(x: int): int = {{ {body} }};\n");
+    let guard = |body: &str| {
+        format!(
+            "typ Guard()(fin): rec = {{ value: int }};\n\
+             fun[] make(): Guard = {{ return {{ value = 1 }}; }};\n\
+             pro (Guard)finalize(): non = {{ {body} }};\n"
+        )
+    };
+    package.write(
+        "main.fol",
+        "fun[] between(x: int): int = { return low(x); };\n\
+         pro[no_panic] step(x: int): int = { var it = make(); return between(x); };\n\
+         pro[] main(): int = { return step(1); };\n",
+    );
+    package.write("low.fol", &helper("return x;"));
+    package.write("guard.fol", &guard("var seen: int = self.value;"));
+    package.check().expect("the promise is kept");
+
+    package.write("low.fol", &helper("return x + 1;"));
+    let error = package.check().expect_err("a callee can overflow");
+    assert!(error.contains("no_panic"), "{error}");
+    package.write("low.fol", &helper("return x;"));
+    package.check().expect("the promise is kept again");
+
+    package.write("guard.fol", &guard("var seen: int = self.value + 1;"));
+    let error = package.check().expect_err("a finalizer can overflow");
+    assert!(error.contains("no_panic"), "{error}");
+}
+
+#[test]
 fn sources_that_come_and_go_are_noticed() {
     let package = Package::new("fol_frontend_verdict_sources");
     package.write("main.fol", "fun[] main(): int = { return size(); };\n");
@@ -223,12 +255,23 @@ fn damaged_verdicts_are_ignored() {
     let package = Package::new("fol_frontend_verdict_damage");
     package.write("main.fol", "fun[] main(): int = { return 0; };\n");
     check_workspace(&package.workspace).expect("the file is right");
-    let kept = fs::read_dir(package.root.join(".fol/build/checked")).unwrap();
-    let kept: Vec<_> = kept.map(|entry| entry.unwrap().path()).collect();
+    let checked = package.root.join(".fol/build/checked");
+    let kept = fs::read_dir(&checked).unwrap();
+    let kept = kept.map(|entry| entry.unwrap().path());
+    let kept: Vec<_> = kept
+        .filter(|path| path.extension().is_some_and(|kind| kind == "checked"))
+        .collect();
     assert_eq!(kept.len(), 1);
     let whole = fs::read_to_string(&kept[0]).unwrap();
     for damaged in ["", "source\tx\n", &whole[..whole.len() / 2]] {
         fs::write(&kept[0], damaged).unwrap();
+        // A result that stands answers without a look at the verdicts.
+        for entry in fs::read_dir(&checked).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|kind| kind == "standing") {
+                fs::remove_file(path).unwrap();
+            }
+        }
         check_workspace(&package.workspace).expect("the file is still right");
         assert_eq!(fs::read_to_string(&kept[0]).unwrap(), whole);
     }

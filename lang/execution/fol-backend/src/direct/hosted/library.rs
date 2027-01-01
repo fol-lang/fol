@@ -1,7 +1,7 @@
 //! Finds the C library that programs of this computer run with.
 
 use super::object::{loader_of, offers, Refusal};
-use std::collections::HashMap;
+use fol_types::tables::HashMap;
 use std::path::{Path, PathBuf};
 
 /// The loader of dynamic programs, and the directory of the libraries that it
@@ -59,13 +59,18 @@ impl Host {
         is_whole.then_some(Self { loader, directory })
     }
 
+    /// Tells this C library from others.
+    pub fn name(&self) -> String {
+        format!("{} {}", self.loader, self.directory.display())
+    }
+
     /// Finds the library and the version of each function.
     pub fn imports<'a>(
         &self,
         names: impl IntoIterator<Item = &'a str>,
     ) -> Result<Vec<(&'a str, Import)>, Refusal> {
         let mut left: Vec<&str> = names.into_iter().collect();
-        let mut found: HashMap<&str, Import> = HashMap::new();
+        let mut found: HashMap<&str, Import> = HashMap::default();
         for library in LIBRARIES {
             let missing = |name: &&&str| !found.contains_key(**name);
             let wanted: Vec<&str> = left.iter().filter(missing).copied().collect();

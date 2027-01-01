@@ -84,6 +84,10 @@ impl Element {
         self.con = c;
     }
 
+    pub fn into_parts(self) -> (KEYWORD, point::Location, String) {
+        (self.key, self.loc, self.con)
+    }
+
     pub fn append(&mut self, other: &Element) {
         self.con.push_str(&other.con);
         self.loc.longer(&other.loc.len())

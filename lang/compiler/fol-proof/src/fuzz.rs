@@ -150,6 +150,7 @@ fn fuzz_workspace_inner(
         verified_total_routines: Default::default(),
         verified_guarded_routines: Default::default(),
         verified_call_sites: Default::default(),
+        call_sites_with_sums: Default::default(),
         trusted_asm_contracts: Vec::new(),
     };
     declare_type_invariants(&mut session, Some(&mut reflector), input, &mut dummy_out);

@@ -1,3 +1,8 @@
+/// Threads of the compiler do not wait for each other to get memory.
+#[cfg(unix)]
+#[global_allocator]
+static HEAP: fol_stack::Heap = fol_stack::Heap;
+
 fn main() {
     std::process::exit(fol_frontend::run_from_args(std::env::args_os()));
 }

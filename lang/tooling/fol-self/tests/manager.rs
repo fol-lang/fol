@@ -1510,11 +1510,14 @@ fn a_minimum_version_accepts_the_engine_beside_the_manager() {
 // ------------------------------------------------------------- self update
 
 /// A copy of the manager in a directory of its own, so an update replaces the
-/// copy rather than the binary under test.
+/// copy rather than the binary under test. Another process writes it.
 fn manager_copy(root: &Path) -> PathBuf {
     let bin = root.join("bin/fol");
     fs::create_dir_all(bin.parent().expect("bin dir")).expect("bin dir should be creatable");
-    fs::copy(env!("CARGO_BIN_EXE_fol"), &bin).expect("the manager should be copyable");
+    let copied = Command::new("cp")
+        .args([Path::new(env!("CARGO_BIN_EXE_fol")), &bin])
+        .status();
+    assert!(copied.expect("cp should run").success());
     bin
 }
 

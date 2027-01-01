@@ -17,6 +17,7 @@ pub(crate) use linear::refuse_losing_routines;
 use crate::{
     control::{FinalizeEachForm, LoweredInstrKind, LoweredRoutine},
     ids::{LoweredInstrId, LoweredRoutineId, LoweredTypeId},
+    keys::RoutineKey,
     types::{LoweredRoutineType, LoweredType, LoweredTypeTable},
     LoweredFieldLayout, LoweredPackage, LoweredTypeDecl, LoweredTypeDeclKind, LoweredVariantLayout,
     LoweringError, LoweringErrorKind, LoweringResult,
@@ -1513,6 +1514,9 @@ fn instantiate_template(
 ) -> Result<LoweredRoutineId, LoweringError> {
     let mut routine = template.routine.clone();
     routine.id = LoweredRoutineId(*next_routine_index);
+    routine.key = routine
+        .key
+        .map(|key| RoutineKey::Instance(key.into(), bindings.values().copied().collect()));
     *next_routine_index += 1;
 
     let mut memo = BTreeMap::new();

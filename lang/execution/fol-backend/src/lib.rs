@@ -32,7 +32,6 @@ pub use config::{
 };
 pub use direct::emit_backend_artifact;
 pub use error::{BackendError, BackendErrorKind};
-pub use identity::BackendWorkspaceIdentity;
 pub use model::{BackendArtifact, BackendBuildPaths, BackendProductKind};
 pub use progress::{with_progress_observer, BackendProgressEvent};
 pub use session::BackendSession;

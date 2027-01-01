@@ -3,7 +3,7 @@
 use super::code::{Alu, Arg, Base, Block, Class, Code, Cond, Ins, Mem, Op, Term, Val, NO_VAL};
 use super::passes::{flags_live_in, flags_needed, sweep};
 use super::ssa::{loops, prune, Order};
-use super::table::HashMap;
+use fol_types::tables::HashMap;
 
 const BE: Cond = Cond(6);
 

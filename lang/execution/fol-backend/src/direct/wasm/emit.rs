@@ -9,7 +9,7 @@ use super::lift::Lift;
 use super::needs::{after, within, BlockNeeds, Calls, Needs, Registers, Surface};
 use super::shape::Shape;
 use super::Width;
-use std::collections::HashMap;
+use fol_types::tables::HashMap;
 
 /// The type that holds the needed bits of a register.
 pub fn type_of(var: Var, need: Need) -> Type {
@@ -150,9 +150,9 @@ pub fn function(program: &Program<'_>, lift: &Lift, index: usize) -> Body {
         code: Code::default(),
         locals: Vec::new(),
         params: 0,
-        vars: HashMap::new(),
+        vars: HashMap::default(),
         labels: Vec::new(),
-        free: HashMap::new(),
+        free: HashMap::default(),
         number: 0,
         needs: BlockNeeds {
             nodes: Vec::new(),
@@ -801,7 +801,11 @@ impl Writer<'_> {
                 self.value(a, op.operand());
                 self.code.op(op);
             }
-            Node::Bin(op @ (Op::I16X8_SHL | Op::I16X8_SHR_U), a, by) => {
+            Node::Bin(
+                op @ (Op::I16X8_SHL | Op::I16X8_SHR_U | Op::I32X4_SHR_S | Op::I64X2_SHR_U),
+                a,
+                by,
+            ) => {
                 self.value(a, Type::V128);
                 self.value(by, Type::I32);
                 self.code.op(op);

@@ -20,8 +20,8 @@ use fol_lower::{
     LoweredBuiltinType, LoweredGlobalId, LoweredGlobalInit, LoweredOperand, LoweredRoutineId,
     LoweredRoutineType, LoweredType, LoweredTypeId,
 };
+use fol_types::tables::HashSet;
 use fol_types::{FloatWidth, IntWidth};
-use std::collections::HashSet;
 
 pub fn emit_all_thunks(ctx: &mut ModuleContext<'_>) -> BackendResult<()> {
     let routine_ids: Vec<LoweredRoutineId> = ctx.routine_thunks.iter().copied().collect();
@@ -723,7 +723,7 @@ pub fn emit_init_globals(ctx: &mut ModuleContext<'_>) -> BackendResult<Function>
         let glob_sym = ModuleContext::global_symbol(gid);
         match &global.initializer {
             None => {
-                if type_needs_default_relation_init(ctx, global.type_id, &mut HashSet::new())? {
+                if type_needs_default_relation_init(ctx, global.type_id, &mut HashSet::default())? {
                     b.lea_sym(RBX, glob_sym);
                     emit_default_init_global_value(ctx, &mut b, global.type_id, RBX, 0)?;
                 }
@@ -858,7 +858,7 @@ fn emit_default_init_global_value(
     base_reg: u8,
     disp: i64,
 ) -> BackendResult<()> {
-    if !type_needs_default_relation_init(ctx, type_id, &mut HashSet::new())? {
+    if !type_needs_default_relation_init(ctx, type_id, &mut HashSet::default())? {
         return Ok(());
     }
     let resolved = ctx.layout.resolve_type_id(type_id)?;
@@ -884,7 +884,7 @@ fn emit_default_init_global_value(
             b.lea_base(R10, base_reg, disp);
             b.store_gpr_to_mem(RSP, 0, R10, 8);
             for field in &rec.fields {
-                if type_needs_default_relation_init(ctx, field.type_id, &mut HashSet::new())? {
+                if type_needs_default_relation_init(ctx, field.type_id, &mut HashSet::default())? {
                     b.emit2(
                         "mov",
                         Operand::Reg(reg64(R11)),
@@ -964,7 +964,11 @@ fn emit_init_global_constant(
             let rec = ctx.layout.record_layout(type_id)?;
             for field in &rec.fields {
                 if !fields.iter().any(|(name, _)| *name == field.name)
-                    && type_needs_default_relation_init(ctx, field.type_id, &mut HashSet::new())?
+                    && type_needs_default_relation_init(
+                        ctx,
+                        field.type_id,
+                        &mut HashSet::default(),
+                    )?
                 {
                     emit_default_init_global_value(
                         ctx,
@@ -1077,7 +1081,7 @@ fn emit_init_global_operand(
 }
 
 fn topo_sort_globals(ctx: &ModuleContext<'_>) -> BackendResult<Vec<LoweredGlobalId>> {
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     let mut order = Vec::with_capacity(ctx.plan.reachable_globals.len());
 
     fn visit(

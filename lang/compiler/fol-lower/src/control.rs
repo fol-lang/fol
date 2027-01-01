@@ -2,8 +2,9 @@ use crate::ids::{
     IdTable, LoweredBlockId, LoweredGlobalId, LoweredInstrId, LoweredLocalId, LoweredRoutineId,
     LoweredTypeId,
 };
+use crate::keys::RoutineKey;
 use fol_intrinsics::IntrinsicId;
-use fol_parser::ast::SyntaxOrigin;
+use fol_parser::ast::{Promise, SyntaxOrigin};
 use fol_resolver::{PackageIdentity, SourceUnitId, SymbolId};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -818,8 +819,14 @@ pub struct LoweredRoutine {
     pub origins: RoutineOrigins,
     /// Whether the routine is declared `[exp]`.
     pub exported: bool,
+    /// What the routine promises never to do.
+    pub promises: BTreeSet<Promise>,
+    /// Whether the source has a body that the parser left out.
+    pub body_left_out: bool,
     /// Where the routine is declared.
     pub declared_at: Option<fol_parser::ast::SyntaxOrigin>,
+    /// What the routine is, or nothing for a copy made for a proof.
+    pub key: Option<RoutineKey>,
     recoverable_locals: RecoverableLocals,
 }
 
@@ -876,7 +883,10 @@ impl LoweredRoutine {
             released: BTreeSet::new(),
             origins: RoutineOrigins::default(),
             exported: false,
+            promises: BTreeSet::new(),
+            body_left_out: false,
             declared_at: None,
+            key: None,
             recoverable_locals: RecoverableLocals::default(),
         }
     }

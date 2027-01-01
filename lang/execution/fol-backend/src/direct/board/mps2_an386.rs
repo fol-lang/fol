@@ -8,7 +8,7 @@ use crate::direct::thumb::encode::{
 };
 use crate::direct::thumb::{Program, CONSTANTS, GLOBALS, STACK_LIMIT};
 use crate::BackendResult;
-use std::collections::HashMap;
+use fol_types::tables::HashMap;
 
 const BOOT_BYTES: u32 = 4 * 1024 * 1024;
 const RAM: u32 = 0x2000_0000;
@@ -98,7 +98,7 @@ pub(super) fn link(mut program: Program) -> BackendResult<Executable> {
     define(STACK_LIMIT, bss_end + FAULT_RESERVE, 0, false);
     define("__fol_stack_top", STACK_TOP, 0, false);
 
-    let mut addresses = HashMap::new();
+    let mut addresses = HashMap::default();
     for symbol in &symbols {
         if addresses
             .insert(symbol.name.as_str(), symbol.address as u32)

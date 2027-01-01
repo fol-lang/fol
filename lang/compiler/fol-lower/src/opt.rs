@@ -11,13 +11,17 @@ use fol_types::IntWidth;
 
 /// Runs lightweight scalar constant folding across every routine in `workspace`.
 pub fn optimize_workspace(workspace: &mut LoweredWorkspace) {
+    const LEAST_INSTRUCTIONS: usize = 2_000;
     let type_table = workspace.type_table().clone();
     let pointer_width = workspace.pointer_width();
-    for package in workspace.packages_mut() {
-        for routine in package.routine_decls.values_mut() {
-            optimize_routine(routine, &type_table, pointer_width);
-        }
-    }
+    let packages = workspace.packages_mut();
+    let routines = packages.flat_map(|package| package.routine_decls.values_mut());
+    fol_stack::map_weighed(
+        routines.collect(),
+        LEAST_INSTRUCTIONS,
+        |routine: &&mut LoweredRoutine| 8 + routine.instructions.len(),
+        |routine| optimize_routine(routine, &type_table, pointer_width),
+    );
 }
 
 pub fn optimize_routine(
@@ -334,7 +338,7 @@ fn fits_int(val: i128, ty: Option<&LoweredType>, pointer_width: u16) -> bool {
     int_bounds(*width, pointer_width).is_some_and(|(lo, hi)| val >= lo && val <= hi)
 }
 
-fn fold_unary(
+pub(crate) fn fold_unary(
     op: LoweredUnaryOp,
     operand: &LoweredOperand,
     res_type: Option<&LoweredType>,
@@ -350,7 +354,7 @@ fn fold_unary(
     }
 }
 
-fn fold_binary(
+pub(crate) fn fold_binary(
     op: LoweredBinaryOp,
     lhs: &LoweredOperand,
     rhs: &LoweredOperand,

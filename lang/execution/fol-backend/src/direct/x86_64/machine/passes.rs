@@ -4,8 +4,8 @@ use super::code::{Alu, Arg, Base, Block, Class, Code, Cond, Ins, Mem, Op, Term, 
 use super::code::{Reach, NO_VAL};
 use super::region::{Kind, Regions};
 use super::ssa::{loops, prune, rename, Order};
-use super::table::{HashMap, HashSet};
 use crate::direct::x86_64::emit::RDI;
+use fol_types::tables::{HashMap, HashSet};
 
 /// How a value is made, without its operands in given registers.
 #[derive(Clone, Copy)]

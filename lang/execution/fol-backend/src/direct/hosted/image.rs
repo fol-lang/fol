@@ -4,7 +4,7 @@ use super::library::Import;
 use super::machine::{Machine, X86_64};
 use super::object::{Fix, Object, Place, Refusal, Symbol};
 use super::{Program, HEADER};
-use std::collections::HashMap;
+use fol_types::tables::HashMap;
 
 const FILE_HEADER: u64 = 64;
 const PROGRAM_HEADER: u64 = 56;
@@ -174,7 +174,7 @@ impl<'a> Image<'a> {
         self.versions.half(0);
         let mut libraries: Vec<(&str, Vec<&str>)> = Vec::new();
         let mut number = UNVERSIONED;
-        let mut numbers = HashMap::new();
+        let mut numbers = HashMap::default();
         for (name, import) in self.imports {
             let name = self.names.text(name);
             self.symbols.word(name).0.extend([GLOBAL_FUNCTION, 0]);

@@ -206,7 +206,7 @@ thm[exp] (rect_intersect)spec(a, b: Rect):
     };
 };
 
-fun[exp, req = -2000000000 <= r.x and r.x <= 2000000000 and r.w <= 2000000000 and -2000000000 <= r.y and r.y <= 2000000000 and r.h <= 2000000000 and 0 <= dx and dx <= 1000000000 and 0 <= dy and dy <= 1000000000, ens = res.w >= 0 and res.h >= 0]
+fun[exp, req = -2000000000 <= r.x and r.x <= 2000000000 and r.w <= 2000000000 and -2000000000 <= r.y and r.y <= 2000000000 and r.h <= 2000000000 and 0 <= dx and dx <= 1000000000 and 0 <= dy and dy <= 1000000000, ens = res.x == r.x + dx and res.y == r.y + dy and 0 <= res.w and res.w <= r.w and 0 <= res.h and res.h <= r.h]
 rect_inset(r: Rect, dx: int, dy: int): Rect = {
     var nw: int = .max(0, r.w - dx * 2);
     var nh: int = .max(0, r.h - dy * 2);

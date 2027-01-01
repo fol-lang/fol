@@ -1,5 +1,85 @@
 # Changelog
 
+## [0.11.2] - 2027-01-01
+
+### <!-- 0 -->⛰️  Features
+
+- Know lengths, sums and fields at calls
+- Compile only changed routines
+- Change kept debug programs
+- Give routines lasting keys
+- Write and read values as bytes
+- Run many rounds of a loop at once
+- Translate more packed instructions
+- Explain and complete promises
+- Check promises over all calls
+- Accept promises on routines
+- Keep proofs out of contracts
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Keep checks where sums may wrap
+- Say when a std contract has no model
+- Take every contract of std in use
+- [**breaking**] Check calls of the std library
+- Know std in a package store too
+- Know the built-in std by its root
+- Give fast routines only to std
+- Know when a guarded call runs again
+- [**breaking**] Check every use of a required fact
+- Trust no stale or untyped condition
+- Never mix up routines of one name
+- Check every call against its contract
+- Accept proved contracts in releases
+- Keep jumps next to their tables
+- Fault at a negative truncate
+- End circular lia searches
+- Check loops over a changed loan
+
+### <!-- 2 -->🚜 Refactor
+
+- Name the tried blocks apart
+
+### <!-- 3 -->📚 Documentation
+
+- Say which fields a call knows about
+- Tell how edits are built
+- Describe promises and contracts
+
+### <!-- 4 -->⚡ Performance
+
+- Parse each build file once
+- Compare sources before kept code
+- Find each outline once
+- Keep the old loop for short rows
+- Part exits behind a second branch
+- Hash references by their node
+- Merge blocks in one pass
+- Hash faster and encode once
+- Give each thread its own memory
+- Answer type questions without locks
+- Look at tokens without copies
+- Lower and verify in parallel
+- Look names up without errors
+- Reuse results of unchanged code
+
+### <!-- 6 -->🧪 Testing
+
+- Copy the manager without a race
+- Keep showcase calls inside their contracts
+- Start counters near the largest
+- Cover loops over rows of numbers
+- Clear results that stand first
+
+### <!-- 7 -->⚙️ Miscellaneous Tasks
+
+- Sync docs and grammar for v0.11.2
+
+### Merge
+
+- Many rounds of a loop at once
+- Promises and isolated contracts
+
 ## [0.11.1] - 2027-01-01
 
 ### <!-- 0 -->⛰️  Features

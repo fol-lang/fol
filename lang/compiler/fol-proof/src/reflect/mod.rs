@@ -213,6 +213,8 @@ pub(crate) struct ReflectState {
     /// The routines each reflected routine calls, by FOL path, in call order.
     pub callees: BTreeMap<String, Vec<String>>,
     pub fingerprints: BTreeMap<String, u64>,
+    /// The paths that stand for more than one routine.
+    pub shared_paths: BTreeSet<String>,
 }
 
 impl ReflectState {
@@ -277,7 +279,10 @@ impl<'w> Reflector<'w> {
         Reflector {
             ws,
             opts,
-            st: ReflectState::default(),
+            st: ReflectState {
+                shared_paths: ws.shared_routine_paths(),
+                ..ReflectState::default()
+            },
             routine_by_path,
             routine_by_id,
             type_by_path,
@@ -727,6 +732,13 @@ fn reflect_routine(
 ) -> Result<ReflectedFn, ReflectError> {
     if let Some(f) = st.fns.get(path) {
         return Ok(f.clone());
+    }
+    if st.shared_paths.contains(path) {
+        return Err(ReflectError::new(
+            path,
+            "name",
+            "another file of the package has a routine of this name, and a proof cannot tell them apart; rename one",
+        ));
     }
     if !st.in_progress.insert(path.to_string()) {
         return Err(ReflectError::new(

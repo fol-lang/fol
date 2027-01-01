@@ -5,7 +5,7 @@ use super::code::{Alu, Arg, Base, Block, Code, Cond, Ins, Mem, Op, Term, Val, NO
 use super::passes::flags_live_in;
 use super::region::{Kind, Shape};
 use super::ssa::{prune, split_edges, Order};
-use super::table::HashMap;
+use fol_types::tables::HashMap;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -1215,7 +1215,7 @@ mod tests {
                     returns_into: false,
                     objects: Vec::new(),
                     symbols: Vec::new(),
-                    inlines: std::collections::HashMap::new(),
+                    inlines: fol_types::tables::HashMap::default(),
                     classes: vec![Class::Gpr; 3],
                     aim: Aim::Machine,
                 };

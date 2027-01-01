@@ -10,7 +10,7 @@ use asma::ir::{
 use asma::syntax::BodyParseContext;
 use asma::target::{Arch, CallingConv};
 use fol_diagnostics::{Diagnostic, DiagnosticLocation};
-use fol_parser::ast::{AsmOption, AstNode, FolType};
+use fol_parser::ast::{AsmOption, AstNode, FolType, Promise};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -523,6 +523,17 @@ pub(super) fn hover_inline_asm_in_fol(
                 }
             }
         }
+    }
+
+    if let Some(promise) = Promise::of_word(&token) {
+        let start = hover_range.map(|range| range.start)?;
+        let offset = super::completion_helpers::position_to_offset(&document.text, start)?;
+        let prefix = crate::source_scan::mask_non_code(&document.text[..offset]);
+        super::completion_helpers::open_routine_options(&prefix)?;
+        return Some(LspHover {
+            contents: format!("`{token}` — {}", promise.meaning()),
+            range: hover_range,
+        });
     }
 
     if let Some(opt_hover) = hover_inline_asm_option(line_text, &token, hover_range) {

@@ -6,7 +6,7 @@ use fol_lower::{
     LoweredBuiltinType, LoweredInstrKind, LoweredLocalId, LoweredRoutine, LoweredSwitchCase,
     LoweredTerminator, LoweredType, LoweredTypeId, LoweredTypeTable, LoweredWorkspace,
 };
-use std::collections::{HashMap, HashSet};
+use fol_types::tables::{HashMap, HashSet};
 
 /// Turns every payload that an arm only reads into a view of the entry.
 pub(super) fn view_payloads(workspace: &mut LoweredWorkspace) {
@@ -136,7 +136,7 @@ fn viewed_payloads(
 
 /// How many places give each local a value or change the one that it has.
 fn changed_locals(routine: &LoweredRoutine) -> HashMap<LoweredLocalId, usize> {
-    let mut changed = HashMap::new();
+    let mut changed = HashMap::default();
     let mut note = |local: LoweredLocalId| *changed.entry(local).or_default() += 1;
     for instr in routine.instructions.iter() {
         instr.result.into_iter().for_each(&mut note);

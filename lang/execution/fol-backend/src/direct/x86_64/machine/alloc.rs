@@ -5,7 +5,7 @@ use super::code::{
 };
 use super::passes::flags_needed;
 use super::ssa::{split_edges, Order, Rows};
-use super::table::HashMap;
+use fol_types::tables::HashMap;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
 
@@ -120,6 +120,8 @@ fn untie(
     let swaps = match ins.op {
         Op::Alu(Alu::Add | Alu::And | Alu::Or | Alu::Xor) | Op::Mul => ins.bits >= 32,
         Op::FAlu("addsd" | "addss" | "mulsd" | "mulss" | "addpd" | "mulpd") => true,
+        Op::FAlu("paddb" | "paddw" | "paddd" | "paddq" | "pand" | "por" | "pxor") => true,
+        Op::FAlu("pcmpeqb" | "pcmpeqd" | "pmaxub" | "pminub") => true,
         _ => false,
     };
     if let (true, Arg::Val(one), Arg::Val(two)) = (swaps, first, second) {
@@ -1398,7 +1400,7 @@ fn reload(code: &mut Code, mut ins: Ins, spilled: &Spilled, out: &mut Vec<Ins>) 
     let can_read = match ins.op {
         Op::Mov => Some(0),
         Op::Zext | Op::Sext => Some(0),
-        Op::Convert(name) if !matches!(name, "movd" | "movq") => Some(0),
+        Op::Convert(name) if !matches!(name, "movd" | "movq" | "pmovmskb") => Some(0),
         Op::Alu(_) | Op::Mul | Op::FAlu(_) | Op::FCmp(_) | Op::Cmov(_) => Some(1),
         Op::Cmp if matches!(ins.args[1], Arg::Imm(_)) => Some(0),
         Op::Cmp => Some(1),

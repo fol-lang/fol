@@ -13,8 +13,8 @@ use asma::ir::{Function, Operand};
 use fol_lower::{
     LoweredBinaryOp, LoweredBuiltinType, LoweredLocalId, LoweredType, LoweredTypeId, LoweredUnaryOp,
 };
+use fol_types::tables::HashSet;
 use fol_types::{FloatWidth, IntWidth};
-use std::collections::HashSet;
 
 pub fn emit_cmp_type_fn(
     ctx: &mut ModuleContext<'_>,
@@ -1253,7 +1253,7 @@ pub fn emit_fmt_type_fn(
             emit_write_lit(ctx, &mut b, &format!("{rec_name} {{ "));
             for (idx, field) in rec.fields.iter().enumerate() {
                 let sep = if idx > 0 { ", " } else { "" };
-                let mut seen = HashSet::new();
+                let mut seen = HashSet::default();
                 if type_contains_routine(ctx, field.type_id, &mut seen) {
                     emit_write_lit(ctx, &mut b, &format!("{sep}{}: <routine>", field.name));
                 } else {
@@ -1291,7 +1291,7 @@ pub fn emit_fmt_type_fn(
                 b.jcc_label("jne", next_lbl.clone());
 
                 if let Some(pay_ty) = v.payload_type {
-                    let mut seen = HashSet::new();
+                    let mut seen = HashSet::default();
                     if type_contains_routine(ctx, pay_ty, &mut seen) {
                         emit_write_lit(
                             ctx,

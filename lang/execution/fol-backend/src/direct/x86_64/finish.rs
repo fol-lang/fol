@@ -8,7 +8,7 @@ use super::machine::{
 };
 use super::{make_asma_function, ModuleContext};
 use asma::ir::{Function, FunctionItem, Operand};
-use std::collections::HashMap;
+use fol_types::tables::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
@@ -105,8 +105,8 @@ pub fn add_helper(ctx: &mut ModuleContext<'_>, mut helper: Function, entry: Call
                 items,
                 frame_size,
                 locals: (frame_size > 0).then_some(frame).into_iter().collect(),
-                notes: HashMap::new(),
-                kinds: HashMap::new(),
+                notes: HashMap::default(),
+                kinds: HashMap::default(),
                 entry,
                 lent: 0,
                 records: 0,
@@ -167,6 +167,7 @@ pub fn finish_routines(ctx: &mut ModuleContext<'_>) {
     let inlines = &ctx.inlines;
     let boundary = (ctx.arch != asma::target::Arch::X86_64).then_some(&ctx.c_boundary);
     let aim = match ctx.plan.arch {
+        _ if ctx.arch == asma::target::Arch::Riscv64 => Aim::Halves,
         _ if boundary.is_some() => Aim::Processor,
         fol_types::TargetArch::Wasm => Aim::Module,
         fol_types::TargetArch::ThumbV7em => Aim::Small,

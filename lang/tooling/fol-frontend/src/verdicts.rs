@@ -6,10 +6,11 @@
 //! inside of a body has only its own routine checked again.
 
 use fol_parser::outline::{
-    hash_bytes, hash_of, outline, BodyFacts, BodyPlan, DeclOutline, NameKey, SeenSource, SourceKey,
-    SourceOutline, SourcePlan,
+    hash_bytes, hash_of, name_key, outline, BodyFacts, BodyPlan, DeclOutline, NameKey, SeenSource,
+    SourceKey, SourceOutline, SourcePlan,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use fol_types::tables;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -20,12 +21,14 @@ mod tests;
 use reach::Reach;
 
 /// What a compilation is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Purpose {
+#[derive(Clone, Copy)]
+pub(crate) enum Purpose<'a> {
     /// Only errors matter, so what is known to be right can be left out.
     Check,
     /// Every routine is needed.
     Build,
+    /// A debug program is built, and kept to change it later.
+    Keep(&'a Work),
 }
 
 /// Where a routine is declared: its package, its file, and the row and column
@@ -40,6 +43,13 @@ pub(crate) type Imports = BTreeMap<String, BTreeSet<String>>;
 pub(crate) struct Findings {
     pub(crate) bodies: HashMap<RoutinePlace, BodyFacts>,
     pub(crate) imports: Imports,
+}
+
+/// What is compiled of a program, and what was found while doing it.
+#[derive(Default)]
+pub(crate) struct Work {
+    pub(crate) plan: Arc<BodyPlan>,
+    pub(crate) found: std::cell::RefCell<Findings>,
 }
 
 /// A routine as it was when it was found right.
@@ -86,37 +96,20 @@ impl Verdicts {
     }
 
     fn find_plan(&self) -> Option<BodyPlan> {
-        let sources = fol_stack::map_parallel(self.known.keys().collect(), |key: &SourceKey| {
-            let text = fol_stream::read_source_text(Path::new(&key.path)).ok()?;
-            let shown = text.strip_prefix('\u{feff}').unwrap_or(&text);
-            let characters: Vec<char> = shown.chars().collect();
-            Some(SeenSource {
-                key: key.clone(),
-                text: hash_of(text.as_bytes()),
-                outline: Some(Arc::new(outline(&characters)?)),
-            })
-        });
-        let sources: Vec<SeenSource> = sources.into_iter().collect::<Option<_>>()?;
+        let sources = read_sources(self.known.keys())?;
         let names = Names::new(&sources, &self.imports)?;
         let proven = names.proven();
 
-        let mut plans = HashMap::new();
+        let mut left_out = vec![HashMap::new(); sources.len()];
         for (at, stands_for) in names.stand_for(self.context) {
-            let source = &sources[at.0];
-            let verdicts = self.known[&source.key].iter();
+            let verdicts = self.known[&sources[at.0].key].iter();
             let mut standing = verdicts.filter(|verdict| verdict.stands_for == stands_for);
             let Some(verdict) = standing.next().filter(|_| !proven.contains(&at)) else {
                 continue;
             };
-            let plan = plans
-                .entry(source.key.clone())
-                .or_insert_with(|| SourcePlan {
-                    text: source.text,
-                    left_out: HashMap::new(),
-                });
-            plan.left_out.insert(at.1, verdict.facts.clone());
+            left_out[at.0].insert(at.1, verdict.facts.clone());
         }
-        Some(BodyPlan::new(plans))
+        Some(plan_of(sources, left_out))
     }
 
     /// Whether what was compiled under a plan may be wrong, because sources
@@ -178,21 +171,51 @@ impl Verdicts {
         let Some(text) = render(&known, &found.imports) else {
             return;
         };
-        let fresh = self.file.with_extension(format!("{}", std::process::id()));
-        let kept = self
-            .file
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&fresh, text))
-            .and_then(|()| std::fs::rename(&fresh, &self.file));
-        if kept.is_err() {
-            let _ = std::fs::remove_file(&fresh);
-        }
+        publish(&self.file, &text);
+    }
+}
+
+/// The plan for sources, each with the bodies to leave out of it.
+pub(crate) fn plan_of(
+    sources: Vec<SeenSource>,
+    left_out: Vec<HashMap<usize, BodyFacts>>,
+) -> BodyPlan {
+    let plans = sources.into_iter().zip(left_out);
+    BodyPlan::new(plans.map(|(source, left_out)| SourcePlan { source, left_out }))
+}
+
+/// Reads sources again and finds their outlines.
+pub(crate) fn read_sources<'a>(
+    keys: impl Iterator<Item = &'a SourceKey>,
+) -> Option<Vec<SeenSource>> {
+    let sources = fol_stack::map_parallel(keys.collect(), |key: &SourceKey| {
+        let text = fol_stream::read_source_text(Path::new(&key.path)).ok()?;
+        let shown = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        let characters: Vec<char> = shown.chars().collect();
+        Some(SeenSource {
+            key: key.clone(),
+            text: hash_of(text.as_bytes()),
+            outline: Some(Arc::new(outline(&characters)?)),
+        })
+    });
+    sources.into_iter().collect()
+}
+
+/// Writes a file at once, or leaves it as it was.
+pub(crate) fn publish(file: &Path, text: impl AsRef<[u8]>) {
+    let fresh = file.with_extension(format!("{}", std::process::id()));
+    let kept = file
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&fresh, text))
+        .and_then(|()| std::fs::rename(&fresh, file));
+    if kept.is_err() {
+        let _ = std::fs::remove_file(&fresh);
     }
 }
 
 /// What tells this compiler from others.
-fn compiler_id() -> String {
+pub(crate) fn compiler_id() -> String {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ID.get_or_init(|| {
         let program = std::env::current_exe().and_then(std::fs::metadata);
@@ -211,17 +234,17 @@ fn separate_bodies(outline: &SourceOutline) -> impl Iterator<Item = (usize, &Dec
     decls.filter(|(_, decl)| decl.body.is_some())
 }
 
-fn place_of(source: &SeenSource, decl: &DeclOutline) -> RoutinePlace {
+pub(crate) fn place_of(source: &SeenSource, decl: &DeclOutline) -> RoutinePlace {
     let place = decl.name_place.unwrap_or_default();
     let key = &source.key;
     (key.package.clone(), key.path.clone(), place.row, place.col)
 }
 
 /// A declaration by the number of its source and its own number there.
-type DeclAt = (usize, usize);
+pub(crate) type DeclAt = (usize, usize);
 
 /// The declarations of all sources by the names that lead to them.
-struct Names<'a> {
+pub(crate) struct Names<'a> {
     sources: Vec<(&'a SeenSource, &'a SourceOutline)>,
     /// The number of the package of each source.
     packages: Vec<usize>,
@@ -229,17 +252,17 @@ struct Names<'a> {
     sees: Vec<Vec<bool>>,
     /// Every declaration in order, and the names that lead to each.
     decls: Vec<DeclAt>,
-    declared: HashMap<NameKey, Vec<usize>>,
+    declared: tables::HashMap<NameKey, Vec<usize>>,
 }
 
 impl<'a> Names<'a> {
-    fn new(seen: &'a [SeenSource], imports: &Imports) -> Option<Self> {
+    pub(crate) fn new(seen: &'a [SeenSource], imports: &Imports) -> Option<Self> {
         let sources = seen
             .iter()
             .map(|source| Some((source, &**source.outline.as_ref()?)));
         let sources: Vec<_> = sources.collect::<Option<_>>()?;
         let mut decls = Vec::new();
-        let mut declared: HashMap<NameKey, Vec<usize>> = HashMap::new();
+        let mut declared: tables::HashMap<NameKey, Vec<usize>> = tables::HashMap::default();
         for (source, (_, outline)) in sources.iter().enumerate() {
             for (number, decl) in outline.decls.iter().enumerate() {
                 for name in &decl.names {
@@ -276,16 +299,21 @@ impl<'a> Names<'a> {
         })
     }
 
-    fn decl(&self, (source, number): DeclAt) -> &'a DeclOutline {
+    /// The declaration with a number among those of all sources.
+    pub(crate) fn at(&self, number: usize) -> DeclAt {
+        self.decls[number]
+    }
+
+    pub(crate) fn decl(&self, (source, number): DeclAt) -> &'a DeclOutline {
         &self.sources[source].1.decls[number]
     }
 
-    fn all(&self) -> impl Iterator<Item = (DeclAt, &'a DeclOutline)> + '_ {
+    pub(crate) fn all(&self) -> impl Iterator<Item = (DeclAt, &'a DeclOutline)> + '_ {
         self.decls.iter().map(|&at| (at, self.decl(at)))
     }
 
     /// The declarations that `names` mean in the source `source`.
-    fn meant<'b>(
+    pub(crate) fn meant<'b>(
         &'b self,
         source: usize,
         names: &'b [NameKey],
@@ -299,15 +327,20 @@ impl<'a> Names<'a> {
     }
 
     /// The declarations that proofs look into, and those that owe one.
-    fn proven(&self) -> HashSet<DeclAt> {
+    pub(crate) fn proven(&self) -> tables::HashSet<DeclAt> {
         let lawful = self.all().filter(|(_, decl)| decl.standard && decl.proves);
-        let lawful: HashSet<_> = lawful.flat_map(|(_, decl)| &decl.names).collect();
+        let lawful: tables::HashSet<_> = lawful.flat_map(|(_, decl)| &decl.names).collect();
         // A type that claims a standard with laws owes proofs of them.
         let proofs = self
             .all()
             .filter(|(_, decl)| decl.proves || decl.uses.iter().any(|name| lawful.contains(name)));
         let mut open: Vec<DeclAt> = proofs.map(|(at, _)| at).collect();
-        let mut proven = HashSet::new();
+        // A routine runs the finalizers of its values without naming them.
+        if self.all().any(|(_, decl)| decl.promises) {
+            let finalizers = self.declared.get(&name_key("finalize"));
+            open.extend(finalizers.into_iter().flatten().map(|&at| self.decls[at]));
+        }
+        let mut proven = tables::HashSet::default();
         while let Some(at) = open.pop() {
             if proven.insert(at) {
                 let decl = self.decl(at);
@@ -318,7 +351,7 @@ impl<'a> Names<'a> {
             }
         }
         let demanding = self.all().filter(|(_, decl)| decl.requires);
-        let demanding: HashSet<_> = demanding.flat_map(|(_, decl)| &decl.names).collect();
+        let demanding: tables::HashSet<_> = demanding.flat_map(|(_, decl)| &decl.names).collect();
         let owing = self
             .all()
             .filter(|(_, decl)| decl.body_uses.iter().any(|name| demanding.contains(name)));

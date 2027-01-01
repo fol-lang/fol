@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use fol_kernel::hash::{FxMap, FxSet};
-use fol_kernel::{ConstantKind, Declaration, ExprKind, NameId};
+use fol_kernel::{ConstantInfo, ConstantKind, Declaration, ExprId, ExprKind, NameId};
 
 use crate::cache::{fingerprint_decl, fingerprint_surface, VerdictCache};
 use crate::decl::count_tactics;
@@ -87,6 +87,20 @@ impl ModuleReport {
     pub fn is_ok(&self) -> bool {
         self.errors.is_empty()
     }
+}
+
+/// What an argument is: always the same, a parameter of the caller, or neither.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ArgKind {
+    Constant,
+    Param(usize),
+    Other,
+}
+
+/// A contract that a proof applies to arguments.
+pub(crate) struct Applied {
+    pub contract: NameId,
+    pub args: Vec<ArgKind>,
 }
 
 #[derive(Clone)]
@@ -536,7 +550,7 @@ impl Session {
     }
 
     pub fn axioms_of_kernel(&self, root: NameId) -> Vec<String> {
-        self.render_axioms(self.axiom_names(root, &FxMap::default()))
+        self.render_axioms(self.axiom_names(vec![root], &FxMap::default()))
     }
 
     pub(crate) fn axioms_of_memoized(
@@ -545,7 +559,7 @@ impl Session {
         memo: &mut FxMap<NameId, Vec<NameId>>,
     ) -> Option<Vec<String>> {
         let root = self.records.get(theorem)?.kernel;
-        let names = self.axiom_names(root, memo);
+        let names = self.axiom_names(vec![root], memo);
         let rendered = self.render_axioms(names.iter().copied());
         memo.insert(root, names);
         Some(rendered)
@@ -560,10 +574,10 @@ impl Session {
         out
     }
 
-    fn axiom_names(&self, root: NameId, memo: &FxMap<NameId, Vec<NameId>>) -> Vec<NameId> {
+    fn axiom_names(&self, roots: Vec<NameId>, memo: &FxMap<NameId, Vec<NameId>>) -> Vec<NameId> {
         let k = &self.engine.k;
         let mut seen = FxSet::default();
-        let mut stack = vec![root];
+        let mut stack = roots;
         let mut out = FxSet::default();
         while let Some(n) = stack.pop() {
             if !seen.insert(n) {
@@ -580,29 +594,109 @@ impl Session {
             if matches!(info.kind, ConstantKind::Axiom) {
                 out.insert(n);
             }
-            let mut exprs = vec![info.ty];
-            match &info.kind {
-                ConstantKind::Definition { value, .. }
-                | ConstantKind::Theorem { value }
-                | ConstantKind::Opaque { value } => exprs.push(*value),
-                ConstantKind::Constructor(c) => stack.push(c.induct),
-                ConstantKind::Recursor(r) => {
-                    stack.extend(r.all.iter().copied());
-                    exprs.extend(r.rules.iter().map(|rule| rule.rhs));
-                }
-                ConstantKind::Inductive(i) => stack.extend(i.ctors.iter().copied()),
-                _ => {}
-            }
-            for e in exprs {
-                k.store.find_expr(e, &mut |s, x| {
-                    if let ExprKind::Const(c, _) = s.kind(x) {
-                        stack.push(c);
-                    }
-                    false
-                });
-            }
+            self.mentioned_by(info, &mut stack);
         }
         out.into_iter().collect()
+    }
+
+    /// Adds what the type and the value of a declaration name.
+    fn mentioned_by(&self, info: &ConstantInfo, names: &mut Vec<NameId>) {
+        let mut exprs = vec![info.ty];
+        match &info.kind {
+            ConstantKind::Definition { value, .. }
+            | ConstantKind::Theorem { value }
+            | ConstantKind::Opaque { value } => exprs.push(*value),
+            ConstantKind::Constructor(c) => names.push(c.induct),
+            ConstantKind::Recursor(r) => {
+                names.extend(r.all.iter().copied());
+                exprs.extend(r.rules.iter().map(|rule| rule.rhs));
+            }
+            ConstantKind::Inductive(i) => names.extend(i.ctors.iter().copied()),
+            _ => {}
+        }
+        for expr in exprs {
+            self.names_in(expr, names);
+        }
+    }
+
+    /// Whether an expression rests on an axiom.
+    pub(crate) fn rests_on_axiom(&self, expr: ExprId) -> bool {
+        let mut names = Vec::new();
+        self.names_in(expr, &mut names);
+        !self.axiom_names(names, &FxMap::default()).is_empty()
+    }
+
+    fn names_in(&self, expr: ExprId, names: &mut Vec<NameId>) {
+        self.engine.k.store.find_expr(expr, &mut |store, part| {
+            if let ExprKind::Const(name, _) = store.kind(part) {
+                names.push(name);
+            }
+            false
+        });
+    }
+
+    /// The contracts that a proof applies in full, outside of the proofs of
+    /// other contracts, each with its arguments. The proof is about so many
+    /// parameters.
+    pub(crate) fn applied_contracts(&mut self, proof: ExprId, params: usize) -> Vec<Applied> {
+        let mark = self.engine.statement_checkpoint();
+        let (mut proof, mut locals) = (proof, Vec::new());
+        while let ExprKind::Lam(_, bi, d, body) = self.engine.k.store.kind(proof) {
+            if locals.len() == params {
+                break;
+            }
+            let local = self.engine.mk_local("_p", d, bi);
+            proof = self.engine.k.store.instantiate1(body, local);
+            locals.push(local);
+        }
+        let applied = self.applied_in(proof, &locals);
+        self.engine.discard_statement(mark);
+        applied
+    }
+
+    fn applied_in(&self, proof: ExprId, params: &[ExprId]) -> Vec<Applied> {
+        let k = &self.engine.k;
+        let contracts: FxSet<NameId> = self.engine.globals.specs.values().copied().collect();
+        let (mut applied, mut seen) = (Vec::new(), FxSet::default());
+        let mut open = vec![proof];
+        while let Some(expr) = open.pop() {
+            k.store.find_expr(expr, &mut |store, part| {
+                let (head, args) = store.app_args(part);
+                let ExprKind::Const(name, _) = store.kind(head) else {
+                    return false;
+                };
+                let info = k.env.find(name);
+                if !contracts.contains(&name) {
+                    let value = info.filter(|_| seen.insert(name));
+                    open.extend(value.and_then(ConstantInfo::value));
+                } else if info.is_some_and(|info| args.len() >= self.binders_of(info.ty)) {
+                    let args = args.iter().map(|&arg| {
+                        match params.iter().position(|&param| param == arg) {
+                            Some(at) => ArgKind::Param(at),
+                            None if store.has_loose_bvars(arg) || store.has_fvar(arg) => {
+                                ArgKind::Other
+                            }
+                            None => ArgKind::Constant,
+                        }
+                    });
+                    let args = args.collect();
+                    applied.push(Applied {
+                        contract: name,
+                        args,
+                    });
+                }
+                false
+            });
+        }
+        applied
+    }
+
+    fn binders_of(&self, mut ty: ExprId) -> usize {
+        let mut count = 0;
+        while let ExprKind::Pi(_, _, _, rest) = self.engine.k.store.kind(ty) {
+            (ty, count) = (rest, count + 1);
+        }
+        count
     }
 
     /// Every declaration this session sent to the kernel, as export text.

@@ -381,7 +381,7 @@ fn link_direct_dev_binary_inner(
     object_bytes: &[u8],
 ) -> BackendResult<BackendArtifact> {
     let product_kind = config.product_kind();
-    let package_name = &session.workspace_identity().artifact_name;
+    let package_name = &crate::identity::product_name(session.workspace(), object_bytes);
     let output_name = product_kind.output_file_name(package_name, &config.machine_target);
     let target_dir = config.machine_target.rust_target_directory_name();
     let final_binary_dir = PathBuf::from(&paths.bin_root).join(target_dir);
@@ -637,7 +637,7 @@ fn link_direct_dev_binary_inner(
 /// Why a program cannot be linked here, if a C compiler has to link it.
 ///
 /// `CC_<target>` or `FOL_LINKER` asks for that compiler.
-fn needs_driver(config: &BackendConfig) -> Option<&'static str> {
+pub fn needs_driver(config: &BackendConfig) -> Option<&'static str> {
     let target = &config.machine_target;
     let key = format!("CC_{}", target.rust_target_triple().replace('-', "_"));
     let has_libraries = config

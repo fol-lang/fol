@@ -9,10 +9,12 @@ mod errors;
 pub mod exprs;
 mod finalize;
 pub mod ids;
+mod keys;
 pub mod model;
 mod mono;
 pub mod opt;
 mod payloads;
+mod promises;
 pub mod render;
 pub mod session;
 mod type_facts;
@@ -32,6 +34,7 @@ pub use ids::{
     IdTable, LoweredBlockId, LoweredGlobalId, LoweredInstrId, LoweredLocalId, LoweredPackageId,
     LoweredRoutineId, LoweredTypeId,
 };
+pub use keys::RoutineKey;
 pub use model::{
     LoweredConformance, LoweredEntryCandidate, LoweredExportMount, LoweredFieldLayout,
     LoweredGenericType, LoweredGlobal, LoweredGlobalInit, LoweredLogic, LoweredLogicImport,
@@ -40,6 +43,7 @@ pub use model::{
     LoweredStandardRoutine, LoweredSymbolOwnership, LoweredTypeDecl, LoweredTypeDeclKind,
     LoweredVariantLayout, LoweredWorkspace,
 };
+pub use promises::{check_promises, ProvenRoutines};
 pub use render::render_lowered_workspace;
 pub use session::LoweringSession;
 pub use types::{

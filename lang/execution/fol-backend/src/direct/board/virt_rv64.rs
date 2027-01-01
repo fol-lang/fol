@@ -5,7 +5,7 @@ use super::reject;
 use crate::direct::riscv64::{complete, merge};
 use crate::BackendResult;
 use asma::ir::{Module, RelocKind, Relocation, SectionKind};
-use std::collections::HashMap;
+use fol_types::tables::HashMap;
 
 const SUPPORT: &str = include_str!("../../../../fol-runtime/boards/qemu_virt_rv64.asm");
 const IMAGE_START: u64 = 0x8020_0000;
@@ -105,7 +105,7 @@ pub(super) fn link(program: Module) -> BackendResult<Executable> {
             is_function: symbol.is_function,
         }));
     }
-    let mut addresses = HashMap::new();
+    let mut addresses = HashMap::default();
     for symbol in &symbols {
         if addresses
             .insert(symbol.name.as_str(), symbol.address)
@@ -190,7 +190,7 @@ fn relocate(
     let high = |distance: i64| ((distance + 0x800) as u32) & 0xffff_f000;
     let low = |distance: i64| (distance as u32) << 20;
 
-    let mut pairs = HashMap::new();
+    let mut pairs = HashMap::default();
     for relocation in relocations {
         match relocation.kind {
             RelocKind::RiscvCallPlt => {

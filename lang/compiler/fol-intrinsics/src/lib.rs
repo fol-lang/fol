@@ -21,7 +21,7 @@ pub use diagnostics::{
     unknown_intrinsic_message, unsupported_intrinsic_message, wrong_arity_message,
     wrong_type_family_message,
 };
-pub use effects::{intrinsic_effect, IntrinsicEffect};
+pub use effects::{intrinsic_demands, intrinsic_effect, IntrinsicDemands, IntrinsicEffect};
 pub use families::{
     boolean_operand_contract, comparison_operand_contract, query_operand_contract,
     BooleanOperandContract, ComparisonOperandContract, QueryOperandContract,

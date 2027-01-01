@@ -3,7 +3,8 @@
 use super::link::qualify;
 use crate::direct::runtime_archive::wasm_modules;
 use asma::ir::{FunctionItem, Module, Operand, SymbolRef};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use fol_types::tables::{HashMap, HashSet};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
@@ -146,8 +147,8 @@ impl Library {
     fn new() -> Self {
         let mut library = Self {
             parts: Vec::new(),
-            places: HashMap::new(),
-            known: HashSet::new(),
+            places: HashMap::default(),
+            known: HashSet::default(),
         };
         for (name, source) in wasm_modules() {
             library.add(name, source.to_string());

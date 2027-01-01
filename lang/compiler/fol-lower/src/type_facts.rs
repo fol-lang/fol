@@ -1,7 +1,7 @@
 //! Answers about types that are kept once they are found.
 
 use crate::LoweredTypeId;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering::Relaxed};
 
 /// A question about a type.
 #[derive(Debug, Clone, Copy)]
@@ -10,13 +10,15 @@ pub(crate) enum Fact {
     Moves = 1,
     Finalized = 2,
     Linear = 3,
+    GenericStructure = 4,
+    Copies = 5,
 }
 
 /// The known answers for the types of one table.
 #[derive(Debug, Default)]
 pub(crate) struct TypeFacts {
     /// Two bits for each fact: whether it is known, and its answer.
-    known: Vec<AtomicU8>,
+    known: Vec<AtomicU16>,
     used: AtomicBool,
 }
 
@@ -29,24 +31,31 @@ impl TypeFacts {
 
     /// Makes room for the answers of `count` types.
     pub(crate) fn grow(&mut self, count: usize) {
-        self.known.resize_with(count, AtomicU8::default);
+        self.known.resize_with(count, AtomicU16::default);
     }
 
     /// The answer for `id`, from `find` when it is not known.
     pub(crate) fn get(&self, id: LoweredTypeId, fact: Fact, find: impl FnOnce() -> bool) -> bool {
-        let Some(known) = self.known.get(id.0) else {
-            return find();
-        };
-        let shift = fact as u8 * 2;
-        match known.load(Relaxed) >> shift & 0b11 {
-            0b01 => false,
-            0b11 => true,
-            _ => {
-                let answer = find();
-                known.fetch_or((0b01 | u8::from(answer) << 1) << shift, Relaxed);
-                self.used.store(true, Relaxed);
-                answer
-            }
+        self.known(id, fact).unwrap_or_else(|| {
+            let answer = find();
+            self.note(id, fact, answer);
+            answer
+        })
+    }
+
+    pub(crate) fn known(&self, id: LoweredTypeId, fact: Fact) -> Option<bool> {
+        let known = self.known.get(id.0)?.load(Relaxed) >> (fact as u16 * 2);
+        (known & 0b01 != 0).then_some(known & 0b10 != 0)
+    }
+
+    /// Keeps an answer when there is room for it.
+    pub(crate) fn note(&self, id: LoweredTypeId, fact: Fact, answer: bool) {
+        if let Some(known) = self.known.get(id.0) {
+            known.fetch_or(
+                (0b01 | u16::from(answer) << 1) << (fact as u16 * 2),
+                Relaxed,
+            );
+            self.used.store(true, Relaxed);
         }
     }
 

@@ -54,7 +54,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.11.1"
+version = "0.11.2"
 
 [package]
 name = "fol"
@@ -68,6 +68,7 @@ path = "lang/tooling/fol-frontend/src/main.rs"
 
 [dependencies]
 fol-frontend = { path = "lang/tooling/fol-frontend" }
+fol-stack = { path = "lang/compiler/fol-stack" }
 
 [features]
 tree-sitter = ["fol-frontend/tree-sitter"]
@@ -354,6 +355,16 @@ path = "test/v6_asm.rs"
 [[test]]
 name = "asm_verify"
 path = "test/asm_verify.rs"
+
+# What routines promise never to do, in every command.
+[[test]]
+name = "routine_promises"
+path = "test/routine_promises.rs"
+
+# What a contract may be stated with.
+[[test]]
+name = "contract_isolation"
+path = "test/contract_isolation.rs"
 
 [dev-dependencies]
 fol-types = { path = "lang/compiler/fol-types" }

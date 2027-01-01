@@ -12,12 +12,15 @@ use fol_lower::{
     LoweredTypeDeclKind, LoweredTypeId, LoweredTypeTable, LoweredUnaryOp, LoweredWorkspace,
 };
 use fol_resolver::{PackageIdentity, SymbolId};
+use fol_types::tables::{HashMap, HashSet};
 use fol_types::IntWidth;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[derive(Debug, Clone, Default)]
 pub struct DirectOptHints {
     pub routines: HashMap<LoweredRoutineId, RoutineOptHints>,
+    /// The routines whose bodies were written into each routine.
+    pub inlined: BTreeMap<LoweredRoutineId, BTreeSet<LoweredRoutineId>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -69,8 +72,8 @@ pub fn optimize_direct_workspace(
     if profile.is_release() {
         shorten_routines(workspace, plan, &type_info);
     }
-    let inlined_any = inline_small_routines(workspace, plan, &type_info, profile);
-    if inlined_any {
+    let inlined = inline_small_routines(workspace, plan, &type_info, profile);
+    if !inlined.is_empty() {
         recompute_reachable_routines(workspace, plan);
     }
     if profile.is_release() && !takes_backtraces(workspace, plan) {
@@ -111,6 +114,7 @@ pub fn optimize_direct_workspace(
     });
     DirectOptHints {
         routines: hints.into_iter().flatten().collect(),
+        inlined,
     }
 }
 
@@ -134,8 +138,8 @@ fn shorten_routines(
 
 /// Replaces the loads of globals that always hold the same number by the number.
 fn write_out_constants(workspace: &mut LoweredWorkspace, type_info: &TypeInfo) {
-    let mut known: HashMap<LoweredGlobalId, (LoweredTypeId, LoweredOperand)> = HashMap::new();
-    let mut names = HashMap::new();
+    let mut known: HashMap<LoweredGlobalId, (LoweredTypeId, LoweredOperand)> = HashMap::default();
+    let mut names = HashMap::default();
     let mut links = Vec::new();
     for package in workspace.packages() {
         for global in package.global_decls.values() {
@@ -206,7 +210,7 @@ pub(super) struct TypeInfo {
 
 impl TypeInfo {
     pub(super) fn from_workspace(workspace: &LoweredWorkspace) -> Self {
-        let mut named_targets = HashMap::new();
+        let mut named_targets = HashMap::default();
         for package in workspace.packages() {
             for (&symbol_id, decl) in &package.type_decls {
                 let target = match decl.kind {
@@ -225,7 +229,7 @@ impl TypeInfo {
     }
 
     pub(super) fn resolve(&self, mut type_id: LoweredTypeId) -> Option<LoweredTypeId> {
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         loop {
             match self.table.get(type_id)? {
                 LoweredType::Named {
@@ -287,7 +291,7 @@ impl TypeInfo {
 
     /// Whether nothing can observe the release of a value.
     fn is_released_quietly(&self, type_id: LoweredTypeId) -> bool {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut open = vec![type_id];
         while let Some(type_id) = open.pop() {
             let Some(type_id) = self.resolve(type_id) else {
@@ -486,7 +490,7 @@ impl TypeInfo {
     }
 
     fn needs_drop(&self, type_id: LoweredTypeId) -> bool {
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         self.needs_drop_inner(type_id, &mut visited)
     }
 
@@ -538,7 +542,7 @@ impl TypeInfo {
     }
 
     fn needs_clone(&self, type_id: LoweredTypeId) -> bool {
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         self.needs_clone_inner(type_id, &mut visited)
     }
 
@@ -604,7 +608,7 @@ impl TypeInfo {
 }
 
 pub(super) fn compute_recoverable_locals(routine: &LoweredRoutine) -> HashSet<LoweredLocalId> {
-    let mut found = HashSet::new();
+    let mut found = HashSet::default();
     let mut joins = Vec::new();
     for instr in routine.instructions.iter() {
         match &instr.kind {
@@ -830,7 +834,7 @@ fn is_inline_candidate(
     // Verify every local read is definitely initialized on all paths from entry,
     // since inlined locals persist across iterations when inlined into a loop.
     let cfg = CfgInfo::build(routine);
-    locals_read_unset(routine, &cfg, &HashMap::new(), |_, _| Ok(true))
+    locals_read_unset(routine, &cfg, &HashMap::default(), |_, _| Ok(true))
         .is_ok_and(|unset| unset.is_empty())
 }
 
@@ -858,8 +862,8 @@ fn break_cycles(candidates: &mut HashMap<LoweredRoutineId, LoweredRoutine>) {
     let mut starts: Vec<LoweredRoutineId> = candidates.keys().copied().collect();
     starts.sort_unstable();
     // Whether a routine that was reached is still on the way.
-    let mut on_way: HashMap<LoweredRoutineId, bool> = HashMap::new();
-    let mut dropped = HashSet::new();
+    let mut on_way: HashMap<LoweredRoutineId, bool> = HashMap::default();
+    let mut dropped = HashSet::default();
     for start in starts {
         let mut way = vec![(start, None)];
         while let Some((at, rest)) = way.pop() {
@@ -893,7 +897,7 @@ fn routines_called_once(
     workspace: &LoweredWorkspace,
     plan: &DirectEligibilityPlan,
 ) -> HashSet<LoweredRoutineId> {
-    let mut calls: HashMap<LoweredRoutineId, usize> = HashMap::new();
+    let mut calls: HashMap<LoweredRoutineId, usize> = HashMap::default();
     for package in workspace.packages() {
         for (rid, routine) in &package.routine_decls {
             if !plan.reachable_routines.contains(rid) {
@@ -911,7 +915,7 @@ fn inline_small_routines(
     plan: &DirectEligibilityPlan,
     type_info: &TypeInfo,
     profile: BackendBuildProfile,
-) -> bool {
+) -> BTreeMap<LoweredRoutineId, BTreeSet<LoweredRoutineId>> {
     let (rounds, max_callee_instrs, max_caller_instrs, leaf_only) = if profile.is_release() {
         (4usize, 26usize, 4000usize, false)
     } else {
@@ -924,13 +928,13 @@ fn inline_small_routines(
     let sizes: HashMap<LoweredRoutineId, usize> = routines
         .map(|(&rid, routine)| (rid, live_instr_count(routine)))
         .collect();
-    let mut any_inlined = false;
+    let mut inlined: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
     for _ in 0..rounds {
         let once = match profile.is_release() {
             true => routines_called_once(workspace, plan),
-            false => HashSet::new(),
+            false => HashSet::default(),
         };
-        let mut candidates: HashMap<LoweredRoutineId, LoweredRoutine> = HashMap::new();
+        let mut candidates: HashMap<LoweredRoutineId, LoweredRoutine> = HashMap::default();
         for package in workspace.packages() {
             for (&rid, routine) in &package.routine_decls {
                 let max_callee_instrs = match once.contains(&rid) {
@@ -960,28 +964,33 @@ fn inline_small_routines(
 
         let changed = each_routine(workspace, |package, caller_id, caller| {
             if !plan.reachable_routines.contains(&caller_id) {
-                return false;
+                return (caller_id, BTreeSet::new());
             }
             if classify_hosted_std_fast_path(package, caller, &type_info.table).is_some() {
-                return false;
+                return (caller_id, BTreeSet::new());
             }
             if caller
                 .asm_spec
                 .as_ref()
                 .is_some_and(|spec| !spec.has_fallback)
             {
-                return false;
+                return (caller_id, BTreeSet::new());
             }
             let most = max_caller_instrs.max(sizes[&caller_id] * MOST_GROWN);
             let limits = (max_caller_instrs, most);
-            inline_calls_in_routine(caller, &candidates, type_info, limits, 0)
+            let found = inline_calls_in_routine(caller, &candidates, type_info, limits, 0);
+            (caller_id, found)
         });
-        if !changed.contains(&true) {
+        if changed.iter().all(|(_, found)| found.is_empty()) {
             break;
         }
-        any_inlined = true;
+        for (caller, mut found) in changed {
+            if !found.is_empty() {
+                inlined.entry(caller).or_default().append(&mut found);
+            }
+        }
     }
-    any_inlined
+    inlined
 }
 
 fn is_backtrace(kind: &LoweredInstrKind) -> bool {
@@ -1020,7 +1029,7 @@ fn unroll_recursion(
                 && is_inline_candidate(routine, plan, type_info, ALWAYS_SMALL, false, true)
             {
                 let own = routine.instructions.len();
-                let body = HashMap::from([(*rid, routine.clone())]);
+                let body = HashMap::from_iter([(*rid, routine.clone())]);
                 inline_calls_in_routine(routine, &body, type_info, (MOST, usize::MAX), own);
             }
         }
@@ -1044,11 +1053,11 @@ fn inline_calls_in_routine(
     type_info: &TypeInfo,
     (max_caller_instrs, max_with_small): (usize, usize),
     own_instrs: usize,
-) -> bool {
+) -> BTreeSet<LoweredRoutineId> {
     let mut caller_recoverable = compute_recoverable_locals(caller);
     // The candidates that hold no recoverable value themselves.
-    let mut plain: HashMap<LoweredRoutineId, bool> = HashMap::new();
-    let mut changed = false;
+    let mut plain: HashMap<LoweredRoutineId, bool> = HashMap::default();
+    let mut inlined = BTreeSet::new();
     let mut caller_size = live_instr_count(caller);
     let mut b_idx = 0usize;
 
@@ -1133,13 +1142,13 @@ fn inline_calls_in_routine(
                 caller_recoverable = compute_recoverable_locals(caller);
             }
             caller_size = live_instr_count(caller);
-            changed = true;
+            inlined.insert(site.callee);
             // Re-scan newly created after_call block in subsequent iterations.
         }
         b_idx += 1;
     }
 
-    changed
+    inlined
 }
 
 fn call_site_compatible(
@@ -1353,7 +1362,7 @@ fn perform_inline(
 
     // Allocate remapped locals for every callee local.
     let mut local_map: HashMap<LoweredLocalId, LoweredLocalId> =
-        HashMap::with_capacity(callee.locals.len());
+        HashMap::with_capacity_and_hasher(callee.locals.len(), Default::default());
     for local in callee.locals.iter() {
         let new_id = LoweredLocalId(caller.locals.len());
         caller.locals.push(LoweredLocal {
@@ -1386,7 +1395,7 @@ fn perform_inline(
 
     // Reserve remapped block IDs for every callee block.
     let mut block_map: HashMap<LoweredBlockId, LoweredBlockId> =
-        HashMap::with_capacity(callee.blocks.len());
+        HashMap::with_capacity_and_hasher(callee.blocks.len(), Default::default());
     for blk in callee.blocks.iter() {
         let new_bid = LoweredBlockId(caller.blocks.len());
         caller.blocks.push(LoweredBlock {
@@ -1704,7 +1713,8 @@ fn remap_instr_kind(
 }
 
 fn recompute_reachable_routines(workspace: &LoweredWorkspace, plan: &mut DirectEligibilityPlan) {
-    let mut by_id: HashMap<LoweredRoutineId, (&PackageIdentity, &LoweredRoutine)> = HashMap::new();
+    let mut by_id: HashMap<LoweredRoutineId, (&PackageIdentity, &LoweredRoutine)> =
+        HashMap::default();
     for package in workspace.packages() {
         for (&rid, routine) in &package.routine_decls {
             by_id.insert(rid, (&package.identity, routine));
@@ -1761,6 +1771,11 @@ fn recompute_reachable_routines(workspace: &LoweredWorkspace, plan: &mut DirectE
         }
     }
 
+    for &id in &plan.changed_routines {
+        if visited.insert(id) {
+            queue.push_back(id);
+        }
+    }
     while let Some(rid) = queue.pop_front() {
         let Some(&(pkg_identity, routine)) = by_id.get(&rid) else {
             continue;
@@ -1822,6 +1837,11 @@ fn recompute_reachable_routines(workspace: &LoweredWorkspace, plan: &mut DirectE
         }
     }
 
+    visited.retain(|id| {
+        by_id
+            .get(id)
+            .is_none_or(|(_, routine)| !routine.body_left_out)
+    });
     plan.reachable_routines = visited;
 }
 
@@ -1858,28 +1878,24 @@ fn simplify_cfg(routine: &mut LoweredRoutine) -> bool {
     let mut changed = false;
 
     // Merge A -> Jump(B) when B has exactly one predecessor (A) and B != entry_block.
-    loop {
-        let mut pred_count = vec![0usize; routine.blocks.len()];
-        for blk in routine.blocks.iter() {
-            if let Some(term) = &blk.terminator {
-                for_each_term_target(term, |t| {
-                    if t.0 < pred_count.len() {
-                        pred_count[t.0] += 1;
-                    }
-                });
-            }
+    let mut pred_count = vec![0usize; routine.blocks.len()];
+    for blk in routine.blocks.iter() {
+        if let Some(term) = &blk.terminator {
+            for_each_term_target(term, |t| {
+                if t.0 < pred_count.len() {
+                    pred_count[t.0] += 1;
+                }
+            });
         }
-        let mut merged_one = false;
-        for b_idx in 0..routine.blocks.len() {
-            let bid = LoweredBlockId(b_idx);
-            let Some(LoweredTerminator::Jump { target }) =
-                routine.blocks.get(bid).and_then(|b| b.terminator.as_ref())
-            else {
-                continue;
-            };
-            let target = *target;
+    }
+    for b_idx in 0..routine.blocks.len() {
+        let bid = LoweredBlockId(b_idx);
+        // A merge gives the block another end and leaves every other count as it is.
+        while let Some(&LoweredTerminator::Jump { target }) =
+            routine.blocks.get(bid).and_then(|b| b.terminator.as_ref())
+        {
             if target == bid || target == routine.entry_block || pred_count[target.0] != 1 {
-                continue;
+                break;
             }
             let (target_instrs, target_term) = {
                 let tb = routine.blocks.get_mut(target).expect("target block");
@@ -1888,12 +1904,7 @@ fn simplify_cfg(routine: &mut LoweredRoutine) -> bool {
             let src_blk = routine.blocks.get_mut(bid).expect("source block");
             src_blk.instructions.extend(target_instrs);
             src_blk.terminator = target_term;
-            merged_one = true;
             changed = true;
-            break;
-        }
-        if !merged_one {
-            break;
         }
     }
 
@@ -1942,87 +1953,67 @@ fn compact_blocks_and_instrs(routine: &mut LoweredRoutine) -> bool {
         return false;
     }
 
-    let mut block_map: HashMap<LoweredBlockId, LoweredBlockId> = HashMap::new();
+    let mut block_map: Vec<Option<LoweredBlockId>> = vec![None; n_blocks];
     let mut new_blocks = IdTable::new();
-    let mut instr_map: HashMap<LoweredInstrId, LoweredInstrId> = HashMap::new();
+    let mut instr_map: Vec<Option<LoweredInstrId>> = vec![None; routine.instructions.len()];
     let mut new_instrs = IdTable::new();
     let mut new_proven_safe = BTreeMap::new();
     let mut new_places = Vec::new();
 
-    for blk in routine.blocks.iter() {
-        if reachable[blk.id.0] {
-            let new_bid = LoweredBlockId(block_map.len());
-            block_map.insert(blk.id, new_bid);
-        }
+    let live = (0..n_blocks).filter(|&b| reachable[b]);
+    for (new, old) in live.enumerate() {
+        block_map[old] = Some(LoweredBlockId(new));
     }
+    let mapped = |old: LoweredBlockId| block_map[old.0].expect("live block");
 
-    for blk in routine.blocks.iter() {
+    for mut blk in std::mem::take(&mut routine.blocks).into_entries() {
         if !reachable[blk.id.0] {
             continue;
         }
-        let new_bid = block_map[&blk.id];
-        let mut remapped_instrs = Vec::with_capacity(blk.instructions.len());
-        for &old_iid in &blk.instructions {
-            let new_iid = if let Some(&mapped) = instr_map.get(&old_iid) {
-                mapped
-            } else {
-                let old_instr = routine.instructions.get(old_iid).expect("live instr");
+        for iid in &mut blk.instructions {
+            let old_iid = *iid;
+            *iid = instr_map[old_iid.0].unwrap_or_else(|| {
                 let nid = LoweredInstrId(new_instrs.len());
+                let old_instr = routine.instructions.get_mut(old_iid).expect("live instr");
+                let nothing = LoweredInstrKind::Const(LoweredOperand::Nil);
                 new_instrs.push(LoweredInstr {
                     id: nid,
                     result: old_instr.result,
-                    kind: old_instr.kind.clone(),
+                    kind: std::mem::replace(&mut old_instr.kind, nothing),
                 });
                 if let Some(witness) = routine.proven_safe_instrs.get(&old_iid) {
                     new_proven_safe.insert(nid, witness.clone());
                 }
                 new_places.push(routine.place(old_iid).cloned());
-                instr_map.insert(old_iid, nid);
+                instr_map[old_iid.0] = Some(nid);
                 nid
-            };
-            remapped_instrs.push(new_iid);
+            });
         }
-
-        let new_term = blk.terminator.as_ref().map(|term| match term {
-            LoweredTerminator::Jump { target } => LoweredTerminator::Jump {
-                target: block_map[target],
-            },
-            LoweredTerminator::Branch {
-                condition,
+        match &mut blk.terminator {
+            Some(LoweredTerminator::Jump { target }) => *target = mapped(*target),
+            Some(LoweredTerminator::Branch {
                 then_block,
                 else_block,
-            } => LoweredTerminator::Branch {
-                condition: *condition,
-                then_block: block_map[then_block],
-                else_block: block_map[else_block],
-            },
-            LoweredTerminator::Switch {
-                scrutinee,
-                cases,
-                default,
-            } => LoweredTerminator::Switch {
-                scrutinee: *scrutinee,
-                cases: cases
-                    .iter()
-                    .map(|(c, t)| (c.clone(), block_map[t]))
-                    .collect(),
-                default: default.map(|d| block_map[&d]),
-            },
-            other => other.clone(),
-        });
-
-        new_blocks.push(LoweredBlock {
-            id: new_bid,
-            instructions: remapped_instrs,
-            terminator: new_term,
-        });
+                ..
+            }) => {
+                *then_block = mapped(*then_block);
+                *else_block = mapped(*else_block);
+            }
+            Some(LoweredTerminator::Switch { cases, default, .. }) => {
+                let targets = cases.iter_mut().map(|(_, target)| target).chain(default);
+                targets.for_each(|target| *target = mapped(*target));
+            }
+            _ => {}
+        }
+        blk.id = mapped(blk.id);
+        new_blocks.push(blk);
     }
 
-    routine.entry_block = block_map[&routine.entry_block];
+    routine.entry_block = mapped(routine.entry_block);
     routine.loop_headers = routine
         .loop_headers
         .iter()
-        .filter_map(|&(node, bid)| block_map.get(&bid).map(|&nb| (node, nb)))
+        .filter_map(|&(node, bid)| Some((node, block_map.get(bid.0).copied()??)))
         .collect();
     routine.blocks = new_blocks;
     routine.instructions = new_instrs;
@@ -2218,7 +2209,7 @@ fn propagate_copies_and_dce(routine: &mut LoweredRoutine, type_info: &TypeInfo) 
             .unwrap()
             .instructions
             .clone();
-        let mut removed = HashSet::new();
+        let mut removed = HashSet::default();
         for pair in instr_ids.windows(2) {
             let prod_id = pair[0];
             let store_id = pair[1];
@@ -2412,7 +2403,7 @@ fn propagate_global_single_def_copies(
             if latches.is_empty() {
                 continue;
             }
-            let mut visited = HashSet::new();
+            let mut visited = HashSet::default();
             visited.insert(header);
             let mut work = VecDeque::new();
             for latch in latches {
@@ -2433,7 +2424,7 @@ fn propagate_global_single_def_copies(
         }
     }
 
-    let mut global_alias: HashMap<LoweredLocalId, LoweredLocalId> = HashMap::new();
+    let mut global_alias: HashMap<LoweredLocalId, LoweredLocalId> = HashMap::default();
     for idx in 0..n_locals {
         let dst = LoweredLocalId(idx);
         if write_counts[idx] != 1
@@ -3258,13 +3249,13 @@ fn eliminate_self_tail_calls(routine: &mut LoweredRoutine, type_info: &TypeInfo)
         return false;
     }
     let is_full = |local, value| Ok(is_full_store_local(local, value));
-    let unset = locals_read_unset(routine, &cfg, &HashMap::new(), is_full);
+    let unset = locals_read_unset(routine, &cfg, &HashMap::default(), is_full);
     if !unset.is_ok_and(|unset| unset.is_empty()) {
         return false;
     }
 
     // Precompute pure return blocks (`Return` with optional single `LoadLocal`).
-    let mut pure_ret_blocks: HashMap<LoweredBlockId, Option<LoweredLocalId>> = HashMap::new();
+    let mut pure_ret_blocks: HashMap<LoweredBlockId, Option<LoweredLocalId>> = HashMap::default();
     for blk in routine.blocks.iter() {
         let Some(LoweredTerminator::Return { value }) = blk.terminator else {
             continue;
@@ -3444,9 +3435,9 @@ fn hoist_loop_checks(
     let cfg = CfgInfo::build(routine);
     let (def_counts, _) = count_defs_and_reads(routine);
     let read_sites = collect_all_read_sites(routine);
-    let mut single_int_consts: HashMap<LoweredLocalId, i128> = HashMap::new();
-    let mut address_taken = HashSet::new();
-    let mut mut_borrowed_owners = HashSet::new();
+    let mut single_int_consts: HashMap<LoweredLocalId, i128> = HashMap::default();
+    let mut address_taken = HashSet::default();
+    let mut mut_borrowed_owners = HashSet::default();
 
     for blk in routine.blocks.iter() {
         for (pos, &iid) in blk.instructions.iter().enumerate() {
@@ -3494,7 +3485,7 @@ fn hoist_loop_checks(
         }
 
         // Collect all blocks in the natural loop for header.
-        let mut loop_blocks = HashSet::new();
+        let mut loop_blocks = HashSet::default();
         loop_blocks.insert(header);
         let mut work = VecDeque::new();
         for latch in back_edges {
@@ -3589,7 +3580,7 @@ fn hoist_loop_checks(
             .get(container)
             .and_then(|l| l.type_id)
             .is_some_and(|t| type_info.is_borrowed(t));
-        let mut loop_proven_indexing = HashSet::new();
+        let mut loop_proven_indexing = HashSet::default();
         for &bid in &loop_blocks {
             if bid == header {
                 continue;
@@ -4204,7 +4195,7 @@ fn resolve_bound_container(
     let relevant_blocks: HashSet<LoweredBlockId> = if defined_in_header {
         loop_blocks.clone()
     } else {
-        let mut fwd = HashSet::new();
+        let mut fwd = HashSet::default();
         let mut q = VecDeque::new();
         for &s in &cfg.succs[def_blk.0] {
             if s != def_blk && fwd.insert(s) {
@@ -4219,7 +4210,7 @@ fn resolve_bound_container(
             }
         }
 
-        let mut bwd = HashSet::new();
+        let mut bwd = HashSet::default();
         let mut bq = VecDeque::new();
         for &lb in loop_blocks {
             if bwd.insert(lb) {
@@ -4267,7 +4258,7 @@ fn can_reach_without_header(
     start: LoweredBlockId,
     goal: LoweredBlockId,
 ) -> bool {
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     let mut queue = VecDeque::new();
     for &succ in &cfg.succs[start.0] {
         if succ != header && loop_blocks.contains(&succ) && visited.insert(succ) {

@@ -34,6 +34,8 @@ pub struct FrontendConfig {
     pub proof_deny_admit: bool,
     /// Elide proven-safe overflow, div/mod, and bounds checks (enabled automatically on release builds).
     pub proof_opt: bool,
+    /// Whether sums, differences and products of the program wrap (`release-fast`).
+    pub sums_wrap: bool,
     /// Verify proofs in `fol test` without compiling or running binaries (`--proof-only`).
     pub proof_only: bool,
     /// Fuzz contracts and executable theorems with `N` samples before proving (`--fuzz`).
@@ -68,6 +70,7 @@ impl Default for FrontendConfig {
             proof_recheck: false,
             proof_deny_admit: false,
             proof_opt: false,
+            sums_wrap: false,
             proof_only: false,
             proof_fuzz_samples: None,
             frozen_abi: false,
