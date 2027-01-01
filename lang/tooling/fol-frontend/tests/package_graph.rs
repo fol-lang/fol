@@ -221,6 +221,17 @@ impl Site {
         fs::write(path, text.replace(from, to)).unwrap();
     }
 
+    /// Lets a package ask for a minimum version of FOL.
+    fn require_fol(&self, package: &str, minimum: &str) {
+        let call = format!("    build.require_fol({{ minimum = \"{minimum}\" }});\n");
+        let meta = "    build.meta(";
+        self.edit(
+            &format!("{package}/build.fol"),
+            meta,
+            &format!("{call}{meta}"),
+        );
+    }
+
     /// `leaf` in two incompatible versions.
     fn with_leaves(label: &str) -> Self {
         let site = Self::new(label);
@@ -892,4 +903,51 @@ fn the_editor_sees_the_packages_that_the_build_uses() {
         found.iter().any(|message| message.contains("leaf-v0.2.0-")),
         "{found:?}"
     );
+}
+
+#[test]
+fn a_package_for_a_newer_fol_says_so() {
+    let needs_newer = |message: &str| message.contains("'leaf' needs FOL 99.1 or newer");
+    let site = Site::with_leaves("newer_fol");
+    let leaf = site.url("leaf");
+    let needs = [("leaf", leaf.as_str(), "version = \"^0.1.0\"")];
+    site.app("app", &needs, "", &["leaf::val()"]);
+    site.require_fol("app", "0.1");
+    site.fetch("app", &[]).unwrap();
+    assert_eq!(site.run("app", &[]).unwrap(), [1]);
+
+    site.require_fol("remotes/leaf", "99.1");
+    site.commit("leaf", "v0.1.5");
+    let lock = site.lock("app");
+    let error = site.call("app", &["pack", "update"]).unwrap_err();
+    assert!(needs_newer(&error), "{error}");
+    assert_eq!(site.lock("app"), lock);
+    assert_eq!(site.run("app", &[]).unwrap(), [1]);
+
+    site.edit("app/build.fol", "^0.1.0", "^0.1.5");
+    let error = site.fetch("app", &[]).unwrap_err();
+    assert!(needs_newer(&error), "{error}");
+
+    site.app(
+        "near",
+        &[("leaf", "../remotes/leaf", "")],
+        "",
+        &["leaf::val()"],
+    );
+    let error = site.run("near", &[]).unwrap_err();
+    assert!(needs_newer(&error), "{error}");
+}
+
+#[test]
+fn a_program_for_a_newer_fol_is_not_built() {
+    let site = Site::new("newer_program");
+    site.app("app", &[], "", &["1"]);
+    site.require_fol("app", "99");
+    for command in [["code", "build"], ["code", "check"], ["pack", "fetch"]] {
+        let error = site.call("app", &command).unwrap_err();
+        assert!(error.contains("'app' needs FOL 99 or newer"), "{error}");
+    }
+    site.edit("app/build.fol", "minimum", "exact");
+    let error = site.run("app", &[]).unwrap_err();
+    assert!(error.contains("is not a version for `exact`"), "{error}");
 }
