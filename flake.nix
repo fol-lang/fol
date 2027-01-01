@@ -127,6 +127,11 @@
         aarch64Cc = pkgs.pkgsCross.aarch64-multiplatform.stdenv.cc;
         riscv64Cc = pkgs.pkgsCross.riscv64.stdenv.cc;
         cortexMCc = pkgs.pkgsCross.arm-embedded.stdenv.cc;
+        # MinGW from nixpkgs does not look where its own thread library lies.
+        windowsCc = pkgs.writeShellScript "windows-cc" ''
+          exec ${pkgs.pkgsCross.mingwW64.stdenv.cc}/bin/x86_64-w64-mingw32-gcc \
+            -L${pkgs.pkgsCross.mingwW64.windows.mcfgthreads}/lib "$@"
+        '';
         # Cargo spells its per-target overrides with an upper-snake triple.
         muslKey = builtins.replaceStrings [ "-" ] [ "_" ] (pkgs.lib.toUpper muslTarget);
         # One source of truth for the package version: the workspace manifest.
@@ -254,7 +259,7 @@
 
         devShells.default = pkgs.mkShell {
           strictDeps = true;
-          packages = commonPackages ++ pkgs.lib.optionals crossTools [ pkgs.qemu pkgs.bun pkgs.nodejs_24 ];
+          packages = commonPackages ++ pkgs.lib.optionals crossTools [ pkgs.qemu pkgs.bun pkgs.nodejs_24 pkgs.wineWow64Packages.minimal ];
           buildInputs = [ pkgs.zeromq ];
 
           RUST_SRC_PATH = "${rustToolchain}/lib/rustlib/src/rust/library";
@@ -271,6 +276,7 @@
             export CC_aarch64_unknown_linux_gnu="${aarch64Cc}/bin/aarch64-unknown-linux-gnu-gcc"
             export CC_riscv64gc_unknown_linux_gnu="${riscv64Cc}/bin/riscv64-unknown-linux-gnu-gcc"
             export CC_thumbv7em_none_eabi="${cortexMCc}/bin/arm-none-eabi-gcc"
+            export FOL_WINDOWS_GCC="${windowsCc}"
           '';
         };
 
