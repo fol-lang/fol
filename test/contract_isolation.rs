@@ -414,15 +414,34 @@ fn calls_of_the_standard_library_keep_its_contracts() {
         ),
         ("return kit::math::rat_new(3, -2).den;", false),
         ("return kit::math::clamp_int(5, 1, 3);", true),
+        (
+            "return kit::math::rat_neg(kit::math::rat_from_int(3)).num;",
+            true,
+        ),
+        (
+            "return kit::math::range_clamp({ lo = 9, hi = 3 }, 5);",
+            false,
+        ),
+        (
+            "return kit::math::range_clamp({ lo = 3, hi = 9 }, 5);",
+            true,
+        ),
+        (
+            "var f: {fun (x: int): kit::math::Rat} = kit::math::rat_from_int; return f(3).num;",
+            true,
+        ),
     ] {
-        let fixture = TempFixture::new("fol-std-contracts");
-        let main = format!("use kit: pkg = {{\"kit\"}};\npro[] main(): int = {{ {body} }};\n");
-        std::fs::create_dir_all(fixture.join("src")).unwrap();
-        std::fs::write(fixture.join("build.fol"), &build).unwrap();
-        std::fs::write(fixture.join("src/main.fol"), main).unwrap();
-        let (ok, text) = folc(fixture.path(), &["check"]);
-        assert_eq!(ok, is_kept, "{body}\n{text}");
-        assert!(ok || text.contains("V1008"), "{body}\n{text}");
+        for folder in ["app", "std"] {
+            let fixture = TempFixture::new("fol-std-contracts");
+            let root = fixture.join(folder);
+            let main = format!("use kit: pkg = {{\"kit\"}};\npro[] main(): int = {{ {body} }};\n");
+            std::fs::create_dir_all(root.join("src")).unwrap();
+            std::fs::write(root.join("build.fol"), &build).unwrap();
+            std::fs::write(root.join("src/main.fol"), main).unwrap();
+            let (ok, text) = folc(&root, &["check"]);
+            assert_eq!(ok, is_kept, "{folder}: {body}\n{text}");
+            assert!(ok || text.contains("V1008"), "{folder}: {body}\n{text}");
+        }
     }
 }
 

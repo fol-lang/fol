@@ -218,6 +218,7 @@ pub fn collect_with_reader(
         ..ProofInput::default()
     };
     let std = imported_std(ws);
+    let std_name = std.map(|std| name_of_std(ws, std));
     let mut packages: Vec<_> = ws.packages().collect();
     packages.sort_by_key(|p| p.identity == *ws.entry_identity());
     let lawful = super::laws::lawful_names(ws);
@@ -241,6 +242,10 @@ pub fn collect_with_reader(
         if is_imported_std && !entry_has_proofs && called_of_std.is_empty() {
             continue;
         }
+        let package = match &std_name {
+            Some(name) if is_imported_std => name,
+            _ => &pkg.identity.display_name,
+        };
         let program = &pkg.program;
         let syntax = program.syntax();
         let mut canon: Option<CanonMap> = None;
@@ -265,7 +270,7 @@ pub fn collect_with_reader(
                 Ok(t) => t,
                 Err(e) => {
                     input.errors.push((
-                        pkg.identity.display_name.clone(),
+                        package.clone(),
                         unit.path.clone(),
                         ConvertError {
                             span: crate::pre::Span::default(),
@@ -297,20 +302,15 @@ pub fn collect_with_reader(
                                 file: unit.path.clone(),
                                 decls: vec![d],
                             },
-                            package: pkg.identity.display_name.clone(),
+                            package: package.clone(),
                             path,
                         });
                     }
                     continue;
                 }
-                statements.add_clauses(&conv, node, &pkg.identity.display_name, &unit.path);
+                statements.add_clauses(&conv, node, package, &unit.path);
                 super::laws::collect_item(
-                    &mut conv,
-                    &mut input,
-                    &pkg.identity.display_name,
-                    &unit.path,
-                    node,
-                    &lawful,
+                    &mut conv, &mut input, package, &unit.path, node, &lawful,
                 );
                 match node {
                     AstNode::AsmDecl {
@@ -344,7 +344,7 @@ pub fn collect_with_reader(
                         }
                         if !requires.is_empty() || !ensures.is_empty() {
                             input.trusted_asm_contracts.push(TrustedAsmContract {
-                                package: pkg.identity.display_name.clone(),
+                                package: package.clone(),
                                 file: unit.path.clone(),
                                 routine,
                                 span,
@@ -394,7 +394,7 @@ pub fn collect_with_reader(
                         if !requires.is_empty() || !ensures.is_empty() {
                             input.contracts.push(FunContract {
                                 is_taken: false,
-                                package: pkg.identity.display_name.clone(),
+                                package: package.clone(),
                                 file: unit.path.clone(),
                                 namespace: owner.clone(),
                                 routine: routine.clone(),
@@ -421,7 +421,7 @@ pub fn collect_with_reader(
                             let lspan = conv.span_of(Some(id)).unwrap_or_default();
                             match conv.term(inv_node, lspan) {
                                 Ok(term) => input.loop_invariants.push(LoopInvariant {
-                                    package: pkg.identity.display_name.clone(),
+                                    package: package.clone(),
                                     file: unit.path.clone(),
                                     namespace: owner.clone(),
                                     routine: routine.clone(),
@@ -451,7 +451,7 @@ pub fn collect_with_reader(
                         }
                         if !invs.is_empty() {
                             input.type_invariants.push(TypeInvariant {
-                                package: pkg.identity.display_name.clone(),
+                                package: package.clone(),
                                 file: unit.path.clone(),
                                 namespace: ns.clone(),
                                 ty: full_path(&ns, name),
@@ -474,23 +474,14 @@ pub fn collect_with_reader(
                 }
             }
             for e in conv.errors.drain(..) {
-                input
-                    .errors
-                    .push((pkg.identity.display_name.clone(), unit.path.clone(), e));
+                input.errors.push((package.clone(), unit.path.clone(), e));
             }
             input.sources.insert(unit.path.clone(), src);
         }
         input.decls.extend(order_by_dependency(decls));
     }
     statements.judge(&mut input);
-    let is_own_name = |std: &&str| {
-        let mut named = ws
-            .packages()
-            .filter(|pkg| pkg.identity.display_name == **std);
-        named.nth(1).is_none()
-    };
-    let name = std.map(|std| std.identity.display_name.as_str());
-    if let Some(std) = name.filter(is_own_name) {
+    if let Some(std) = &std_name {
         let named = statements.named_outside(std);
         prune_unreachable_std(&mut input, std, named, &called_of_std);
     }
@@ -546,7 +537,18 @@ fn imported_std(ws: &ResolvedWorkspace) -> Option<&ResolvedPackage> {
     })
 }
 
-/// The routines of `std` with a `req` that the entry package names.
+/// How its proofs name the standard library: by its own name, unless another
+/// package has that too.
+fn name_of_std(ws: &ResolvedWorkspace, std: &ResolvedPackage) -> String {
+    let name = &std.identity.display_name;
+    let mut others = ws.packages().filter(|pkg| pkg.identity != std.identity);
+    match others.any(|pkg| pkg.identity.display_name == *name) {
+        true => format!("{name} (built in)"),
+        false => name.clone(),
+    }
+}
+
+/// The routines of `std` with a contract that the entry package names.
 fn contracts_called(ws: &ResolvedWorkspace, std: &ResolvedPackage) -> BTreeSet<String> {
     let Some(entry) = ws.package(ws.entry_identity()) else {
         return BTreeSet::new();
@@ -565,17 +567,17 @@ fn contracts_called(ws: &ResolvedWorkspace, std: &ResolvedPackage) -> BTreeSet<S
         let mut nodes = items.iter().map(|item| strip_comments(&item.node));
         let node = nodes.find(|node| super::isolation::name_of(node) == symbol.name)?;
         let namespace = namespace_segments(&unit.namespace);
-        has_req(node).then(|| full_path(&namespace, &symbol.name))
+        has_contract(node).then(|| full_path(&namespace, &symbol.name))
     });
     in_use.collect()
 }
 
-fn has_req(node: &AstNode) -> bool {
+fn has_contract(node: &AstNode) -> bool {
     let (AstNode::FunDecl { options, .. } | AstNode::ProDecl { options, .. }) = node else {
         return false;
     };
     let mut options = options.iter();
-    options.any(|option| matches!(option, FunOption::Requires(_)))
+    options.any(|option| matches!(option, FunOption::Requires(_) | FunOption::Ensures(_)))
 }
 
 /// Drops imported `std` theorems/contracts that are not transitively referenced
