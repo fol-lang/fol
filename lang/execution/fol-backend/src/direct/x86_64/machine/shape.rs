@@ -66,7 +66,7 @@ pub fn thread(code: &mut Code, which: Copies) -> Result<bool, String> {
         let small = rest.len() <= MOST_COPIED
             && rest
                 .iter()
-                .all(|ins| ins.fixed.is_none() && !ins.writes_memory());
+                .all(|ins| ins.fixed.is_none() && !ins.writes_memory() && !takes_row(ins));
         if !small || touched[at] || copies > MOST_COPIES || block.preds.len() < 2 {
             continue;
         }
@@ -727,9 +727,22 @@ fn rename_pred(block: &mut Block, old: u32, new: u32) {
     }
 }
 
+/// Whether an instruction loads or stores a whole register of a row.
+fn takes_row(ins: &Ins) -> bool {
+    let is_row = |arg: &Arg| matches!(arg, Arg::Mem(mem) if mem.index != NO_VAL);
+    ins.bits == 128 && matches!(ins.op, Op::Mov | Op::Store) && ins.args.iter().any(is_row)
+}
+
+/// Whether some blocks hold such an instruction.
+fn takes_many(code: &Code, blocks: &[u32]) -> bool {
+    let mut blocks = blocks.iter();
+    blocks.any(|&block| code.blocks[block as usize].ins.iter().any(takes_row))
+}
+
 /// Writes out loops that run a small, known number of times.
 pub fn unroll(code: &mut Code) -> Result<bool, String> {
     const MOST_ROUNDS: usize = 32;
+    const MOST_WIDE: usize = 2;
     let most_code = if code.aim == Aim::Small { 16 } else { 1200 };
     split_edges(code);
     let order = Order::new(code);
@@ -746,7 +759,10 @@ pub fn unroll(code: &mut Code) -> Result<bool, String> {
             .iter()
             .map(|&block| code.blocks[block as usize].ins.len() + 1)
             .sum();
-        let most = MOST_ROUNDS;
+        let most = match takes_many(code, &found.blocks) {
+            true => MOST_WIDE,
+            false => MOST_ROUNDS,
+        };
         let Some((test, rounds)) =
             rounds_of(code, &order, found.header, &found.blocks, &home, most)
         else {
@@ -791,6 +807,7 @@ pub fn double(code: &mut Code) -> Result<bool, String> {
             ins.is_phi() && set.filter(|(_, val)| *val != NO_VAL).count() < 2
         };
         if !is_short
+            || takes_many(code, &found.blocks)
             || body.clone().any(|ins| ins.op == Op::Call || is_open(ins))
             || all.iter().any(holds_other)
         {

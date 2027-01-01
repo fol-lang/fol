@@ -27,10 +27,16 @@ struct Choice {
 /// Replaces branches by conditional moves where the ways between them and the
 /// place where they meet do only a few operations that cannot fault.
 pub fn choose(code: &mut Code) -> bool {
+    let all: Vec<u32> = (0..code.blocks.len() as u32).collect();
+    choose_in(code, &all)
+}
+
+/// Does the same for the branches at the ends of some blocks.
+pub fn choose_in(code: &mut Code, blocks: &[u32]) -> bool {
     let reached = code.reached();
     let wants = flags_live_in(code);
     let mut changed = false;
-    for at in 0..code.blocks.len() as u32 {
+    for &at in blocks {
         let found = choice_at(code, at, &reached);
         let Some(choice) = found.filter(|choice| !wants[choice.kept.join as usize]) else {
             continue;

@@ -167,6 +167,7 @@ pub fn finish_routines(ctx: &mut ModuleContext<'_>) {
     let inlines = &ctx.inlines;
     let boundary = (ctx.arch != asma::target::Arch::X86_64).then_some(&ctx.c_boundary);
     let aim = match ctx.plan.arch {
+        _ if ctx.arch == asma::target::Arch::Riscv64 => Aim::Halves,
         _ if boundary.is_some() => Aim::Processor,
         fol_types::TargetArch::Wasm => Aim::Module,
         fol_types::TargetArch::ThumbV7em => Aim::Small,

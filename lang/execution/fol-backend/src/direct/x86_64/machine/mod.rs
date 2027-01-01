@@ -26,6 +26,7 @@ mod inline;
 #[cfg(test)]
 mod joins;
 mod keep;
+mod lanes;
 mod multiply;
 mod pack;
 mod passes;
@@ -42,6 +43,7 @@ mod ssa;
 mod table;
 mod twins;
 mod unite;
+mod wide;
 
 use super::super::layout::{ParamLoc, ReturnLoc, RoutineAbi};
 use super::super::runtime_archive::runtime_sources;
@@ -213,6 +215,10 @@ pub fn optimize(
         passes::merge(&mut code);
     }
     if sign::settle(&mut code) {
+        tidy(&mut code);
+        passes::merge(&mut code);
+    }
+    if wide::widen(&mut code)? {
         tidy(&mut code);
         passes::merge(&mut code);
     }
