@@ -64,8 +64,10 @@ fun[exp] half(value: i32): opt[i32] = {
     return value / 2;
 };
 
+con VOICE_LABEL: str = "fol voice";
+
 fun[exp] title(): str = {
-    return "fol voice";
+    return VOICE_LABEL;
 };
 
 pro[exp] nudge(point[mut, bor]: Point): non = {

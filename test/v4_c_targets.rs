@@ -247,3 +247,16 @@ fn a_package_for_windows_holds_the_library() {
     }
     assert!(!list.contains("other.exe"), "{list}");
 }
+
+/// A package with libraries of both kinds builds the one that Windows can use,
+/// also when it sets up globals.
+#[test]
+fn a_package_with_both_libraries_builds_for_windows() {
+    let example = "v4_c_export_direct";
+    let fixture = TempFixture::new("fol_v4_c_windows_both");
+    let root = fixture.path().join(example);
+    let both = "add_static_lib({ name = \"inside\", root = \"abi/lib.fol\" });\n    var lib = graph.add_shared_lib";
+    let prefix = install(&root, example, WINDOWS, both).unwrap();
+    assert!(prefix.join(format!("bin/{example}.dll")).is_file());
+    assert!(!prefix.join("lib/libinside.a").exists());
+}
