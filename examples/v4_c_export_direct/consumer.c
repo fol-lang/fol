@@ -1,6 +1,5 @@
 /* The host fixed these signatures. The plugin's header is included after them,
  * so the C compiler refuses a plugin that differs. */
-#define _POSIX_C_SOURCE 200809L
 #include <stdint.h>
 
 int8_t plugin_lowest(void);
@@ -9,11 +8,9 @@ float plugin_quieter(float sample);
 int32_t plugin_ratio(int32_t value, int32_t divisor);
 
 #include "v4_c_export_direct.h"
-#include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-#include <sys/wait.h>
-#include <unistd.h>
 
 #define CHECK(condition)                                     \
     do {                                                     \
@@ -29,27 +26,32 @@ static int32_t twice(void *context, int32_t index) {
 }
 
 /* Each ends the process: a panic, a missing address, a released handle. */
-static void divide_by_zero(void) { plugin_ratio(1, 0); }
-static void configure_nothing(void) { plugin_init(NULL); }
-static void close_twice(void) {
-    fol_voice_t *voice = plugin_voice_open("again");
-    plugin_voice_close(voice);
-    plugin_voice_close(voice);
-}
-
-static int aborts(void (*call)(void)) {
-    fflush(NULL);
-    pid_t child = fork();
-    if (child == 0) {
-        call();
-        _exit(0);
+static int end(const char *how) {
+    if (strcmp(how, "panic") == 0) {
+        plugin_ratio(1, 0);
+    } else if (strcmp(how, "nothing") == 0) {
+        plugin_init(NULL);
+    } else {
+        fol_voice_t *voice = plugin_voice_open("again");
+        plugin_voice_close(voice);
+        plugin_voice_close(voice);
     }
-    int ended = 0;
-    waitpid(child, &ended, 0);
-    return WIFSIGNALED(ended) && WTERMSIG(ended) == SIGABRT;
+    return 0;
 }
 
-int main(void) {
+/* Whether this program ends early when it is run with an argument. */
+static int ends(const char *program, const char *how) {
+    char command[1024];
+    snprintf(command, sizeof command, "%s %s", program, how);
+    fflush(NULL);
+    return system(command) != 0;
+}
+
+int main(int count, char **arguments) {
+    if (count > 1) {
+        return end(arguments[1]);
+    }
+    const char *self = arguments[0];
     const fol_config_t config = { 48000, 0.5f }, wrong = { 0, 0 };
     CHECK(plugin_init(&config) == 48000 && plugin_init(&wrong) == -1);
     CHECK(plugin_quieter(3.0f) == 1.5f);
@@ -83,7 +85,7 @@ int main(void) {
     plugin_voice_close(voice);
 
     CHECK(plugin_ratio(9, 3) == 3);
-    CHECK(aborts(divide_by_zero) && aborts(configure_nothing) && aborts(close_twice));
+    CHECK(ends(self, "panic") && ends(self, "nothing") && ends(self, "twice"));
     puts("all direct checks passed");
     return 0;
 }

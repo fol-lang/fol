@@ -224,7 +224,7 @@ test-native:
 # calls every scalar export through the generated header. A failure here means
 # the FOL -> C path is broken somewhere a unit test cannot see.
 test-v4-c:
-	@cargo test -p fol --test v4_c_export --test v4_c_export_module -- --nocapture
+	@cargo test -p fol --test v4_c_export --test v4_c_export_module --test v4_c_targets -- --nocapture
 
 # M6's C import slice: bind a real header against a real archive, build a FOL
 # program that calls it, and run it. Needs FOL_INTEROP_GCC/FOL_INTEROP_TEMP;
