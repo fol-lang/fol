@@ -173,9 +173,11 @@ pub(super) fn wave_worker_count(jobs: usize, pending: usize) -> usize {
 /// Partitions declarations into dependency-safe waves preserving source order.
 /// Independent non-axiom, non-`[smp]` theorems share a wave; definitions,
 /// `[smp]` lemmas, contract specs, and dependent theorems act as wave barriers.
+/// The declarations in `done` are left out.
 fn partition_decl_waves(
     decls: &[ProofDecl],
     conformances: &[super::laws::Conformance],
+    done: &BTreeSet<String>,
 ) -> Vec<Vec<usize>> {
     let mut waves: Vec<Vec<usize>> = Vec::new();
     let mut current: Vec<usize> = Vec::new();
@@ -186,6 +188,9 @@ fn partition_decl_waves(
         .collect();
 
     for (idx, d) in decls.iter().enumerate() {
+        if done.contains(&d.path) {
+            continue;
+        }
         let decl = &d.module.decls[0];
         let is_conformance_law = conformance_prefixes
             .iter()
@@ -277,6 +282,50 @@ fn finish_decl_report(
     out.verdicts.push(verdict);
 }
 
+/// Checks the declaration `d` by itself, unless there is a `refusal` of it.
+#[allow(clippy::too_many_arguments)]
+fn check_alone(
+    session: &mut Session,
+    reflector: &mut Option<Reflector<'_>>,
+    input: &ProofInput,
+    d: &ProofDecl,
+    refusal: Option<ProofError>,
+    cache: Option<&mut VerdictCache>,
+    axiom_memo: &mut fol_kernel::hash::FxMap<fol_kernel::NameId, Vec<fol_kernel::NameId>>,
+    out: &mut ProofOutcome,
+) {
+    let decl = &d.module.decls[0];
+    let theorem = matches!(decl.kind, DeclKind::Thm(_));
+    let verdict = Verdict {
+        path: d.path.clone(),
+        package: d.package.clone(),
+        theorem,
+        accepted: false,
+        cached: false,
+        assumed: matches!(&decl.kind, DeclKind::Thm(t) if t.opts.axm),
+        axioms: Vec::new(),
+    };
+    let refusal =
+        refusal.or_else(|| reflect_mentions(session, reflector.as_mut(), d, &mut out.reflected));
+    if let Some(err) = refusal {
+        out.diagnostics.push(locate(input, &d.module.file, err));
+        out.verdicts.push(verdict);
+        return;
+    }
+    let report = session.check_module_cached(&d.module, cache);
+    finish_decl_report(
+        session,
+        reflector.as_mut(),
+        input,
+        d,
+        theorem,
+        verdict,
+        report,
+        axiom_memo,
+        out,
+    );
+}
+
 /// Runs the proof pass over `input`. `lowered` supplies the exec routines
 /// theorems reflect; without it, naming an exec routine is V1003.
 pub fn check(
@@ -303,6 +352,19 @@ pub fn check(
             },
         };
         out.diagnostics.push(locate(input, file, err));
+    }
+    for refusal in &input.refusals {
+        let err = ProofError {
+            decl: refusal.owner.clone(),
+            span: refusal.error.span,
+            kind: ProofErrorKind::Elaboration {
+                message: refusal.error.message.clone(),
+            },
+        };
+        out.diagnostics.push(locate(input, &refusal.file, err));
+    }
+    if !input.refusals.is_empty() {
+        return out;
     }
     if input.decls.is_empty()
         && input.conformances.is_empty()
@@ -356,6 +418,24 @@ pub fn check(
         let _ = super::classes::declare(&mut session, std);
     }
     super::contracts::declare_type_invariants(&mut session, reflector.as_mut(), input, &mut out);
+    let mut axiom_memo = fol_kernel::hash::FxMap::default();
+    let is_needed = |d: &&ProofDecl| input.definitions.contains(&d.path);
+    for d in input.decls.iter().filter(is_needed) {
+        if opts.is_cancelled() {
+            break;
+        }
+        let refusal = logic_refusal(input, &logic, lowered.is_some(), d);
+        check_alone(
+            &mut session,
+            &mut reflector,
+            input,
+            d,
+            refusal,
+            Some(&mut cache),
+            &mut axiom_memo,
+            &mut out,
+        );
+    }
     let mut pending_contracts = super::contracts::check_contracts(
         &mut session,
         reflector.as_mut(),
@@ -380,56 +460,27 @@ pub fn check(
         });
     };
     flush(&mut session, reflector.as_mut(), &mut out, false);
-    let mut axiom_memo = fol_kernel::hash::FxMap::default();
     let jobs = proof_jobs();
     let mut untraced = opts.trace.clone();
-    for wave in partition_decl_waves(&input.decls, &input.conformances) {
+    for wave in partition_decl_waves(&input.decls, &input.conformances, &input.definitions) {
         if opts.is_cancelled() || (!opts.trace.is_empty() && untraced.is_empty()) {
             break;
         }
         if wave.len() <= 1 || jobs <= 1 {
             for idx in wave {
-                let d = &input.decls[idx];
-                let decl = &d.module.decls[0];
-                let theorem = matches!(decl.kind, DeclKind::Thm(_));
-                let assumed = matches!(&decl.kind, DeclKind::Thm(t) if t.opts.axm);
-                let verdict = Verdict {
-                    path: d.path.clone(),
-                    package: d.package.clone(),
-                    theorem,
-                    accepted: false,
-                    cached: false,
-                    assumed,
-                    axioms: Vec::new(),
-                };
-                if let Some(err) = logic_refusal(input, &logic, lowered.is_some(), d) {
-                    out.diagnostics.push(locate(input, &d.module.file, err));
-                    out.verdicts.push(verdict);
-                    untraced.remove(&d.path);
-                    continue;
-                }
-                if let Some(err) =
-                    reflect_mentions(&mut session, reflector.as_mut(), d, &mut out.reflected)
-                {
-                    out.diagnostics.push(locate(input, &d.module.file, err));
-                    out.verdicts.push(verdict);
-                    untraced.remove(&d.path);
-                    continue;
-                }
                 if opts.is_cancelled() {
                     break;
                 }
+                let d = &input.decls[idx];
                 let is_traced = untraced.remove(&d.path);
-                let cache_opt = (!is_traced).then_some(&mut cache);
-                let report = session.check_module_cached(&d.module, cache_opt);
-                finish_decl_report(
+                let refusal = logic_refusal(input, &logic, lowered.is_some(), d);
+                check_alone(
                     &mut session,
-                    reflector.as_mut(),
+                    &mut reflector,
                     input,
                     d,
-                    theorem,
-                    verdict,
-                    report,
+                    refusal,
+                    (!is_traced).then_some(&mut cache),
                     &mut axiom_memo,
                     &mut out,
                 );
@@ -795,7 +846,7 @@ pub fn measures(input: &ProofInput, ws: &LoweredWorkspace) -> ReflectOptions {
 }
 
 /// The candidate full paths a written path may name from namespace `ns`.
-fn candidates(ns: &[String], written: &str) -> Vec<String> {
+pub(super) fn candidates(ns: &[String], written: &str) -> Vec<String> {
     let mut out = Vec::new();
     for i in (0..=ns.len()).rev() {
         out.push(crate::session::qualified(&ns[..i], written));

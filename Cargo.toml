@@ -355,6 +355,11 @@ path = "test/v6_asm.rs"
 name = "asm_verify"
 path = "test/asm_verify.rs"
 
+# What a contract may be stated with.
+[[test]]
+name = "contract_isolation"
+path = "test/contract_isolation.rs"
+
 [dev-dependencies]
 fol-types = { path = "lang/compiler/fol-types" }
 fol-stream = { path = "lang/compiler/fol-stream" }
