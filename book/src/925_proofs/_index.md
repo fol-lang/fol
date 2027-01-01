@@ -728,9 +728,9 @@ the call ends it. It also counts only if it is about whole numbers, `bol` values
 or arguments of the call. A record counts when the call before it, a copy or its
 own literal says what its fields are; a record from a routine without an `ens` is
 not known to keep the invariant of its type. Of an argument the check knows sums,
-differences and products, that a length is not negative, and what a condition says
-about a field. For anything else, store the value in a variable and check that
-first. A call that is shown only with the
+differences and products, that a length is not negative, and, when the field itself
+is passed, what a condition says about it. For anything else, store the value in a
+variable and check that first. A call that is shown only with the
 help of `thm[axm]` is accepted, but keeps its checks in a release build. The
 contract holds for calls with `| async` as well. A routine with a `req` cannot be
 stored in a variable, passed as an argument, called in a `log` clause or finalize
