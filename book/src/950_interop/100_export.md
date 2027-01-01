@@ -208,8 +208,19 @@ no status, which sets three limits:
 | `share/fol/abi/<name>.folabi.json` | the tools that compare interfaces |
 | `share/fol/abi/<name>.symbols` | the list of exported symbols |
 
-Libraries for C are built for Linux on x86-64, ARM64 and RISC-V, and for
-[Windows](#libraries-for-windows).
+Libraries for C are built for these systems:
+
+| OS | Architecture | Static | Shared |
+|---|---|---|---|
+| Linux | x86-64 | `.a` | `.so` |
+| Linux | ARM64 | `.a` | `.so` |
+| Linux | RISC-V 64 | `.a` | `.so` |
+| Windows | x86-64 | no | [`.dll` and `.lib`](#libraries-for-windows-x86-64) |
+
+A `.so` is linked with a C compiler for its architecture and libc. The other
+files need none. There are no libraries for macOS, nor for Windows on ARM64. For
+a board without an OS, see
+[static libraries for Cortex-M](../055_build/200_graph_api.md#graphadd_static_lib).
 
 On Linux a shared library with an ABI version is installed as
 `lib<name>.so.<major>.<minor>`. The names `lib<name>.so.<major>`, which programs
@@ -227,14 +238,14 @@ A FOL program finds the library the same way, with `graph.pkg_config("foo")`.
 One C program can include the headers of several FOL libraries. Their exported
 records need different names, since each becomes a C type `fol_<name>_t`.
 
-### Libraries for Windows
+### Libraries for Windows (x86-64)
 
 ```bash
 fol code build --target x86_64-windows-gnu
 ```
 
-`add_shared_lib` then makes these files in place of the `.so`, without a C
-compiler:
+On x86-64, the one architecture of Windows that FOL builds for, `add_shared_lib`
+makes these files in place of the `.so`, without a C compiler:
 
 | File | For |
 |---|---|

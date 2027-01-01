@@ -127,7 +127,7 @@ fetched fol 0.2.1 -> ~/.fol/toolchains/v0.2.1
 ```
 
 Releases carry exactly two kinds of assets per target
-(FOL is Linux-only — `x86_64-linux` and `aarch64-linux`):
+(the compiler itself runs on Linux, on x86-64 and ARM64):
 
 - `fol-compiler-and-lib-v<version>-<target>.tar.gz` — the toolchain:
   `folc` + `std/`, unpacked verbatim into

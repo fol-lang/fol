@@ -150,7 +150,7 @@ findable when the program starts, which is `LD_LIBRARY_PATH`, an `RPATH`, or an
 installed library — the same as for any program that links one.
 ## Certified platforms
 
-Two lanes are promoted:
+Importing C is certified for Linux on x86-64, in two lanes:
 
 ```text
 x86_64-unknown-linux-gnu     ELF, LP64
@@ -185,8 +185,9 @@ provider stays outside: a FOL artifact that takes the library with
 archive. An import of a library must list its `routines`; the one call that an
 import without them makes belongs to the start of a program.
 
-Other Linux architectures, Apple targets, Windows targets, frameworks, and
-import libraries remain uncertified. Multiple `add_c_import` attachments on one
+Importing C is not certified for Linux on other architectures, nor for Windows
+or macOS on any architecture. Frameworks and
+import libraries are not certified either. Multiple `add_c_import` attachments on one
 artifact are supported and verified by `test/v4_c_multi_import.rs`.
 
 ## What crosses

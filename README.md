@@ -116,7 +116,7 @@ devShells.default  the contributor shell: rustc, tree-sitter, gcc, clang, musl
 devShells.release  the musl static-release shell
 ```
 
-Linux only (`x86_64-linux`, `aarch64-linux`).
+The compiler runs on Linux, on x86-64 (`x86_64-linux`) and ARM64 (`aarch64-linux`).
 
 #### What the derivation contains
 
@@ -152,7 +152,7 @@ Selection order is `+<toolchain>` argument → `FOL_TOOLCHAIN` env → the
 is exactly one. A pinned version that is not installed
 is **fetched automatically** from the GitHub release
 (`fol-compiler-and-lib-v<version>-<target>.tar.gz`, containing exactly
-`folc` + `std/`; Linux-only: `x86_64-linux`, `aarch64-linux`).
+`folc` + `std/`; for Linux on x86-64 and ARM64).
 Downloads are checksum-verified against the release's `SHA256SUMS-<target>`
 before they are unpacked, and installs are atomic:
 

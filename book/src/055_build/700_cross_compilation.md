@@ -10,10 +10,15 @@ FOL source
   -> linked binary
 ```
 
-`folc` generates the machine code and encodes the object itself. It also links
-programs for glibc Linux on x86-64, ARM64 and RISC-V, Windows and WebAssembly programs, board images
-and the Cortex-M static library, all without an outside linker. Other programs
-for Linux are linked with the target's C compiler driver. No Rust toolchain
+`folc` generates the machine code and encodes the object itself. Without an
+outside linker it also links:
+
+- programs for Linux with glibc, on x86-64, ARM64 and RISC-V 64
+- programs and shared libraries for Windows, on x86-64
+- WebAssembly programs
+- board images for Cortex-M and RISC-V 64, and the Cortex-M static library
+
+Other programs for Linux are linked with the target's C compiler driver. No Rust toolchain
 takes part in either case.
 
 ## Selecting A Target
@@ -51,30 +56,41 @@ Target precedence is:
 
 ## What Each Target Builds
 
-| Target | Output |
-|---|---|
-| `x86_64-unknown-linux-gnu`, `x86_64-unknown-linux-musl` | executables, static and shared libraries |
-| `aarch64-unknown-linux-gnu`, `aarch64-unknown-linux-musl` | executables, static and shared libraries |
-| `riscv64gc-unknown-linux-gnu` | executables, static and shared libraries |
-| `x86_64-pc-windows-gnu` | [executables](#windows-programs), and [shared libraries](../950_interop/100_export.md#libraries-for-windows) with C exports |
-| `wasm32`, `wasm64` | [WebAssembly programs](#webassembly-programs) |
-| `thumbv7em-none-eabi` | an `mps2-an386` [board image](./800_runtime_models.md#cortex-m-board-images), or a `core` [static library](./200_graph_api.md#graphadd_static_lib) with C exports |
-| `riscv64gc-unknown-none-elf` | a `qemu-virt-rv64` [board image](./800_runtime_models.md#risc-v-supervisor-images) |
+| OS | Architecture | Target | Output |
+|---|---|---|---|
+| Linux (glibc) | x86-64 | `x86_64-unknown-linux-gnu` | executables, static and shared libraries |
+| Linux (musl) | x86-64 | `x86_64-unknown-linux-musl` | executables, static and shared libraries |
+| Linux (glibc) | ARM64 | `aarch64-unknown-linux-gnu` | executables, static and shared libraries |
+| Linux (musl) | ARM64 | `aarch64-unknown-linux-musl` | executables, static and shared libraries |
+| Linux (glibc) | RISC-V 64 | `riscv64gc-unknown-linux-gnu` | executables, static and shared libraries |
+| Windows | x86-64 | `x86_64-pc-windows-gnu` | [executables](#windows-programs-x86-64), and [shared libraries](../950_interop/100_export.md#libraries-for-windows-x86-64) with C exports |
+| WASI, or a web page | WebAssembly | `wasm32`, `wasm64` | [programs](#webassembly-programs) |
+| none | ARM Cortex-M4 | `thumbv7em-none-eabi` | an `mps2-an386` [board image](./800_runtime_models.md#cortex-m-board-images), or a `core` [static library](./200_graph_api.md#graphadd_static_lib) with C exports |
+| none | RISC-V 64 | `riscv64gc-unknown-none-elf` | a `qemu-virt-rv64` [board image](./800_runtime_models.md#risc-v-supervisor-images) |
 
-The macOS targets and the `msvc` ones of Windows can be named but not built:
-`fol code build` refuses them and says why. Importing a C library is certified for a shorter list,
+These can be named but not built. `fol code build` refuses them and says why:
+
+| OS | Architecture | Target |
+|---|---|---|
+| Windows (MSVC) | x86-64 | `x86_64-pc-windows-msvc` |
+| Windows (MSVC) | ARM64 | `aarch64-pc-windows-msvc` |
+| macOS | x86-64 | `x86_64-apple-darwin` |
+| macOS | ARM64 | `aarch64-apple-darwin` |
+
+Importing a C library is certified for a shorter list,
 given in the [Interop chapter](../950_interop/_index.md#certified-platforms).
 
 A target may support fewer operations than another. A program that uses one its
 target cannot compile is an error that names the routine and the reason.
 
-## Windows Programs
+## Windows Programs (x86-64)
 
 ```bash
 fol code build --target x86_64-windows-gnu
 ```
 
-This writes an `.exe` for the console of 64-bit Windows 10 and later. It needs
+This writes an `.exe` for the console of Windows 10 and later on x86-64. Windows
+on ARM64 is not supported. It needs
 neither a C compiler nor any file beside the libraries of Windows itself. So far
 these programs are tested with Wine only, and not on Windows.
 
@@ -92,7 +108,7 @@ The bundled library does the same as on Linux, with these differences:
 
 Programs that use C libraries, static libraries, and assembly files with system
 calls are refused. A shared library is for C programs; see
-[Libraries for Windows](../950_interop/100_export.md#libraries-for-windows).
+[Libraries for Windows](../950_interop/100_export.md#libraries-for-windows-x86-64).
 
 ## WebAssembly Programs
 
@@ -254,7 +270,8 @@ The driver is the first of these that exists:
    value may carry arguments
 2. for the host target, `CC`, else `cc`
 3. for another target, a compiler on `PATH` with a usual cross name, such as
-   `aarch64-linux-gnu-gcc` or, for musl on the host architecture, `musl-gcc`
+   `aarch64-linux-gnu-gcc`, `riscv64-linux-gnu-gcc` or, for musl on the host
+   architecture, `musl-gcc`
 
 When none exists the build stops and names the compiler to install and the
 variable to set. `FOL_LINKER` selects the linker the driver runs, as
