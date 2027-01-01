@@ -223,12 +223,23 @@ fn damaged_verdicts_are_ignored() {
     let package = Package::new("fol_frontend_verdict_damage");
     package.write("main.fol", "fun[] main(): int = { return 0; };\n");
     check_workspace(&package.workspace).expect("the file is right");
-    let kept = fs::read_dir(package.root.join(".fol/build/checked")).unwrap();
-    let kept: Vec<_> = kept.map(|entry| entry.unwrap().path()).collect();
+    let checked = package.root.join(".fol/build/checked");
+    let kept = fs::read_dir(&checked).unwrap();
+    let kept = kept.map(|entry| entry.unwrap().path());
+    let kept: Vec<_> = kept
+        .filter(|path| path.extension().is_some_and(|kind| kind == "checked"))
+        .collect();
     assert_eq!(kept.len(), 1);
     let whole = fs::read_to_string(&kept[0]).unwrap();
     for damaged in ["", "source\tx\n", &whole[..whole.len() / 2]] {
         fs::write(&kept[0], damaged).unwrap();
+        // A result that stands answers without a look at the verdicts.
+        for entry in fs::read_dir(&checked).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|kind| kind == "standing") {
+                fs::remove_file(path).unwrap();
+            }
+        }
         check_workspace(&package.workspace).expect("the file is still right");
         assert_eq!(fs::read_to_string(&kept[0]).unwrap(), whole);
     }
