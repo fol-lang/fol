@@ -224,12 +224,12 @@ pub fn is_reserved_c_identifier(symbol: &str) -> bool {
     )
 }
 
-/// Keywords of C (through C23) and C++ that a header field name may not take.
+/// Keywords of C (through C23) and `asm`, which a header field name may not take.
 ///
-/// Field names reach the header verbatim, and the header is read by both C and
-/// C++ consumers, so a name either language reserves would not compile.
-pub fn is_c_or_cpp_keyword(name: &str) -> bool {
+/// Field names reach the header verbatim, so a reserved one would not compile.
+pub fn is_c_keyword(name: &str) -> bool {
     const C: &[&str] = &[
+        "asm",
         "auto",
         "break",
         "case",
@@ -286,59 +286,7 @@ pub fn is_c_or_cpp_keyword(name: &str) -> bool {
         "typeof",
         "typeof_unqual",
     ];
-    const CPP: &[&str] = &[
-        "and",
-        "and_eq",
-        "asm",
-        "bitand",
-        "bitor",
-        "catch",
-        "char8_t",
-        "char16_t",
-        "char32_t",
-        "class",
-        "compl",
-        "concept",
-        "consteval",
-        "constinit",
-        "const_cast",
-        "co_await",
-        "co_return",
-        "co_yield",
-        "decltype",
-        "delete",
-        "dynamic_cast",
-        "explicit",
-        "export",
-        "friend",
-        "mutable",
-        "namespace",
-        "new",
-        "noexcept",
-        "not",
-        "not_eq",
-        "operator",
-        "or",
-        "or_eq",
-        "private",
-        "protected",
-        "public",
-        "reinterpret_cast",
-        "requires",
-        "static_cast",
-        "template",
-        "this",
-        "throw",
-        "try",
-        "typeid",
-        "typename",
-        "using",
-        "virtual",
-        "wchar_t",
-        "xor",
-        "xor_eq",
-    ];
-    C.contains(&name) || CPP.contains(&name)
+    C.contains(&name)
 }
 
 /// Validate one external symbol.

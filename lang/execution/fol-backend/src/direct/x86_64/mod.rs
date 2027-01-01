@@ -1,5 +1,6 @@
 //! Direct x86_64 ELF object emitter built on `asma`.
 
+mod abi_buffer;
 pub mod abi_export;
 pub mod assemble;
 mod constants;
@@ -18,6 +19,7 @@ mod owned;
 pub mod places;
 pub mod rows;
 mod shares;
+pub mod win64;
 
 use super::eligibility::DirectEligibilityPlan;
 use super::layout::{
@@ -231,6 +233,7 @@ fn emit_module(
     let is_hosted = opt_plan.needs_runtime_archive && !is_small;
     ctx.abi_trap_containment = has_abi_exports && !is_hosted;
     ctx.contained_cleanup = has_abi_exports && is_hosted;
+    ctx.is_windows = config.machine_target.os() == fol_types::TargetOs::Windows;
     ctx.opt_hints = Arc::new(opt_hints);
     if let Some(linked) = &config.linked_imports {
         ctx.link_imports(linked);
@@ -296,6 +299,17 @@ fn emit_module(
     let init = "__fol_init_globals";
     if ctx.text.functions.iter().any(|item| item.name == init) {
         ctx.c_boundary.add_entry(init, CShape::registers(), false);
+    }
+    if ctx.is_windows && has_abi_exports {
+        let mut adapters = std::mem::take(&mut ctx.win64_adapters);
+        for (name, entry) in ctx.c_boundary.entries() {
+            if entry.export {
+                adapters.push_str(&win64::entry_adapter(name, &entry.shape));
+            }
+        }
+        let functions = win64::functions(&adapters);
+        let functions = functions.map_err(|error| emission_failure("the adapters", &error))?;
+        ctx.text.functions.extend(functions);
     }
     let files = ctx.files.shown(&workspace);
     let mut module = Module::new(Arch::X86_64, CallingConv::SysV64);
@@ -590,6 +604,10 @@ pub struct ModuleContext<'a> {
     queued_logic_call_thunks: BTreeSet<LoweredRoutineId>,
     imports: Arc<HashMap<String, Arc<LinkedImport>>>,
     smoke_symbol: Option<String>,
+    /// Whether C code follows the convention of Windows.
+    pub is_windows: bool,
+    /// The functions that lead from FOL code to such C code.
+    win64_adapters: String,
     import_resolvers: BTreeSet<String>,
     next_import_symbol: usize,
 }
@@ -672,6 +690,8 @@ impl<'a> ModuleContext<'a> {
             queued_logic_call_thunks: BTreeSet::new(),
             imports: Arc::default(),
             smoke_symbol: None,
+            is_windows: false,
+            win64_adapters: String::new(),
             import_resolvers: BTreeSet::new(),
             next_import_symbol: 0,
         }
@@ -692,6 +712,19 @@ impl<'a> ModuleContext<'a> {
     pub fn mark_c_call(&mut self, b: &mut FnBuilder, shape: CShape) {
         if self.arch != Arch::X86_64 {
             b.label(self.c_boundary.mark_call(shape));
+        }
+    }
+
+    /// Calls the C function whose address is in rax.
+    pub fn call_c(&mut self, b: &mut FnBuilder, shape: CShape) {
+        if self.is_windows {
+            let name = self.fresh_import_symbol("adapter");
+            let adapter = win64::call_adapter(&name, &shape);
+            self.win64_adapters.push_str(&adapter);
+            b.call_sym(name);
+        } else {
+            self.mark_c_call(b, shape);
+            b.call_reg(emit::RAX);
         }
     }
 

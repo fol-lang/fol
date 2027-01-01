@@ -15312,10 +15312,11 @@ mod abi_export_tests {
     use crate::direct::link::patch_elf64_symbol_visibility;
     use crate::direct::x86_64::make_asma_function;
     use crate::direct::{check_direct_eligibility, emit_native_object};
-    use crate::{AbiExportRequestSet, BackendConfig, BackendProductKind, ResolvedTarget};
+    use crate::{BackendConfig, BackendProductKind, ResolvedTarget};
+    use fol_abi::ExportRequest;
     use fol_build::option::BuildOptimizeMode;
     use fol_build::plan::{ResolvedArtifactKind, ResolvedArtifactPlan};
-    use fol_lower::abi::AbiExportRequest;
+    use fol_lower::abi::ExportSet;
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
 
@@ -15330,18 +15331,18 @@ mod abi_export_tests {
             .to_path_buf()
     }
 
-    fn export_req(routine: &str, symbol: &str) -> AbiExportRequest {
-        AbiExportRequest {
+    fn export_req(routine: &str, symbol: &str) -> ExportRequest {
+        ExportRequest {
             routine: routine.to_string(),
             symbol: symbol.to_string(),
-            handle: None,
+            ..ExportRequest::default()
         }
     }
 
     fn make_abi_lib_config(
         kind: ResolvedArtifactKind,
         name: &str,
-        exports: Vec<AbiExportRequest>,
+        exports: Vec<ExportRequest>,
     ) -> BackendConfig {
         let target = ResolvedTarget::resolve("x86_64-unknown-linux-gnu").unwrap();
         BackendConfig {
@@ -15363,10 +15364,11 @@ mod abi_export_tests {
                 outputs: Vec::new(),
                 installs: Vec::new(),
             }),
-            abi_exports: Some(AbiExportRequestSet {
+            abi_exports: Some(ExportSet {
                 major: 1,
                 minor: 0,
                 exports,
+                ..ExportSet::default()
             }),
             ..BackendConfig::default()
         }
@@ -15441,15 +15443,8 @@ mod abi_export_tests {
             .as_ref()
             .map(|p| p.name.as_str())
             .expect("artifact plan name");
-        let surface = resolve_surface(
-            session,
-            artifact,
-            req.major,
-            req.minor,
-            &req.exports,
-            config.machine_target.clone(),
-        )
-        .expect("resolve surface");
+        let surface = resolve_surface(session, artifact, req, config.machine_target.clone())
+            .expect("resolve surface");
         let outputs = crate::abi::render_surface_outputs(
             &surface,
             fol_abi::BuildProvenance {
@@ -16011,9 +16006,7 @@ int main(void) {
             let cb_surface = crate::abi::surface::resolve_surface(
                 &cb_session,
                 "v4_c_export_callback",
-                1,
-                0,
-                &cb_cfg.abi_exports.as_ref().unwrap().exports,
+                cb_cfg.abi_exports.as_ref().unwrap(),
                 cb_cfg.machine_target.clone(),
             )
             .unwrap();
@@ -16052,23 +16045,25 @@ int main(void) {
             ResolvedArtifactKind::StaticLibrary,
             "v4_c_export_handle",
             vec![
-                AbiExportRequest {
+                ExportRequest {
                     routine: "open".to_string(),
                     symbol: "fol_session_open".to_string(),
-                    handle: Some(fol_lower::abi::AbiExportHandle {
+                    handle: Some(fol_abi::ExportHandle {
                         domain: "Session".to_string(),
-                        role: fol_lower::abi::AbiExportHandleRole::Produces,
+                        role: fol_abi::HandleRole::Produces,
                         destroy: Some("fol_session_close".to_string()),
                     }),
+                    ..ExportRequest::default()
                 },
-                AbiExportRequest {
+                ExportRequest {
                     routine: "close".to_string(),
                     symbol: "fol_session_close".to_string(),
-                    handle: Some(fol_lower::abi::AbiExportHandle {
+                    handle: Some(fol_abi::ExportHandle {
                         domain: "Session".to_string(),
-                        role: fol_lower::abi::AbiExportHandleRole::Consumes,
+                        role: fol_abi::HandleRole::Consumes,
                         destroy: None,
                     }),
+                    ..ExportRequest::default()
                 },
             ],
         );

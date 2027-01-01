@@ -1,5 +1,66 @@
 # Changelog
 
+## [0.11.0] - 2027-01-01
+
+### <!-- 0 -->⛰️  Features
+
+- Build C libraries for Windows
+- Export C functions without a status
+- Export constants and plain C strings
+- Lend values by address and pass optionals
+- Version libraries and describe them
+- Pass lists, text and buffers to C
+- Mark what C cannot have in abi/
+- Export a whole module to C
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Extend small integers on RISC-V
+- Find the C compiler for RISC-V
+- Keep C rules away from JavaScript
+- Pick the shared library on Windows
+- Set up globals in C libraries
+- Take one-letter text in a list
+
+### <!-- 2 -->🚜 Refactor
+
+- Keep the headers to plain C
+
+### <!-- 3 -->📚 Documentation
+
+- Name WebAssembly as architecture
+- [**breaking**] List what 0.11 breaks for C
+- Tell systems and architectures apart
+- Check the C export examples
+- Say which library Windows gets
+- Cover C libraries for Windows
+- Show fixed C signatures
+- Show constants and C strings
+- Show lent and optional values in C
+- Say what a C library installs
+
+### <!-- 6 -->🧪 Testing
+
+- Run a RISC-V shared library
+- Cover contained faults on Windows
+- Cover globals in C libraries
+- Run C exports on other systems
+- Cover direct exports and lent values
+- Cover constants and C strings
+- Cover lent and optional values
+- Cover versions, pkg-config and archives
+- Cover lists, text and buffers
+- Time the best of several runs
+- Cover modules and handles for C
+
+### <!-- 7 -->⚙️ Miscellaneous Tasks
+
+- Sync docs and grammar for v0.11.0
+
+### Build
+
+- Add Wine and MinGW to the shell
+
 ## [0.10.1] - 2026-12-31
 
 ### <!-- 1 -->🐛 Bug Fixes

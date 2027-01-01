@@ -9,4 +9,7 @@ executable  bin/<artifact>
 include     include/<artifact>.h
 library     lib/lib<artifact>.a
 library     lib/lib<artifact>.so
+library     lib/lib<artifact>.so.<major>
+library     lib/lib<artifact>.so.<major>.<minor>
+pkg-config  lib/pkgconfig/<artifact>.pc
 abi         share/fol/abi/<artifact>.folabi.json

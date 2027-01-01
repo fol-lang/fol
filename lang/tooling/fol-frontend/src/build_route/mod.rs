@@ -573,6 +573,8 @@ fn default_build_artifacts<'a>(
         .collect()
 }
 
+/// What a package without an executable builds. A static library for Windows is
+/// refused, so a shared one goes before it there.
 fn library_kind_without_executable(
     evaluated: &fol_package::build_eval::EvaluatedBuildProgram,
 ) -> Option<fol_package::build_runtime::BuildRuntimeArtifactKind> {
@@ -581,7 +583,14 @@ fn library_kind_without_executable(
     if artifact_count(evaluated, Kind::Executable) > 0 {
         return None;
     }
-    [Kind::StaticLibrary, Kind::SharedLibrary]
+    let for_windows = |artifact: &fol_package::build_runtime::BuildRuntimeArtifact| {
+        artifact.target.os() == fol_types::TargetOs::Windows
+    };
+    let kinds = match evaluated.artifacts.iter().any(for_windows) {
+        true => [Kind::SharedLibrary, Kind::StaticLibrary],
+        false => [Kind::StaticLibrary, Kind::SharedLibrary],
+    };
+    kinds
         .into_iter()
         .find(|kind| artifact_count(evaluated, *kind) > 0)
 }

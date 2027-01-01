@@ -7,6 +7,7 @@
 
 pub mod annotation;
 pub mod compat;
+pub mod declare;
 pub mod import;
 pub mod import_manifest;
 pub mod interface;
@@ -29,6 +30,10 @@ pub use compat::{
     classify_duplicate_symbols, classify_external_symbol, is_reserved_c_identifier,
     AbiClassification, AbiRejection,
 };
+pub use declare::{
+    BufferMode, ConstantDeclaration, ExportHandle, ExportRequest, ExportStyle, HandleDeclaration,
+    ModuleDeclaration, SurfaceDeclaration,
+};
 pub use import::{
     scalar_for_measured_float, scalar_for_measured_integer, verify_effects, verify_status_mapping,
     CallbackTable, CallbackTableField, CapabilityModel, FieldRead, FieldReadKind, ImportRejection,
@@ -40,9 +45,9 @@ pub use import_manifest::{
     IMPORT_MANIFEST_SCHEMA, IMPORT_MANIFEST_SCHEMA_VERSION,
 };
 pub use interface::{
-    AbiCallingConvention, AbiDirection, AbiEffects, AbiErrorContract, AbiFacing, AbiParameter,
-    AbiSourceOrigin, ExportSelection, ForeignInterface, ForeignInterfaceTemplate, ForeignRoutine,
-    ResolvedAbiSurface,
+    AbiCallingConvention, AbiConstant, AbiDirection, AbiEffects, AbiErrorContract, AbiFacing,
+    AbiParameter, AbiRelease, AbiResultPlace, AbiSourceOrigin, ExportSelection, ForeignInterface,
+    ForeignInterfaceTemplate, ForeignRoutine, ResolvedAbiSurface,
 };
 pub use json::{JsonError, JsonValue};
 pub use layout::{record_layout, size_and_align, FieldPlacement, LayoutError, RecordLayout};

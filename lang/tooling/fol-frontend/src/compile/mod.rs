@@ -6,6 +6,8 @@ use crate::{
 use fol_build::{evaluate_build_source, BuildEvaluationInputs, BuildEvaluationRequest};
 use std::{fs, path::Path};
 
+mod abi_surface;
+mod c_package;
 mod source_install;
 
 #[cfg(test)]
@@ -127,6 +129,8 @@ pub(crate) struct MemberCheckScope {
     pub pointer_width: u16,
     pub target: fol_types::ResolvedTarget,
     pub c_imports: Vec<fol_package::BuildCImportAttachment>,
+    /// The artifact, when it offers routines to C.
+    pub c_exporter: Option<fol_package::BuildArtifact>,
 }
 
 pub(crate) fn build_evaluation_inputs(
@@ -694,7 +698,7 @@ pub fn check_workspace_with_config(
         for member in &workspace.members {
             let (fol_model, scopes) = member_check_scopes(Some(workspace), &member.root, config)?;
             for source_scope in scopes {
-                let (_, summary) = compile_member_source_scope_with_proofs(
+                let (lowered, summary) = compile_member_source_scope_with_proofs(
                     workspace,
                     config,
                     &member.root,
@@ -707,6 +711,9 @@ pub fn check_workspace_with_config(
                     Purpose::Check,
                 )?;
                 proofs.absorb(summary);
+                if let Some(artifact) = &source_scope.c_exporter {
+                    abi_surface::requested_exports(&lowered, artifact, artifact.exports_to_c())?;
+                }
             }
         }
         Ok(())
@@ -764,6 +771,7 @@ pub(crate) fn member_check_scopes(
                 pointer_width: target.pointer_width(),
                 target,
                 c_imports: Vec::new(),
+                c_exporter: None,
             }],
         ));
     }
@@ -795,12 +803,21 @@ pub(crate) fn member_check_scopes(
                 Vec::new(),
             ),
         };
+        let built = evaluated.as_ref().zip(evaluated_artifacts.get(index));
+        let c_exporter = built.and_then(|(source, one)| {
+            source.result.graph.artifacts().iter().find(|artifact| {
+                !artifact.c_surface.is_empty()
+                    && artifact.name == one.name
+                    && artifact.root_module == one.root_module
+            })
+        });
         scopes.push(MemberCheckScope {
             root: source_scope,
             board: artifact.board,
             pointer_width: artifact.pointer_width,
             target,
             c_imports,
+            c_exporter: c_exporter.cloned(),
         });
     }
     Ok((contract.fol_model, scopes))
@@ -1107,39 +1124,10 @@ fn build_selected_artifacts_inner(
                 // program named an export allowlist: a library is not a C surface
                 // until something says what crosses.
                 if let Some(artifact) = binding.graph.artifacts().get(binding.artifact_id.index()) {
-                    if !artifact.abi_exports.is_empty() {
-                        let (major, minor) = artifact.abi_version.unwrap_or((0, 0));
+                    if !artifact.c_surface.is_empty() {
+                        let for_c = selection.target.arch() != fol_types::TargetArch::Wasm;
                         selected_backend_config.abi_exports =
-                            Some(fol_backend::AbiExportRequestSet {
-                                major,
-                                minor,
-                                exports: artifact
-                                    .abi_exports
-                                    .iter()
-                                    .map(|export| fol_lower::abi::AbiExportRequest {
-                                        routine: export.routine.clone(),
-                                        symbol: export.symbol.clone(),
-                                        // An unrecognized role is left as `None` here
-                                        // and reported by the projection, which owns
-                                        // every reason an export can be refused.
-                                        handle: export.handle.as_ref().map(|domain| {
-                                            fol_lower::abi::AbiExportHandle {
-                                                domain: domain.clone(),
-                                                role: export
-                                                    .handle_role
-                                                    .as_deref()
-                                                    .and_then(
-                                                        fol_lower::abi::AbiExportHandleRole::from_keyword,
-                                                    )
-                                                    .unwrap_or(
-                                                        fol_lower::abi::AbiExportHandleRole::Produces,
-                                                    ),
-                                                destroy: export.destroy.clone(),
-                                            }
-                                        }),
-                                    })
-                                    .collect(),
-                            });
+                            Some(abi_surface::requested_exports(&lowered, artifact, for_c)?);
                     }
                 }
             }
@@ -1216,6 +1204,20 @@ fn build_selected_artifacts_inner(
                     Some(script.clone()),
                 ));
             }
+            // Programs for Windows are linked with a library of its own.
+            let is_windows_library = selection.target.os() == fol_types::TargetOs::Windows
+                && selected_backend_config.product_kind()
+                    == fol_backend::BackendProductKind::SharedLibrary;
+            let import_library = is_windows_library.then(|| {
+                fol_backend::direct::link::import_library_of(std::path::Path::new(&binary_path))
+            });
+            if let Some(library) = &import_library {
+                result.artifacts.push(FrontendArtifactSummary::new(
+                    FrontendArtifactKind::ImportLibrary,
+                    selection.label.clone(),
+                    Some(library.clone()),
+                ));
+            }
             // The C surface's own roles: header, manifest, and symbol allowlist,
             // all rendered from one resolved surface so they cannot disagree.
             let surface_request = selected_backend_config.abi_exports.as_ref();
@@ -1223,9 +1225,7 @@ fn build_selected_artifacts_inner(
                 let surface = fol_backend::abi::surface::resolve_surface(
                     &backend_session,
                     &selection.label,
-                    request.major,
-                    request.minor,
-                    &request.exports,
+                    request,
                     selection.target.clone(),
                 )
                 .map_err(|error| {
@@ -1269,7 +1269,7 @@ fn build_selected_artifacts_inner(
                                 .to_string()
                         }),
                 );
-                for (role, relative, contents) in [
+                let mut files = vec![
                     (
                         FrontendArtifactKind::CHeader,
                         format!("include/{}.h", selection.label),
@@ -1285,7 +1285,19 @@ fn build_selected_artifacts_inner(
                         format!("share/fol/abi/{}.symbols", selection.label),
                         outputs.symbol_allowlist.clone(),
                     ),
-                ] {
+                ];
+                if !surface.interface.target.supports_freestanding_c_archive() {
+                    files.push((
+                        FrontendArtifactKind::PkgConfig,
+                        format!("lib/pkgconfig/{}.pc", selection.label),
+                        c_package::pkg_config(
+                            &selection.package_root,
+                            &selection.label,
+                            &selection.target,
+                        )?,
+                    ));
+                }
+                for (role, relative, contents) in files {
                     let destination = install_prefix.join(&relative);
                     let written = (selection.label.clone(), contents.clone());
                     if let Some(other) = interfaces.insert(destination.clone(), written) {
@@ -1355,8 +1367,22 @@ fn build_selected_artifacts_inner(
                             let script = script
                                 .as_ref()
                                 .map(|from| (from.clone(), destination.with_extension("js")));
-                            let copied = std::fs::copy(&binary_path, &destination);
-                            let copied = copied.and_then(|_| match &script {
+                            if let Some(from) = &import_library {
+                                let to = install_prefix
+                                    .join("lib")
+                                    .join(format!("{}.lib", selection.label));
+                                c_package::install_import_library(from, &to)?;
+                            }
+                            let versioned = binding
+                                .graph
+                                .artifact(binding.artifact_id)
+                                .and_then(|artifact| artifact.versioned_library());
+                            let copied = c_package::install_product(
+                                Path::new(&binary_path),
+                                &destination,
+                                versioned.as_ref(),
+                            );
+                            let copied = copied.and_then(|()| match &script {
                                 Some((from, to)) => std::fs::copy(from, to),
                                 None => Ok(0),
                             });

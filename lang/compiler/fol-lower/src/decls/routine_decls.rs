@@ -382,6 +382,11 @@ pub fn lower_routine_decl(
     routine.symbol_id = Some(symbol_id);
     routine.source_unit_id = Some(source_unit_id);
     routine.signature = Some(signature);
+    if let Some(symbol) = typed_package.program.resolved().symbol(symbol_id) {
+        routine.exported =
+            symbol.visibility == Some(fol_parser::ast::ParsedDeclVisibility::Exported);
+        routine.declared_at = symbol.origin.clone();
+    }
     routine.receiver_type = typed_symbol.receiver_type.and_then(|receiver_type| {
         lowered_package
             .checked_type_map

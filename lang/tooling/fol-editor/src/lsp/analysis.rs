@@ -498,6 +498,14 @@ fn analyze_package_document(
         );
         compiler_diagnostics.extend(stale_c_warnings);
     }
+    if !has_type_errors && !mapping.c_surface.is_empty() {
+        let found: Vec<_> = c_surface_problems(&typed, &mapping.c_surface)
+            .iter()
+            .map(|problem| problem.to_diagnostic())
+            .collect();
+        diagnostics.extend(in_document(&found));
+        compiler_diagnostics.extend(found);
+    }
     Ok(SemanticSnapshot {
         compiler_diagnostics,
         diagnostics,
@@ -507,6 +515,21 @@ fn analyze_package_document(
         proof_input,
         ..base
     })
+}
+
+/// Why routines that the package offers to C cannot have a C form.
+fn c_surface_problems(
+    typed: &fol_typecheck::TypedWorkspace,
+    declared: &fol_abi::SurfaceDeclaration,
+) -> Vec<fol_lower::abi::AbiProblem> {
+    let lowered = fol_lower::Lowerer::new().lower_typed_workspace(typed.clone());
+    let Ok(lowered) = lowered else {
+        return Vec::new();
+    };
+    fol_lower::abi::expand_exports(&lowered, "library", declared)
+        .and_then(|set| fol_lower::abi::project_surface(&lowered, &set))
+        .err()
+        .unwrap_or_default()
 }
 
 fn analyze_standalone_document(

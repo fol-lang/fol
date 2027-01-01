@@ -6,12 +6,14 @@
 //! program is bound to when it starts.
 
 mod image;
+mod import_library;
 mod library;
 pub mod machine;
 mod object;
 mod publish;
 mod windows;
 
+use super::x86_64::win64;
 use super::{ar, translate};
 use image::Image;
 use library::{Host, Import};
@@ -113,7 +115,39 @@ pub fn link(
 /// Links objects and the members of the runtime that they need into a program
 /// for Windows, whose start is one of these members.
 pub fn link_for_windows(objects: &[Vec<u8>], runtime: &[u8]) -> Result<Vec<u8>, Refusal> {
-    let members = ar::read(runtime)?;
+    let runtime = ar::read(runtime)?;
+    windows::write(&windows_program(objects, &runtime, "_start")?, None)
+}
+
+/// Links a shared library for Windows, by its file name, and writes the library
+/// that programs are linked with to use it.
+pub fn link_library_for_windows(
+    objects: &[Vec<u8>],
+    runtime: &[u8],
+    name: &str,
+) -> Result<(Vec<u8>, Vec<u8>), Refusal> {
+    let runtime = ar::read(runtime)?;
+    let program = windows_program(objects, &runtime, windows::LIBRARY_START)?;
+    let functions = program.known.keys().filter_map(|symbol| {
+        let function = symbol.strip_prefix(win64::ENTRY)?;
+        Some((function, *symbol))
+    });
+    let functions = functions.collect();
+    let library = windows::Library { name, functions };
+    let names: Vec<_> = library
+        .functions
+        .keys()
+        .map(|name| name.to_string())
+        .collect();
+    let imports = import_library::write(name, &names)?;
+    Ok((windows::write(&program, Some(&library))?, imports))
+}
+
+fn windows_program<'a>(
+    objects: &'a [Vec<u8>],
+    runtime: &'a [ar::Member],
+    start: &'static str,
+) -> Result<Program<'a>, Refusal> {
     let machine = &machine::X86_64;
     let mut program = Program {
         machine,
@@ -123,15 +157,10 @@ pub fn link_for_windows(objects: &[Vec<u8>], runtime: &[u8]) -> Result<Vec<u8>, 
     for file in objects {
         program.add(Object::read(file, machine)?)?;
     }
-    let members = members
-        .iter()
-        .map(|member| Object::read(&member.bytes, machine));
-    add_needed(
-        &mut program,
-        members.collect::<Result<_, _>>()?,
-        &["_start"],
-    )?;
-    windows::write(&program)
+    let members = runtime.iter();
+    let members = members.map(|member| Object::read(&member.bytes, machine));
+    add_needed(&mut program, members.collect::<Result<_, _>>()?, &[start])?;
+    Ok(program)
 }
 
 /// Adds the members that define what the program misses or `also` names, in their

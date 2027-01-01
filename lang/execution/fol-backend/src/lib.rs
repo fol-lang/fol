@@ -27,8 +27,8 @@ pub fn crate_name() -> &'static str {
 }
 
 pub use config::{
-    AbiExportRequestSet, BackendBuildProfile, BackendConfig, BackendFolModel, BackendRuntimeTier,
-    BackendSanitizer, ResolvedTarget,
+    BackendBuildProfile, BackendConfig, BackendFolModel, BackendRuntimeTier, BackendSanitizer,
+    ResolvedTarget,
 };
 pub use direct::emit_backend_artifact;
 pub use error::{BackendError, BackendErrorKind};

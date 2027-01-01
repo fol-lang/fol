@@ -1441,9 +1441,7 @@ fn check_workspace_eligibility(
         let surface = crate::abi::surface::resolve_surface(
             session,
             artifact_name,
-            export_set.major,
-            export_set.minor,
-            &export_set.exports,
+            export_set,
             config.machine_target.clone(),
         )
         .map_err(|error| DirectIneligibleReason::new("abi-exports-surface", error.to_string()))?;
@@ -1452,7 +1450,10 @@ fn check_workspace_eligibility(
         let checker = EligibilityChecker::new(workspace, arch, !is_pure)
             .with_pure(is_pure)
             .with_linked_imports(config.linked_imports.as_deref());
-        checker.validate_abi_exports_and_walk(exported_routines, surface_needs_runtime)?
+        // On Windows the runtime also starts the library.
+        let is_windows = config.machine_target.os() == fol_types::TargetOs::Windows;
+        checker
+            .validate_abi_exports_and_walk(exported_routines, surface_needs_runtime || is_windows)?
     } else {
         let checker = EligibilityChecker::new(workspace, arch, false)
             .with_pure(is_pure)
@@ -1524,13 +1525,23 @@ fn check_config_preconditions(config: &BackendConfig) -> Result<(), DirectInelig
             ),
         ));
     }
-    let is_windows_program = config.machine_target.object_format() == ObjectFormat::Pe
-        && config.machine_target.arch() == TargetArch::X86_64
-        && config.product_kind() == BackendProductKind::Executable;
+    let is_windows = config.machine_target.object_format() == ObjectFormat::Pe
+        && config.machine_target.arch() == TargetArch::X86_64;
+    let is_windows_product = match config.product_kind() {
+        BackendProductKind::Executable => is_windows,
+        BackendProductKind::SharedLibrary => is_windows && config.abi_exports.is_some(),
+        _ if is_windows => {
+            return Err(DirectIneligibleReason::new(
+                "windows-product",
+                "C libraries for Windows (x86-64) can only be shared; build it with add_shared_lib",
+            ));
+        }
+        _ => false,
+    };
     let is_wasm_program = config.machine_target.arch() == TargetArch::Wasm
         && config.product_kind() == BackendProductKind::Executable;
-    let is_program = is_windows_program || is_wasm_program;
-    if config.machine_target.object_format() != ObjectFormat::Elf && !is_program {
+    let is_own_format = is_windows_product || is_wasm_program;
+    if config.machine_target.object_format() != ObjectFormat::Elf && !is_own_format {
         return Err(DirectIneligibleReason::new(
             "target-format",
             format!(
@@ -1601,9 +1612,8 @@ fn validate_direct_abi_export_surface(
                 &mut HashSet::new(),
             )?;
         }
-        let (_, fol_routine) =
-            crate::abi::surface::find_exported_routine_in_workspace(workspace, &routine.fol_path)
-                .ok_or_else(|| {
+        let (_, fol_routine) = fol_lower::abi::find_exported_routine(workspace, &routine.fol_path)
+            .ok_or_else(|| {
                 DirectIneligibleReason::new(
                     "abi-exports-missing-routine",
                     format!("exported routine '{}' not found", routine.fol_path),
@@ -1680,10 +1690,75 @@ fn validate_direct_abi_type(
             fol_abi::AbiScalar::Float(_) | fol_abi::AbiScalar::Bool | fol_abi::AbiScalar::Char,
         )) => Ok(()),
         Some(fol_abi::AbiType::Void) if allow_void => Ok(()),
+        Some(fol_abi::AbiType::CString { .. }) if crossing == Crossing::In && top_level => {
+            *needs_runtime = true;
+            Ok(())
+        }
         Some(fol_abi::AbiType::BorrowedString) if crossing != Crossing::Out => {
             *needs_runtime = true;
             Ok(())
         }
+        Some(fol_abi::AbiType::BorrowedSlice { element, .. })
+            if crossing == Crossing::In && top_level =>
+        {
+            *needs_runtime = true;
+            validate_direct_abi_type(
+                table,
+                *element,
+                crossing,
+                false,
+                false,
+                needs_runtime,
+                visiting,
+            )
+        }
+        Some(fol_abi::AbiType::Pointer { target, .. }) if crossing == Crossing::In && top_level => {
+            validate_direct_abi_type(
+                table,
+                *target,
+                crossing,
+                false,
+                false,
+                needs_runtime,
+                visiting,
+            )
+        }
+        Some(fol_abi::AbiType::Optional { value }) => validate_direct_abi_type(
+            table,
+            *value,
+            crossing,
+            false,
+            top_level,
+            needs_runtime,
+            visiting,
+        ),
+        Some(fol_abi::AbiType::OwnedString) if crossing == Crossing::Out && top_level => {
+            *needs_runtime = true;
+            Ok(())
+        }
+        Some(fol_abi::AbiType::OwnedSlice { element })
+            if crossing == Crossing::Out && top_level =>
+        {
+            *needs_runtime = true;
+            validate_direct_abi_type(
+                table,
+                *element,
+                crossing,
+                false,
+                false,
+                needs_runtime,
+                visiting,
+            )
+        }
+        Some(fol_abi::AbiType::Array { element, .. }) if !top_level => validate_direct_abi_type(
+            table,
+            *element,
+            crossing,
+            false,
+            false,
+            needs_runtime,
+            visiting,
+        ),
         Some(fol_abi::AbiType::OpaqueHandle { .. }) if crossing != Crossing::In || top_level => {
             *needs_runtime = true;
             Ok(())

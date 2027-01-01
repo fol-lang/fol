@@ -1,0 +1,15 @@
+// The library as FOL programs use it. None of these names reach C.
+typ[exp] Tally: rec = {
+    var count: int[64];
+    var total: int[64];
+};
+
+fun[exp] tally_new(): Tally = {
+    return { count = 0, total = 0 };
+};
+
+pro[exp] tally_add(tally[mut, bor]: Tally, value: int[64]): non = {
+    tally.count = tally.count + 1;
+    tally.total = tally.total + value;
+    return;
+};

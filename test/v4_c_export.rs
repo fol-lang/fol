@@ -328,8 +328,9 @@ fn c_owns_a_fol_handle_through_a_shared_library() {
         );
     }
 
+    let loaded = prefix.join("lib/libv4_c_export_handle.so.1");
     let moved = prefix.join("lib/libv4_c_export_handle.so.moved");
-    std::fs::rename(&library, &moved).expect("the shared library should move");
+    std::fs::rename(&loaded, &moved).expect("the shared library should move");
     let run = Command::new(fixture.path().join("consumer_shared"))
         .env_remove("LD_LIBRARY_PATH")
         .output()
@@ -1062,7 +1063,7 @@ fn borrowed_text_crosses_inbound_and_bad_views_are_refused() {
         "the view is a pointer and a length, not a NUL-terminated string:\n{header}"
     );
     assert!(
-        header.contains("fol_str_view_t arg0"),
+        header.contains("fol_str_view_t text"),
         "a `str` parameter crosses as a view:\n{header}"
     );
 
@@ -1171,11 +1172,11 @@ fn abi_inspect_reads_an_installed_manifest() {
         "the summary should lead the report:\n{text}"
     );
     assert!(
-        text.contains("fol_slice_checked_div <- checked_div (int64_t arg0, int64_t arg1) -> int64_t [recoverable(int64_t)]"),
+        text.contains("fol_slice_checked_div <- checked_div (int64_t numerator, int64_t denominator) -> int64_t [recoverable(int64_t)]"),
         "a recoverable routine should report its error contract:\n{text}"
     );
     assert!(
-        text.contains("fol_slice_touch <- touch (int64_t arg0) -> void [infallible]"),
+        text.contains("fol_slice_touch <- touch (int64_t value) -> void [infallible]"),
         "a no-value routine should report void:\n{text}"
     );
     assert!(
@@ -1365,7 +1366,7 @@ fn an_exported_record_field_named_for_a_c_keyword_is_refused() {
         "the export must be refused:\n{text}"
     );
     assert!(
-        text.contains("'long'") && text.contains("C or C++ keyword"),
+        text.contains("'long'") && text.contains("C keyword"),
         "the refusal must name the field and why:\n{text}"
     );
 }
@@ -1376,6 +1377,10 @@ const BASELINED_EXPORTS: &[&str] = &[
     "v4_c_export_handle",
     "v4_c_export_callback",
     "v4_c_export_entry",
+    "v4_c_export_module",
+    "v4_c_export_buffers",
+    "v4_c_export_values",
+    "v4_c_export_direct",
     "v4_c_record",
     "v4_c_string_view",
     "v4_c_differential",
@@ -1810,169 +1815,24 @@ int main(void) {
 fn a_contained_fault_releases_what_its_routines_own() {
     let mut machines = Vec::new();
     match c_compiler() {
-        Some(cc) => machines.push((cc, None, "")),
+        Some(cc) => machines.push((cc, None, "x86_64-linux-gnu")),
         None => fol_testkit::skip("no C compiler on PATH"),
     }
     match fol_testkit::riscv64_c_compiler() {
-        Some(cc) => machines.push((cc, Some("qemu-riscv64"), ", target = \"riscv64-linux-gnu\"")),
+        Some(cc) => machines.push((cc, Some("qemu-riscv64"), "riscv64-linux-gnu")),
         None => fol_testkit::skip("no C compiler for RISC-V"),
     }
     match fol_testkit::aarch64_c_compiler() {
-        Some(cc) => machines.push((cc, Some("qemu-aarch64"), ", target = \"aarch64-linux-gnu\"")),
+        Some(cc) => machines.push((cc, Some("qemu-aarch64"), "aarch64-linux-gnu")),
         None => fol_testkit::skip("no C compiler for AArch64"),
     }
-    let exports = [
-        "relay", "single", "tally", "refuse", "weigh", "gather", "begin",
-    ];
-    let exported: String = exports
-        .iter()
-        .map(|name| {
-            format!(
-                "    lib.add_abi_export({{ routine = \"{name}\", symbol = \"held_{name}\" }});\n"
-            )
-        })
-        .collect();
     for (cc, emulator, target) in machines {
         let fixture = fol_testkit::TempFixture::new("fol_v4_c_contained_cleanup");
         let root = fixture.path().join("held");
-        std::fs::create_dir_all(root.join("src")).expect("package tree");
-        std::fs::write(
-            root.join("build.fol"),
-            format!(
-                r#"pro[] build(): non = {{
-    var build = .build();
-    build.meta({{ name = "held", version = "0.1.0", kind = "lib" }});
-    build.add_dep({{ alias = "std", source = "internal", target = "standard" }});
-    var graph = build.graph();
-    var lib = graph.add_static_lib({{ name = "held", root = "src/lib.fol", fol_model = "memo"{target} }});
-    lib.set_abi_version({{ major = 1, minor = 0 }});
-{exported}    graph.install(lib);
-    return;
-}};
-"#
-            ),
-        )
-        .expect("build.fol should be writable");
-        std::fs::write(
-            root.join("src/lib.fol"),
-            r#"use std: pkg = {"std"};
-
-typ Counter: rec = { value: int };
-typ Note: rec = { count: int, text: str };
-
-pro[] emit(line: chn[tx, int], by: int): non = {
-    var sent: err[int] = 10 / by | line;
-    return;
-};
-
-pro[exp] relay(by: int): int = {
-    var channel: chn[int];
-    [>]emit(channel[tx], by);
-    var[mut] total: int = 0;
-    for (value in channel[rx]) { total = total + value; };
-    return total;
-};
-
-pro[] emit_one(line: chn[tx, int], by: int): int = {
-    var sent: err[int] = 10 / by | line;
-    return 1;
-};
-
-pro[exp] single(by: int): int = {
-    var channel: chn[int];
-    var pending = emit_one(channel[tx], by) | async;
-    var got: opt[int] = channel[rx];
-    when (got) { on(value) { return value; } * { return 77; } };
-    return 0;
-};
-
-pro[] worker(state: mux[Counter], by: int): int = {
-    var[mut, bor] guard: Counter = ([bor]state).lock();
-    guard.value = guard.value + 100 / by;
-    return guard.value;
-};
-
-pro[] coordinate(state: mux[Counter], by: int): int = {
-    var first = worker(state, by) | async;
-    var second = worker(state, 1) | async;
-    var b: int = second | await;
-    var a: int = first | await;
-    return a + b;
-};
-
-pro[exp] tally(by: int): int = {
-    var counter: Counter = { value = 1 };
-    return coordinate([mov]counter, by);
-};
-
-pro[] eat(source: chn[rx, int], by: int): int = {
-    var got: opt[int] = source[rx];
-    return got[] / by;
-};
-
-pro[exp] refuse(by: int): int = {
-    var channel: chn[int];
-    var line: chn[tx, int] = channel[tx];
-    var receiver: chn[rx, int] = channel[rx];
-    var pending = eat([mov]receiver, by) | async;
-    var first: err[int] = 5 | line;
-    var[mut] tries: int = 0;
-    loop (tries < 1000) {
-        std::time::sleep_ms(10);
-        var again: err[int] = 6 | line;
-        when (again) { on(reason) { return 1; } * { } };
-        tries = tries + 1;
-    };
-    return 2;
-};
-
-fun[exp] weigh(text: str, by: int): int = {
-    return .len(text) / by;
-};
-
-fun[] join(note: Note, words: vec[str], by: int): int = {
-    var joined: str = note.text + words[0];
-    var measure: {fun (n: int): int} = fun(n: int)[joined[cln]]: int = {
-        var longer: str = joined + joined;
-        return .len(longer) / n;
-    };
-    return measure(by);
-};
-
-pro[] start_once(once: std::sync::Once, runs: std::sync::Counter, by: int): non = {
-    std::sync::once_call(once, pro()[runs[cpy], by[cpy]]: non = {
-        std::time::sleep_ms(50);
-        if (std::sync::next(runs) == 0) { std::sync::add(runs, 10 / by); };
-        return;
-    });
-    return;
-};
-
-pro[exp] begin(by: int): int = {
-    var once: std::sync::Once = std::sync::once_new();
-    var runs: std::sync::Counter = std::sync::counter(0);
-    [>]start_once(once, runs, by);
-    [>]start_once(once, runs, by);
-    std::time::sleep_ms(20);
-    start_once(once, runs, by);
-    if (std::sync::once_is_done(once) == false) { return 0; };
-    return std::sync::read(runs);
-};
-
-pro[exp] gather(text: str, by: int): int = {
-    var[mut] words: vec[str] = { text + "one", text + "two" };
-    var note: Note = { count = 2, text = text + "note" };
-    var total: int = join([cln]note, [cln]words, 1 + by * by);
-    when (by) { is(0) { return join([mov]note, [mov]words, by); } * { } };
-    words.insert_at(by, [mov]text);
-    return .len(words);
-};
-"#,
-        )
-        .expect("lib.fol should be writable");
+        copy_dir(&repo_root().join("test/held"), &root);
 
         let output = Command::new(env!("CARGO_BIN_EXE_folc"))
-            .args(["code", "build", "--package-store-root"])
+            .args(["code", "build", "--target", target, "--package-store-root"])
             .arg(store_root())
             .current_dir(&root)
             .output()
@@ -1985,66 +1845,7 @@ pro[exp] gather(text: str, by: int): int = {
         );
         let prefix = root.join(".fol/install");
 
-        let consumer = fixture.path().join("consumer.c");
-        std::fs::write(
-            &consumer,
-            r#"#include "held.h"
-#include <stdio.h>
-#include <string.h>
-#include <unistd.h>
-
-static long resident_kib(void) {
-    long total = 0, resident = 0;
-    FILE *file = fopen("/proc/self/statm", "r");
-    if (!file) return 0;
-    if (fscanf(file, "%ld %ld", &total, &resident) != 2) resident = 0;
-    fclose(file);
-    return resident * (sysconf(_SC_PAGESIZE) / 1024);
-}
-
-int main(void) {
-    int64_t n = -1;
-    alarm(100);
-
-    if (held_relay(5, &n) != FOL_STATUS_OK || n != 2) return 1;
-    if (held_relay(0, &n) != FOL_STATUS_OK || n != 0) return 2;
-    if (held_single(5, &n) != FOL_STATUS_OK || n != 2) return 3;
-    if (held_single(0, &n) != FOL_STATUS_OK || n != 77) return 4;
-
-    for (int i = 0; i < 200; i++)
-        if (held_tally(0, &n) != FOL_STATUS_PANIC) return 5;
-    if (held_tally(1, &n) != FOL_STATUS_OK || n != 302) return 6;
-
-    if (held_refuse(0, &n) != FOL_STATUS_OK || n != 1) return 7;
-
-    /* A fault in the first start of three leaves the start to the next. */
-    if (held_begin(5, &n) != FOL_STATUS_OK || n != 3) return 14;
-    if (held_begin(0, &n) != FOL_STATUS_OK || n != 2) return 15;
-
-    static uint8_t letters[999];
-    memset(letters, 'x', sizeof letters);
-    fol_str_view_t text = { letters, sizeof letters };
-    if (held_weigh(text, 3, &n) != FOL_STATUS_OK || n != 333) return 8;
-    if (held_gather(text, 1, &n) != FOL_STATUS_OK || n != 3) return 9;
-    long before = 0;
-    for (int i = 0; i < 22000; i++) {
-        if (i == 2000) before = resident_kib();
-        if (held_weigh(text, 0, &n) != FOL_STATUS_PANIC) return 10;
-        if (i % 4) continue;
-        if (held_gather(text, 0, &n) != FOL_STATUS_PANIC) return 11;
-        if (held_gather(text, 9, &n) != FOL_STATUS_PANIC) return 12;
-    }
-    long grown = resident_kib() - before;
-    if (grown > 4096) {
-        printf("faults leaked %ld KiB\n", grown);
-        return 13;
-    }
-    puts("all cleanup checks passed");
-    return 0;
-}
-"#,
-        )
-        .expect("the consumer should be writable");
+        let consumer = root.join("consumer.c");
 
         let binary = fixture.path().join("held_consumer");
         let link = Command::new(&cc)

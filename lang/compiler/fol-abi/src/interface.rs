@@ -33,6 +33,8 @@ pub enum AbiDirection {
     In,
     Out,
     InOut,
+    /// The callee keeps the value: a handle that the call releases.
+    Take,
 }
 
 impl AbiDirection {
@@ -41,6 +43,7 @@ impl AbiDirection {
             Self::In => "in",
             Self::Out => "out",
             Self::InOut => "inout",
+            Self::Take => "take",
         }
     }
 }
@@ -60,6 +63,55 @@ pub enum AbiErrorContract {
     Infallible,
     /// The wrapper may return `FOL_STATUS_REPORT` with this error out value.
     Recoverable { error_type: AbiTypeId },
+}
+
+/// How a routine hands its result to C.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub enum AbiResultPlace {
+    /// Through a pointer to the result's own type. The call returns a status.
+    #[default]
+    OutPointer,
+    /// Into memory of the caller, whose size it states: a pointer, a capacity
+    /// and a pointer to the length. The call returns a status.
+    CallerBuffer,
+    /// As what the function returns. There is no status.
+    Returned,
+}
+
+impl AbiResultPlace {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OutPointer => "out-pointer",
+            Self::CallerBuffer => "caller-buffer",
+            Self::Returned => "returned",
+        }
+    }
+
+    pub fn from_keyword(text: &str) -> Option<Self> {
+        match text {
+            "out-pointer" => Some(Self::OutPointer),
+            "caller-buffer" => Some(Self::CallerBuffer),
+            "returned" => Some(Self::Returned),
+            _ => None,
+        }
+    }
+}
+
+/// The routine of a library that releases one kind of value it allocates.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AbiRelease {
+    pub symbol: String,
+    pub type_id: AbiTypeId,
+}
+
+/// A constant that the header defines as a macro.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AbiConstant {
+    pub name: String,
+    /// A scalar, or a C string for text.
+    pub type_id: AbiTypeId,
+    /// The value as text: digits, `true`, a code point, or the text itself.
+    pub value: String,
 }
 
 /// Which direction a declaration faces.
@@ -91,6 +143,7 @@ pub struct ForeignRoutine {
     pub parameters: Vec<AbiParameter>,
     /// The success value, or `Void`.
     pub result: AbiTypeId,
+    pub result_place: AbiResultPlace,
     pub error: AbiErrorContract,
     /// Visibility and ABI selection, kept separate per section 4.10.
     pub selection: ExportSelection,
@@ -112,6 +165,10 @@ pub struct ForeignRoutine {
 pub struct ForeignInterfaceTemplate {
     pub types: AbiTypeTable,
     pub routines: Vec<ForeignRoutine>,
+    /// How C gives back what the routines allocate for it.
+    pub releases: Vec<AbiRelease>,
+    /// What the header defines for C.
+    pub constants: Vec<AbiConstant>,
 }
 
 impl ForeignInterfaceTemplate {
@@ -132,6 +189,8 @@ impl ForeignInterfaceTemplate {
             target,
             types: self.types,
             routines: self.routines,
+            releases: self.releases,
+            constants: self.constants,
         }
     }
 }
@@ -142,6 +201,10 @@ pub struct ForeignInterface {
     pub target: fol_types::ResolvedTarget,
     pub types: AbiTypeTable,
     pub routines: Vec<ForeignRoutine>,
+    /// How C gives back what the routines allocate for it.
+    pub releases: Vec<AbiRelease>,
+    /// What the header defines for C.
+    pub constants: Vec<AbiConstant>,
 }
 
 impl ForeignInterface {
@@ -172,6 +235,12 @@ impl ResolvedAbiSurface {
             .interface
             .facing(AbiFacing::Export)
             .map(|routine| routine.symbol.as_str())
+            .chain(
+                self.interface
+                    .releases
+                    .iter()
+                    .map(|one| one.symbol.as_str()),
+            )
             .collect();
         symbols.sort_unstable();
         symbols

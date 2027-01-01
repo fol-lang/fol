@@ -34,6 +34,7 @@ const DOCUMENTS: &[&str] = &[
     "README.md",
     "ARCHITECTURE.md",
     "book/src/950_interop/_index.md",
+    "book/src/950_interop/100_export.md",
 ];
 
 #[derive(PartialEq)]
@@ -219,6 +220,12 @@ const SHAPES: &[Shape] = &[
             "importing named aggregates",
         ],
     },
+    Shape {
+        example: "v4_c_roundtrip_values",
+        kind: Kind::Crossing,
+        documented_as: &["a struct the provider fills through a pointer"],
+        retired: &[],
+    },
     // M11: handles and callbacks outbound. The exclusion it retired outlived
     // it in the README until the M16 audit.
     Shape {
@@ -230,6 +237,32 @@ const SHAPES: &[Shape] = &[
             "exporting handles or callbacks to C",
             "**Exporting** an opaque handle",
         ],
+    },
+    Shape {
+        example: "v4_c_export_buffers",
+        kind: Kind::Crossing,
+        documented_as: &["a borrowed list, read in C's own memory"],
+        retired: &[],
+    },
+    Shape {
+        example: "v4_c_export_values",
+        kind: Kind::Crossing,
+        documented_as: &["a borrowed value, by address"],
+        retired: &[],
+    },
+    Shape {
+        example: "v4_c_export_direct",
+        kind: Kind::Crossing,
+        documented_as: &[
+            "a C function that returns its result, for a host that fixed the signature",
+        ],
+        retired: &[],
+    },
+    Shape {
+        example: "v4_c_export_module",
+        kind: Kind::Crossing,
+        documented_as: &["a whole module offered to C, with a `fol_<domain>_t *` for each type"],
+        retired: &[],
     },
     Shape {
         example: "v4_c_export_callback",
@@ -353,7 +386,8 @@ fn every_matrix_row_names_a_real_example() {
 /// A shape that crosses is described as crossing.
 #[test]
 fn every_crossing_shape_is_in_the_interop_chapter() {
-    let chapter = read("book/src/950_interop/_index.md");
+    let chapter =
+        read("book/src/950_interop/_index.md") + &read("book/src/950_interop/100_export.md");
     for shape in SHAPES {
         if shape.kind != Kind::Crossing {
             continue;

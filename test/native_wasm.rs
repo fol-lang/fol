@@ -54,6 +54,15 @@ fn build(package: &Path, source: &Path, arguments: &[&str], routines: &[(&str, &
         .unwrap();
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{arguments:?}: {error}");
+    let checked = Command::new(env!("CARGO_BIN_EXE_folc"))
+        .args(["code", "check", "--std-root"])
+        .arg(repository().join("lang/library"))
+        .current_dir(package)
+        .env("FOL_CACHE_DIR", package.join("cache"))
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&checked.stderr);
+    assert!(checked.status.success(), "check: {error}");
     package.join(".fol/install/bin")
 }
 

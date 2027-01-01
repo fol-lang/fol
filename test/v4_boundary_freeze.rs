@@ -224,6 +224,7 @@ fn v4_contract_header_freezes_naming_guard_and_status() {
         ("FOL_STATUS_INVALID_ARGUMENT", "(-1)"),
         ("FOL_STATUS_PANIC", "(-2)"),
         ("FOL_STATUS_INTERNAL", "(-3)"),
+        ("FOL_STATUS_BUFFER_TOO_SMALL", "(-4)"),
     ] {
         let line = header
             .lines()
@@ -234,11 +235,6 @@ fn v4_contract_header_freezes_naming_guard_and_status() {
             "{macro_name} should be {value}, got: {line}"
         );
     }
-
-    assert!(
-        header.contains("#ifdef __cplusplus") && header.contains("extern \"C\" {"),
-        "the header must be usable from C++"
-    );
 }
 
 /// The install roles section 4.10 calls "M0-frozen" and never stated.
@@ -262,6 +258,9 @@ fn v4_contract_install_layout_covers_every_output_role() {
             ("include", "include/<artifact>.h"),
             ("library", "lib/lib<artifact>.a"),
             ("library", "lib/lib<artifact>.so"),
+            ("library", "lib/lib<artifact>.so.<major>"),
+            ("library", "lib/lib<artifact>.so.<major>.<minor>"),
+            ("pkg-config", "lib/pkgconfig/<artifact>.pc"),
             ("abi", "share/fol/abi/<artifact>.folabi.json"),
         ],
         "the frozen install layout changed; update the book's Interop chapter \
@@ -275,7 +274,7 @@ fn v4_contract_install_layout_covers_every_output_role() {
 /// Skipped when no clang is on PATH, so the suite still runs outside the nix
 /// shell; CI runs inside it, where the compiler is pinned.
 #[test]
-fn v4_contract_header_compiles_as_c_and_cxx() {
+fn v4_contract_header_compiles_as_c() {
     use std::process::Command;
 
     let Some(cc) = std::env::var_os("FOL_H7_CLANG").or_else(|| {
@@ -294,27 +293,15 @@ fn v4_contract_header_compiles_as_c_and_cxx() {
     let scratch = fol_testkit::TempFixture::new("fol_header_freeze");
     fs::create_dir_all(scratch.path()).expect("scratch dir should be creatable");
 
-    for (name, source, std_flag, driver) in [
-        (
-            "probe.c",
-            "#include \"demo.h\"\nint main(void){ return FOL_STATUS_OK; }\n",
-            "-std=c17",
-            cc.clone(),
-        ),
-        (
-            "probe.cpp",
-            "#include \"demo.h\"\nint main(){ return FOL_STATUS_OK; }\n",
-            "-std=c++17",
-            cc.clone(),
-        ),
-    ] {
+    let source = "#include \"demo.h\"\nint main(void){ return FOL_STATUS_OK; }\n";
+    for (name, std_flag) in [("c11.c", "-std=c11"), ("c17.c", "-std=c17")] {
         let path = scratch.join(name);
         fs::write(&path, source).expect("probe should be writable");
         // Compile to an object rather than -fsyntax-only: a wrapped clang (nix,
         // and most distro toolchains) injects linker flags that a
         // syntax-only run leaves unused, which -Werror then rejects.
         let object = scratch.join(format!("{name}.o"));
-        let output = Command::new(&driver)
+        let output = Command::new(&cc)
             .args([std_flag, "-Wall", "-Wextra", "-Werror", "-c"])
             .arg("-o")
             .arg(&object)

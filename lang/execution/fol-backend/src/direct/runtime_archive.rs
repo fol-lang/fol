@@ -125,6 +125,7 @@ fn is_native(name: &str) -> bool {
 /// `posix_start` and `posix_accept`.
 const WINDOWS_MODULES: &[(&str, &str)] = runtime_modules![
     "windows/start",
+    "windows/attach",
     "windows/system",
     "windows/library",
     "windows/environment",
@@ -542,6 +543,36 @@ mod tests {
             || super::super::hosted::link_for_windows(std::slice::from_ref(&object), &archive);
         let program = link().unwrap();
         assert!(program == link().unwrap());
+    }
+
+    /// Frames may skip pages of a stack that Windows grows one by one, which
+    /// Wine does not do.
+    #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn a_library_for_windows_readies_the_stack_of_its_caller() {
+        let Some(compiler) = fol_testkit::c_compiler() else {
+            fol_testkit::skip("no C compiler on PATH");
+            return;
+        };
+        let root = fol_testkit::TempFixture::new("runtime_archive_stack");
+        fs::create_dir_all(root.path()).unwrap();
+        let mut modules = WINDOWS_MODULES.iter();
+        let (name, source) = *modules.find(|one| one.0 == "windows/attach").unwrap();
+        let object = root.path().join("attach.o");
+        let bytes = assemble(name, source, TargetSpec::X86_64_LINUX_ELF, true).unwrap();
+        fs::write(&object, bytes).unwrap();
+        let program = root.path().join("stack");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/windows/stack.c");
+        let mut build = Command::new(compiler);
+        build
+            .args(["-no-pie", "-o"])
+            .args([&program, &source, &object]);
+        let built = build.output().unwrap();
+        let error = String::from_utf8_lossy(&built.stderr);
+        assert!(built.status.success(), "{error}");
+        let status = |arguments: &[&str]| Command::new(&program).args(arguments).status();
+        assert_eq!(status(&["prepared"]).unwrap().code(), Some(0));
+        assert_eq!(status(&[]).unwrap().code(), Some(3));
     }
 
     #[test]

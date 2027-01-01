@@ -207,7 +207,7 @@ fn the_published_checksums_verify_with_the_system_tool() {
         .lines()
         .filter(|line| !line.trim().is_empty())
         .count();
-    assert_eq!(listed, 4, "expected one line per published file");
+    assert_eq!(listed, 5, "expected one line per published file");
 }
 
 #[cfg(unix)]
@@ -313,6 +313,25 @@ fn a_c_consumer_builds_from_the_extracted_shared_archive() {
     let prefix = build_library(fixture.path(), "add_shared_lib");
     let archive = package(fixture.path(), &prefix, "shared.tar.gz");
     let root = extract(fixture.path(), &archive, "extract-shared");
+
+    // The short names stay links in the archive, and each has its checksum.
+    let library = |suffix: &str| root.join(format!("lib/libv4_c_export_scalar.so{suffix}"));
+    for (name, target) in [("", ".so.1"), (".1", ".so.1.0")] {
+        let leads_to = std::fs::read_link(library(name)).expect("a link");
+        let expected = format!("libv4_c_export_scalar{target}");
+        assert_eq!(leads_to, Path::new(&expected));
+    }
+    assert!(!library(".1.0").is_symlink());
+    if let Some(sha256sum) = tool(&["sha256sum"]) {
+        let checked = Command::new(sha256sum)
+            .args(["-c", "CHECKSUMS.sha256"])
+            .current_dir(&root)
+            .output()
+            .expect("sha256sum should run");
+        let lines = String::from_utf8_lossy(&checked.stdout);
+        assert!(checked.status.success(), "{lines}");
+        assert_eq!(lines.lines().count(), 7, "{lines}");
+    }
 
     let consumer = fixture.path().join("consumer.c");
     std::fs::copy(

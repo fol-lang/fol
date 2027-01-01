@@ -88,6 +88,7 @@ fn status_values_match_the_frozen_contract() {
             ("FOL_STATUS_INVALID_ARGUMENT", -1),
             ("FOL_STATUS_PANIC", -2),
             ("FOL_STATUS_INTERNAL", -3),
+            ("FOL_STATUS_BUFFER_TOO_SMALL", -4),
         ]
     );
     for (_, _, description) in STATUS_VALUES {

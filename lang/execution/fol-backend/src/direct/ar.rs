@@ -23,6 +23,15 @@ fn put(archive: &mut Vec<u8>, name: &str, bytes: &[u8]) {
 
 /// Writes the members in order behind an index of the symbols they define.
 pub(crate) fn write(members: &[Member]) -> Result<Vec<u8>, String> {
+    let defined = members
+        .iter()
+        .map(|member| defined_symbols(&member.bytes).map_err(|e| format!("'{}' {e}", member.name)))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(write_indexed(members, &defined))
+}
+
+/// Writes the members in order behind an index of these symbols of each.
+pub(crate) fn write_indexed(members: &[Member], defined: &[Vec<Vec<u8>>]) -> Vec<u8> {
     let mut long_names = Vec::new();
     let mut names = Vec::new();
     for member in members {
@@ -34,10 +43,6 @@ pub(crate) fn write(members: &[Member]) -> Result<Vec<u8>, String> {
             long_names.extend_from_slice(b"/\n");
         }
     }
-    let defined = members
-        .iter()
-        .map(|member| defined_symbols(&member.bytes).map_err(|e| format!("'{}' {e}", member.name)))
-        .collect::<Result<Vec<_>, _>>()?;
 
     let padded = |size: usize| HEADER_BYTES + size.next_multiple_of(2);
     let count: usize = defined.iter().map(Vec::len).sum();
@@ -47,7 +52,7 @@ pub(crate) fn write(members: &[Member]) -> Result<Vec<u8>, String> {
         next += padded(long_names.len());
     }
     let mut index = (count as u32).to_be_bytes().to_vec();
-    for (member, symbols) in members.iter().zip(&defined) {
+    for (member, symbols) in members.iter().zip(defined) {
         for _ in symbols {
             index.extend_from_slice(&(next as u32).to_be_bytes());
         }
@@ -66,7 +71,7 @@ pub(crate) fn write(members: &[Member]) -> Result<Vec<u8>, String> {
     for (member, name) in members.iter().zip(&names) {
         put(&mut archive, name, &member.bytes);
     }
-    Ok(archive)
+    archive
 }
 
 /// Gives the objects of an archive, without its index.

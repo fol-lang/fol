@@ -5061,6 +5061,8 @@ const CONFIG_METHOD_SHAPES: &[(&str, &str)] = &[
     ("add_test", "TestConfig"),
     ("set_abi_version", "AbiVersionConfig"),
     ("add_abi_export", "AbiExportConfig"),
+    ("add_abi_const", "AbiConstConfig"),
+    ("export_abi_module", "AbiModuleConfig"),
     ("add_c_import", "CImportConfig"),
 ];
 

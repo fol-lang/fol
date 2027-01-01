@@ -70,6 +70,10 @@ pub fn abi_inspect_command(
         ));
     }
 
+    for constant in &surface.interface.constants {
+        let ty = c_type(&surface.interface.types, constant.type_id);
+        lines.push(format!("{} = {:?} [{ty}]", constant.name, constant.value));
+    }
     lines.push(format!(
         "interface-fingerprint {}",
         manifest.interface_fingerprint()
@@ -115,7 +119,7 @@ pub fn abi_check_command(
         }
         fol_abi::AbiCompatibility::Identical => "the public surface is unchanged".to_string(),
         fol_abi::AbiCompatibility::MinorCompatible => {
-            "compatible: existing symbols are unchanged and the candidate only adds".to_string()
+            "compatible: what C uses stays as it was".to_string()
         }
         fol_abi::AbiCompatibility::TargetMismatch => format!(
             "target mismatch: the baseline describes {} and the candidate {}",
@@ -184,20 +188,8 @@ fn describe_differences(
     candidate: &fol_abi::AbiManifest,
 ) -> Vec<String> {
     let mut lines = Vec::new();
-    let base: Vec<&str> = baseline
-        .surface
-        .interface
-        .routines
-        .iter()
-        .map(|routine| routine.symbol.as_str())
-        .collect();
-    let cand: Vec<&str> = candidate
-        .surface
-        .interface
-        .routines
-        .iter()
-        .map(|routine| routine.symbol.as_str())
-        .collect();
+    let base = baseline.surface.exported_symbols();
+    let cand = candidate.surface.exported_symbols();
 
     for symbol in &cand {
         if !base.contains(symbol) {
@@ -225,6 +217,29 @@ fn describe_differences(
             lines.push(format!("changed {}: {before} -> {after}", routine.symbol));
         }
     }
+    let constants = |manifest: &fol_abi::AbiManifest| {
+        let interface = &manifest.surface.interface;
+        let named = interface.constants.iter().map(|one| {
+            let written = format!(
+                "{:?} [{}]",
+                one.value,
+                c_type(&interface.types, one.type_id)
+            );
+            (one.name.clone(), written)
+        });
+        named.collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let (before, after) = (constants(baseline), constants(candidate));
+    for (name, value) in &before {
+        match after.get(name) {
+            Some(now) if now == value => {}
+            Some(now) => lines.push(format!("changed {name}: {value} -> {now}")),
+            None => lines.push(format!("removed {name}")),
+        }
+    }
+    for name in after.keys().filter(|name| !before.contains_key(*name)) {
+        lines.push(format!("added {name}"));
+    }
     lines
 }
 
@@ -243,12 +258,41 @@ fn c_type(types: &fol_abi::AbiTypeTable, id: fol_abi::AbiTypeId) -> String {
     match types.get(id) {
         Some(fol_abi::AbiType::Scalar(scalar)) => scalar.c_type(),
         Some(fol_abi::AbiType::Void) => "void".to_string(),
-        Some(fol_abi::AbiType::BorrowedString) => "fol_str_view_t".to_string(),
+        Some(
+            fol_abi::AbiType::BorrowedString
+            | fol_abi::AbiType::BorrowedSlice { .. }
+            | fol_abi::AbiType::OwnedString
+            | fol_abi::AbiType::OwnedSlice { .. },
+        ) => types.c_span_name(id).unwrap_or_default(),
         Some(fol_abi::AbiType::Record { name, .. })
         | Some(fol_abi::AbiType::Entry { name, .. }) => format!("fol_{}_t", name.to_lowercase()),
         Some(fol_abi::AbiType::OpaqueHandle { name }) => format!("{name} *"),
+        Some(fol_abi::AbiType::Optional { value }) => match types.c_span_name(id) {
+            Some(name) => name,
+            None => c_type(types, *value),
+        },
+        Some(fol_abi::AbiType::Pointer {
+            target,
+            mutability,
+            ownership: fol_abi::AbiOwnership::Borrowed,
+            escape: fol_abi::AbiEscape::CallScoped,
+            ..
+        }) if matches!(
+            types.get(*target),
+            Some(
+                fol_abi::AbiType::Record { .. }
+                    | fol_abi::AbiType::Entry { .. }
+                    | fol_abi::AbiType::Scalar(_)
+            )
+        ) =>
+        {
+            let constant = match mutability {
+                fol_abi::AbiMutability::Const => "const ",
+                fol_abi::AbiMutability::Mutable => "",
+            };
+            format!("{constant}{} *", c_type(types, *target))
+        }
         Some(fol_abi::AbiType::Pointer { .. }) => "void *".to_string(),
-        Some(fol_abi::AbiType::BorrowedSlice { .. }) => "fol_slice_t".to_string(),
         Some(fol_abi::AbiType::CString { mutability }) => format!(
             "{} char *",
             match mutability {

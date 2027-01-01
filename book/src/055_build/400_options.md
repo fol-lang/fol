@@ -30,22 +30,23 @@ CLI: `-Dtarget=arch-os-env`
 
 Format: `arch-os-env` triple. Examples:
 
-| Triple                | Meaning                        |
-|-----------------------|--------------------------------|
-| `x86_64-linux-gnu`    | x86-64 Linux with glibc        |
-| `x86_64-linux-musl`   | x86-64 Linux with musl libc    |
-| `aarch64-linux-gnu`   | ARM64 Linux with glibc         |
-| `aarch64-linux-musl`  | ARM64 Linux with musl libc     |
-| `riscv64-linux-gnu`   | 64-bit RISC-V Linux with glibc |
-| `x86_64-macos-gnu`    | x86-64 macOS                   |
-| `aarch64-macos-gnu`   | ARM64 macOS                    |
-| `x86_64-windows-gnu`  | x86-64 Windows                 |
-| `wasm32`              | WebAssembly                    |
-| `wasm64`              | WebAssembly with wide addresses |
-| `x86_64-windows-msvc` | x86-64 Windows with MSVC       |
-| `aarch64-windows-msvc` | ARM64 Windows with MSVC       |
+| Triple | OS | Architecture | Environment |
+|---|---|---|---|
+| `x86_64-linux-gnu` | Linux | x86-64 | glibc |
+| `x86_64-linux-musl` | Linux | x86-64 | musl |
+| `aarch64-linux-gnu` | Linux | ARM64 | glibc |
+| `aarch64-linux-musl` | Linux | ARM64 | musl |
+| `riscv64-linux-gnu` | Linux | RISC-V 64 | glibc |
+| `x86_64-windows-gnu` | Windows | x86-64 | MinGW |
+| `x86_64-windows-msvc` | Windows | x86-64 | MSVC |
+| `aarch64-windows-msvc` | Windows | ARM64 | MSVC |
+| `x86_64-macos-gnu` | macOS | x86-64 | |
+| `aarch64-macos-gnu` | macOS | ARM64 | |
+| `wasm32` | WASI, or a web page | WebAssembly, 32-bit addresses | |
+| `wasm64` | WASI, or a web page | WebAssembly, 64-bit addresses | |
 
-Accepted architectures: `x86_64`, `aarch64`, `riscv64`.
+Accepted architectures: `x86_64`, `aarch64`, `riscv64`, and WebAssembly, which is
+written `wasm32` or `wasm64` without a system or environment.
 Accepted operating systems: `linux`, `macos`, `windows`.
 Accepted environments: `gnu`, `musl`, `msvc`.
 

@@ -11,7 +11,13 @@ fn surface_with(routines: Vec<ForeignRoutine>, types: AbiTypeTable) -> ResolvedA
         artifact: "demo".to_string(),
         major: 1,
         minor: 0,
-        interface: ForeignInterfaceTemplate { types, routines }.resolve(target()),
+        interface: ForeignInterfaceTemplate {
+            types,
+            routines,
+            releases: Vec::new(),
+            constants: Vec::new(),
+        }
+        .resolve(target()),
     }
 }
 
@@ -36,6 +42,7 @@ fn add_routine(table: &mut AbiTypeTable, symbol: &str) -> ForeignRoutine {
             },
         ],
         result: int,
+        result_place: Default::default(),
         error: AbiErrorContract::Infallible,
         selection: ExportSelection {
             package_visible: true,
@@ -250,6 +257,8 @@ fn cross_target_surfaces_are_never_compared_as_compatible() {
         interface: ForeignInterfaceTemplate {
             types: table,
             routines: vec![routine],
+            releases: Vec::new(),
+            constants: Vec::new(),
         }
         .resolve(fol_types::ResolvedTarget::resolve("x86_64-unknown-linux-musl").unwrap()),
     };
@@ -487,4 +496,42 @@ fn a_hand_edited_manifest_is_not_evidence() {
         ),
         "got {error:?}"
     );
+}
+
+/// A constant may get another value, but not another type, and must stay.
+#[test]
+fn constants_are_part_of_the_surface() {
+    let surface = |width, value: Option<&str>| {
+        let mut types = AbiTypeTable::new();
+        let type_id = types.intern_int(width);
+        let mut surface = surface_with(Vec::new(), types);
+        surface.interface.constants = value
+            .map(|value| AbiConstant {
+                name: "LIMIT".to_string(),
+                type_id,
+                value: value.to_string(),
+            })
+            .into_iter()
+            .collect();
+        surface
+    };
+    use fol_types::IntWidth::{I32, I64};
+    let first = surface(I32, Some("40"));
+    for (other, expected) in [
+        (surface(I32, Some("40")), AbiCompatibility::Identical),
+        (surface(I32, Some("41")), AbiCompatibility::MinorCompatible),
+        (surface(I64, Some("40")), AbiCompatibility::Breaking),
+        (surface(I32, None), AbiCompatibility::Breaking),
+    ] {
+        assert_eq!(compare_surfaces(&first, &other), expected);
+    }
+    let added = compare_surfaces(&surface(I32, None), &first);
+    assert_eq!(added, AbiCompatibility::MinorCompatible);
+
+    let manifest = AbiManifest {
+        surface: first,
+        provenance: BuildProvenance::default(),
+    };
+    let parsed = AbiManifest::parse(&manifest.canonical_json()).unwrap();
+    assert_eq!(parsed, manifest);
 }

@@ -228,7 +228,7 @@ baseline and reports one of four outcomes:
 | --- | --- | --- |
 | unchanged | 0 | the public surface is byte-identical |
 | unchanged, build fingerprint moved | 0 | a compiler or profile change, not an ABI event |
-| compatible | 0 | existing symbols unchanged; the candidate only adds |
+| compatible | 0 | what C uses stays as it was; the candidate adds, or gives a constant a new value |
 | breaking | 1 | a symbol, type, layout, or error rule changed |
 | target mismatch | 1 | the two describe different targets, so no comparison means anything |
 

@@ -150,7 +150,7 @@ findable when the program starts, which is `LD_LIBRARY_PATH`, an `RPATH`, or an
 installed library — the same as for any program that links one.
 ## Certified platforms
 
-Two lanes are promoted:
+Importing C is certified for Linux on x86-64, in two lanes:
 
 ```text
 x86_64-unknown-linux-gnu     ELF, LP64
@@ -185,8 +185,9 @@ provider stays outside: a FOL artifact that takes the library with
 archive. An import of a library must list its `routines`; the one call that an
 import without them makes belongs to the start of a program.
 
-Other Linux architectures, Apple targets, Windows targets, frameworks, and
-import libraries remain uncertified. Multiple `add_c_import` attachments on one
+Importing C is not certified for Linux on other architectures, nor for Windows
+or macOS on any architecture. Frameworks and
+import libraries are not certified either. Multiple `add_c_import` attachments on one
 artifact are supported and verified by `test/v4_c_multi_import.rs`.
 
 ## What crosses
@@ -1172,52 +1173,5 @@ follang-parc = { path = "/absolute/path/to/parc" }
 
 This boundary does not expose general foreign declaration syntax, general
 pointers or ownership, C++ ABI support, or any Rust interface. C export and
-bounded header import are built on top of it and are described above.
-
-## ABI versioning
-
-A library that other people link needs to say when its surface changed, and to
-distinguish that from having been rebuilt. An exporting artifact declares a
-version beside its exports:
-
-```fol
-lib.set_abi_version({ major = 1, minor = 0 });
-lib.add_abi_export({ routine = "add_i32", symbol = "fol_slice_add_i32" });
-```
-
-The installed manifest carries **two** fingerprints, and the split is the whole
-point. The *interface* fingerprint covers what a caller can see: symbols,
-types, layouts, error contracts, ownership. The *build* fingerprint covers how
-the surface was produced — compiler, component revisions, link inputs. A new
-compiler moves the build fingerprint and leaves the interface fingerprint
-alone, so a toolchain upgrade does not read as an ABI event.
-
-`fol tool abi check --baseline <MANIFEST> --candidate <MANIFEST>` compares a
-checked-in baseline against a freshly built manifest and reports one of four
-verdicts:
-
-| Verdict | Meaning |
-|---|---|
-| unchanged | the interface is identical; if the build fingerprint moved, it says so |
-| compatible | symbols were added and nothing existing changed |
-| breaking | an existing symbol, type, layout, or contract changed |
-| target mismatch | the two manifests describe different targets |
-
-A break is accepted only with `--allow-breaking`, which says *this break is
-intended* and belongs in the command that ran rather than in a file someone
-edited. A target mismatch is never accepted by that flag: nothing about the
-source changed, so treating it as an intended break would send a reader looking
-for a change that is not there.
-
-Both commands read written manifests and nothing else — no package root, no
-compilation — because an installed prefix and an extracted release archive are
-exactly where a consumer needs to ask what a library's C surface is, and
-neither has a source tree. Reading recomputes both recorded fingerprints, so a
-hand-edited manifest is refused rather than compared.
-
-`fol tool abi package --prefix <DIR> --out <ARCHIVE>` turns an installed prefix
-into a release archive carrying the headers, libraries, manifests, a
-`CHECKSUMS.sha256` any consumer can verify with `sha256sum -c`, a `PROVENANCE`
-record, and an `SBOM` naming the pinned components that measured the layouts.
-It refuses a prefix containing assembly or object files, the intermediate files
-of a build, rather than leaving them out.
+bounded header import are built on top of it. [C Libraries from FOL](./100_export.md)
+describes the export.

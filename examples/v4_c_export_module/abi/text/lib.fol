@@ -1,0 +1,5 @@
+// A folder below the module adds its name to the symbol.
+fun[exp] length(text: str): int[64] = {
+    var bytes: int = .len(text);
+    return bytes;
+};

@@ -54,7 +54,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.10.1"
+version = "0.11.0"
 
 [package]
 name = "fol"
@@ -201,6 +201,16 @@ path = "test/native_runtime_heap.rs"
 [[test]]
 name = "v4_c_export"
 path = "test/v4_c_export.rs"
+
+# A whole folder of FOL routines offered to C, with handles named once.
+[[test]]
+name = "v4_c_export_module"
+path = "test/v4_c_export_module.rs"
+
+# The export examples as libraries for AArch64 Linux and for Windows.
+[[test]]
+name = "v4_c_targets"
+path = "test/v4_c_targets.rs"
 
 # M6's scalar C import slice. Runs the real PARC/LINC/GERC pipeline, builds a
 # FOL program that calls the result, and executes it. Separate from

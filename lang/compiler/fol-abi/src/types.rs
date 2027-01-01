@@ -53,6 +53,17 @@ impl AbiScalar {
             Self::Char => "fol_char_t".to_string(),
         }
     }
+
+    /// The name of the type in C names made from it: `fol_slice_u8_t`.
+    pub fn short_name(self) -> &'static str {
+        match self {
+            Self::Int(width) => width.as_str(),
+            Self::Float(fol_types::FloatWidth::F32) => "f32",
+            Self::Float(_) => "f64",
+            Self::Bool => "bool",
+            Self::Char => "char",
+        }
+    }
 }
 
 /// Whether a raw pointer may be written through.
@@ -276,6 +287,18 @@ pub enum AbiType {
         element: AbiTypeId,
         mutability: AbiMutability,
     },
+    /// UTF-8 text that the callee allocated and the caller releases with the
+    /// library's own routine: `{const uint8_t *ptr; size_t len;}`.
+    OwnedString,
+    /// Elements that the callee allocated and the caller releases, as text is.
+    OwnedSlice {
+        element: AbiTypeId,
+    },
+    /// A value that may be missing: `{fol_bool_t has_value; T value;}`. One of
+    /// an opaque handle is the address alone, null when it is missing.
+    Optional {
+        value: AbiTypeId,
+    },
     /// An opaque handle a consumer may only pass back.
     OpaqueHandle {
         name: String,
@@ -341,6 +364,9 @@ impl AbiType {
             Self::CopiedStringList => "copied-string-list",
             Self::Array { .. } => "array",
             Self::BorrowedSlice { .. } => "borrowed-slice",
+            Self::OwnedString => "owned-string",
+            Self::OwnedSlice { .. } => "owned-slice",
+            Self::Optional { .. } => "optional",
             Self::OpaqueHandle { .. } => "opaque-handle",
             Self::Callback { .. } => "callback",
         }
@@ -349,6 +375,7 @@ impl AbiType {
     pub fn referenced_type_ids(&self) -> Vec<AbiTypeId> {
         match self {
             Self::Pointer { target, .. } => vec![*target],
+            Self::Optional { value } => vec![*value],
             Self::Record { fields, .. } => fields.iter().map(|field| field.type_id).collect(),
             Self::Entry { variants, .. } => variants
                 .iter()
@@ -357,6 +384,7 @@ impl AbiType {
             Self::RawSlice { element, .. }
             | Self::CopiedSlice { element }
             | Self::Array { element, .. }
+            | Self::OwnedSlice { element }
             | Self::BorrowedSlice { element, .. } => vec![*element],
             Self::Callback {
                 parameters, result, ..
@@ -368,6 +396,7 @@ impl AbiType {
             Self::Scalar(_)
             | Self::Void
             | Self::BorrowedString
+            | Self::OwnedString
             | Self::CString { .. }
             | Self::CStringList { .. }
             | Self::RawBytes { .. }
@@ -423,6 +452,47 @@ impl AbiTypeTable {
             .iter()
             .enumerate()
             .map(|(index, ty)| (AbiTypeId(index), ty))
+    }
+
+    /// What an owned value or a slice element is called in a C name.
+    pub fn short_name(&self, id: AbiTypeId) -> String {
+        match self.get(id) {
+            Some(AbiType::Scalar(scalar)) => scalar.short_name().to_string(),
+            Some(AbiType::Record { name, .. } | AbiType::Entry { name, .. }) => name.to_lowercase(),
+            Some(AbiType::OwnedString) => "str".to_string(),
+            Some(AbiType::BorrowedString) => "str_view".to_string(),
+            Some(AbiType::OwnedSlice { element }) => self.short_name(*element),
+            _ => "value".to_string(),
+        }
+    }
+
+    /// The C name of a type that exists for the boundary alone: a `{ptr, len}`
+    /// or an optional value. `None` for any other.
+    pub fn c_span_name(&self, id: AbiTypeId) -> Option<String> {
+        Some(match self.get(id)? {
+            AbiType::BorrowedString => "fol_str_view_t".to_string(),
+            AbiType::BorrowedSlice {
+                element,
+                mutability,
+            } => {
+                let kind = match mutability {
+                    AbiMutability::Const => "slice",
+                    AbiMutability::Mutable => "slice_mut",
+                };
+                format!("fol_{kind}_{}_t", self.short_name(*element))
+            }
+            AbiType::OwnedString | AbiType::OwnedSlice { .. } => {
+                format!("fol_owned_{}_t", self.short_name(id))
+            }
+            AbiType::Optional { value } => match self.get(*value)? {
+                AbiType::OpaqueHandle { .. } => return None,
+                AbiType::OwnedString | AbiType::OwnedSlice { .. } => {
+                    format!("fol_opt_owned_{}_t", self.short_name(*value))
+                }
+                _ => format!("fol_opt_{}_t", self.short_name(*value)),
+            },
+            _ => return None,
+        })
     }
 
     /// Convenience for the common scalar cases.

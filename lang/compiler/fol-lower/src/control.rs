@@ -816,6 +816,10 @@ pub struct LoweredRoutine {
     /// The values that the source releases with `[fin]`.
     pub released: BTreeSet<LoweredLocalId>,
     pub origins: RoutineOrigins,
+    /// Whether the routine is declared `[exp]`.
+    pub exported: bool,
+    /// Where the routine is declared.
+    pub declared_at: Option<fol_parser::ast::SyntaxOrigin>,
     recoverable_locals: RecoverableLocals,
 }
 
@@ -871,6 +875,8 @@ impl LoweredRoutine {
             asm_spec: None,
             released: BTreeSet::new(),
             origins: RoutineOrigins::default(),
+            exported: false,
+            declared_at: None,
             recoverable_locals: RecoverableLocals::default(),
         }
     }

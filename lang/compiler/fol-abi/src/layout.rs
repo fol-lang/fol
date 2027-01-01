@@ -87,11 +87,24 @@ fn size_and_align_inner(
             let bytes = scalar_bytes(*scalar);
             Ok((bytes, bytes))
         }
-        AbiType::Pointer { .. } | AbiType::OpaqueHandle { .. } | AbiType::Callback { .. } => {
-            Ok((8, 8))
-        }
-        // A string view is a pointer and a length.
-        AbiType::BorrowedString => Ok((16, 8)),
+        AbiType::Pointer { .. }
+        | AbiType::OpaqueHandle { .. }
+        | AbiType::CString { .. }
+        | AbiType::Callback { .. } => Ok((8, 8)),
+        // Each is a pointer and a length.
+        AbiType::BorrowedString
+        | AbiType::BorrowedSlice { .. }
+        | AbiType::OwnedString
+        | AbiType::OwnedSlice { .. } => Ok((16, 8)),
+        AbiType::Optional { value } => match table.get(*value) {
+            Some(AbiType::OpaqueHandle { .. }) => Ok((8, 8)),
+            _ => {
+                // The flag is one byte, so the value starts at its alignment.
+                let (size, align) = size_and_align_inner(table, *value, visiting)?;
+                let end = align.checked_add(size).ok_or(LayoutError::Overflow)?;
+                Ok((align_up(end, align)?, align))
+            }
+        },
         AbiType::Array { element, len } => {
             let (elem_size, elem_align) = size_and_align_inner(table, *element, visiting)?;
             let total = elem_size.checked_mul(*len).ok_or(LayoutError::Overflow)?;

@@ -17,21 +17,7 @@ line:
     sub rsp, 80
     mov ecx, 65001
     call [rip + @__imp_SetConsoleOutputCP]
-    lea rbx, [rip + @__fol_win_files]
-    // STD_INPUT_HANDLE is -10, and output and errors follow downwards.
-    mov r12d, -10
-.console:
-    mov ecx, r12d
-    call [rip + @__imp_GetStdHandle]
-    cmp rax, -1
-    jne .known
-    xor eax, eax
-.known:
-    mov [rbx], rax
-    add rbx, 8
-    dec r12d
-    cmp r12d, -12
-    jge .console
+    call @__fol_win_open_console
 
     // The command line in UTF-8, with room for a pointer to each argument.
     call [rip + @__imp_GetCommandLineW]

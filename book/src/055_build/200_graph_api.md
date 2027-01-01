@@ -208,7 +208,8 @@ Adds a shared (dynamic) library artifact to the graph.
 
 `fol code build` treats it like a static library. The file is
 `.fol/install/lib/lib<name>.so`, next to any generated C headers and ABI
-manifests.
+manifests. With an ABI version it has the version in its name, and `lib<name>.so`
+leads to it.
 
 ```fol
 var sdk = graph.add_shared_lib({ name = "sdk", root = "src/sdk/lib.fol" });

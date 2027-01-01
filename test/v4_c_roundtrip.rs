@@ -340,3 +340,123 @@ fn the_measured_surface_matches_the_declared_export_surface() {
         );
     }
 }
+
+/// A FOL program finds an installed FOL library through `pkg-config`.
+#[test]
+fn a_fol_program_finds_a_fol_library_through_pkg_config() {
+    let Some((compiler, temp)) = require_or_skip() else {
+        fol_testkit::skip("no C toolchain for the round-trip lane");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_roundtrip_pkg_config");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    let edit = |path: &Path, from: &str, to: &str| {
+        let text = std::fs::read_to_string(path).expect("build.fol readable");
+        assert!(text.contains(from), "{from} is not in {}", path.display());
+        std::fs::write(path, text.replace(from, to)).expect("build.fol writable");
+    };
+
+    let library = fixture.path().join("library");
+    copy_tree(&repo_root().join("examples/v4_c_export_scalar"), &library);
+    edit(
+        &library.join("build.fol"),
+        "add_static_lib",
+        "add_shared_lib",
+    );
+    let (ok, text) = run_folc(&library, &compiler, &temp, &["code", "build"]);
+    assert!(ok, "the exporting library should build:\n{text}");
+    let libraries = library.join(".fol/install/lib");
+
+    let consumer = fixture.path().join("consumer");
+    copy_tree(&repo_root().join("examples/v4_c_roundtrip_fol"), &consumer);
+    let build = consumer.join("build.fol");
+    edit(
+        &build,
+        "graph.file_from_root(\"native/v4_c_export_scalar.h\")",
+        "found.header(\"v4_c_export_scalar.h\")",
+    );
+    edit(
+        &build,
+        "graph.file_from_root(\"native/libv4_c_export_scalar.a\")",
+        "found.library()",
+    );
+    edit(
+        &build,
+        "provider_kind = \"static\"",
+        "provider_kind = \"shared\"",
+    );
+    edit(
+        &build,
+        "    var header = ",
+        "    var found = graph.pkg_config(\"v4_c_export_scalar\");\n    var header = ",
+    );
+    let folc_with_library = |args: &[&str]| {
+        let mut command = Command::new(folc());
+        command
+            .current_dir(&consumer)
+            .env("FOL_INTEROP_GCC", &compiler)
+            .env("FOL_INTEROP_TEMP", &temp)
+            .env("PKG_CONFIG_PATH", libraries.join("pkgconfig"))
+            .env("LD_LIBRARY_PATH", &libraries)
+            .args(args);
+        if args[0] == "code" {
+            command.arg("--package-store-root").arg(store_root());
+        }
+        let output = command.output().expect("folc should run");
+        let text = [output.stdout, output.stderr].concat();
+        let text = strip_ansi(&String::from_utf8_lossy(&text));
+        assert!(output.status.success(), "{args:?}:\n{text}");
+        text
+    };
+    folc_with_library(&[
+        "tool",
+        "bind",
+        "c",
+        "--alias",
+        "folslice",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+    ]);
+    let text = folc_with_library(&["code", "run"]);
+    assert!(text.contains("add_i32(2, 3) = 5"), "{text}");
+}
+
+/// Records by address, optional values and records by value cross both ways.
+#[test]
+fn a_fol_program_lends_its_values_to_a_fol_library() {
+    let Some((compiler, temp)) = require_or_skip() else {
+        fol_testkit::skip("no C toolchain for the round-trip lane");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_roundtrip_values");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    let run = |root: &Path, args: &[&str]| {
+        let (ok, text) = run_folc(root, &compiler, &temp, args);
+        assert!(ok, "{args:?}:\n{text}");
+        text
+    };
+    let library = fixture.path().join("library");
+    copy_tree(&repo_root().join("examples/v4_c_export_values"), &library);
+    run(&library, &["code", "build"]);
+
+    let consumer = fixture.path().join("consumer");
+    let native = consumer.join("native");
+    copy_tree(
+        &repo_root().join("examples/v4_c_roundtrip_values"),
+        &consumer,
+    );
+    std::fs::create_dir_all(&native).expect("native directory");
+    for (from, name) in [
+        ("include", "v4_c_export_values.h"),
+        ("lib", "libv4_c_export_values.a"),
+    ] {
+        let installed = library.join(".fol/install").join(from).join(name);
+        std::fs::copy(installed, native.join(name)).expect("copy the installed artifact");
+    }
+    let target = ["--target", "x86_64-unknown-linux-gnu"];
+    let bind = ["tool", "bind", "c", "--alias", "values"];
+    run(&consumer, &[&bind[..], &target[..]].concat());
+    let text = run(&consumer, &["code", "run"]);
+    let expected = "distance 25.0\nstatus 0, x 5.0\ngiven 4\nmissing 7\nstatus 0, y 2.5\n";
+    assert!(text.contains(expected), "{text}");
+}

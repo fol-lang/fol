@@ -177,7 +177,7 @@ pub struct BackendConfig {
     ///
     /// Absent when the artifact declares none, which is the common case: a
     /// library is not a C surface until an allowlist names what crosses.
-    pub abi_exports: Option<AbiExportRequestSet>,
+    pub abi_exports: Option<fol_lower::abi::ExportSet>,
     /// C sanitizer runtimes linked into an executable or shared library.
     /// Sorted and without repeats; empty links none.
     pub sanitizers: Vec<BackendSanitizer>,
@@ -542,12 +542,4 @@ mod product_kind_config_tests {
             BackendProductKind::Executable
         );
     }
-}
-
-/// What a build artifact declared about its C surface.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AbiExportRequestSet {
-    pub major: u32,
-    pub minor: u32,
-    pub exports: Vec<fol_lower::abi::AbiExportRequest>,
 }

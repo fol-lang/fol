@@ -38,7 +38,19 @@ fn scalar(random: &mut Random, kind: u64) -> (&'static str, u64, bool, String) {
     match kind {
         0 => ("signed char", 1, false, number.to_string()),
         1 => ("unsigned short", 2, false, (number * 500).to_string()),
-        2 => ("int", 4, false, (number * 1_000_003).to_string()),
+        2 => {
+            let number = number * 1_000_003;
+            match random.below(3) {
+                0 => ("int", 4, false, number.to_string()),
+                1 => ("int", 4, false, format!("-{number}")),
+                _ => (
+                    "unsigned int",
+                    4,
+                    false,
+                    format!("{}u", number + 3_000_000_000),
+                ),
+            }
+        }
         3 => (
             "long long",
             8,
@@ -181,8 +193,8 @@ fn write_case(index: usize, random: &mut Random) -> Case {
     }
     let _ = write!(
         c,
-        "{returned} callee_{index}({declared}) {{ if (!({})) fail({index}, \"arguments to C\");{answer} }}\n\
-         {returned} entry_{index}({declared});\nvoid call_{index}(void);\n",
+        "{returned} CROSSING callee_{index}({declared}) {{ if (!({})) fail({index}, \"arguments to C\");{answer} }}\n\
+         {returned} CROSSING entry_{index}({declared});\nvoid call_{index}(void);\n",
         arrived.join(" && ")
     );
     let checks = format!(
@@ -330,75 +342,122 @@ fn random_signatures_cross_both_ways_on_riscv64() {
     cross_both_ways(spec, fol_testkit::riscv64_c_compiler(), "qemu-riscv64");
 }
 
+/// The compiler for this computer also knows the convention of Windows, so the
+/// adapters for that run here.
+#[test]
+fn random_signatures_cross_both_ways_on_windows() {
+    use crate::direct::x86_64::win64;
+
+    let Some(compiler) = fol_testkit::interop_gcc() else {
+        fol_testkit::skip("no C compiler with the convention of Windows");
+        return;
+    };
+    let cases = write_cases();
+    let mut assembly = format!("{HEAD}fn[naked] __fol_win_ready_stack() {{\n    ret\n}}\n");
+    for (index, case) in cases.iter().enumerate() {
+        let mut functions = String::new();
+        write_functions(&mut functions, index, ".c_call", &case.shape);
+        let call = format!("call @callee_{index}\n");
+        let adapted = format!("lea rax, [rip + @callee_{index}]\n    call @to_c_{index}\n");
+        assembly.push_str(&functions.replace(&call, &adapted));
+        assembly.push_str(&win64::call_adapter(&format!("to_c_{index}"), &case.shape));
+        assembly.push_str(&win64::entry_adapter(
+            &format!("entry_{index}"),
+            &case.shape,
+        ));
+    }
+    let c = write_program(&cases, "__attribute__((ms_abi))");
+    let c = c.replace(" entry_", &format!(" {}entry_", win64::ENTRY));
+    let fixture = fol_testkit::TempFixture::new("boundary_windows");
+    let module = asma::syntax::parse_module(&assembly).unwrap();
+    let spec = TargetSpec::X86_64_LINUX_ELF;
+    check(fixture.path(), &compiler, &c, &module, spec, None);
+}
+
+const HEAD: &str = ".arch x86_64\n.abi naked\n.section .text, align=16\n\
+     fn use_stack() {\n    push rbx\n    push r12\n    pop r12\n    pop rbx\n    ret\n}\n";
+
+fn write_cases() -> Vec<Case> {
+    let mut random = Random(20_261_223);
+    let cases = (0..SIGNATURES).map(|index| write_case(index, &mut random));
+    cases.collect()
+}
+
+/// The C side, whose functions on the boundary have an attribute.
+fn write_program(cases: &[Case], attribute: &str) -> String {
+    let mut c = format!(
+        "#include <stdio.h>\n#define CROSSING {attribute}\nstatic int failures;\n\
+         static void fail(int index, const char *what) {{ failures++; printf(\"%d: %s\\n\", index, what); }}\n",
+    );
+    for case in cases {
+        c.push_str(&case.c);
+    }
+    c.push_str("int main(void) {\n");
+    for case in cases {
+        c.push_str(&case.checks);
+    }
+    c.push_str("  return failures != 0;\n}\n");
+    c
+}
+
+/// Builds both sides into a program and runs it.
+fn check(
+    directory: &std::path::Path,
+    compiler: &str,
+    c: &str,
+    module: &asma::ir::Module,
+    spec: TargetSpec,
+    emulator: Option<&str>,
+) {
+    std::fs::create_dir_all(directory).unwrap();
+    let [source, object, program] =
+        ["cases.c", "cases.o", "cases"].map(|name| directory.join(name));
+    std::fs::write(&source, c).unwrap();
+    let mut assembled = asma::assemble_module(module).unwrap();
+    let bytes = crate::direct::translate::emit(&mut assembled, spec).unwrap();
+    std::fs::write(&object, bytes).unwrap();
+    let built = Command::new(compiler)
+        .args(["-O2", "-w", "-no-pie", "-o"])
+        .args([&program, &source, &object])
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&built.stderr);
+    assert!(built.status.success(), "{error}");
+    let mut command = Command::new(emulator.unwrap_or(program.to_str().unwrap()));
+    if emulator.is_some() {
+        command.arg(&program);
+    }
+    let run = command.output().unwrap();
+    let text = String::from_utf8_lossy(&run.stdout);
+    assert!(run.status.success(), "{compiler}: {:?}\n{text}", run.status);
+}
+
 fn cross_both_ways(spec: TargetSpec, compiler: Option<String>, emulator: &str) {
     let (Some(host), Some(target)) = (fol_testkit::interop_gcc(), compiler) else {
         fol_testkit::skip("no C compilers for both processors");
         return;
     };
-    let mut random = Random(20_261_223);
-    let cases: Vec<Case> = (0..SIGNATURES)
-        .map(|index| write_case(index, &mut random))
-        .collect();
-    let mut c = String::from(
-        "#include <stdio.h>\nstatic int failures;\n\
-         static void fail(int index, const char *what) { failures++; printf(\"%d: %s\\n\", index, what); }\n",
-    );
-    let mut assembly = String::from(
-        ".arch x86_64\n.abi naked\n.section .text, align=16\n\
-         fn use_stack() {\n    push rbx\n    push r12\n    pop r12\n    pop rbx\n    ret\n}\n",
-    );
+    let cases = write_cases();
+    let mut assembly = String::from(HEAD);
     let mut boundary = CBoundary::default();
     for (index, case) in cases.iter().enumerate() {
-        c.push_str(&case.c);
         let mark = boundary.mark_call(case.shape.clone());
         write_functions(&mut assembly, index, &mark, &case.shape);
         boundary.add_entry(format!("call_{index}"), CShape::registers(), true);
         boundary.add_entry(format!("entry_{index}"), case.shape.clone(), true);
     }
-    c.push_str("int main(void) {\n");
-    for case in &cases {
-        c.push_str(&case.checks);
-    }
-    c.push_str("  return failures != 0;\n}\n");
-
+    let c = write_program(&cases, "");
     let fixture = fol_testkit::TempFixture::new(&format!("boundary_{emulator}"));
-    std::fs::create_dir_all(fixture.path()).unwrap();
-    let source = fixture.path().join("cases.c");
-    std::fs::write(&source, c).unwrap();
     let module = asma::syntax::parse_module(&assembly).unwrap();
     let translated = translate(&module, spec.arch, Ordering::Symbols, &boundary).unwrap();
-    for (compiler, module, spec, runner) in [
-        (&host, &module, TargetSpec::X86_64_LINUX_ELF, None),
-        (&target, &translated, spec, Some(emulator)),
-    ] {
-        let object = fixture.path().join("cases.o");
-        let mut assembled = asma::assemble_module(module).unwrap();
-        std::fs::write(
-            &object,
-            crate::direct::translate::emit(&mut assembled, spec).unwrap(),
-        )
-        .unwrap();
-        let program = fixture.path().join("cases");
-        let built = Command::new(compiler)
-            .args(["-O2", "-w", "-no-pie", "-o"])
-            .args([&program, &source, &object])
-            .output()
-            .unwrap();
-        assert!(
-            built.status.success(),
-            "{}",
-            String::from_utf8_lossy(&built.stderr)
-        );
-        let mut command = Command::new(runner.unwrap_or(program.to_str().unwrap()));
-        if runner.is_some() {
-            command.arg(&program);
-        }
-        let run = command.output().unwrap();
-        assert!(
-            run.status.success(),
-            "{compiler}: {:?}\n{}",
-            run.status,
-            String::from_utf8_lossy(&run.stdout)
-        );
-    }
+    let own = TargetSpec::X86_64_LINUX_ELF;
+    check(fixture.path(), &host, &c, &module, own, None);
+    check(
+        fixture.path(),
+        &target,
+        &c,
+        &translated,
+        spec,
+        Some(emulator),
+    );
 }

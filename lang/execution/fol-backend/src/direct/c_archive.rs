@@ -113,9 +113,7 @@ pub(crate) fn emit_c_archive(
     let surface = crate::abi::surface::resolve_surface(
         session,
         &plan.name,
-        request.major,
-        request.minor,
-        &request.exports,
+        request,
         config.machine_target.clone(),
     )?;
     let eligible = super::eligibility::check_c_archive_eligibility(session, config, &surface)

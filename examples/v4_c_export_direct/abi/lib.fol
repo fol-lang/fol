@@ -1,0 +1,104 @@
+// A plugin for a C host. The host has fixed each signature, so a routine returns
+// its result itself and has no status.
+
+typ[exp] Config: rec = {
+    var rate: i32;
+    var gain: f32;
+};
+
+typ[exp] Point: rec = {
+    var x: f64;
+    var y: f64;
+};
+
+typ[exp] Tagged: rec = {
+    var id: i64;
+    var weight: f64;
+};
+
+typ[exp] Matrix: rec = {
+    var cells: arr[i64, 6];
+};
+
+typ[exp] Voice: rec = {
+    var name: str;
+    var steps: i32;
+};
+
+fun[exp] init(config[bor]: Config): i32 = {
+    if (config.rate < 1) { return -1; }
+    return config.rate;
+};
+
+fun[exp] quieter(sample: f32): f32 = {
+    return sample * 0.5;
+};
+
+fun[exp] middle(from: Point, to: Point): Point = {
+    return { x = (from.x + to.x) * 0.5, y = (from.y + to.y) * 0.5 };
+};
+
+fun[exp] tagged(id: i64, weight: f64): Tagged = {
+    return { id = id, weight = weight };
+};
+
+// Too big for registers, so C brings the memory, and one argument moves on.
+fun[exp] matrix(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64): Matrix = {
+    return { cells = { a, b, c, d, e, f } };
+};
+
+fun[exp] lowest(): i8 = {
+    return -128;
+};
+
+fun[exp] highest(): u16 = {
+    return 65535;
+};
+
+fun[exp] ready(rate: i32): bol = {
+    return rate > 0;
+};
+
+fun[exp] half(value: i32): opt[i32] = {
+    if (value % 2 == 1) { return nil; }
+    return value / 2;
+};
+
+con VOICE_LABEL: str = "fol voice";
+
+fun[exp] title(): str = {
+    return VOICE_LABEL;
+};
+
+pro[exp] nudge(point[mut, bor]: Point): non = {
+    point.x = point.x + 1.0;
+    return;
+};
+
+pro[exp] sum(count: i32, next: { fun (index: i32): i32 }): i32 = {
+    var[mut] total: i32 = 0;
+    var[mut] index: i32 = 0;
+    while (index < count) {
+        total = total + next(index);
+        index = index + 1;
+    }
+    return total;
+};
+
+fun[exp] voice_open(name: str): opt[Voice] = {
+    if (.len(name) == 0) { return nil; }
+    return { name = name, steps = 0 };
+};
+
+pro[exp] voice_step(voice[mut, bor]: Voice): i32 = {
+    voice.steps = voice.steps + 1;
+    return voice.steps;
+};
+
+pro[exp] voice_close(voice: Voice): non = {
+    return;
+};
+
+fun[exp] ratio(value: i32, divisor: i32): i32 = {
+    return value / divisor;
+};

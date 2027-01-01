@@ -1,0 +1,22 @@
+pro[] build(): non = {
+    var build = .build();
+    build.meta({
+        name = "v4_c_export_module", version = "0.1.0", kind = "lib",
+        description = "a whole folder of routines offered to C",
+        license = "MIT",
+    });
+    var graph = build.graph();
+    var lib = graph.add_static_lib({
+        name = "v4_c_export_module", root = "abi/lib.fol", fol_model = "memo",
+        target = graph.standard_target(), optimize = graph.standard_optimize(),
+    });
+    lib.set_abi_version({ major = 1, minor = 0 });
+    lib.add_abi_handles({
+        Tally = { type = "Tally", destroy = "tally_free" },
+        Ledger = { type = "Ledger", destroy = "ledger_free" },
+    });
+    lib.export_abi_module({ prefix = "fol_mod_", exclude = { "internal_total" } });
+    lib.add_abi_export({ routine = "version", symbol = "fol_module_version" });
+    graph.install(lib);
+    return;
+};

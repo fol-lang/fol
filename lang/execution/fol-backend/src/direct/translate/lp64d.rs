@@ -65,6 +65,16 @@ fn in_registers(value: &CValue, free: &mut Allocator) -> Option<Vec<Piece>> {
     Some(pieces)
 }
 
+/// How many bytes of a word of a value count. C wants a small integer with its
+/// sign in the whole register, and it comes with that in the lower half.
+fn word_bytes(value: &CValue) -> u64 {
+    if value.aggregate || value.size > 4 {
+        8
+    } else {
+        4
+    }
+}
+
 fn lp64d(shape: &CShape) -> Convention {
     let mut free = Allocator::new(8);
     let result = match &shape.result {
@@ -75,7 +85,7 @@ fn lp64d(shape: &CShape) -> Convention {
                 let word = |at: u64| Piece {
                     place: free.next_general(),
                     offset: at * 8,
-                    bytes: 8,
+                    bytes: word_bytes(value),
                 };
                 (0..value.words()).map(word).collect()
             };
@@ -104,7 +114,7 @@ fn lp64d(shape: &CShape) -> Convention {
         let word = |at: u64| Piece {
             place: next(&mut free),
             offset: at * 8,
-            bytes: 8,
+            bytes: word_bytes(value),
         };
         Passing::Pieces((0..value.words()).map(word).collect())
     });
@@ -207,7 +217,8 @@ fn pass(out: &mut String, piece: Piece, image: u64) {
             access(out, word, &format!("f{}", VECTOR + id), "sp", at);
         }
         Place::Stack(to) => {
-            access(out, "ld", "t0", "sp", at);
+            let word = if piece.bytes == 4 { "lw" } else { "ld" };
+            access(out, word, "t0", "sp", at);
             access(out, "sd", "t0", "sp", to);
         }
     }

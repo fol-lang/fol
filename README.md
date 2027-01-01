@@ -25,7 +25,7 @@ always type `fol`; it forwards `code`/`work`/`pack`/`tool` commands to the
 right engine and handles `fol self …` itself.
 
 ```console
-$ VERSION=0.10.1  # newest tag at https://github.com/fol-lang/fol/releases
+$ VERSION=0.11.0  # newest tag at https://github.com/fol-lang/fol/releases
 $ curl -fL -o ~/.local/bin/fol \
     "https://github.com/fol-lang/fol/releases/download/v$VERSION/fol-v$VERSION-x86_64-linux"
 $ chmod +x ~/.local/bin/fol
@@ -44,7 +44,7 @@ instructions.
 
 ```
 $FOL_HOME/
-├── toolchains/v0.10.1/{folc, std/}  ← immutable, self-contained units
+├── toolchains/v0.11.0/{folc, std/}  ← immutable, self-contained units
 ├── toolchains/dev.toml              ← a linked source checkout
 ├── pkg/                             ← shared package store (read-only to builds)
 └── config                           ← default toolchain
@@ -116,7 +116,7 @@ devShells.default  the contributor shell: rustc, tree-sitter, gcc, clang, musl
 devShells.release  the musl static-release shell
 ```
 
-Linux only (`x86_64-linux`, `aarch64-linux`).
+The compiler runs on Linux, on x86-64 (`x86_64-linux`) and ARM64 (`aarch64-linux`).
 
 #### What the derivation contains
 
@@ -152,7 +152,7 @@ Selection order is `+<toolchain>` argument → `FOL_TOOLCHAIN` env → the
 is exactly one. A pinned version that is not installed
 is **fetched automatically** from the GitHub release
 (`fol-compiler-and-lib-v<version>-<target>.tar.gz`, containing exactly
-`folc` + `std/`; Linux-only: `x86_64-linux`, `aarch64-linux`).
+`folc` + `std/`; for Linux on x86-64 and ARM64).
 Downloads are checksum-verified against the release's `SHA256SUMS-<target>`
 before they are unpacked, and installs are atomic:
 

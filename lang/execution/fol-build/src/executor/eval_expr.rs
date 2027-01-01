@@ -43,6 +43,10 @@ impl BuildBodyExecutor {
                         AstNode::Literal(Literal::String(s)) => {
                             result.push(ExecValue::Str(s.clone()));
                         }
+                        // Text of one letter arrives as a character.
+                        AstNode::Literal(Literal::Character(c)) => {
+                            result.push(ExecValue::Str(c.to_string()));
+                        }
                         AstNode::Literal(Literal::Boolean(b)) => {
                             result.push(ExecValue::Bool(*b));
                         }

@@ -11,7 +11,9 @@
 //! ABI break. `interface_fingerprint` covers only public target ABI facts;
 //! `build_fingerprint` covers toolchain, profile, and native inputs.
 
-use crate::interface::{AbiErrorContract, AbiFacing, ForeignRoutine, ResolvedAbiSurface};
+use crate::interface::{
+    AbiErrorContract, AbiFacing, AbiResultPlace, ForeignRoutine, ResolvedAbiSurface,
+};
 use crate::json::{JsonError, JsonValue};
 use crate::types::{AbiScalar, AbiType, AbiTypeId, AbiTypeTable};
 
@@ -127,7 +129,13 @@ fn render_type(id: AbiTypeId, ty: &AbiType) -> String {
             fields.push(("tag".to_string(), quoted(tag.as_str())));
             fields.push(("variants".to_string(), format!("[{rendered}]")));
         }
-        AbiType::BorrowedString => {}
+        AbiType::BorrowedString | AbiType::OwnedString => {}
+        AbiType::Optional { value } => {
+            fields.push(("value".to_string(), value.0.to_string()));
+        }
+        AbiType::OwnedSlice { element } => {
+            fields.push(("element".to_string(), element.0.to_string()));
+        }
         AbiType::BorrowedSlice {
             element,
             mutability,
@@ -239,9 +247,14 @@ fn render_routine(routine: &ForeignRoutine) -> String {
         ),
         None => "null".to_string(),
     };
+    // Only a place that is not the usual one is written.
+    let place = match routine.result_place {
+        AbiResultPlace::OutPointer => String::new(),
+        other => format!(",\"result_place\":{}", quoted(other.as_str())),
+    };
     format!(
         "{{\"convention\":{},\"error\":{error},\"facing\":{},\"fol_path\":{},\
-         \"handle\":{handle},\"parameters\":[{parameters}],\"result\":{},\"symbol\":{}}}",
+         \"handle\":{handle},\"parameters\":[{parameters}],\"result\":{}{place},\"symbol\":{}}}",
         quoted(routine.convention.as_str()),
         quoted(facing),
         quoted(&routine.fol_path),
@@ -272,8 +285,44 @@ pub fn canonical_interface_json(surface: &ResolvedAbiSurface) -> String {
         .collect::<Vec<_>>()
         .join(",");
 
+    let mut releases: Vec<&crate::interface::AbiRelease> =
+        surface.interface.releases.iter().collect();
+    releases.sort_by(|left, right| left.symbol.cmp(&right.symbol));
+    let releases: Vec<String> = releases
+        .into_iter()
+        .map(|one| {
+            format!(
+                "{{\"symbol\":{},\"type\":{}}}",
+                quoted(&one.symbol),
+                one.type_id.0
+            )
+        })
+        .collect();
+    let releases = match releases.is_empty() {
+        true => String::new(),
+        false => format!("\"releases\":[{}],", releases.join(",")),
+    };
+    let mut constants: Vec<&crate::interface::AbiConstant> =
+        surface.interface.constants.iter().collect();
+    constants.sort_by(|left, right| left.name.cmp(&right.name));
+    let constants: Vec<String> = constants
+        .into_iter()
+        .map(|one| {
+            format!(
+                "{{\"name\":{},\"type\":{},\"value\":{}}}",
+                quoted(&one.name),
+                one.type_id.0,
+                quoted(&one.value)
+            )
+        })
+        .collect();
+    let constants = match constants.is_empty() {
+        true => String::new(),
+        false => format!("\"constants\":[{}],", constants.join(",")),
+    };
+
     format!(
-        "{{\"abi\":{{\"major\":{},\"minor\":{}}},\"artifact\":{},\"routines\":[{routines}],\
+        "{{\"abi\":{{\"major\":{},\"minor\":{}}},\"artifact\":{},{constants}{releases}\"routines\":[{routines}],\
          \"schema\":{},\"schema_version\":{MANIFEST_SCHEMA_VERSION},\"target\":{},\
          \"types\":[{types}]}}",
         surface.major,
@@ -593,6 +642,27 @@ fn read_surface(value: &JsonValue) -> Result<ResolvedAbiSurface, ManifestError> 
         routines.push(read_routine(entry, &types)?);
     }
 
+    let mut releases = Vec::new();
+    if value.field("releases").is_ok() {
+        for entry in value.array_field("releases")? {
+            let symbol = entry.string_field("symbol")?.to_string();
+            let type_id = read_referenced_type(entry.integer_field("type")?, &types, &symbol)?;
+            releases.push(crate::interface::AbiRelease { symbol, type_id });
+        }
+    }
+    let mut constants = Vec::new();
+    if value.field("constants").is_ok() {
+        for entry in value.array_field("constants")? {
+            let name = entry.string_field("name")?.to_string();
+            let type_id = read_referenced_type(entry.integer_field("type")?, &types, &name)?;
+            let value = entry.string_field("value")?.to_string();
+            constants.push(crate::interface::AbiConstant {
+                name,
+                type_id,
+                value,
+            });
+        }
+    }
     let abi = value.field("abi")?;
     let major = u32::try_from(abi.integer_field("major")?).map_err(|_| {
         ManifestError::Json(JsonError::WrongType {
@@ -614,6 +684,8 @@ fn read_surface(value: &JsonValue) -> Result<ResolvedAbiSurface, ManifestError> 
             target,
             types,
             routines,
+            releases,
+            constants,
         },
     })
 }
@@ -718,6 +790,13 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ManifestError> {
                     expected: "an element count",
                 })
             })?,
+        },
+        "owned-string" => AbiType::OwnedString,
+        "optional" => AbiType::Optional {
+            value: read_type_index(entry.integer_field("value")?)?,
+        },
+        "owned-slice" => AbiType::OwnedSlice {
+            element: read_type_index(entry.integer_field("element")?)?,
         },
         "borrowed-slice" => AbiType::BorrowedSlice {
             element: read_type_index(entry.integer_field("element")?)?,
@@ -826,10 +905,11 @@ fn read_routine(entry: &JsonValue, types: &AbiTypeTable) -> Result<ForeignRoutin
                 "in" => crate::interface::AbiDirection::In,
                 "out" => crate::interface::AbiDirection::Out,
                 "inout" => crate::interface::AbiDirection::InOut,
+                "take" => crate::interface::AbiDirection::Take,
                 _ => {
                     return Err(ManifestError::Json(JsonError::WrongType {
                         field: "direction".to_string(),
-                        expected: "\"in\", \"out\", or \"inout\"",
+                        expected: "\"in\", \"out\", \"inout\", or \"take\"",
                     }))
                 }
             },
@@ -869,6 +949,14 @@ fn read_routine(entry: &JsonValue, types: &AbiTypeTable) -> Result<ForeignRoutin
             }
         },
         result: read_referenced_type(entry.integer_field("result")?, types, &symbol)?,
+        result_place: match entry.string_field("result_place") {
+            Ok(place) => AbiResultPlace::from_keyword(place).ok_or_else(|| {
+                ManifestError::UnknownConvention {
+                    convention: place.to_string(),
+                }
+            })?,
+            Err(_) => AbiResultPlace::OutPointer,
+        },
         error: match entry.field("error")? {
             JsonValue::Null => AbiErrorContract::Infallible,
             JsonValue::Integer(raw) => AbiErrorContract::Recoverable {
@@ -998,6 +1086,31 @@ pub fn compare_surfaces(
             return AbiCompatibility::Breaking;
         }
     }
+    for existing in &baseline.interface.releases {
+        let mut now = candidate.interface.releases.iter();
+        let kept = now
+            .find(|one| one.symbol == existing.symbol)
+            .is_some_and(|one| {
+                expand_type(one.type_id, &candidate.interface.types)
+                    == expand_type(existing.type_id, &baseline.interface.types)
+            });
+        if !kept {
+            return AbiCompatibility::Breaking;
+        }
+    }
+    // A new value is a minor change, as a version number has one each time.
+    for existing in &baseline.interface.constants {
+        let mut now = candidate.interface.constants.iter();
+        let kept = now
+            .find(|one| one.name == existing.name)
+            .is_some_and(|one| {
+                expand_type(one.type_id, &candidate.interface.types)
+                    == expand_type(existing.type_id, &baseline.interface.types)
+            });
+        if !kept {
+            return AbiCompatibility::Breaking;
+        }
+    }
     AbiCompatibility::MinorCompatible
 }
 
@@ -1019,6 +1132,8 @@ fn render_routine_with_types(routine: &ForeignRoutine, table: &AbiTypeTable) -> 
     }
     rendered.push('|');
     rendered.push_str(&expand_type(routine.result, table));
+    rendered.push('@');
+    rendered.push_str(routine.result_place.as_str());
     rendered.push('|');
     match &routine.error {
         AbiErrorContract::Infallible => rendered.push_str("infallible"),
@@ -1105,6 +1220,13 @@ fn expand_type_inner(
                 .join(",")
         ),
         AbiType::BorrowedString => "str".to_string(),
+        AbiType::OwnedString => "owned str".to_string(),
+        AbiType::Optional { value } => {
+            format!("optional({})", expand_type_inner(*value, table, visiting))
+        }
+        AbiType::OwnedSlice { element } => {
+            format!("owned({})", expand_type_inner(*element, table, visiting))
+        }
         AbiType::BorrowedSlice {
             element,
             mutability,
@@ -1188,6 +1310,8 @@ mod tests {
             major: 1,
             minor: 2,
             interface: ForeignInterface {
+                releases: Vec::new(),
+                constants: Vec::new(),
                 target: fol_types::ResolvedTarget::resolve("x86_64-linux-gnu").expect("target"),
                 types,
                 routines: vec![ForeignRoutine {
@@ -1208,6 +1332,7 @@ mod tests {
                         },
                     ],
                     result: void_id,
+                    result_place: AbiResultPlace::OutPointer,
                     error: AbiErrorContract::Infallible,
                     handle: None,
                     selection: ExportSelection {

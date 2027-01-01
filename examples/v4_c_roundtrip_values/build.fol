@@ -1,0 +1,36 @@
+pro[] build(): non = {
+    var build = .build();
+    build.meta({
+        name = "v4_c_roundtrip_values", version = "0.1.0", kind = "exe",
+        description = "FOL lends values by address to an installed FOL library",
+        license = "MIT",
+    });
+    build.add_dep({ alias = "std", source = "internal", target = "standard" });
+    var graph = build.graph();
+    var app = graph.add_exe({
+        name = "v4_c_roundtrip_values", root = "src/main.fol", fol_model = "memo",
+    });
+    app.add_c_import({
+        alias = "values",
+        header = graph.file_from_root("native/v4_c_export_values.h"),
+        provider = graph.file_from_root("native/libv4_c_export_values.a"),
+        provider_kind = "static",
+        routines = {
+            val_distance = {
+                fol_name = "distance", error = "status", status_ok = { 0 }, status_error = { 1 }, out = "out_result",
+            },
+            val_advance = {
+                fol_name = "advance", error = "infallible",
+            },
+            val_or_else = {
+                fol_name = "or_else", error = "status", status_ok = { 0 }, status_error = { 1 }, out = "out_result",
+            },
+            val_body_at = {
+                fol_name = "body_at", error = "infallible",
+            },
+        },
+    });
+    graph.install(app);
+    graph.add_run(app);
+    return;
+};

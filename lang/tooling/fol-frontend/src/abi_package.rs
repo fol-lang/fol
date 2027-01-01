@@ -59,6 +59,20 @@ pub fn abi_package_command(
     // command's own idea of what was built.
     let manifest_path = sole_manifest(&prefix)?;
     let manifest = read_manifest(&manifest_path)?;
+    // On Windows the library itself lies among the programs.
+    let surface = &manifest.surface;
+    if surface.interface.target.os() == fol_types::TargetOs::Windows {
+        let name = surface
+            .interface
+            .target
+            .shared_library_file_name(&surface.artifact);
+        let library = Path::new("bin").join(name);
+        if !prefix.join(&library).is_file() {
+            return Err(invalid(format!("{} is missing", library.display())));
+        }
+        files.push(library);
+        files.sort();
+    }
 
     let license = command
         .license
@@ -147,6 +161,14 @@ fn stage(
                 failed(format!("could not stage {}: {error}", relative.display()))
             })?;
         }
+        // A name that leads to another file of its directory stays one.
+        #[cfg(unix)]
+        if let Some(target) = sibling_link(&source) {
+            std::os::unix::fs::symlink(target, &destination).map_err(|error| {
+                failed(format!("could not stage {}: {error}", relative.display()))
+            })?;
+            continue;
+        }
         std::fs::copy(&canonical_source, &destination)
             .map_err(|error| failed(format!("could not stage {}: {error}", relative.display())))?;
     }
@@ -203,6 +225,15 @@ fn stage(
         report,
         _fixture: fixture,
     })
+}
+
+/// What a link names, when that is a file beside it.
+#[cfg(unix)]
+fn sibling_link(path: &Path) -> Option<PathBuf> {
+    let target = std::fs::read_link(path).ok()?;
+    let mut parts = target.components();
+    let is_name = matches!(parts.next(), Some(std::path::Component::Normal(_)));
+    (is_name && parts.next().is_none()).then_some(target)
 }
 
 fn provenance_document(manifest: &fol_abi::AbiManifest, files: usize) -> String {

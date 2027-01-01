@@ -13,10 +13,6 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 /* Every exported FOL routine returns this. Ordinary results travel through out
  * parameters, so an infallible-looking function still has a panic and
  * validation channel. */
@@ -33,15 +29,12 @@ typedef uint32_t fol_char_t;
 #define FOL_STATUS_INVALID_ARGUMENT (-1)
 #define FOL_STATUS_PANIC            (-2)
 #define FOL_STATUS_INTERNAL         (-3)
+#define FOL_STATUS_BUFFER_TOO_SMALL (-4)
 
 /* On any failure the success out values are left uninitialized. The caller
  * must not read or free them. On FOL_STATUS_REPORT, and only then, the typed
  * error out parameter is initialized. */
 
 fol_status_t fol_demo_add(int64_t a, int64_t b, int64_t *out_result);
-
-#ifdef __cplusplus
-} /* extern "C" */
-#endif
 
 #endif /* FOL_DEMO_H */

@@ -209,3 +209,34 @@ fn[naked] thread_ended() -> void {
     add rsp, 40
     ret
 }
+
+// Runs a routine once among all threads: 0 before, 1 while it runs, 2 after.
+.export fn pthread_once(once: ptr, routine: ptr) -> i32 {
+    push rbx
+    push r12
+    sub rsp, 40
+    mov rbx, rdi
+    mov r12, rsi
+.look:
+    mov eax, dword ptr [rbx]
+    cmp eax, 2
+    je .done
+    test eax, eax
+    jnz .wait
+    mov ecx, 1
+    lock cmpxchg [rbx], ecx
+    jne .look
+    call r12
+    mov dword ptr [rbx], 2
+    jmp .done
+.wait:
+    mov ecx, 1
+    call [rip + @__imp_Sleep]
+    jmp .look
+.done:
+    xor eax, eax
+    add rsp, 40
+    pop r12
+    pop rbx
+    ret
+}
