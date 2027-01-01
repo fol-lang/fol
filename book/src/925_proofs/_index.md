@@ -725,13 +725,17 @@ earlier calls says about their results, and the proof of the caller where that
 proof applies the contract. A condition counts only while its value stays the
 same: a store to the variable, or a mutable loan of it, between the condition and
 the call ends it. It also counts only if it is about whole numbers, `bol` values
-or arguments of the call. A call that is shown only with the help of `thm[axm]`
-is accepted, but keeps its checks in a release build. The contract holds for
-calls with `| async` as well. A routine with a `req` cannot be stored in a
-variable, passed as an argument or called in a `log` clause, since nothing could
-check those calls: use a routine without one, which calls it once the `req`
-holds. A build checks the calls in its own package, not those inside of its
-dependencies.
+or arguments of the call. A record counts when the call before it, a copy or its
+own literal says what its fields are; a record from a routine without an `ens` is
+not known to keep the invariant of its type. A call that is shown only with the
+help of `thm[axm]` is accepted, but keeps its checks in a release build. The
+contract holds for calls with `| async` as well. A routine with a `req` cannot be
+stored in a variable, passed as an argument, called in a `log` clause or finalize
+the values of a container, since nothing could check those calls: use a routine
+without one, which calls it once the `req` holds. A build checks the calls in its
+own package, not those inside of its dependencies. Calls of `std` are checked as
+well. Its contracts are proved with FOL itself, so a program takes them as they
+are stated, and the routines of `std` keep their checks.
 A proof names a routine by its path. Two files of a package may each have a hidden
 routine of the same name, but then neither can be proved or have a contract.
 On release builds (`--release` or `--optimize release-*`), `fol code build`
@@ -750,8 +754,8 @@ reason beside the instruction, as `unchecked by theorem app::safe_bump_total`.
 Standard library modules (`std::math`, `std::chars`, `std::grid`, `std::strn`,
 `std::fmt`, `std::heap`, `std::vecs`, `std::iter`, `std::path`, `std::codec`)
 ship kernel-checked exported theorems
-that downstream proofs can reuse directly, while proof-free packages skip
-imported standard library proofs with zero compile-time overhead.
+that downstream proofs can reuse directly, while packages without proofs skip
+imported standard library proofs.
 
 | Code | Meaning |
 |---|---|

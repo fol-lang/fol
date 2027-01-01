@@ -398,3 +398,59 @@ fn files_under(folder: &Path, files: &mut Vec<PathBuf>) {
         }
     }
 }
+
+#[test]
+fn calls_of_the_standard_library_keep_its_contracts() {
+    let build = BUILD.replace(
+        "source = \"loc\", target = \"deps/kit\"",
+        "source = \"internal\", target = \"standard\"",
+    );
+    for (body, is_kept) in [
+        ("return kit::math::align_down(-5, 4);", false),
+        ("return kit::math::align_down(5, 4);", true),
+        (
+            "var f: {fun (x, y: int): int} = kit::math::align_down; return f(5, 4);",
+            false,
+        ),
+        ("return kit::math::rat_new(3, -2).den;", false),
+        ("return kit::math::clamp_int(5, 1, 3);", true),
+    ] {
+        let fixture = TempFixture::new("fol-std-contracts");
+        let main = format!("use kit: pkg = {{\"kit\"}};\npro[] main(): int = {{ {body} }};\n");
+        std::fs::create_dir_all(fixture.join("src")).unwrap();
+        std::fs::write(fixture.join("build.fol"), &build).unwrap();
+        std::fs::write(fixture.join("src/main.fol"), main).unwrap();
+        let (ok, text) = folc(fixture.path(), &["check"]);
+        assert_eq!(ok, is_kept, "{body}\n{text}");
+        assert!(ok || text.contains("V1008"), "{body}\n{text}");
+    }
+}
+
+#[test]
+fn a_package_named_std_is_checked_like_any_other() {
+    const SUM: &str = "fun[exp] sum(s: int): int = { return 5; };\n";
+    let call = MAIN.replace("return 0", "return own::big(9999)");
+    for (kit, main, code) in [
+        (
+            "thm[exp] wrong: sum(3) == 99 = prf { evl; };\n",
+            MAIN,
+            "V1004",
+        ),
+        (
+            "fun[exp, ens = res == 99] big(s: int): int = { return 5; };\n",
+            MAIN,
+            "V1008",
+        ),
+        (
+            "fun[exp, req = s <= 10] big(s: int): int = { return s; };\n",
+            &call,
+            "V1008",
+        ),
+    ] {
+        for name in ["kit", "std"] {
+            let main = format!("use own: pkg = {{\"{name}\"}};\n{main}");
+            let (ok, text) = run(&main, (name, &format!("{SUM}{kit}")), "check");
+            assert!(!ok && text.contains(code), "{name}: {kit}\n{text}");
+        }
+    }
+}

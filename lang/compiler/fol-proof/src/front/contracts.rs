@@ -181,6 +181,10 @@ pub(super) fn check_contracts(
     let mut immediate: Vec<usize> = Vec::new();
     for (idx, c) in input.contracts.iter().enumerate() {
         contracted_routines.insert(c.routine.clone());
+        if c.is_taken {
+            take_contract(session, r, c);
+            continue;
+        }
         let awaited = awaited_proofs_for_contract(&c.routine, &loop_invs_by_routine, &user_thms);
         if !awaited.is_empty() && !all_present(session, &awaited) {
             pending.contracts.push((idx, awaited));
@@ -402,6 +406,25 @@ pub(crate) fn kernel_return_ty(e: &mut Engine, rfn: &ReflectedFn) -> ExprId {
         return r;
     }
     e.cnst(unt, &[])
+}
+
+/// States the contract of a routine without a proof, for its calls alone.
+fn take_contract(session: &mut Session, r: &mut Reflector<'_>, c: &FunContract) {
+    if r.reflect(session, &c.routine).is_err() {
+        return;
+    }
+    let Some(rfn) = r.reflected(&c.routine).cloned() else {
+        return;
+    };
+    let e = &mut session.engine;
+    if let Ok((_, _, _, _, ty)) = build_contract_statement(e, &rfn, c) {
+        let axiom = Declaration::Axiom {
+            name: e.k.store.name_append(rfn.kernel, "spec"),
+            level_params: Vec::new(),
+            ty,
+        };
+        let _ = e.add_decl(axiom, kernel_limits(DEFAULT_FUEL));
+    }
 }
 
 /// Lets other proofs use the proved contract of a routine.

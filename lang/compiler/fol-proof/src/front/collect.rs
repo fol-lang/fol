@@ -9,7 +9,9 @@ use fol_parser::ast::{
     AsmOption, AstNode, FolType, FunOption, ParsedSourceUnitKind, SyntaxNodeId, TypeOption,
     WhenCase,
 };
-use fol_resolver::{ResolvedProgram, ResolvedWorkspace, SymbolKind};
+use fol_resolver::{
+    PackageSourceKind, ResolvedPackage, ResolvedProgram, ResolvedWorkspace, SymbolKind,
+};
 
 use super::convert::{CanonMap, ConvertError, Converter};
 use super::source::SourceText;
@@ -46,6 +48,8 @@ pub struct FunContract {
     pub span: Span,
     pub requires: Vec<Term>,
     pub ensures: Vec<Term>,
+    /// Whether only calls ask for it, which take it as it is stated.
+    pub is_taken: bool,
 }
 
 /// An explicit trusted contract attached to an `asm` routine via `req` / `ens`.
@@ -213,6 +217,7 @@ pub fn collect_with_reader(
         entry_package: ws.entry_identity().display_name.clone(),
         ..ProofInput::default()
     };
+    let std = imported_std(ws);
     let mut packages: Vec<_> = ws.packages().collect();
     packages.sort_by_key(|p| p.identity == *ws.entry_identity());
     let lawful = super::laws::lawful_names(ws);
@@ -227,10 +232,13 @@ pub fn collect_with_reader(
         })
     });
     let mut statements = super::isolation::Statements::default();
+    let mut called_of_std = BTreeSet::new();
     for pkg in packages {
-        let is_imported_std =
-            pkg.identity != *ws.entry_identity() && pkg.identity.display_name == "std";
-        if is_imported_std && !entry_has_proofs {
+        let is_imported_std = std.is_some_and(|std| std.identity == pkg.identity);
+        if is_imported_std {
+            called_of_std = contracts_called(ws, pkg);
+        }
+        if is_imported_std && !entry_has_proofs && called_of_std.is_empty() {
             continue;
         }
         let program = &pkg.program;
@@ -385,6 +393,7 @@ pub fn collect_with_reader(
                         }
                         if !requires.is_empty() || !ensures.is_empty() {
                             input.contracts.push(FunContract {
+                                is_taken: false,
                                 package: pkg.identity.display_name.clone(),
                                 file: unit.path.clone(),
                                 namespace: owner.clone(),
@@ -474,8 +483,16 @@ pub fn collect_with_reader(
         input.decls.extend(order_by_dependency(decls));
     }
     statements.judge(&mut input);
-    if input.entry_package != "std" {
-        prune_unreachable_std(&mut input, statements.named_outside_std());
+    let is_own_name = |std: &&str| {
+        let mut named = ws
+            .packages()
+            .filter(|pkg| pkg.identity.display_name == **std);
+        named.nth(1).is_none()
+    };
+    let name = std.map(|std| std.identity.display_name.as_str());
+    if let Some(std) = name.filter(is_own_name) {
+        let named = statements.named_outside(std);
+        prune_unreachable_std(&mut input, std, named, &called_of_std);
     }
     input
 }
@@ -520,10 +537,56 @@ fn node_contains_loop_inv(node: &AstNode) -> bool {
     }
 }
 
+/// The built-in standard library, where the program imports it.
+fn imported_std(ws: &ResolvedWorkspace) -> Option<&ResolvedPackage> {
+    let mut packages = ws.packages();
+    packages.find(|pkg| {
+        pkg.identity.source_kind == PackageSourceKind::Standard
+            && pkg.identity != *ws.entry_identity()
+    })
+}
+
+/// The routines of `std` with a `req` that the entry package names.
+fn contracts_called(ws: &ResolvedWorkspace, std: &ResolvedPackage) -> BTreeSet<String> {
+    let Some(entry) = ws.package(ws.entry_identity()) else {
+        return BTreeSet::new();
+    };
+    let references = entry.program.all_references();
+    let symbols = references.filter_map(|one| entry.program.symbol(one.resolved?));
+    let origins = symbols.filter_map(|symbol| symbol.mounted_from.as_ref());
+    let foreign = origins.filter(|origin| origin.package_identity == std.identity);
+    let foreign: BTreeSet<_> = foreign.map(|origin| origin.foreign_symbol).collect();
+    let syntax = std.program.syntax();
+    let in_use = foreign.into_iter().filter_map(|id| {
+        let symbol = std.program.symbol(id)?;
+        let unit = std.program.source_unit(symbol.source_unit)?;
+        let mut files = syntax.source_units.iter();
+        let items = &files.find(|file| file.path == unit.path)?.items;
+        let mut nodes = items.iter().map(|item| strip_comments(&item.node));
+        let node = nodes.find(|node| super::isolation::name_of(node) == symbol.name)?;
+        let namespace = namespace_segments(&unit.namespace);
+        has_req(node).then(|| full_path(&namespace, &symbol.name))
+    });
+    in_use.collect()
+}
+
+fn has_req(node: &AstNode) -> bool {
+    let (AstNode::FunDecl { options, .. } | AstNode::ProDecl { options, .. }) = node else {
+        return false;
+    };
+    let mut options = options.iter();
+    options.any(|option| matches!(option, FunOption::Requires(_)))
+}
+
 /// Drops imported `std` theorems/contracts that are not transitively referenced
 /// by `seeds` or any non-`std` proof, contract, invariant, or conformance in
 /// `input`.
-fn prune_unreachable_std(input: &mut ProofInput, mut seeds: BTreeSet<String>) {
+fn prune_unreachable_std(
+    input: &mut ProofInput,
+    std: &str,
+    mut seeds: BTreeSet<String>,
+    called: &BTreeSet<String>,
+) {
     let add_with_ns = |ns: &[String], raw: &str, out: &mut BTreeSet<String>| {
         let mut insert_chain = |path: &str| {
             out.insert(path.to_string());
@@ -538,14 +601,14 @@ fn prune_unreachable_std(input: &mut ProofInput, mut seeds: BTreeSet<String>) {
         }
     };
     for d in &input.decls {
-        if d.package != "std" {
+        if d.package != std {
             for m in crate::cache::mentioned_paths(&d.module.decls[0]) {
                 add_with_ns(&d.module.namespace, &m, &mut seeds);
             }
         }
     }
     for c in &input.contracts {
-        if c.package != "std" {
+        if c.package != std {
             let mut tmp = Vec::new();
             for t in c.requires.iter().chain(c.ensures.iter()) {
                 crate::cache::collect_paths(t, &mut tmp);
@@ -556,7 +619,7 @@ fn prune_unreachable_std(input: &mut ProofInput, mut seeds: BTreeSet<String>) {
         }
     }
     for li in &input.loop_invariants {
-        if li.package != "std" {
+        if li.package != std {
             let mut tmp = Vec::new();
             crate::cache::collect_paths(&li.term, &mut tmp);
             for m in tmp {
@@ -565,7 +628,7 @@ fn prune_unreachable_std(input: &mut ProofInput, mut seeds: BTreeSet<String>) {
         }
     }
     for ti in &input.type_invariants {
-        if ti.package != "std" {
+        if ti.package != std {
             let mut tmp = Vec::new();
             for t in &ti.invariants {
                 crate::cache::collect_paths(t, &mut tmp);
@@ -576,21 +639,33 @@ fn prune_unreachable_std(input: &mut ProofInput, mut seeds: BTreeSet<String>) {
         }
     }
     for conf in &input.conformances {
-        if conf.package != "std" {
+        if conf.package != std {
             seeds.insert(conf.standard.segments.join("::"));
         }
     }
-    let has_non_std_surface = input.decls.iter().any(|d| d.package != "std")
-        || input.contracts.iter().any(|c| c.package != "std")
-        || input.loop_invariants.iter().any(|li| li.package != "std")
-        || input.type_invariants.iter().any(|ti| ti.package != "std")
-        || input.conformances.iter().any(|conf| conf.package != "std");
-    if seeds.is_empty() {
-        input.decls.retain(|d| d.package != "std");
-        input.contracts.retain(|c| c.package != "std");
-        input.loop_invariants.retain(|li| li.package != "std");
+    for c in &input.contracts {
+        if c.package == std && called.contains(&c.routine) {
+            let mut tmp = Vec::new();
+            for t in c.requires.iter().chain(c.ensures.iter()) {
+                crate::cache::collect_paths(t, &mut tmp);
+            }
+            for m in tmp {
+                add_with_ns(&c.namespace, &m, &mut seeds);
+            }
+        }
+    }
+    let has_non_std_surface = !called.is_empty()
+        || input.decls.iter().any(|d| d.package != std)
+        || input.contracts.iter().any(|c| c.package != std)
+        || input.loop_invariants.iter().any(|li| li.package != std)
+        || input.type_invariants.iter().any(|ti| ti.package != std)
+        || input.conformances.iter().any(|conf| conf.package != std);
+    if seeds.is_empty() && called.is_empty() {
+        input.decls.retain(|d| d.package != std);
+        input.contracts.retain(|c| c.package != std);
+        input.loop_invariants.retain(|li| li.package != std);
         if !has_non_std_surface {
-            input.type_invariants.retain(|ti| ti.package != "std");
+            input.type_invariants.retain(|ti| ti.package != std);
         }
         return;
     }
@@ -618,7 +693,7 @@ fn prune_unreachable_std(input: &mut ProofInput, mut seeds: BTreeSet<String>) {
     while changed {
         changed = false;
         for d in &input.decls {
-            if d.package == "std" && !reachable.contains(&d.path) {
+            if d.package == std && !reachable.contains(&d.path) {
                 if let Some(stem) = d.path.strip_suffix("::inv") {
                     if let Some((routine, tail)) = stem.rsplit_once("::") {
                         if crate::names::is_loop_segment(tail) && reachable.contains(routine) {
@@ -628,7 +703,7 @@ fn prune_unreachable_std(input: &mut ProofInput, mut seeds: BTreeSet<String>) {
                     }
                 }
             }
-            if d.package == "std" && reachable.contains(&d.path) {
+            if d.package == std && reachable.contains(&d.path) {
                 for m in crate::cache::mentioned_paths(&d.module.decls[0]) {
                     if insert_with_ns(&d.module.namespace, &m, &mut reachable) {
                         changed = true;
@@ -638,7 +713,7 @@ fn prune_unreachable_std(input: &mut ProofInput, mut seeds: BTreeSet<String>) {
         }
         for c in &input.contracts {
             let spec_path = format!("{}::spec", c.routine);
-            if c.package == "std"
+            if c.package == std
                 && (reachable.contains(&c.routine) || reachable.contains(&spec_path))
             {
                 if reachable.insert(c.routine.clone()) {
@@ -659,7 +734,7 @@ fn prune_unreachable_std(input: &mut ProofInput, mut seeds: BTreeSet<String>) {
             }
         }
         for li in &input.loop_invariants {
-            if li.package == "std" && reachable.contains(&li.routine) {
+            if li.package == std && reachable.contains(&li.routine) {
                 let mut tmp = Vec::new();
                 crate::cache::collect_paths(&li.term, &mut tmp);
                 for m in tmp {
@@ -670,7 +745,7 @@ fn prune_unreachable_std(input: &mut ProofInput, mut seeds: BTreeSet<String>) {
             }
         }
         for ti in &input.type_invariants {
-            if ti.package == "std"
+            if ti.package == std
                 && (reachable.contains(&ti.ty) || reachable.contains(&format!("{}::inv", ti.ty)))
             {
                 if reachable.insert(ti.ty.clone()) {
@@ -690,19 +765,21 @@ fn prune_unreachable_std(input: &mut ProofInput, mut seeds: BTreeSet<String>) {
     }
     input
         .decls
-        .retain(|d| d.package != "std" || reachable.contains(&d.path));
-    input.contracts.retain(|c| {
-        c.package != "std"
+        .retain(|d| d.package != std || reachable.contains(&d.path));
+    input.contracts.retain_mut(|c| {
+        let is_used = c.package != std
             || reachable.contains(&c.routine)
-            || reachable.contains(&format!("{}::spec", c.routine))
+            || reachable.contains(&format!("{}::spec", c.routine));
+        c.is_taken = !is_used && called.contains(&c.routine);
+        is_used || c.is_taken
     });
     input
         .loop_invariants
-        .retain(|li| li.package != "std" || reachable.contains(&li.routine));
+        .retain(|li| li.package != std || reachable.contains(&li.routine));
     if !has_non_std_surface {
         input
             .type_invariants
-            .retain(|ti| ti.package != "std" || reachable.contains(&ti.ty));
+            .retain(|ti| ti.package != std || reachable.contains(&ti.ty));
     }
 }
 

@@ -74,7 +74,8 @@ pro (Bank[mut, bor])withdraw(id: int, amount: int): int / BankError = {
 
 pro (Bank[mut, bor])transfer(from: int, to: int, amount: int): int / BankError = {
     var target: int = self.find(to) || report;
-    var fee: int = std::math::div_ceil(amount, 100);
+    var[mut] fee: int = 0;
+    if (0 < amount) { fee = std::math::div_ceil(amount, 100); };
     var left: int = self.withdraw(from, amount + fee) || report;
     var gained: int = self.deposit(to, amount) || report;
     self.fees = self.fees + fee;

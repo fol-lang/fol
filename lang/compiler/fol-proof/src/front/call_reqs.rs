@@ -8,14 +8,15 @@ use fol_logic::{Expr, Literal};
 use fol_lower::{
     LoweredBinaryOp, LoweredBlockId, LoweredBuiltinType, LoweredInstr, LoweredInstrId,
     LoweredInstrKind, LoweredLocalId, LoweredLogic, LoweredOperand, LoweredRoutine,
-    LoweredRoutineId, LoweredTerminator, LoweredType, LoweredUnaryOp, LoweredWorkspace,
+    LoweredRoutineId, LoweredTerminator, LoweredType, LoweredTypeId, LoweredUnaryOp,
+    LoweredWorkspace,
 };
 use fol_types::IntWidth;
 
 use super::collect::{FunContract, ProofInput};
 use super::contracts::auto_prove_spec;
 use super::run::{locate, ProofOutcome};
-use crate::engine::{kernel_limits, Engine, DEFAULT_FUEL};
+use crate::engine::{kernel_limits, Engine, GlobalKind, DEFAULT_FUEL};
 use crate::error::{LawFault, LawUnproven, ProofError, ProofErrorKind};
 use crate::pre::{BinOp, Path, Span, Term, TermKind, UnOp};
 use crate::reflect::cfg::{dominators, reachable, successors, uses_defs};
@@ -66,7 +67,8 @@ pub(super) fn verify_call_site_reqs(
     if out.verified_guarded_routines.is_empty() && contracts.is_empty() {
         return;
     }
-    let specs = specs_of(session, ws);
+    let mut specs = specs_of(session, ws);
+    specs.extend(taken_specs(session, ws, input));
     let callees = callees_with_req(ws, &specs, &contracts, out);
     if callees.is_empty() {
         return;
@@ -83,26 +85,25 @@ pub(super) fn verify_call_site_reqs(
     }
     let mut paths: BTreeMap<String, usize> = BTreeMap::new();
     for routine in entry_pkg.routine_decls.values() {
-        let path = ws.routine_fol_path(entry_pkg, routine);
-        *paths.entry(path.unwrap_or_default()).or_default() += 1;
+        let path = path_of_caller(ws, routine);
+        *paths.entry(path).or_default() += 1;
     }
     for caller in entry_pkg.routine_decls.values() {
         let sites = call_sites(caller, &callees);
-        let mut values = values_in(caller);
-        values.retain(|routine| callees.contains_key(routine));
-        if caller.asm_spec.is_some() || (sites.is_empty() && values.is_empty()) {
+        let mut unchecked = unchecked_uses(caller);
+        unchecked.retain(|(routine, _)| callees.contains_key(routine));
+        if caller.asm_spec.is_some() || (sites.is_empty() && unchecked.is_empty()) {
             continue;
         }
-        let Some(caller_path) = ws.routine_fol_path(entry_pkg, caller) else {
-            continue;
-        };
+        let caller_path = path_of_caller(ws, caller);
         let unit = caller.source_unit_id.and_then(|sid| {
             let mut units = entry_pkg.source_units.iter();
             units.find(|unit| unit.source_unit_id == sid)
         });
         let caller_file = unit.map(|unit| unit.path.clone()).unwrap_or_default();
-        for callee in values.iter().map(|routine| &callees[routine]) {
-            let error = unchecked_use(&caller_path, callee, "taken as a value".to_string());
+        for (routine, place) in unchecked {
+            let callee = &callees[&routine];
+            let error = unchecked_use(&caller_path, callee, place.to_string());
             report(out, input, &caller_file, callee, error);
         }
         let premise = spec_of(session, &caller_path);
@@ -118,6 +119,7 @@ pub(super) fn verify_call_site_reqs(
             premise,
             specs: &specs,
             proved: &proved,
+            records: records_of(&mut session.engine, ws, caller),
         };
         let mut open = Vec::new();
         for site in sites {
@@ -195,6 +197,28 @@ fn specs_of(session: &mut Session, ws: &LoweredWorkspace) -> Specs {
     specs
 }
 
+/// The contracts that are taken as they are stated.
+fn taken_specs(session: &mut Session, ws: &LoweredWorkspace, input: &ProofInput) -> Specs {
+    let taken = input.contracts.iter().filter(|one| one.is_taken);
+    let taken: BTreeSet<&str> = taken.map(|one| one.routine.as_str()).collect();
+    let mut specs = Specs::new();
+    for pkg in ws.packages().filter(|_| !taken.is_empty()) {
+        for (&id, routine) in &pkg.routine_decls {
+            let path = ws.routine_fol_path(pkg, routine);
+            let Some(path) = path.filter(|path| taken.contains(path.as_str())) else {
+                continue;
+            };
+            let path: Vec<String> = path.split("::").map(str::to_string).collect();
+            let name = crate::names::kernel_path(&path);
+            let name = session.engine.k.store.name(&format!("{name}.spec"));
+            if session.engine.find(name).is_some() {
+                specs.insert(id, name);
+            }
+        }
+    }
+    specs
+}
+
 /// The contracts that the kernel accepted without an axiom.
 fn proved_specs(session: &mut Session, out: &ProofOutcome) -> BTreeSet<NameId> {
     let proved = out.verdicts.iter();
@@ -212,6 +236,56 @@ struct Caller<'a> {
     premise: Option<NameId>,
     specs: &'a Specs,
     proved: &'a BTreeSet<NameId>,
+    /// Its locals that hold records.
+    records: BTreeMap<LoweredLocalId, Record>,
+}
+
+/// How proofs write a record: its type, what makes one, and its fields in order.
+#[derive(Clone)]
+struct Record {
+    ty: ExprId,
+    maker: Vec<String>,
+    fields: Vec<String>,
+}
+
+/// The locals of a routine that hold records.
+fn records_of(
+    e: &mut Engine,
+    ws: &LoweredWorkspace,
+    caller: &LoweredRoutine,
+) -> BTreeMap<LoweredLocalId, Record> {
+    let mut known: BTreeMap<LoweredTypeId, Option<Record>> = BTreeMap::new();
+    let mut records = BTreeMap::new();
+    for (local, of_local) in caller.locals.iter_with_ids() {
+        let Some(ty) = of_local.type_id else { continue };
+        let record = known.entry(ty).or_insert_with(|| {
+            let path = crate::reflect::type_path(ws, ty)?;
+            let mut path: Vec<String> = path.split("::").map(str::to_string).collect();
+            let name = e.k.store.name(&crate::names::kernel_path(&path));
+            let Some(GlobalKind::Type {
+                fields,
+                structure: true,
+                ..
+            }) = e.globals.info.get(&name)
+            else {
+                return None;
+            };
+            let fields = fields.first()?.clone();
+            let sort = e.find(name)?.ty;
+            if !matches!(e.k.store.kind(sort), ExprKind::Sort(_)) {
+                return None;
+            }
+            path.push("mk".to_string());
+            let ty = e.k.store.mk_const(name, &[]);
+            Some(Record {
+                ty,
+                maker: path,
+                fields,
+            })
+        });
+        records.extend(record.clone().map(|record| (local, record)));
+    }
+    records
 }
 
 fn callees_with_req(
@@ -285,16 +359,38 @@ fn call_sites(
     sites
 }
 
-/// The routines that a caller takes as values.
-fn values_in(caller: &LoweredRoutine) -> BTreeSet<LoweredRoutineId> {
-    let kinds = caller.instructions.iter().map(|instr| &instr.kind);
-    let values = kinds.filter_map(|kind| match kind {
-        LoweredInstrKind::RoutineRef { routine } | LoweredInstrKind::ClosureRef { routine, .. } => {
-            Some(*routine)
+/// The path of a caller, or what it is called where its receiver has no path.
+fn path_of_caller(ws: &LoweredWorkspace, caller: &LoweredRoutine) -> String {
+    let path = ws.routine_fol_path(ws.entry_package(), caller);
+    path.unwrap_or_else(|| {
+        let receiver = caller.receiver_type;
+        let receiver = receiver.map(|ty| ws.type_table().render_type(ty));
+        let receiver = receiver.unwrap_or_default();
+        format!("({receiver}){}", caller.name)
+    })
+}
+
+/// The routines that a caller uses where their `req` cannot be checked, and how.
+fn unchecked_uses(caller: &LoweredRoutine) -> BTreeSet<(LoweredRoutineId, &'static str)> {
+    let mut uses = BTreeSet::new();
+    for instr in caller.instructions.iter() {
+        match &instr.kind {
+            LoweredInstrKind::RoutineRef { routine }
+            | LoweredInstrKind::ClosureRef { routine, .. } => {
+                uses.insert((*routine, "taken as a value"));
+            }
+            LoweredInstrKind::FinalizeEach {
+                callee,
+                secondary_callee,
+                ..
+            } => {
+                let callees = [Some(*callee), *secondary_callee].into_iter().flatten();
+                uses.extend(callees.map(|one| (one, "called for each value in a container")));
+            }
+            _ => {}
         }
-        _ => None,
-    });
-    values.collect()
+    }
+    uses
 }
 
 /// The names of the rules that call each routine.
@@ -773,7 +869,7 @@ struct TermBuilder<'a> {
     site: &'a CallSite,
     /// What the terms name.
     free_locals: Vec<LoweredLocalId>,
-    expand_arith: bool,
+    is_guard: bool,
 }
 
 fn term(kind: TermKind) -> Term {
@@ -805,12 +901,12 @@ fn number(n: i128) -> Term {
 }
 
 impl<'a> TermBuilder<'a> {
-    fn new(types: &'a LocalTypes<'a>, site: &'a CallSite, expand_arith: bool) -> Self {
+    fn new(types: &'a LocalTypes<'a>, site: &'a CallSite, is_guard: bool) -> Self {
         Self {
             types,
             site,
             free_locals: Vec::new(),
-            expand_arith,
+            is_guard,
         }
     }
 
@@ -848,7 +944,8 @@ impl<'a> TermBuilder<'a> {
                     Some(LoweredInstrKind::Const(LoweredOperand::Int(_)))
                 );
                 let is_bool = self.types.of(local) == Some(self.types.boolean);
-                let value = (is_constant || is_bool).then_some(*value)?;
+                let is_record = self.record(local).is_some();
+                let value = (is_constant || is_bool || is_record).then_some(*value)?;
                 self.term_for_local(value, change, depth)
             }
             LoweredInstrKind::Const(LoweredOperand::Int(n)) => Some(number(*n)),
@@ -858,7 +955,7 @@ impl<'a> TermBuilder<'a> {
                     op,
                     LoweredBinaryOp::Add | LoweredBinaryOp::Sub | LoweredBinaryOp::Mul
                 );
-                let op = map_bin_op(*op).filter(|_| !is_arith || self.expand_arith)?;
+                let op = map_bin_op(*op).filter(|_| !is_arith || self.is_guard)?;
                 let left = self.term_for_local(*left, change, depth)?;
                 let right = self.term_for_local(*right, change, depth)?;
                 Some(binary(op, left, right))
@@ -867,7 +964,18 @@ impl<'a> TermBuilder<'a> {
                 let operand = self.term_for_local(*operand, change, depth)?;
                 Some(unary(map_un_op(*op), operand))
             }
-            LoweredInstrKind::LengthOf { operand } => {
+            LoweredInstrKind::ConstructRecord { fields, .. } => {
+                let record = self.record(local)?;
+                let values = record.fields.iter().map(|field| {
+                    let (_, value) = fields.iter().find(|(name, _)| name == field)?;
+                    self.term_for_local(*value, change, depth)
+                });
+                let args = values.collect::<Option<_>>()?;
+                let maker: Vec<&str> = record.maker.iter().map(String::as_str).collect();
+                let func = Box::new(name(&maker));
+                Some(term(TermKind::App { func, args }))
+            }
+            LoweredInstrKind::LengthOf { operand } if self.types.is_list(*operand) => {
                 let args = vec![self.term_for_local(*operand, change, depth)?];
                 let func = Box::new(name(&["lst", "len"]));
                 Some(term(TermKind::App { func, args }))
@@ -876,8 +984,17 @@ impl<'a> TermBuilder<'a> {
         }
     }
 
+    /// The record that a local holds, where it is passed on.
+    fn record(&self, local: LoweredLocalId) -> Option<&'a Record> {
+        let records = &self.types.caller.records;
+        records.get(&local).filter(|_| !self.is_guard)
+    }
+
     fn sym_var(&mut self, local: LoweredLocalId, at: Place) -> Option<Term> {
-        self.types.of(local)?;
+        match self.is_guard {
+            true => self.types.of(local)?,
+            false => self.types.of_any(local)?,
+        };
         let cfg = &self.types.caller.cfg;
         cfg.is_unchanged(local, at, self.site).then(|| {
             self.free_locals.push(local);
@@ -916,6 +1033,30 @@ impl<'a> LocalTypes<'a> {
             boolean: e.cnst(e.n.bool_, &[]),
             of_args,
         }
+    }
+
+    /// Whether a local holds a list, whose length proofs can speak of.
+    fn is_list(&self, local: LoweredLocalId) -> bool {
+        let ty = self.caller.cfg.routine.locals.get(local);
+        let mut ty = ty.and_then(|local| local.type_id);
+        let table = self.caller.ws.type_table();
+        while let Some(LoweredType::Borrowed { inner, .. }) = ty.and_then(|ty| table.get(ty)) {
+            ty = Some(*inner);
+        }
+        matches!(
+            ty.and_then(|ty| table.get(ty)),
+            Some(
+                LoweredType::Vector { .. }
+                    | LoweredType::Sequence { .. }
+                    | LoweredType::Array { .. }
+            )
+        )
+    }
+
+    /// The type of a local that is passed on, which can also be a record.
+    fn of_any(&self, local: LoweredLocalId) -> Option<ExprId> {
+        let record = self.caller.records.get(&local).map(|record| record.ty);
+        self.of(local).or(record)
     }
 
     fn of(&self, local: LoweredLocalId) -> Option<ExprId> {
@@ -1079,7 +1220,7 @@ fn prove_call_inner(
     let mut binders: Vec<ExprId> = Vec::new();
     let mut known: BTreeMap<LoweredLocalId, (ExprId, ExprId)> = BTreeMap::new();
     for &local in &free {
-        let Some(ty) = types.of(local) else {
+        let Some(ty) = types.of_any(local) else {
             continue;
         };
         let name = local_name(local);

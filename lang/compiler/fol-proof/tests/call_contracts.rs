@@ -331,6 +331,18 @@ fn contracts_need_calls_that_can_be_checked() {
             "log next(a, b: int) = { seeds(a) and b == 1 + free(a); };",
             true,
         ),
+        (
+            "a_value_from_a_method_of_a_number",
+            "fun (int)use(): {fun (x: int): int} = { return more; };",
+            false,
+        ),
+        (
+            "values_in_a_container",
+            "typ File()(fin): rec = { a: int };
+             pro[req = self.a <= 10] (File)finalize(): non = { return; };
+             pro[] use(): int = { var[mut] v: vec[File] = {}; v.push({ a = 77 }); return 1; };",
+            false,
+        ),
     ] {
         let source =
             format!("{MORE}{RUN}\n{FREE}\n{LOG}\n{rest}\npro[] main(): int = {{ return 0; }};\n");
@@ -421,6 +433,7 @@ pro[req = lst::len(v) <= 2] add(v[mut, bor]: vec[int]): non = { v.push(1); retur
 
 #[test]
 fn guards_with_parts_of_other_types_count() {
+    const AT: &str = "fun[req = 0 <= i and i < 100] place(s: str, i: int): int = { return i; };";
     for (name, body) in [
         (
             "a_float_first",
@@ -450,10 +463,15 @@ fn guards_with_parts_of_other_types_count() {
             "a_promise_about_a_number",
             "var t: int = small_one(n); .echo(1); return more(t);",
         ),
+        (
+            "the_length_of_a_text_that_is_passed",
+            "if (0 <= n and n < 100 and n < .len(s)) { return place(s, n); };",
+        ),
     ] {
         let small = "fun[ens = 0 <= res and res <= 5] small_one(s: int): int = { if (0 <= s and s <= 5) { return s; }; return 0; };";
-        let routine =
-            format!("{small}\npro[] use(f: flt, s: str, n: int): int = {{ {body} return 0; }};");
+        let routine = format!(
+            "{small}\n{AT}\npro[] use(f: flt, s: str, n: int): int = {{ {body} return 0; }};"
+        );
         expect_calls(name, &routine, true);
     }
     for (name, body) in [
@@ -599,4 +617,53 @@ fn checks_stay_in_routines_of_one_name() {
     let relied_on = lowered.theorems_relied_on();
     let is_help = |path: &&str| path.contains("::help");
     assert!(!relied_on.into_keys().any(|path| is_help(&path)));
+}
+
+#[test]
+fn methods_of_numbers_keep_contracts() {
+    for (name, body, is_kept) in [
+        ("a_number", "return more(self);", false),
+        (
+            "a_guarded_number",
+            "if (0 <= self and self < 100) { return more(self); }; return 0;",
+            true,
+        ),
+    ] {
+        let source = format!(
+            "{MORE}fun (int)use(): int = {{ {body} }};\npro[] main(): int = {{ return 0; }};\n"
+        );
+        let (outcome, _) = outcome_of(name, &source);
+        assert_eq!(outcome.is_ok(), is_kept, "{name}");
+    }
+}
+
+#[test]
+fn records_keep_what_is_known_of_them() {
+    const BOX: &str = "typ[inv = self.w >= 0] Box: rec = { w: int, h: int };
+        fun[req = w >= 0, ens = res.w == w and res.h == h] boxed(w, h: int): Box = { return { w = w, h = h }; };
+        fun[req = b.w <= 50, ens = res == b.w] wide(b: Box): int = { return b.w; };
+        pro[] spoil(b[mut, bor]: Box): non = { b.w = -7; return; };";
+    for (name, body, is_kept) in [
+        ("made_by_a_routine", "var b: Box = boxed(5, 6); return wide(b);", true),
+        ("a_copy", "var b: Box = boxed(5, 6); var c: Box = b; return wide(c);", true),
+        ("written_out", "var b: Box = { h = -1, w = 5 }; return wide(b);", true),
+        ("passed_at_once", "return wide({ h = 99, w = 5 });", true),
+        ("written_out_wrong", "var b: Box = { h = 5, w = -1 }; return wide(b);", false),
+        ("too_wide", "var b: Box = boxed(51, 6); return wide(b);", false),
+        ("a_changed_field", "var[mut] b: Box = boxed(5, 6); b.w = -5; return wide(b);", false),
+        ("lent", "var[mut] b: Box = boxed(5, 6); spoil([mut, bor]b); return wide(b);", false),
+        ("a_copy_of_a_changed_one", "var[mut] b: Box = boxed(5, 6); var[mut] c: Box = b; c.w = -5; return wide(c);", false),
+        ("a_field_of_a_changed_number", "var[mut] m: int = 5; var[mut] b: Box = { w = m, h = 1 }; m = -5; b = { w = m, h = 1 }; return wide(b);", false),
+        ("later_in_a_loop", "var[mut] b: Box = boxed(5, 6); var[mut] i: int = 0; loop (i < 3) { i = i + wide(b); b.w = -5; }; return i;", false),
+        ("in_one_arm", "var[mut] b: Box = { w = -1, h = 1 }; if (n > 3) { b = boxed(5, 6); }; return wide(b);", false),
+    ] {
+        let source = format!("{BOX}\npro[] use(n: int): int = {{ {body} }};\npro[] main(): int = {{ return 0; }};\n");
+        let (outcome, _) = outcome_of(name, &source);
+        let found: Vec<String> = outcome
+            .diagnostics
+            .iter()
+            .map(|one| one.error.to_string())
+            .collect();
+        assert_eq!(found.is_empty(), is_kept, "{name}: {found:?}");
+    }
 }

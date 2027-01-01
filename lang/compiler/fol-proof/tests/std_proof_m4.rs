@@ -195,7 +195,7 @@ thm use_geom_range(r: std::math::Range, x: int):
 
 thm use_rat_div_and_rect_intersect(a, b: std::math::Rat, r1, r2: std::math::Rect):
     (0 < a.den -> 0 < b.den ->
-     (std::math::rat_small(a) and std::math::rat_small(b) and b.num != 0) ->
+     (-1000000000 <= a.num and a.num <= 1000000000 and a.den <= 1000000000 and -1000000000 <= b.num and b.num <= 1000000000 and b.den <= 1000000000 and b.num != 0) ->
      out::holds(std::math::rat_div(a, b), fun(res: std::math::Rat) => 0 < res.den))
     and (r1.w >= 0 and r1.h >= 0 -> r2.w >= 0 and r2.h >= 0 ->
      (-4611686018427387903 <= r1.x and r1.x <= 4611686018427387903 and r1.w <= 4611686018427387903 and -4611686018427387903 <= r1.y and r1.y <= 4611686018427387903 and r1.h <= 4611686018427387903 and -4611686018427387903 <= r2.x and r2.x <= 4611686018427387903 and r2.w <= 4611686018427387903 and -4611686018427387903 <= r2.y and r2.y <= 4611686018427387903 and r2.h <= 4611686018427387903) ->
@@ -223,14 +223,9 @@ fn m4_proof_free_app_with_all_std_modules_has_zero_overhead() {
 use std: pkg = {"std"};
 
 fun[] main(): int = {
-    var a: int = std::math::align_up(17, 8);
-    var s: int = std::math::isqrt(81);
-    var r: std::math::Rat = std::math::rat_new(3, 4);
-    var rng: std::math::Range = std::math::range_new(0, 10);
-    var bx: std::math::Rect = std::math::rect_new(0, 0, 10, 20);
     var xs: vec[int] = std::vecs::fill(3, 1);
     var h: str = std::codec::hex_encode("hi");
-    return a + s + r.num + std::math::range_len(rng) + std::math::rect_area(bx) + .len(xs) + .len(h);
+    return std::math::min_int(4, 2) + .len(xs) + .len(h);
 };
 "#,
     );
@@ -241,6 +236,28 @@ fun[] main(): int = {
     );
     assert!(out.is_ok());
     assert_eq!(out.verdicts.len(), 0);
+}
+
+#[test]
+fn m4_calls_of_std_contracts_collect_only_those() {
+    let (input, _, out) = check_std_user(
+        "m4_contract_calls",
+        r#"
+use std: pkg = {"std"};
+
+fun[] main(): int = {
+    var r: std::math::Rat = std::math::rat_neg(std::math::rat_new(3, 4));
+    var rng: std::math::Range = std::math::range_new(0, 10);
+    var bx: std::math::Rect = std::math::rect_new(0, 0, 10, 20);
+    return std::math::isqrt(81) + r.num + std::math::range_len(rng) + std::math::rect_area(bx);
+};
+"#,
+    );
+    assert!(out.is_ok(), "{:?}", out.diagnostics);
+    let contracts = input.contracts.iter();
+    let routines: Vec<&str> = contracts.map(|one| one.routine.as_str()).collect();
+    assert!(routines.contains(&"std::math::rat_neg"), "{routines:?}");
+    assert!(!routines.contains(&"std::math::align_up"), "{routines:?}");
 }
 
 #[test]

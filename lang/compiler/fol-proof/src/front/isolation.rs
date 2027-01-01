@@ -91,9 +91,9 @@ impl Statements {
         self.definitions.insert(path.to_string(), names);
     }
 
-    /// The paths that clauses outside of the package `std` name.
-    pub(super) fn named_outside_std(&self) -> BTreeSet<String> {
-        let clauses = self.clauses.iter().filter(|one| one.package != "std");
+    /// The paths that the clauses of other packages than `std` name.
+    pub(super) fn named_outside(&self, std: &str) -> BTreeSet<String> {
+        let clauses = self.clauses.iter().filter(|one| one.package != std);
         let names = clauses.flat_map(|one| &one.names);
         names.flat_map(|name| name.paths.iter().cloned()).collect()
     }
@@ -307,7 +307,7 @@ fn qualified(conv: &Converter<'_>, path: &QualifiedPath) -> Named {
     }
 }
 
-fn name_of(node: &AstNode) -> &str {
+pub(super) fn name_of(node: &AstNode) -> &str {
     match node {
         AstNode::FunDecl { name, .. }
         | AstNode::ProDecl { name, .. }

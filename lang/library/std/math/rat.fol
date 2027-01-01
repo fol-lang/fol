@@ -77,7 +77,7 @@ fun[exp] rat_mul(a: Rat, b: Rat): Rat = {
     return rat_reduce({ num = a.num * b.num, den = a.den * b.den });
 };
 
-fun[exp, req = rat_small(a) and rat_small(b) and b.num != 0]
+fun[exp, req = -1000000000 <= a.num and a.num <= 1000000000 and a.den <= 1000000000 and -1000000000 <= b.num and b.num <= 1000000000 and b.den <= 1000000000 and b.num != 0]
 rat_div(a: Rat, b: Rat): Rat = {
     if (b.num < 0) {
         var raw_neg: Rat = { num = (0 - a.num) * b.den, den = a.den * (0 - b.num) };
@@ -1171,9 +1171,9 @@ thm[exp] rat_neg_involutive(r: Rat):
 
 thm[exp] (rat_div)spec(a, b: Rat):
     Rat::inv(a) -> Rat::inv(b) ->
-    (rat_small(a) and rat_small(b) and b.num != 0) ->
+    (-1000000000 <= a.num and a.num <= 1000000000 and a.den <= 1000000000 and -1000000000 <= b.num and b.num <= 1000000000 and b.den <= 1000000000 and b.num != 0) ->
     out::holds(rat_div(a, b), fun(res: Rat) => Rat::inv(res)) = prf {
-    unf Rat::inv, rat_small;
+    unf Rat::inv;
     fix ha, hb, hreq;
     unf rat_div;
     cas big::decLt(b.num, 0) {
