@@ -1,0 +1,199 @@
+//! Calls of routines with a `req`: which ones keep the contract, which ones
+//! break it, and what a release build makes of them.
+
+mod rsupport;
+
+use fol_lower::LoweredWorkspace;
+use fol_proof::front::{check, ProofOptions, ProofOutcome};
+
+const MORE: &str = "
+fun[req = 0 <= x and x < 100] more(x: int): int = { return x + 1; };
+pro[] raise(x[mut, bor]: int): non = { x = 9223372036854775807; return; };
+pro[] raised(x[mut, bor]: int): bol = { x = 9223372036854775807; return true; };
+fun[] second(one, two: int): int = { return two; };
+";
+
+fn outcome_of(name: &str, source: &str) -> (ProofOutcome, LoweredWorkspace) {
+    let temp = fol_testkit::TempFixture::new(name);
+    std::fs::create_dir_all(temp.path()).expect("directory");
+    let file = temp.join("main.fol");
+    std::fs::write(&file, source).expect("program");
+    let (input, lowered) = rsupport::front_path(&file).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let lowered = lowered.expect("lowered");
+    let outcome = check(&input, Some(&lowered), &ProofOptions::default());
+    (outcome, lowered)
+}
+
+/// Checks the calls in the routine `use`, which has to keep or break a contract.
+#[track_caller]
+fn expect_calls(name: &str, routine: &str, are_kept: bool) {
+    let source = format!("{MORE}{routine}\npro[] main(): int = {{ return 0; }};\n");
+    let (outcome, _) = outcome_of(name, &source);
+    let found: Vec<&str> = outcome
+        .diagnostics
+        .iter()
+        .map(|found| found.error.decl.as_str())
+        .collect();
+    assert_eq!(found.is_empty(), are_kept, "{name}: {found:?}");
+    let is_call = |decl: &&str| decl.contains("::use -> ") || decl.ends_with("::use::spec");
+    assert!(found.iter().all(is_call), "{name}: {found:?}");
+    let is_use = |path: &String| path.ends_with("::use");
+    let mut verified = outcome.verified_call_sites.keys();
+    assert!(!are_kept || verified.any(is_use), "{name}");
+}
+
+#[test]
+fn broken_contracts_are_refused() {
+    for (name, routine) in [
+        ("a_literal", "fun[] use(): int = { return more(-3); };"),
+        (
+            "a_literal_in_a_proved_routine",
+            "fun[ens = res == -2] use(): int = { return more(-3); };",
+        ),
+        (
+            "one_broken_call_next_to_a_kept_one",
+            "fun[ens = true] use(): int = { return second(more(3), more(-3)); };",
+        ),
+        (
+            "a_wrong_guard",
+            "fun[] use(x: int): int = { if (x < 0) { return more(x); }; return 0; };",
+        ),
+        (
+            "a_weaker_premise",
+            "fun[req = 0 <= x and x < 101, ens = true] use(x: int): int = { return more(x); };",
+        ),
+        (
+            "a_change_of_what_the_premise_is_about",
+            "pro[req = x == 5, ens = true] use(x[mut, bor]: int): int = { x = 900; return more(x); };",
+        ),
+    ] {
+        expect_calls(name, routine, false);
+    }
+}
+
+#[test]
+fn guards_end_where_the_value_changes() {
+    const GUARD: &str = "if (0 <= x and x < 100)";
+    let local = |body: &str| {
+        format!("pro[] use(start: int): int = {{ var[mut] x: int = start; {body} return 0; }};")
+    };
+    let lent = |body: &str| format!("pro[] use(x[mut, bor]: int): int = {{ {body} return 0; }};");
+    for (name, routine) in [
+        (
+            "a_store",
+            local(&format!("{GUARD} {{ x = x + 900; return more(x); }};")),
+        ),
+        (
+            "a_loan_to_a_call",
+            local(&format!("{GUARD} {{ raise([mut, bor]x); return more(x); }};")),
+        ),
+        (
+            "a_loan_in_a_block",
+            local(&format!(
+                "{GUARD} {{ {{ var[mut, bor] y: int = x; y = 900; }}; return more(x); }};"
+            )),
+        ),
+        (
+            "a_loan_inside_the_guard",
+            local(&format!("{} {{ return more(x); }};", "if (0 <= x and x < 100 and raised([mut, bor]x))")),
+        ),
+        (
+            "a_loan_next_to_the_value",
+            local(&format!(
+                "{GUARD} {{ return second(0, more(second(raised_by([mut, bor]x), x))); }};"
+            )),
+        ),
+        (
+            "a_constant_that_is_lent",
+            "pro[] use(): int = { var[mut] x: int = 5; raise([mut, bor]x); return more(x); };"
+                .to_string(),
+        ),
+        (
+            "a_store_through_a_loan",
+            lent(&format!("{GUARD} {{ x = 900; return more(x); }};")),
+        ),
+        (
+            "a_loan_of_a_loan",
+            lent(&format!("{GUARD} {{ raise([mut, bor]x); return more(x); }};")),
+        ),
+        (
+            "a_later_round",
+            local(&format!(
+                "{GUARD} {{ loop[dec = 3 - start] (start < 3) {{ .echo(more(x)); raise([mut, bor]x); }}; }};"
+            )),
+        ),
+        (
+            "one_way_of_two",
+            local(&format!(
+                "{GUARD} {{ if (start == 7) {{ raise([mut, bor]x); }}; return more(x); }};"
+            )),
+        ),
+    ] {
+        let raised_by = "pro[] raised_by(x[mut, bor]: int): int = { x = 900; return 1; };\n";
+        expect_calls(name, &format!("{raised_by}{routine}"), false);
+    }
+}
+
+#[test]
+fn kept_contracts_are_accepted() {
+    for (name, routine) in [
+        ("a_literal", "fun[] use(): int = { return more(3); };"),
+        (
+            "a_guard",
+            "fun[] use(x: int): int = { if (0 <= x and x < 100) { return more(x); }; return 0; };",
+        ),
+        (
+            "the_other_way",
+            "fun[] use(x: int): int = { if (x < 0 or 100 <= x) { return 0; }; return more(x); };",
+        ),
+        (
+            "a_premise",
+            "fun[req = 0 <= x and x < 50] use(x: int): int = { return more(x); };",
+        ),
+        (
+            "what_another_contract_promises",
+            "fun[req = 0 <= x and x < 9, ens = res == x + 1] up(x: int): int = { return x + 1; };\n\
+             fun[ens = true] use(): int = { return more(up(3)); };",
+        ),
+        (
+            "a_loan_before_the_guard",
+            "pro[] use(): int = { var[mut] x: int = 5; raise([mut, bor]x); if (0 <= x and x < 100) { return more(x); }; return 0; };",
+        ),
+        (
+            "a_loan_after_the_call",
+            "pro[] use(s: int): int = { var[mut] x: int = s; if (0 <= x and x < 100) { var y: int = more(x); raise([mut, bor]x); return y; }; return 0; };",
+        ),
+        (
+            "a_change_of_another",
+            "pro[] use(x, s: int): int = { var[mut] z: int = s; if (0 <= x and x < 100) { raise([mut, bor]z); return more(x); }; return 0; };",
+        ),
+    ] {
+        expect_calls(name, routine, true);
+    }
+}
+
+#[test]
+fn proved_contracts_take_checks_out_of_a_release_build() {
+    let source = format!(
+        "{MORE}pro[] main(): int = {{ var x: int = 5; if (0 <= x and x < 100) {{ return more(x); }}; return 0; }};"
+    );
+    let (mut outcome, mut lowered) = outcome_of("a_release_build", &source);
+    outcome.remove_checks(&mut lowered).expect("a proof");
+    let relied_on = lowered.theorems_relied_on();
+    let relied_on: Vec<_> = relied_on.into_iter().collect();
+    assert_eq!(relied_on.len(), 1, "{relied_on:?}");
+    assert!(relied_on[0].0.ends_with("::more::spec"), "{relied_on:?}");
+}
+
+#[test]
+fn contracts_that_rest_on_axioms_say_so() {
+    let source = "
+fun[req = 0 <= x and x < 9, ens = res < 101] up(x: int): int = { return x + 1; };
+thm (up)spec(x: int):
+    0 <= x and x < 9 -> out::holds(up(x), fun(res: int) => res < 101) = prf { admit; };
+pro[] main(): int = { return up(3); };
+";
+    let (outcome, _) = outcome_of("an_axiom", source);
+    let spec = outcome.theorems().find(|v| v.path.ends_with("up::spec"));
+    assert!(!spec.expect("a contract").axioms.is_empty());
+}

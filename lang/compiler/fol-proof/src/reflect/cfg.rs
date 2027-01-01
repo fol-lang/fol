@@ -337,7 +337,7 @@ fn joins(f: &Facts<'_>) -> Vec<Join> {
     out.into_iter().map(|(_, j)| j).collect()
 }
 
-fn reachable(
+pub(crate) fn reachable(
     succs: &BTreeMap<LoweredBlockId, Vec<LoweredBlockId>>,
     entry: LoweredBlockId,
 ) -> BTreeSet<LoweredBlockId> {
@@ -351,7 +351,7 @@ fn reachable(
     seen
 }
 
-fn dominators(
+pub(crate) fn dominators(
     succs: &BTreeMap<LoweredBlockId, Vec<LoweredBlockId>>,
     ids: &[LoweredBlockId],
     entry: LoweredBlockId,

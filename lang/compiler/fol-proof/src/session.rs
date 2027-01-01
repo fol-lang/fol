@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use fol_kernel::hash::{FxMap, FxSet};
-use fol_kernel::{ConstantKind, Declaration, ExprKind, NameId};
+use fol_kernel::{ConstantInfo, ConstantKind, Declaration, ExprId, ExprKind, NameId};
 
 use crate::cache::{fingerprint_decl, fingerprint_surface, VerdictCache};
 use crate::decl::count_tactics;
@@ -580,29 +580,66 @@ impl Session {
             if matches!(info.kind, ConstantKind::Axiom) {
                 out.insert(n);
             }
-            let mut exprs = vec![info.ty];
-            match &info.kind {
-                ConstantKind::Definition { value, .. }
-                | ConstantKind::Theorem { value }
-                | ConstantKind::Opaque { value } => exprs.push(*value),
-                ConstantKind::Constructor(c) => stack.push(c.induct),
-                ConstantKind::Recursor(r) => {
-                    stack.extend(r.all.iter().copied());
-                    exprs.extend(r.rules.iter().map(|rule| rule.rhs));
-                }
-                ConstantKind::Inductive(i) => stack.extend(i.ctors.iter().copied()),
-                _ => {}
-            }
-            for e in exprs {
-                k.store.find_expr(e, &mut |s, x| {
-                    if let ExprKind::Const(c, _) = s.kind(x) {
-                        stack.push(c);
-                    }
-                    false
-                });
-            }
+            self.mentioned_by(info, &mut stack);
         }
         out.into_iter().collect()
+    }
+
+    /// Adds what the type and the value of a declaration name.
+    fn mentioned_by(&self, info: &ConstantInfo, names: &mut Vec<NameId>) {
+        let mut exprs = vec![info.ty];
+        match &info.kind {
+            ConstantKind::Definition { value, .. }
+            | ConstantKind::Theorem { value }
+            | ConstantKind::Opaque { value } => exprs.push(*value),
+            ConstantKind::Constructor(c) => names.push(c.induct),
+            ConstantKind::Recursor(r) => {
+                names.extend(r.all.iter().copied());
+                exprs.extend(r.rules.iter().map(|rule| rule.rhs));
+            }
+            ConstantKind::Inductive(i) => names.extend(i.ctors.iter().copied()),
+            _ => {}
+        }
+        for expr in exprs {
+            self.names_in(expr, names);
+        }
+    }
+
+    /// What the proof of a theorem names.
+    pub(crate) fn names_of(&self, theorem: NameId) -> Vec<NameId> {
+        let mut names = Vec::new();
+        if let Some(info) = self.engine.k.env.find(theorem) {
+            self.mentioned_by(info, &mut names);
+        }
+        names
+    }
+
+    pub(crate) fn names_in(&self, expr: ExprId, names: &mut Vec<NameId>) {
+        self.engine.k.store.find_expr(expr, &mut |store, part| {
+            if let ExprKind::Const(name, _) = store.kind(part) {
+                names.push(name);
+            }
+            false
+        });
+    }
+
+    /// Whether a proof that names these declarations uses the contract `spec`
+    /// outside of the proofs of other contracts.
+    pub(crate) fn uses_contract(&self, mut names: Vec<NameId>, spec: NameId) -> bool {
+        let contracts: FxSet<NameId> = self.engine.globals.specs.values().copied().collect();
+        let mut seen = FxSet::default();
+        while let Some(name) = names.pop() {
+            if name == spec {
+                return true;
+            }
+            if contracts.contains(&name) || !seen.insert(name) {
+                continue;
+            }
+            if let Some(info) = self.engine.k.env.find(name) {
+                self.mentioned_by(info, &mut names);
+            }
+        }
+        false
     }
 
     /// Every declaration this session sent to the kernel, as export text.

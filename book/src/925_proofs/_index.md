@@ -718,9 +718,12 @@ committing verdicts in deterministic source order (`FOL_PROOF_JOBS=1` forces
 single-threaded checking).
 `--recheck` ignores the cache. `--deny-admit` rejects any theorem that relies on
 `Proof::admit` (also enforced automatically on `fol code build --release`).
-Every call site to a `fun[req = ...]` routine is checked automatically to prove
-its precondition under the caller's path conditions, emitting `V1008` on
-unverified calls.
+Every call of a `fun[req = ...]` routine has to keep that contract, and a call
+that is not shown to keep it is refused with `V1008`. The check uses the
+conditions on the way to the call, the caller's own `req`, what the `ens` of
+earlier calls says about their results, and the proof of the caller where there
+is one. A condition counts only while its value stays the same: a store to the
+variable, or a mutable loan of it, between the condition and the call ends it.
 On release builds (`--release` or `--optimize release-*`), `fol code build`
 automatically elides redundant integer overflow, division/modulo, and container
 bounds checks in non-`asm` routines backed by an unconditional, strictly
