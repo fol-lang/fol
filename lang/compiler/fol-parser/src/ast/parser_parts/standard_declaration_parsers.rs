@@ -721,6 +721,15 @@ impl AstParser {
         match next.key() {
             KEYWORD::Symbol(SYMBOL::Semi) | KEYWORD::Symbol(SYMBOL::CurlyC) => {
                 // Signature-only: semicolon consumed by dispatch caller
+                let promises = |one: &FunOption| matches!(one, FunOption::Promise(_));
+                if options.iter().any(promises) {
+                    return Err(ParseError::from_token(
+                        &name_token,
+                        "A required routine has no body, so it cannot promise anything; \
+                         the types that provide it make the promise"
+                            .to_string(),
+                    ));
+                }
             }
             KEYWORD::Symbol(SYMBOL::Equal) | KEYWORD::Operator(OPERATOR::Flow) => {
                 if matches!(next.key(), KEYWORD::Symbol(SYMBOL::Equal)) {

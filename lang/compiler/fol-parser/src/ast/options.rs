@@ -224,6 +224,43 @@ pub enum VarOption {
     Borrowing, // bor - borrowing a value
 }
 
+/// Something that a routine promises never to do, itself or through a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Promise {
+    /// `no_panic`: it never stops the program with a fault.
+    NoPanic,
+    /// `no_alloc`: it never takes heap memory.
+    NoAlloc,
+    /// `no_io`: it never talks to the world outside of the program.
+    NoIo,
+}
+
+impl Promise {
+    pub const ALL: [Promise; 3] = [Promise::NoPanic, Promise::NoAlloc, Promise::NoIo];
+
+    /// The option that makes the promise.
+    pub fn word(self) -> &'static str {
+        match self {
+            Promise::NoPanic => "no_panic",
+            Promise::NoAlloc => "no_alloc",
+            Promise::NoIo => "no_io",
+        }
+    }
+
+    /// What the routine promises, in words.
+    pub fn meaning(self) -> &'static str {
+        match self {
+            Promise::NoPanic => "nothing it reaches can stop the program with a fault",
+            Promise::NoAlloc => "nothing it reaches takes heap memory",
+            Promise::NoIo => "nothing it reaches talks to the world outside of the program",
+        }
+    }
+
+    pub fn of_word(word: &str) -> Option<Promise> {
+        Promise::ALL.into_iter().find(|one| one.word() == word)
+    }
+}
+
 /// Function/Procedure options
 #[derive(Debug, Clone, PartialEq)]
 pub enum FunOption {
@@ -238,6 +275,8 @@ pub enum FunOption {
     Requires(Box<super::node::AstNode>),
     /// `ens = prop`: proof-only postcondition contract on a `fun`.
     Ensures(Box<super::node::AstNode>),
+    /// `no_panic`, `no_alloc`, `no_io`
+    Promise(Promise),
 }
 
 /// One target-specific raw assembly arm inside an `asm` declaration.
@@ -261,6 +300,8 @@ pub enum AsmOption {
     Inline,
     Requires(Box<super::node::AstNode>),
     Ensures(Box<super::node::AstNode>),
+    /// `no_panic`, `no_alloc`, `no_io`
+    Promise(Promise),
 }
 
 pub fn asm_decl_visibility(options: &[AsmOption]) -> ParsedDeclVisibility {

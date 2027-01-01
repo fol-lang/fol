@@ -4,10 +4,10 @@ use super::{
     asm_options_single_arch, fun_options_are_ghost, AsmOption, AsmTargetArm, AstNode,
     BinaryOperator, CharEncoding, Connective, ContainerType, DeclOption, EntryVariantMeta,
     FloatSize, FolType, FunOption, Generic, InquiryTarget, IntSize, Literal, LogClause,
-    LoopCondition, Parameter, Pattern, ProofBlock, QualifiedPath, Quantifier, RecordFieldMeta,
-    RollingBinding, StandardKind, SyntaxIndex, SyntaxNodeId, SyntaxOrigin, Tactic, TacticArg,
-    TacticArm, TacticOption, ThmOption, TypeDefinition, TypeOption, UnaryOperator, UseOption,
-    VarOption, WhenCase,
+    LoopCondition, Parameter, Pattern, Promise, ProofBlock, QualifiedPath, Quantifier,
+    RecordFieldMeta, RollingBinding, StandardKind, SyntaxIndex, SyntaxNodeId, SyntaxOrigin, Tactic,
+    TacticArg, TacticArm, TacticOption, ThmOption, TypeDefinition, TypeOption, UnaryOperator,
+    UseOption, VarOption, WhenCase,
 };
 use fol_diagnostics::{Diagnostic, DiagnosticLocation, ToDiagnostic};
 use fol_lexer::token::{BUILDIN, KEYWORD, LITERAL, OPERATOR, SYMBOL, VOID};

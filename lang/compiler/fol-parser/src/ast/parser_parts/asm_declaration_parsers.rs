@@ -282,12 +282,15 @@ impl AstParser {
                         opts.push(AsmOption::Ensures(Box::new(expr)));
                     }
                 }
-                _ => {
-                    return Err(ParseError::from_token(
-                        &tok,
-                        format!("Unknown asm option '{key}'"),
-                    ));
-                }
+                _ => match Promise::of_word(&key) {
+                    Some(promise) => opts.push(AsmOption::Promise(promise)),
+                    None => {
+                        return Err(ParseError::from_token(
+                            &tok,
+                            format!("Unknown asm option '{key}'"),
+                        ));
+                    }
+                },
             }
 
             self.skip_ignorable(tokens)?;
