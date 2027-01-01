@@ -226,7 +226,7 @@ fn cortex_m_static_c_archive_has_c_artifacts_and_no_startup_or_unwinding() {
         let header = fs::read_to_string(output(FrontendArtifactKind::CHeader)).unwrap();
         assert!(header.contains("Thumbv7E-M with base AAPCS"));
         assert!(
-            header.contains("fol_step(uint32_t arg0, uint32_t *out_result, uint8_t *out_error)"),
+            header.contains("fol_step(uint32_t value, uint32_t *out_result, uint8_t *out_error)"),
             "{header}"
         );
         assert_eq!(

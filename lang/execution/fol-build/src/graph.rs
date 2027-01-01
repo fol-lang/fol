@@ -265,6 +265,12 @@ impl BuildArtifact {
         BuildArtifactRef::new(self.name.clone(), self.kind)
     }
 
+    /// Whether its exports are certainly for C. Those of a program may be for
+    /// JavaScript, which has forms for more types.
+    pub fn exports_to_c(&self) -> bool {
+        !self.c_surface.is_empty() && self.kind != BuildArtifactKind::Executable
+    }
+
     /// The names of a shared library with an ABI version, where the loader
     /// looks for one.
     pub fn versioned_library(&self) -> Option<VersionedLibrary> {

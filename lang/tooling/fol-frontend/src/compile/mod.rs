@@ -712,7 +712,7 @@ pub fn check_workspace_with_config(
                 )?;
                 proofs.absorb(summary);
                 if let Some(artifact) = &source_scope.c_exporter {
-                    abi_surface::requested_exports(&lowered, artifact)?;
+                    abi_surface::requested_exports(&lowered, artifact, artifact.exports_to_c())?;
                 }
             }
         }
@@ -1125,8 +1125,9 @@ fn build_selected_artifacts_inner(
                 // until something says what crosses.
                 if let Some(artifact) = binding.graph.artifacts().get(binding.artifact_id.index()) {
                     if !artifact.c_surface.is_empty() {
+                        let for_c = selection.target.arch() != fol_types::TargetArch::Wasm;
                         selected_backend_config.abi_exports =
-                            Some(abi_surface::requested_exports(&lowered, artifact)?);
+                            Some(abi_surface::requested_exports(&lowered, artifact, for_c)?);
                     }
                 }
             }

@@ -676,7 +676,7 @@ fn recover_active_fol_model(
         root.parent().and_then(|scope| scope.canonicalize().ok())
     };
     let exporter = evaluated.result.graph.artifacts().iter().find(|artifact| {
-        !artifact.c_surface.is_empty() && scope_of(artifact) == inference.artifact_source_scope
+        artifact.exports_to_c() && scope_of(artifact) == inference.artifact_source_scope
     });
     inference.c_surface = exporter
         .map(|artifact| artifact.c_surface.clone())
