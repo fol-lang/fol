@@ -164,6 +164,7 @@ programs! {
     json_text: 0,
     json_tree: 0,
     json_values: 0,
+    lanes: 0,
     maps: 0,
     names: 0,
     numbers: 0,

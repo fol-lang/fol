@@ -932,7 +932,7 @@ impl<'a> Encoder<'a> {
     }
 
     fn write(&mut self, ins: &Ins, flags: bool) {
-        let [first, second, _] = ins.args;
+        let [first, second, third] = ins.args;
         let bits = ins.bits;
         match ins.op {
             Op::Mov => self.write_move(ins, flags),
@@ -1066,7 +1066,10 @@ impl<'a> Encoder<'a> {
             }
             Op::FAlu(name) => {
                 let (to, from) = (self.reg(ins.def, 128), self.vector_arg(second));
-                self.two(name, to, from);
+                match third {
+                    Arg::Imm(kind) => self.out.push(inst3(name, to, from, Operand::Imm(kind))),
+                    _ => self.two(name, to, from),
+                }
             }
             Op::Convert(name) => self.write_convert(name, ins),
             Op::Call if self.inlined(ins).is_some() => {
@@ -1198,6 +1201,10 @@ impl<'a> Encoder<'a> {
         ) && to != from
         {
             self.two("xorps", to.clone(), to.clone());
+        }
+        if let Arg::Imm(order) = ins.args[1] {
+            self.out.push(inst3(name, to, from, Operand::Imm(order)));
+            return;
         }
         self.two(name, to, from);
     }

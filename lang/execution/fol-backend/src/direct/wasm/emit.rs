@@ -801,7 +801,11 @@ impl Writer<'_> {
                 self.value(a, op.operand());
                 self.code.op(op);
             }
-            Node::Bin(op @ (Op::I16X8_SHL | Op::I16X8_SHR_U), a, by) => {
+            Node::Bin(
+                op @ (Op::I16X8_SHL | Op::I16X8_SHR_U | Op::I32X4_SHR_S | Op::I64X2_SHR_U),
+                a,
+                by,
+            ) => {
                 self.value(a, Type::V128);
                 self.value(by, Type::I32);
                 self.code.op(op);

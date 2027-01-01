@@ -1,0 +1,196 @@
+// Runs one loop over a row whose number at one place ends the program. The
+// arguments are the loop, the length of the row, the place and one more number.
+
+fun[] sum_int(xs[bor]: vec[int], first: int): int = {
+    var[mut] sum: int = first;
+    var[mut] i: int = 0;
+    loop (i < .len(xs)) { sum = sum + xs[i]; i = i + 1; };
+    return sum;
+};
+fun[] sum_word(xs[bor]: vec[i32], first: i32): i32 = {
+    var[mut] sum: i32 = first;
+    var[mut] i: int = 0;
+    loop (i < .len(xs)) { sum = sum + xs[i]; i = i + 1; };
+    return sum;
+};
+fun[] sum_words(xs[bor]: vec[i32], first: int): int = {
+    var[mut] sum: int = first;
+    var[mut] i: int = 0;
+    loop (i < .len(xs)) { var x: int = .widen(xs[i]); sum = sum + x; i = i + 1; };
+    return sum;
+};
+fun[] sum_bytes(xs[bor]: vec[u8], first: int): int = {
+    var[mut] sum: int = first;
+    var[mut] i: int = 0;
+    loop (i < .len(xs)) { var x: int = .widen(xs[i]); sum = sum + x; i = i + 1; };
+    return sum;
+};
+pro[] add_int(out[mut, bor]: vec[int], xs[bor]: vec[int], by: int): non = {
+    var[mut] i: int = 0;
+    loop (i < .len(out)) { out[i] = xs[i] + by; i = i + 1; };
+    return;
+};
+pro[] add_both(out[mut, bor]: vec[int], xs[bor]: vec[int], by: int): int = {
+    var[mut] sum: int = 0;
+    var[mut] i: int = 0;
+    loop (i < .len(out)) {
+        sum = sum + xs[i];
+        out[i] = xs[i] - by;
+        i = i + 1;
+    };
+    return sum;
+};
+pro[] add_word(out[mut, bor]: vec[i32], xs[bor]: vec[i32], by: i32): non = {
+    var[mut] i: int = 0;
+    loop (i < .len(out)) { out[i] = xs[i] + by; i = i + 1; };
+    return;
+};
+pro[] add_byte(out[mut, bor]: vec[u8], xs[bor]: vec[u8], by: u8): non = {
+    var[mut] i: int = 0;
+    loop (i < .len(out)) { out[i] = xs[i] + by; i = i + 1; };
+    return;
+};
+pro[] take_byte(out[mut, bor]: vec[u8], xs[bor]: vec[u8], by: u8): non = {
+    var[mut] i: int = 0;
+    loop (i < .len(out)) { out[i] = xs[i] - by; i = i + 1; };
+    return;
+};
+pro[] past_end(out[mut, bor]: vec[int], xs[bor]: vec[int], size: int): non = {
+    var[mut] i: int = 0;
+    loop (i < size) { out[i] = xs[i]; i = i + 1; };
+    return;
+};
+fun[] count_past(xs[bor]: vec[i32], by: i32, size: int): int = {
+    var[mut] found: int = 0;
+    var[mut] i: int = 0;
+    loop (i < size) { if (xs[i] == by) { found = found + 1; }; i = i + 1; };
+    return found;
+};
+fun[] least_or_end(xs[bor]: vec[i32], size: int): i32 = {
+    var[mut] best: i32 = 1000;
+    var[mut] i: int = 0;
+    loop (i < size) { if (xs[i] < best) { best = xs[i]; }; i = i + 1; };
+    return best;
+};
+
+// Loops whose counter may start next to the largest number.
+fun[] sum_up(xs[bor]: vec[int], first: int): int = {
+    var[mut] sum: int = 0;
+    var[mut] i: int = first;
+    loop (i <= 9223372036854775807) { sum = sum + xs[i]; i = i + 1; };
+    return sum;
+};
+fun[] find_up(xs[bor]: vec[i32], by: i32, first: int): int = {
+    var[mut] i: int = first;
+    loop (true) { if (xs[i] == by) { return i; }; i = i + 1; };
+    return i;
+};
+pro[] fill_up(out[mut, bor]: vec[u8], by: u8, first: int): non = {
+    var[mut] i: int = first;
+    loop (i != 9223372036854775807) { out[i] = by; i = i + 1; };
+    return;
+};
+fun[] count_ahead(xs[bor]: vec[i32], by: i32, first: int): int = {
+    var[mut] found: int = 0;
+    var[mut] i: int = first;
+    loop (true) { i = i + 1; if (xs[i] == by) { found = found + 1; }; };
+    return found;
+};
+
+fun[] wholes(size: int, place: int, value: int, other: int): vec[int] = {
+    var[mut] made: vec[int] = {};
+    var[mut] k: int = 0;
+    loop (k < size) {
+        if (k == other) { made.push(-9223372036854775807); }
+        else if (k == place) { made.push(value); } else { made.push(k); };
+        k = k + 1;
+    };
+    return made;
+};
+fun[] words(size: int, place: int, value: i32): vec[i32] = {
+    var[mut] made: vec[i32] = {};
+    var[mut] k: int = 0;
+    loop (k < size) {
+        if (k == place) { made.push(value); } else { made.push(.narrow(k) || 0); };
+        k = k + 1;
+    };
+    return made;
+};
+fun[] bytes(size: int, place: int, value: u8): vec[u8] = {
+    var[mut] made: vec[u8] = {};
+    var[mut] k: int = 0;
+    loop (k < size) {
+        if (k == place) { made.push(value); } else { made.push(.narrow(k + 1) || 0); };
+        k = k + 1;
+    };
+    return made;
+};
+// Numbers that are only too large all together.
+fun[] alike(size: int, value: int): vec[int] = {
+    var[mut] made: vec[int] = {};
+    var[mut] k: int = 0;
+    loop (k < size) { made.push(value); k = k + 1; };
+    return made;
+};
+fun[] words_alike(size: int, value: int): vec[i32] = {
+    var[mut] made: vec[i32] = {};
+    var[mut] k: int = 0;
+    loop (k < size) { made.push(.narrow(value) || 0); k = k + 1; };
+    return made;
+};
+
+pro[] sums(which: int, size: int, place: int): non = {
+    var most: int = 9223372036854775807;
+    if (which == 0) { .echo(sum_int([bor]wholes(size, place, most - 2, -1), 0)); };
+    if (which == 1) { .echo(sum_int([bor]wholes(size, place, -3000, -1), 2 - most)); };
+    if (which == 2) { .echo(sum_word([bor]words(size, place, 2147483646), 0)); };
+    if (which == 3) { .echo(sum_words([bor]words(size, place, 2147483647), most - 2147483648)); };
+    if (which == 4) { .echo(sum_bytes([bor]bytes(size, place, 250), most - 250)); };
+    if (which == 14) { .echo(sum_int([bor]alike(size, most / (place + 2)), 0)); };
+    if (which == 15) { .echo(sum_int([bor]alike(size, (0 - most) / (place + 2)), 0)); };
+    if (which == 16) { .echo(sum_word([bor]words_alike(size, 2147483647 / (place + 2)), 0)); };
+    if (which == 17) { .echo(sum_word([bor]words_alike(size, -2147483647 / (place + 2)), 0)); };
+    return;
+};
+pro[] maps(which: int, size: int, place: int, other: int): non = {
+    var most: int = 9223372036854775807;
+    var[mut] out: vec[int] = wholes(size, -1, 0, -1);
+    var[mut] words_out: vec[i32] = words(size, -1, 0);
+    var[mut] bytes_out: vec[u8] = bytes(size, -1, 0);
+    if (which == 5) { add_int([mut, bor]out, [bor]wholes(size, place, most - 99, -1), 100); };
+    if (which == 6) { .echo(add_both([mut, bor]out, [bor]wholes(size, place, most - 2, other), 5)); };
+    if (which == 7) { add_word([mut, bor]words_out, [bor]words(size, place, 2147483600), 100); };
+    if (which == 8) { add_byte([mut, bor]bytes_out, [bor]bytes(size, place, 156), 100); };
+    if (which == 9) { take_byte([mut, bor]bytes_out, [bor]bytes(size, place, 0), 1); };
+    if (which == 10) { past_end([mut, bor]out, [bor]wholes(size, -1, 0, -1), size + place); };
+    if (which == 11) { past_end([mut, bor]out, [bor]wholes(size - place, -1, 0, -1), size); };
+    .echo(.len(out));
+    return;
+};
+
+pro[] starts(which: int, size: int, place: int): non = {
+    var far: int = 9223372036854775807 - place;
+    var[mut] bytes_out: vec[u8] = bytes(size, -1, 0);
+    if (which == 18) { .echo(sum_up([bor]wholes(size, -1, 0, -1), far)); };
+    if (which == 19) { .echo(find_up([bor]words(size, place, -7), -7, place / 2)); };
+    if (which == 19) { .echo(find_up([bor]words(size, place, -7), -7, far)); };
+    if (which == 20) { fill_up([mut, bor]bytes_out, 3, far); };
+    if (which == 21) { .echo(count_ahead([bor]words(size, place, -7), -7, far)); };
+    if (which == 22) { .echo(sum_up([bor]wholes(size, place, 5, -1), place)); };
+    if (which == 23) { fill_up([mut, bor]bytes_out, 3, place); };
+    .echo(.len(bytes_out));
+    return;
+};
+
+pro[] main(): int = {
+    var which: int = .parse_int(.arg_at(0), 0);
+    var size: int = .parse_int(.arg_at(1), 0);
+    var place: int = .parse_int(.arg_at(2), 0);
+    var other: int = .parse_int(.arg_at(3), 0);
+    sums(which, size, place);
+    maps(which, size, place, other);
+    starts(which, size, place);
+    if (which == 12) { .echo(count_past([bor]words(size, place, 7), 7, size + place)); };
+    if (which == 13) { .echo(least_or_end([bor]words(size, place, -7), size + place)); };
+    return 0;
+};

@@ -14,6 +14,8 @@ mod random;
 mod rounds;
 #[path = "native_optimizer/shapes.rs"]
 mod shapes;
+#[path = "native_optimizer/wide.rs"]
+mod wide;
 
 use fol_testkit::TempFixture;
 use std::path::{Path, PathBuf};
@@ -37,6 +39,13 @@ fn repository() -> PathBuf {
 /// Builds the program with some more arguments and runs it.
 fn run(source: &Path, arguments: &[&str]) -> Output {
     let fixture = TempFixture::new("native_optimizer");
+    Command::new(build(&fixture, source, arguments))
+        .output()
+        .expect("run the program")
+}
+
+/// Builds the program with some more arguments.
+fn build(fixture: &TempFixture, source: &Path, arguments: &[&str]) -> PathBuf {
     let package = fixture.path().join("optimized");
     std::fs::create_dir_all(package.join("src")).expect("package");
     std::fs::write(package.join("build.fol"), BUILD).expect("build file");
@@ -57,9 +66,7 @@ fn run(source: &Path, arguments: &[&str]) -> Output {
         source.display(),
         String::from_utf8_lossy(&build.stderr)
     );
-    Command::new(package.join(".fol/install/bin/optimized"))
-        .output()
-        .expect("run the program")
+    package.join(".fol/install/bin/optimized")
 }
 
 /// Compares both builds. The program ends with `code`.
@@ -226,6 +233,46 @@ fn halves_of_even_numbers_are_exact() {
 #[test]
 fn random_programs_do_the_same() {
     compare_random("random_programs", 64, &[0], random::program);
+}
+
+/// A number that ends the program ends it in the same way at every place of a row.
+#[test]
+fn rows_end_at_the_same_number() {
+    const LOOPS: usize = 24;
+    let source = repository().join("test/optimizer/lane_faults.fol");
+    let [one, two] = [(), ()].map(|()| TempFixture::new("native_optimizer"));
+    let plain = build(&one, &source, &[]);
+    let optimized = build(&two, &source, &["--release"]);
+    std::thread::scope(|scope| {
+        for which in 0..LOOPS {
+            let (plain, optimized) = (&plain, &optimized);
+            scope.spawn(move || {
+                let mut faults = 0;
+                for (size, place) in [17, 40, 70]
+                    .into_iter()
+                    .flat_map(|size| (0..size).map(move |place| (size, place)))
+                {
+                    let other = (place * 7 + 3) % size;
+                    let arguments = [which, size, place, other].map(|number| number.to_string());
+                    let run = |program: &Path| {
+                        let output = Command::new(program).args(&arguments).output().unwrap();
+                        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+                        let code = output.status.code();
+                        (code, text(&output.stdout), text(&output.stderr))
+                    };
+                    let expected = run(plain);
+                    assert_eq!(run(optimized), expected, "{arguments:?}");
+                    faults += usize::from(expected.0 == Some(101));
+                }
+                assert!(faults > 60, "{which}: {faults} faults");
+            });
+        }
+    });
+}
+
+#[test]
+fn rounds_that_run_side_by_side_do_the_same() {
+    compare_random("wide_programs", 40, &[0, 101], wide::program);
 }
 
 #[test]

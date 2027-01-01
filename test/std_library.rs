@@ -136,6 +136,7 @@ programs! {
     json_text: 0,
     json_tree: 0,
     json_values: 0,
+    lanes: 0,
     leaks: 0,
     lent_bytes: 0,
     maps: 0,
