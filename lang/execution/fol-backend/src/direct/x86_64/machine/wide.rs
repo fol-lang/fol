@@ -440,8 +440,7 @@ impl<'a> Writer<'a> {
         self.at = next;
     }
 
-    /// Goes on in a new block if the condition holds, and to the old loop if not.
-    /// The way to the old loop comes first, which makes it the one without a jump.
+    /// Goes straight on to the old loop unless the condition holds.
     fn guard_by(&mut self, cond: Cond) {
         let next = self.open();
         self.go(Term::Branch(cond.not(), self.plan.header, next));
@@ -495,7 +494,7 @@ impl<'a> Writer<'a> {
         if self.plan.stores.is_empty() {
             self.join_loads();
         }
-        // The best of fractions may run again in full, which a branch does faster.
+        // Loops that look for the best fraction keep their branches.
         if !self.plan.bests.iter().any(|best| best.kind == Kind::Float) {
             choose_in(self.code, &self.rest);
         }
@@ -940,12 +939,12 @@ impl<'a> Writer<'a> {
     /// Lets the blocks begin only where enough rounds are left to make up for
     /// what runs once.
     fn wait(&mut self, once: usize, block: usize) {
-        const MOST_BLOCKS: i64 = 8;
+        const MOST_TRIED: i64 = 8;
         const SPARED: i64 = 3;
         let rounds = self.sizes.rounds;
         let (old, once, block) = (self.round_work() as i64, once as i64, block as i64);
         let pays = |blocks: &i64| blocks * rounds * old >= once + blocks * block + SPARED;
-        let least = rounds * (1..MOST_BLOCKS).find(pays).unwrap_or(MOST_BLOCKS);
+        let least = rounds * (1..MOST_TRIED).find(pays).unwrap_or(MOST_TRIED);
         for &(at, place) in &self.limits {
             if let Arg::Imm(limit) = &mut self.code.blocks[at as usize].ins[place].args[1] {
                 *limit += least - rounds;
