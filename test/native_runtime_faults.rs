@@ -232,6 +232,35 @@ pro[] main(): int = {
 }
 
 #[test]
+fn a_loop_over_a_loan_misses_what_its_body_removes() {
+    for change in [
+        "ys = {};",
+        "ys.clear();",
+        "wipe([mut, bor]ys);",
+        "Y_S = {};",
+    ] {
+        let source = format!(
+            r#"
+pro[] wipe(xs[mut, bor]: vec[str]): non = {{ xs.clear(); }};
+pro[] show(ys[mut, bor]: vec[str]): non = {{
+    for (x in @ys) {{
+        .write(x);
+        {change}
+    }};
+}};
+pro[] main(): int = {{
+    var[mut] ys: vec[str] = {{"part", "lost"}};
+    show([mut, bor]ys);
+    return 0;
+}};
+"#
+        );
+        let message = "index out of bounds: the len is 0 but the index is 1";
+        faults(&source, "part", message);
+    }
+}
+
+#[test]
 fn a_fault_in_a_task_names_its_line() {
     let source = r#"
 fun[] item(items: vec[int], place: int): int = {
