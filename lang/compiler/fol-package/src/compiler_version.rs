@@ -237,7 +237,7 @@ pub(crate) fn check_compiler_version(
 mod tests {
     use super::*;
 
-    fn parse(body: &str) -> ParsedPackage {
+    fn parse(body: &str) -> std::sync::Arc<ParsedPackage> {
         let fixture = fol_testkit::TempFixture::new("fol_require");
         let path = fixture.path().join("build.fol");
         std::fs::create_dir_all(fixture.path()).unwrap();
