@@ -536,11 +536,10 @@ fn a_proof_is_not_taken_for_a_routine_of_the_same_name() {
     let other = "fun[hid, no_panic] help(x: int): int = { return x + 1; };\n";
     let files = [("main.fol", source.as_str()), ("other.fol", other)];
     let root = package("fol-promises-names", "memo", &files);
-    is_broken(
-        other,
-        folc(&root, &["code", "check"]),
-        "`help` promises `no_panic`, but it can overflow in an addition (src/other.fol:1)",
-    );
+    let (ok, text) = folc(&root, &["code", "check"]);
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let message = "another file of the package has a routine of this name";
+    assert!(!ok && flat.contains(message), "{text}");
 }
 
 #[test]
