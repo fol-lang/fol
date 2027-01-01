@@ -573,7 +573,9 @@ impl Graph {
                     Op::F64X2_ADD | Op::F64X2_SUB | Op::F64X2_MUL | Op::F64X2_DIV => {
                         (lanes(need), lanes(need))
                     }
-                    Op::I16X8_SHL | Op::I16X8_SHR_U => (LOW, LOW),
+                    Op::I16X8_SHL | Op::I16X8_SHR_U | Op::I32X4_SHR_S | Op::I64X2_SHR_U => {
+                        (LOW, LOW)
+                    }
                     _ => (every(op.operand()), every(op.operand())),
                 };
                 take(a, x);
