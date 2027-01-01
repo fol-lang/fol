@@ -568,7 +568,7 @@ impl Reader<'_> {
         }
         // A counter that is less than another number has room for one more.
         let is_less = |step: &Step| matches!(step, Step::Row(0, _, LESS));
-        if by > 1 || !self.plan.steps.iter().any(is_less) {
+        if by > 1 || by == 1 && !self.plan.steps.iter().any(is_less) {
             let limit = Arg::Imm(i64::MAX - by + 1);
             self.plan.steps.push(Step::Row(0, limit, LESS));
         }

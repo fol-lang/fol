@@ -1,13 +1,13 @@
 //! Writes a loop that runs many rounds at once in vector registers in front of
 //! the loop that runs them one by one. The new loop only takes rounds that stay
-//! in the loop. All others are left to the old one, which starts where the last
-//! block of rounds ended.
+//! in the loop. A copy of the old loop runs the rounds behind them. The old loop
+//! itself runs rows that are too short for blocks of rounds.
 
 use super::arms::choose_in;
 use super::code::{Aim, Alu, Arg, Base, Block, Class, Code, Cond, Ins, Mem, Op, Term, Val, NO_VAL};
 use super::lanes::{read, repeated, Best, High, Id, Kind, Line, Mask, Node, Part, Plan, Step, Sum};
 use super::passes::flags_live_in;
-use super::shape::set_all;
+use super::shape::{add_input, set_all};
 use super::ssa::{loops, prune, rename, split_edges, Loop, Order};
 use super::table::HashMap;
 
@@ -27,8 +27,8 @@ const WIDTH: i64 = 16;
 const MOST_ROUNDS: i64 = 1 << 20;
 /// The same for sums of 16 bits, in blocks of rounds.
 const MOST_BLOCKS: i64 = 128;
-/// The most rounds that run again one by one if their best number is in doubt.
-const MOST_BEST: i64 = 1 << 12;
+/// The most rounds that run again one by one if their result is in doubt.
+const MOST_AGAIN: i64 = 1 << 8;
 
 /// Widens the innermost loops whose rounds do not depend on each other.
 pub fn widen(code: &mut Code) -> Result<bool, String> {
@@ -174,7 +174,7 @@ fn cut(plan: Plan) -> Option<(Plan, Sizes)> {
     let mut ways = Vec::new();
     let mut chunk = i64::MAX;
     if plan.bests.iter().any(may_fail) {
-        chunk = MOST_BEST;
+        chunk = MOST_AGAIN;
         if !plan.stores.is_empty() {
             return None;
         }
@@ -184,7 +184,10 @@ fn cut(plan: Plan) -> Option<(Plan, Sizes)> {
         for (way, (part, _)) in found.iter().zip(&sum.parts) {
             let most = match (way, part) {
                 (Way::Whole { most_bits, .. }, _) => match most_bits {
-                    Some(bits) => 1 << (u32::from(sum.bits) - 2 - bits - (found.len() as u32 - 1)),
+                    Some(bits) => {
+                        let room = u32::from(sum.bits) - 2 - bits - (found.len() as u32 - 1);
+                        MOST_AGAIN.min(1 << room)
+                    }
                     None => i64::MAX,
                 },
                 (Way::Bytes { .. }, _) => MOST_BLOCKS * rounds,
@@ -208,7 +211,7 @@ fn cut(plan: Plan) -> Option<(Plan, Sizes)> {
     Some((plan, sizes))
 }
 
-/// Whether only the old loop can find the best number in some cases.
+/// Whether only a loop of single rounds can find the best number in some cases.
 fn may_fail(best: &Best) -> bool {
     best.lanes.size > 1
 }
@@ -300,6 +303,11 @@ struct Writer<'a> {
     code: &'a mut Code,
     plan: Plan,
     sizes: Sizes,
+    /// The blocks of the loop that runs the rounds behind the wide one. The
+    /// first of them is its header.
+    rest: Vec<u32>,
+    /// The comparisons that tell whether enough rounds are left.
+    limits: Vec<(u32, usize)>,
     /// What the phis of the loop get from in front of it.
     first: Vec<(Val, Val)>,
     vars: Vec<Val>,
@@ -322,6 +330,8 @@ impl<'a> Writer<'a> {
             code,
             plan,
             sizes,
+            rest: Vec::new(),
+            limits: Vec::new(),
             first: Vec::new(),
             vars: Vec::new(),
             at,
@@ -430,6 +440,14 @@ impl<'a> Writer<'a> {
         self.at = next;
     }
 
+    /// Goes on in a new block if the condition holds, and to the old loop if not.
+    /// The way to the old loop comes first, which makes it the one without a jump.
+    fn guard_by(&mut self, cond: Cond) {
+        let next = self.open();
+        self.go(Term::Branch(cond.not(), self.plan.header, next));
+        self.at = next;
+    }
+
     fn copy_of(&self, val: Val) -> Val {
         self.copies.get(&val).copied().unwrap_or(val)
     }
@@ -462,21 +480,76 @@ impl<'a> Writer<'a> {
         self.vars.extend(first.iter().map(|&(def, _)| def));
         self.first = first;
 
+        let (first, old) = (self.code.blocks.len() as u32, self.work(&[before]));
         let end = self.guard();
+        let new: Vec<u32> = (first..self.code.blocks.len() as u32).collect();
+        let guard = self.work(&new) + self.work(&[before]) - old - self.made.len();
+        self.copy_loop();
         self.setup = self.at;
-        self.blocks(end);
+        let (once, block) = self.blocks(end);
+        self.wait(once + guard, block);
         prune(self.code);
+        self.vars.sort_unstable();
+        self.vars.dedup();
+        rename(self.code, &self.vars)?;
         if self.plan.stores.is_empty() {
             self.join_loads();
         }
-        rename(self.code, &self.vars)?;
-        choose_in(self.code, &self.plan.blocks);
+        // The best of fractions may run again in full, which a branch does faster.
+        if !self.plan.bests.iter().any(|best| best.kind == Kind::Float) {
+            choose_in(self.code, &self.rest);
+        }
         Ok(())
     }
 
-    /// Lets the old loop, which stores nothing, load each number of a round once.
+    /// Copies the loop for the rounds behind the blocks, so that the old one only
+    /// runs when there are no blocks, and a short end of the routine behind it with
+    /// it. Without a way to the old loop nothing is copied.
+    fn copy_loop(&mut self) {
+        const LONGEST_END: usize = 4;
+        let (header, blocks) = (self.plan.header, self.plan.blocks.clone());
+        self.rest.push(header);
+        self.rest
+            .extend(blocks.iter().filter(|&&block| block != header));
+        if self.code.blocks[header as usize].preds.len() == 1 {
+            return;
+        }
+        let first = self.code.blocks.len() as u32;
+        let mut old = std::mem::take(&mut self.rest);
+        for &block in &blocks {
+            let to = self.code.blocks[block as usize].term.targets();
+            old.extend(to.filter(|&to| {
+                let end = &self.code.blocks[to as usize];
+                let is_short = end.term == Term::Return && end.ins.len() <= LONGEST_END;
+                is_short && end.preds.len() == 1
+            }));
+        }
+        let copy_of = |block: u32| match old.iter().position(|&one| one == block) {
+            Some(place) => first + place as u32,
+            None => block,
+        };
+        for &block in &old {
+            let mut copy = self.code.blocks[block as usize].clone();
+            for to in copy.term.targets().filter(|to| !old.contains(to)) {
+                add_input(&mut self.code.blocks[to as usize], block, copy_of(block));
+            }
+            for ins in &copy.ins {
+                ins.each_def(|val| self.vars.push(val));
+            }
+            copy.term.each_target_mut(|to| *to = copy_of(*to));
+            copy.preds.retain(|pred| old.contains(pred));
+            copy.preds
+                .iter_mut()
+                .for_each(|pred| *pred = copy_of(*pred));
+            self.code.blocks.push(copy);
+        }
+        self.rest = (first..first + blocks.len() as u32).collect();
+    }
+
+    /// Lets the loop behind the blocks, which stores nothing, load each number of
+    /// a round once.
     fn join_loads(&mut self) {
-        let header = self.plan.header;
+        let header = self.rest[0];
         let mut known: Vec<(Ins, Val)> = Vec::new();
         let mut same: HashMap<Val, Val> = HashMap::default();
         let mut at = header;
@@ -485,7 +558,7 @@ impl<'a> Writer<'a> {
         while let Term::Branch(_, then, other) = self.code.blocks[at as usize].term {
             let is_next = |to: &u32| {
                 let is_only = self.code.blocks[*to as usize].preds.len() == 1;
-                is_only && self.plan.blocks.contains(to)
+                is_only && self.rest.contains(to)
             };
             at = match (is_next(&then), is_next(&other)) {
                 (true, false) => then,
@@ -494,7 +567,7 @@ impl<'a> Writer<'a> {
             };
             always.push(at);
         }
-        for &block in &self.plan.blocks {
+        for &block in &self.rest {
             for ins in &self.code.blocks[block as usize].ins {
                 let is_load = matches!(ins.op, Op::Mov | Op::Zext | Op::Sext)
                     && matches!(ins.args[0], Arg::Mem(_));
@@ -515,7 +588,7 @@ impl<'a> Writer<'a> {
                 }
             }
         }
-        for &block in &self.plan.blocks {
+        for &block in &self.rest {
             let block = &mut self.code.blocks[block as usize].ins;
             block.retain(|ins| ins.def == NO_VAL || !same.contains_key(&ins.def));
         }
@@ -529,7 +602,7 @@ impl<'a> Writer<'a> {
     /// Goes to the old loop unless a block of rounds stays in it. Gives the
     /// counter after the last block that does.
     fn guard(&mut self) -> Val {
-        let (header, counter) = (self.plan.header, self.plan.counter);
+        let counter = self.plan.counter;
         let rounds = self.sizes.rounds;
         let mut left: Vec<Arg> = Vec::new();
         let mut rows: Vec<(i64, Arg, Cond)> = Vec::new();
@@ -552,7 +625,7 @@ impl<'a> Writer<'a> {
                 Step::Same(ins, cond) => {
                     let ins = self.copy_ins(&ins);
                     self.code.blocks[self.at as usize].ins.push(ins);
-                    self.pass(cond, header);
+                    self.guard_by(cond);
                 }
                 Step::Fits(phi, lanes) => {
                     let best = self.first[phi].0;
@@ -572,7 +645,7 @@ impl<'a> Writer<'a> {
                         NO_VAL,
                         [Arg::Val(same), Arg::Val(best), Arg::None],
                     );
-                    self.pass(Cond::E, header);
+                    self.guard_by(Cond::E);
                 }
                 Step::Apart(store, load) => self.check_apart(&store, &load),
             }
@@ -635,7 +708,7 @@ impl<'a> Writer<'a> {
     /// Goes to the old loop unless a block of rounds passes a comparison of the
     /// counter. Gives how many rounds do.
     fn rest_of_row(&mut self, by: i64, limit: Arg, cond: Cond, rows: &[(i64, Arg, Cond)]) -> Arg {
-        let (header, counter) = (self.plan.header, self.plan.counter);
+        let counter = self.plan.counter;
         let rounds = self.sizes.rounds;
         let is_signed = matches!(cond, LESS | AT_MOST);
         if let (Some(start), Arg::Imm(imm)) = (self.plan.start, limit) {
@@ -652,8 +725,10 @@ impl<'a> Writer<'a> {
             let is_known = from >= 0 && rows.contains(&(by, limit, LESS));
             if !is_known {
                 let args = [limit, Arg::Imm(from + rounds), Arg::None];
+                self.limits
+                    .push((self.at, self.code.blocks[self.at as usize].ins.len()));
                 self.emit(Op::Cmp, 64, NO_VAL, args);
-                self.pass(if is_signed { Cond(13) } else { AT_LEAST }, header);
+                self.guard_by(if is_signed { Cond(13) } else { AT_LEAST });
             }
             return match from {
                 0 => limit,
@@ -671,19 +746,21 @@ impl<'a> Writer<'a> {
             _ => self.whole(Op::Lea, [Arg::Mem(mem), Arg::None]),
         };
         self.emit(Op::Cmp, 64, NO_VAL, [Arg::Val(from), limit, Arg::None]);
-        self.pass(cond, header);
+        self.guard_by(cond);
         let limit = match limit {
             Arg::Val(val) => val,
             other => self.whole(Op::Mov, [other, Arg::None]),
         };
         let left = self.whole(Op::Alu(Alu::Sub), [Arg::Val(limit), Arg::Val(from)]);
+        self.limits
+            .push((self.at, self.code.blocks[self.at as usize].ins.len()));
         self.emit(
             Op::Cmp,
             64,
             NO_VAL,
             [Arg::Val(left), Arg::Imm(rounds), Arg::None],
         );
-        self.pass(AT_LEAST, header);
+        self.guard_by(AT_LEAST);
         Arg::Val(left)
     }
 
@@ -705,12 +782,13 @@ impl<'a> Writer<'a> {
             NO_VAL,
             [Arg::Val(less), Arg::Imm(size - 1), Arg::None],
         );
-        self.pass(AT_LEAST, self.plan.header);
+        self.guard_by(AT_LEAST);
     }
 
-    /// Writes the loop over the blocks of rounds and what follows it.
-    fn blocks(&mut self, end: Val) {
-        let (header, counter) = (self.plan.header, self.plan.counter);
+    /// Writes the loop over the blocks of rounds and what follows it. Gives how
+    /// many operations run once and how many in each block.
+    fn blocks(&mut self, end: Val) -> (usize, usize) {
+        let counter = self.plan.counter;
         let rounds = self.sizes.rounds;
         let start = self.var(Class::Gpr);
         let pieces = |size: i64| (rounds * size / WIDTH) as usize;
@@ -743,6 +821,7 @@ impl<'a> Writer<'a> {
         }
 
         // The head of a chunk of blocks.
+        let (first, old) = (self.code.blocks.len(), self.work(&[self.setup]));
         let next = self.open();
         self.go(Term::Jump(next));
         self.at = next;
@@ -777,8 +856,11 @@ impl<'a> Writer<'a> {
         let collects = !sums.is_empty() || !bests.is_empty();
         let stopped = match collects && !self.plan.stops.is_empty() {
             true => self.open(),
-            false => header,
+            false => self.rest[0],
         };
+        let new =
+            |writer: &Self| (first as u32..writer.code.blocks.len() as u32).collect::<Vec<_>>();
+        let head = self.work(&new(self));
         self.round(&sums, &bests, stopped);
         let more = [Arg::Val(counter), Arg::Imm(rounds), Arg::None];
         self.emit(Op::Alu(Alu::Add), 64, counter, more);
@@ -789,12 +871,14 @@ impl<'a> Writer<'a> {
             [Arg::Val(counter), Arg::Val(stop), Arg::None],
         );
         self.go(Term::Branch(Cond::NE, body, done));
+        let block = self.work(&new(self)) - head;
 
         self.at = done;
         let back = self.open();
         self.put_away(&sums, &bests, start, back);
+        let once = self.work(&new(self)) - block + self.work(&[self.setup]) - old;
         match self.sizes.chunk {
-            None => self.go(Term::Jump(header)),
+            None => self.go(Term::Jump(self.rest[0])),
             Some(_) => {
                 self.emit(
                     Op::Cmp,
@@ -802,10 +886,10 @@ impl<'a> Writer<'a> {
                     NO_VAL,
                     [Arg::Val(counter), Arg::Val(end), Arg::None],
                 );
-                self.go(Term::Branch(Cond::NE, next, header));
+                self.go(Term::Branch(Cond::NE, next, self.rest[0]));
             }
         }
-        if stopped != header {
+        if stopped != self.rest[0] {
             self.at = stopped;
             self.emit(
                 Op::Cmp,
@@ -813,17 +897,63 @@ impl<'a> Writer<'a> {
                 NO_VAL,
                 [Arg::Val(counter), Arg::Val(start), Arg::None],
             );
-            self.pass(Cond::NE, header);
+            self.pass(Cond::NE, self.rest[0]);
             self.put_away(&sums, &bests, start, back);
-            self.go(Term::Jump(header));
+            self.go(Term::Jump(self.rest[0]));
         }
         // Runs the rounds again whose results are in doubt.
         self.at = back;
         self.set(counter, start);
-        self.go(Term::Jump(header));
+        self.go(Term::Jump(self.rest[0]));
+        (once, block)
     }
 
-    /// Goes to the old loop unless a chunk of blocks can not take a sum over its
+    /// The operations of some blocks, where a comparison and the branch behind it
+    /// are one. Copies are none, nor is what stays the same in all rounds.
+    fn work(&self, blocks: &[u32]) -> usize {
+        let counts = |ins: &&Ins| {
+            let is_copy = ins.op == Op::Mov && matches!(ins.args[0], Arg::Val(_));
+            !is_copy && !self.copies.contains_key(&ins.def)
+        };
+        let of = |&at: &u32| {
+            let block = &self.code.blocks[at as usize];
+            let is_one = |ins: &Ins| matches!(ins.op, Op::Cmp | Op::Test);
+            let branches =
+                matches!(block.term, Term::Branch(..)) && !block.ins.last().is_some_and(is_one);
+            block.ins.iter().filter(counts).count() + usize::from(branches)
+        };
+        blocks.iter().map(of).sum()
+    }
+
+    /// The operations of the shortest way through a round of the old loop.
+    fn round_work(&self) -> usize {
+        let mut until: HashMap<u32, usize> = HashMap::default();
+        for &block in &self.plan.blocks {
+            let preds = self.code.blocks[block as usize].preds.iter();
+            let before = preds.filter_map(|pred| until.get(pred)).min();
+            let sum = before.copied().unwrap_or(0) + self.work(&[block]);
+            until.insert(block, sum);
+        }
+        until.get(&self.plan.latch).copied().unwrap_or(0)
+    }
+
+    /// Lets the blocks begin only where enough rounds are left to make up for
+    /// what runs once.
+    fn wait(&mut self, once: usize, block: usize) {
+        const MOST_BLOCKS: i64 = 8;
+        const SPARED: i64 = 3;
+        let rounds = self.sizes.rounds;
+        let (old, once, block) = (self.round_work() as i64, once as i64, block as i64);
+        let pays = |blocks: &i64| blocks * rounds * old >= once + blocks * block + SPARED;
+        let least = rounds * (1..MOST_BLOCKS).find(pays).unwrap_or(MOST_BLOCKS);
+        for &(at, place) in &self.limits {
+            if let Arg::Imm(limit) = &mut self.code.blocks[at as usize].ins[place].args[1] {
+                *limit += least - rounds;
+            }
+        }
+    }
+
+    /// Goes to the loop behind unless a chunk of blocks can not take a sum over its
     /// limits.
     fn check_room(&mut self, sum: &Sum, check: Option<Kind>) {
         let Some(kind) = check else { return };
@@ -839,7 +969,7 @@ impl<'a> Writer<'a> {
                 NO_VAL,
                 [Arg::Val(high), Arg::Val(high), Arg::None],
             );
-            self.pass(Cond::E, self.plan.header);
+            self.pass(Cond::E, self.rest[0]);
             return;
         }
         // The two highest bits are the same.
@@ -853,7 +983,7 @@ impl<'a> Writer<'a> {
             NO_VAL,
             [Arg::Val(differ), Arg::Val(differ), Arg::None],
         );
-        self.pass(NEGATIVE.not(), self.plan.header);
+        self.pass(NEGATIVE.not(), self.rest[0]);
     }
 
     /// A register that holds the same number over and over.
@@ -1350,6 +1480,13 @@ impl<'a> Writer<'a> {
         self.two(if best.is_most { "paddd" } else { "psubd" }, old, gain)
     }
 
+    /// Compares the bits of a fraction with those of a zero of any sign.
+    fn test_zero(&mut self, bits: Val) {
+        let twice = self.whole(Op::Alu(Alu::Add), [Arg::Val(bits), Arg::Val(bits)]);
+        let args = [Arg::Val(twice), Arg::Val(twice), Arg::None];
+        self.emit(Op::Test, 64, NO_VAL, args);
+    }
+
     /// The best number of all registers and the rounds before them.
     fn fold_best(&mut self, best: &Best, store: &Store, back: u32) -> Val {
         if let Some(doubt) = store.doubt {
@@ -1369,17 +1506,19 @@ impl<'a> Writer<'a> {
         let high = self.order("pshufd", all, 0xee);
         all = self.better(best, all, high);
         if best.kind == Kind::Float {
-            // Which zero came first is left to the old loop.
+            // Which zero came first is left to the scalar loop, unless the best
+            // number was a zero before, which no other zero replaces.
             let low = self.cross(all, 64);
-            let twice = self.whole(Op::Alu(Alu::Add), [Arg::Val(low), Arg::Val(low)]);
-            self.emit(
-                Op::Test,
-                64,
-                NO_VAL,
-                [Arg::Val(twice), Arg::Val(twice), Arg::None],
-            );
-            self.pass(Cond::NE, back);
-            let is_whole = self.code.class(self.first[best.phi].0) == Class::Gpr;
+            let old = self.first[best.phi].0;
+            let is_whole = self.code.class(old) == Class::Gpr;
+            let (next, check) = (self.open(), self.open());
+            self.test_zero(low);
+            self.go(Term::Branch(Cond::NE, next, check));
+            self.at = check;
+            let old = if is_whole { old } else { self.cross(old, 64) };
+            self.test_zero(old);
+            self.go(Term::Branch(Cond::E, next, back));
+            self.at = next;
             return if is_whole { low } else { all };
         }
         let high = self.order("pshufd", all, 0x55);
@@ -1448,68 +1587,141 @@ mod tests {
         const ROUNDS: i64 = 8;
         let (store, load) = (FIRST_VALUE + 2, FIRST_VALUE + 3);
         for (size, disp) in [(1, 0), (4, 0), (8, 0), (8, 16), (8, -24)] {
-            let block = Block {
-                ins: Vec::new(),
-                term: Term::Return,
-                preds: Vec::new(),
-                depth: 0,
-            };
-            let mut code = Code {
-                blocks: vec![block.clone(), block],
-                lent: 0,
-                records: 0,
-                reaches: Vec::new(),
-                returns_into: false,
-                objects: Vec::new(),
-                symbols: Vec::new(),
-                inlines: std::collections::HashMap::new(),
-                classes: vec![Class::Gpr; 4],
-                aim: Aim::Machine,
-            };
-            let sizes = Sizes {
-                rounds: ROUNDS,
-                chunk: None,
-                ways: Vec::new(),
-            };
             let place = |base, disp| Mem {
                 base: Base::Val(base),
                 index: FIRST_VALUE,
                 scale: size as u8,
                 disp,
             };
-            let mut writer = Writer::new(&mut code, plan(Vec::new(), 64, None), sizes);
-            writer.check_apart(&place(store, disp), &place(load, 0));
+            let code = guarded(ROUNDS, |writer| {
+                writer.check_apart(&place(store, disp), &place(load, 0));
+            });
             for distance in -200..200 {
-                // Works out the few instructions of the check.
-                let rows = [(store, 1i64 << 40), (load, (1 << 40) - distance)];
-                let mut known = std::collections::HashMap::from(rows);
-                let mut holds = None;
-                let Term::Branch(cond, _, 1) = code.blocks[0].term else {
-                    panic!("no check");
-                };
-                for ins in &code.blocks[0].ins {
-                    let [one, two] = [ins.args[0], ins.args[1]].map(|arg| match arg {
-                        Arg::Val(val) => known[&val],
-                        Arg::Imm(imm) => imm,
-                        other => panic!("{other:?}"),
-                    });
-                    match ins.op {
-                        Op::Alu(Alu::Sub) => known.insert(ins.def, one - two),
-                        Op::Alu(Alu::Add) => known.insert(ins.def, one + two),
-                        _ => {
-                            holds = decide(ins.op, 64, one, two, cond);
-                            None
-                        }
-                    };
-                }
+                let holds = passes(&code, &[(store, 1 << 40), (load, (1 << 40) - distance)]);
                 let meets = (0..ROUNDS).any(|round| {
                     let stored = distance + disp + round * size;
                     (round + 1..ROUNDS).any(|later| (stored - later * size).abs() < size)
                 });
                 let label = format!("{size} {disp} {distance}");
-                assert!(!(meets && holds == Some(true)), "{label}");
+                assert!(!(meets && holds), "{label}");
                 let is_far = (distance + disp).abs() >= ROUNDS * size;
-                assert!(!is_far || holds == Some(true), "{label}");
+                assert!(!is_far || holds, "{label}");
+            }
+        }
+    }
+
+    /// Blocks run only if the counter fits in all of their rounds.
+    #[test]
+    fn counters_near_the_largest_number_stay_in_the_old_loop() {
+        const ROUNDS: i64 = 8;
+        let counter = FIRST_VALUE;
+        for by in [1, 2, 5] {
+            let limit = i64::MAX - by + 1;
+            let code = guarded(ROUNDS, |writer| {
+                writer.rest_of_row(0, Arg::Imm(limit), LESS, &[]);
+            });
+            for left in 0..40 {
+                let from = limit - left;
+                assert_eq!(
+                    passes(&code, &[(counter, from)]),
+                    left >= ROUNDS,
+                    "{by} {left}"
+                );
+            }
+            assert!(passes(&code, &[(counter, 0)]));
+        }
+    }
+
+    /// Blocks start where they are less work than the rounds they stand for, and
+    /// where no number of blocks is, after the most blocks that are tried.
+    #[test]
+    fn blocks_wait_until_they_pay() {
+        const ROUNDS: i64 = 8;
+        for (once, block, least) in [(0, 1, 1), (6, 2, 2), (20, 4, 6), (20, 9, 8), (0, 99, 8)] {
+            let code = guarded(ROUNDS, |writer| {
+                // A round of the old loop is one operation.
+                let args = [Arg::Val(FIRST_VALUE), Arg::Imm(1), Arg::None];
+                let round = Ins::new(Op::Alu(Alu::Add), 64, FIRST_VALUE, args);
+                writer.code.blocks[1].ins.push(round);
+                writer.rest_of_row(0, Arg::Val(FIRST_VALUE + 1), LESS, &[]);
+                writer.wait(once, block);
+            });
+            for size in 0..200 {
+                let holds = passes(&code, &[(FIRST_VALUE, 0), (FIRST_VALUE + 1, size)]);
+                assert_eq!(holds, size >= least * ROUNDS, "{once} {block} {size}");
+            }
+        }
+    }
+
+    /// Code with an empty loop in block 1 and some guard in front of it.
+    fn guarded(rounds: i64, guard: impl Fn(&mut Writer)) -> Code {
+        let block = Block {
+            ins: Vec::new(),
+            term: Term::Return,
+            preds: Vec::new(),
+            depth: 0,
+        };
+        let mut code = Code {
+            blocks: vec![block.clone(), block],
+            lent: 0,
+            records: 0,
+            reaches: Vec::new(),
+            returns_into: false,
+            objects: Vec::new(),
+            symbols: Vec::new(),
+            inlines: std::collections::HashMap::new(),
+            classes: vec![Class::Gpr; 4],
+            aim: Aim::Machine,
+        };
+        let sizes = Sizes {
+            rounds,
+            chunk: None,
+            ways: Vec::new(),
+        };
+        let mut writer = Writer::new(&mut code, plan(Vec::new(), 64, None), sizes);
+        guard(&mut writer);
+        code
+    }
+
+    /// Works out a guard with some values. Tells whether it goes on, and not to
+    /// the loop.
+    fn passes(code: &Code, values: &[(Val, i64)]) -> bool {
+        let mut known: std::collections::HashMap<Val, i64> = values.iter().copied().collect();
+        let mut at = 0;
+        loop {
+            let block = &code.blocks[at as usize];
+            let mut compared = None;
+            for ins in &block.ins {
+                let [one, two] = [ins.args[0], ins.args[1]].map(|arg| match arg {
+                    Arg::Val(val) => known[&val],
+                    Arg::Imm(imm) => imm,
+                    Arg::None => 0,
+                    other => panic!("{other:?}"),
+                });
+                let made = match ins.op {
+                    Op::Mov => one,
+                    Op::Alu(Alu::Sub) => one.wrapping_sub(two),
+                    Op::Alu(Alu::Add) => one.wrapping_add(two),
+                    Op::Cmp => {
+                        compared = Some((one, two));
+                        continue;
+                    }
+                    other => panic!("{other:?}"),
+                };
+                known.insert(ins.def, made);
+            }
+            at = match (block.term, compared) {
+                (Term::Branch(cond, then, other), Some((one, two))) => {
+                    match decide(Op::Cmp, 64, one, two, cond).expect("a known result") {
+                        true => then,
+                        false => other,
+                    }
+                }
+                (Term::Trap, _) => return true,
+                (term, _) => panic!("{term:?}"),
+            };
+            if at == 1 {
+                return false;
             }
         }
     }
