@@ -38,7 +38,19 @@ fn scalar(random: &mut Random, kind: u64) -> (&'static str, u64, bool, String) {
     match kind {
         0 => ("signed char", 1, false, number.to_string()),
         1 => ("unsigned short", 2, false, (number * 500).to_string()),
-        2 => ("int", 4, false, (number * 1_000_003).to_string()),
+        2 => {
+            let number = number * 1_000_003;
+            match random.below(3) {
+                0 => ("int", 4, false, number.to_string()),
+                1 => ("int", 4, false, format!("-{number}")),
+                _ => (
+                    "unsigned int",
+                    4,
+                    false,
+                    format!("{}u", number + 3_000_000_000),
+                ),
+            }
+        }
         3 => (
             "long long",
             8,
