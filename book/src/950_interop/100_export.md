@@ -213,6 +213,9 @@ no status, which sets three limits:
 | `share/fol/abi/<name>.folabi.json` | the tools that compare interfaces |
 | `share/fol/abi/<name>.symbols` | the list of exported symbols |
 
+Libraries for C are built for Linux on x86-64, ARM64 and RISC-V, and for
+[Windows](#libraries-for-windows).
+
 On Linux a shared library with an ABI version is installed as
 `lib<name>.so.<major>.<minor>`. The names `lib<name>.so.<major>`, which programs
 load, and `lib<name>.so`, which the linker looks for, lead to it. A program that
@@ -228,6 +231,32 @@ cc main.c $(pkg-config --cflags --libs foo) -o main
 A FOL program finds the library the same way, with `graph.pkg_config("foo")`.
 One C program can include the headers of several FOL libraries. Their exported
 records need different names, since each becomes a C type `fol_<name>_t`.
+
+### Libraries for Windows
+
+```bash
+fol code build --target x86_64-windows-gnu
+```
+
+`add_shared_lib` then makes these files in place of the `.so`, without a C
+compiler:
+
+| File | For |
+|---|---|
+| `bin/<name>.dll` | the program, which finds it in its own directory |
+| `lib/<name>.lib` | the linker |
+
+The C side stays the same, and one source runs on both systems:
+
+```sh
+x86_64-w64-mingw32-gcc main.c -I include lib/foo.lib -o bin/main.exe
+```
+
+- Only shared libraries are built for Windows. A static one is refused.
+- A program that has loaded the library keeps it until it ends.
+- The first call from a thread takes all the memory of its stack but the last
+  64 KiB, since FOL routines may need any of it. That is 1 MiB by default.
+- The libraries are tested with MinGW and Wine, and not yet on Windows.
 
 ## ABI versioning
 

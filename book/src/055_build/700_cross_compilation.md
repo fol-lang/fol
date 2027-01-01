@@ -56,7 +56,7 @@ Target precedence is:
 | `x86_64-unknown-linux-gnu`, `x86_64-unknown-linux-musl` | executables, static and shared libraries |
 | `aarch64-unknown-linux-gnu`, `aarch64-unknown-linux-musl` | executables, static and shared libraries |
 | `riscv64gc-unknown-linux-gnu` | executables, static and shared libraries |
-| `x86_64-pc-windows-gnu` | [executables](#windows-programs) |
+| `x86_64-pc-windows-gnu` | [executables](#windows-programs), and [shared libraries](../950_interop/100_export.md#libraries-for-windows) with C exports |
 | `wasm32`, `wasm64` | [WebAssembly programs](#webassembly-programs) |
 | `thumbv7em-none-eabi` | an `mps2-an386` [board image](./800_runtime_models.md#cortex-m-board-images), or a `core` [static library](./200_graph_api.md#graphadd_static_lib) with C exports |
 | `riscv64gc-unknown-none-elf` | a `qemu-virt-rv64` [board image](./800_runtime_models.md#risc-v-supervisor-images) |
@@ -90,8 +90,9 @@ The bundled library does the same as on Linux, with these differences:
 - A terminal has no raw mode yet, and `.backtrace()` gives no names. Faults do
   name their place.
 
-Programs that use C libraries, libraries for other programs, and assembly files
-with system calls are refused.
+Programs that use C libraries, static libraries, and assembly files with system
+calls are refused. A shared library is for C programs; see
+[Libraries for Windows](../950_interop/100_export.md#libraries-for-windows).
 
 ## WebAssembly Programs
 
