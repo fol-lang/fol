@@ -21,12 +21,14 @@ mod tests;
 use reach::Reach;
 
 /// What a compilation is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Purpose {
+#[derive(Clone, Copy)]
+pub(crate) enum Purpose<'a> {
     /// Only errors matter, so what is known to be right can be left out.
     Check,
     /// Every routine is needed.
     Build,
+    /// A debug program is built, and kept to change it later.
+    Keep(&'a Work),
 }
 
 /// Where a routine is declared: its package, its file, and the row and column
@@ -41,6 +43,13 @@ pub(crate) type Imports = BTreeMap<String, BTreeSet<String>>;
 pub(crate) struct Findings {
     pub(crate) bodies: HashMap<RoutinePlace, BodyFacts>,
     pub(crate) imports: Imports,
+}
+
+/// What is compiled of a program, and what was found while doing it.
+#[derive(Default)]
+pub(crate) struct Work {
+    pub(crate) plan: Arc<BodyPlan>,
+    pub(crate) found: std::cell::RefCell<Findings>,
 }
 
 /// A routine as it was when it was found right.
@@ -167,13 +176,18 @@ impl Verdicts {
 }
 
 /// The plan for sources, each with the bodies to leave out of it.
-fn plan_of(sources: Vec<SeenSource>, left_out: Vec<HashMap<usize, BodyFacts>>) -> BodyPlan {
+pub(crate) fn plan_of(
+    sources: Vec<SeenSource>,
+    left_out: Vec<HashMap<usize, BodyFacts>>,
+) -> BodyPlan {
     let plans = sources.into_iter().zip(left_out);
     BodyPlan::new(plans.map(|(source, left_out)| SourcePlan { source, left_out }))
 }
 
 /// Reads sources again and finds their outlines.
-fn read_sources<'a>(keys: impl Iterator<Item = &'a SourceKey>) -> Option<Vec<SeenSource>> {
+pub(crate) fn read_sources<'a>(
+    keys: impl Iterator<Item = &'a SourceKey>,
+) -> Option<Vec<SeenSource>> {
     let sources = fol_stack::map_parallel(keys.collect(), |key: &SourceKey| {
         let text = fol_stream::read_source_text(Path::new(&key.path)).ok()?;
         let shown = text.strip_prefix('\u{feff}').unwrap_or(&text);
@@ -283,6 +297,11 @@ impl<'a> Names<'a> {
             decls,
             declared,
         })
+    }
+
+    /// The declaration with a number among those of all sources.
+    pub(crate) fn at(&self, number: usize) -> DeclAt {
+        self.decls[number]
     }
 
     pub(crate) fn decl(&self, (source, number): DeclAt) -> &'a DeclOutline {

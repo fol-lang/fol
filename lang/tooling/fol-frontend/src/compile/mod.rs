@@ -1,5 +1,5 @@
 use crate::standing::Standing;
-use crate::verdicts::{Findings, Purpose, Verdicts};
+use crate::verdicts::{Findings, Purpose, Verdicts, Work};
 use crate::{
     FrontendArtifactKind, FrontendArtifactSummary, FrontendCommandResult, FrontendConfig,
     FrontendError, FrontendErrorKind, FrontendProfile, FrontendResult, FrontendWorkspace,
@@ -9,6 +9,7 @@ use std::{fs, path::Path};
 
 mod abi_surface;
 mod c_package;
+mod changed;
 mod source_install;
 
 #[cfg(test)]
@@ -1093,19 +1094,46 @@ fn build_selected_artifacts_inner(
             let standing =
                 standing_product(workspace, config, selection, &plain_config, &output_root);
             let kept = standing.as_ref().and_then(Standing::read);
+            let kept_file = changed::kept_file(config, &plain_config, standing.as_ref());
+            let changed = match &kept_file {
+                Some(file) if kept.is_none() => changed::build_changed(
+                    workspace,
+                    config,
+                    selection,
+                    &plain_config,
+                    &output_root,
+                    file,
+                )?,
+                _ => None,
+            };
             let (binary_path, build_dir, compiled, interop_reports) = if let Some(kept) = kept {
                 announce_selected_artifact(config, selection, plain_config.artifact_plan.as_ref());
                 crate::progress::report_unchanged(crate::progress::StageKind::Codegen);
                 proofs.absorb(kept.proofs);
                 let binary = kept.products.first().expect("a product was kept");
                 (binary.display().to_string(), None, None, Vec::new())
+            } else if let Some(changed) = changed {
+                let fol_backend::BackendArtifact::CompiledBinary {
+                    build_dir,
+                    binary_path,
+                } = changed.artifact
+                else {
+                    unreachable!("only programs are kept");
+                };
+                if let Some(standing) = &standing {
+                    let products = [std::path::PathBuf::from(&binary_path)];
+                    standing.keep(&changed.roots, &products, &changed.proofs);
+                }
+                proofs.absorb(changed.proofs);
+                (binary_path, build_dir, None, Vec::new())
             } else {
+                let work = kept_file.as_ref().map(|_| Work::default());
                 let (lowered, summary) = compile_member_workspace_targeted_with_proofs(
                     workspace,
                     config,
                     selection,
                     allow_proof_only,
-                    Purpose::Build,
+                    work.as_ref().map_or(Purpose::Build, Purpose::Keep),
                 )?;
                 let selection_has_proofs = summary.has_proofs;
                 let kept_proofs = summary.clone();
@@ -1276,12 +1304,23 @@ fn build_selected_artifacts_inner(
                 // reports success without producing its binary is an error. The backend
                 // supplies only the `how`: `fol-build` cannot call it without inverting
                 // the crate layering.
-                let artifact = run_compile_action(
-                    &selection.label,
-                    &backend_session,
-                    &selected_backend_config,
-                    &output_root,
-                )?;
+                let mut code = None;
+                let artifact = run_compile_action(&selection.label, &output_root, || {
+                    let (session, config) = (&backend_session, &selected_backend_config);
+                    if kept_file.is_none() {
+                        return fol_backend::emit_backend_artifact(session, config, &output_root);
+                    }
+                    let built = fol_backend::direct::kept::emit_kept_program(
+                        session,
+                        config,
+                        &output_root,
+                    )?;
+                    code = built.1;
+                    Ok(built.0)
+                })?;
+                if let (Some(work), Some(code), Some(file)) = (work, code, &kept_file) {
+                    changed::keep_program(work, &backend_session, code, file);
+                }
                 if let fol_backend::BackendArtifact::FirmwareImage {
                     image_path,
                     link_map_path,
@@ -2107,7 +2146,7 @@ pub(crate) fn compile_member_source_scope_with_proofs(
     pointer_width: u16,
     target: Option<&fol_types::ResolvedTarget>,
     artifact_c_imports: Option<&[fol_package::BuildCImportAttachment]>,
-    purpose: Purpose,
+    purpose: Purpose<'_>,
 ) -> FrontendResult<(fol_lower::LoweredWorkspace, crate::proof::ProofSummary)> {
     let pkg_label = package_root
         .file_name()
@@ -2142,8 +2181,16 @@ pub(crate) fn compile_member_source_scope_with_proofs(
         crate::progress::report_stage(crate::progress::StageKind::Prove, pkg_label, None, true);
         crate::proof::run_proof_pass(workspace, config, package_root, input, lowered)
     };
-    if purpose == Purpose::Build {
-        let (input, mut lowered, _) = compile(None)?;
+    let plan = match purpose {
+        Purpose::Check => None,
+        Purpose::Build => Some(None),
+        Purpose::Keep(work) => Some(Some(work)),
+    };
+    if let Some(work) = plan {
+        let (input, mut lowered, found) = compile(work.map(|work| &work.plan))?;
+        if let Some(work) = work {
+            work.found.replace(found);
+        }
         let summary = prove(&input, &mut lowered)?;
         return Ok((lowered, summary));
     }
@@ -3142,7 +3189,7 @@ fn compile_member_workspace_targeted_with_proofs(
     config: &FrontendConfig,
     selection: &FrontendArtifactExecutionSelection,
     allow_proof_only: bool,
-    purpose: Purpose,
+    purpose: Purpose<'_>,
 ) -> FrontendResult<(fol_lower::LoweredWorkspace, crate::proof::ProofSummary)> {
     let package_root = &selection.package_root;
     let fol_model = selection.fol_model;
@@ -3612,25 +3659,23 @@ fn resolve_run_action_executable(
 
 fn run_compile_action(
     label: &str,
-    session: &fol_backend::BackendSession,
-    config: &fol_backend::BackendConfig,
     output_root: &std::path::Path,
+    emit: impl FnMut() -> fol_backend::BackendResult<fol_backend::BackendArtifact>,
 ) -> FrontendResult<fol_backend::BackendArtifact> {
     use fol_package::build_action::{BuildActionOutput, BuildActionPayload};
 
-    struct BackendCompile<'a> {
-        session: &'a fol_backend::BackendSession,
-        config: &'a fol_backend::BackendConfig,
-        output_root: &'a std::path::Path,
+    struct BackendCompile<F> {
+        emit: F,
         produced: Option<(String, fol_backend::BackendArtifact)>,
     }
 
-    impl fol_package::build_materialize::ActionExecutor for BackendCompile<'_> {
+    impl<F> fol_package::build_materialize::ActionExecutor for BackendCompile<F>
+    where
+        F: FnMut() -> fol_backend::BackendResult<fol_backend::BackendArtifact>,
+    {
         fn compile(&mut self, artifact: &str, _staging: &std::path::Path) -> Result<(), String> {
-            let emitted = crate::progress::with_backend_progress(artifact, || {
-                fol_backend::emit_backend_artifact(self.session, self.config, self.output_root)
-            })
-            .map_err(|error| error.to_string())?;
+            let emitted = crate::progress::with_backend_progress(artifact, &mut self.emit)
+                .map_err(|error| error.to_string())?;
             self.produced = Some((artifact.to_string(), emitted));
             Ok(())
         }
@@ -3708,9 +3753,7 @@ fn run_compile_action(
         .outputs = Vec::<BuildActionOutput>::new();
 
     let mut executor = BackendCompile {
-        session,
-        config,
-        output_root,
+        emit,
         produced: None,
     };
     let staging = output_root.join(".fol/action-staging");

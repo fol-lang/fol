@@ -54,6 +54,11 @@ impl Standing {
         }
     }
 
+    /// Another file for the same result.
+    pub(crate) fn beside(&self, extension: &str) -> PathBuf {
+        self.file.with_extension(extension)
+    }
+
     /// The result, unless a source or a product changed since.
     pub(crate) fn read(&self) -> Option<Kept> {
         let text = std::fs::read_to_string(&self.file).ok()?;
@@ -220,7 +225,7 @@ fn mix(one: u64, two: u64) -> u64 {
 }
 
 /// The hash of `bytes`, eight at a time.
-fn hash(bytes: &[u8]) -> u64 {
+pub(crate) fn hash(bytes: &[u8]) -> u64 {
     let words = bytes.chunks(8).map(|chunk| {
         let mut word = [0; 8];
         word[..chunk.len()].copy_from_slice(chunk);

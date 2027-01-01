@@ -23,6 +23,7 @@ mod errors;
 mod explain;
 mod fetch;
 mod interop;
+mod kept;
 mod output;
 mod pretty;
 mod process;
