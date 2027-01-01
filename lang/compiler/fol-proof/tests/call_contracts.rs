@@ -667,3 +667,34 @@ fn records_keep_what_is_known_of_them() {
         assert_eq!(found.is_empty(), is_kept, "{name}: {found:?}");
     }
 }
+
+#[test]
+fn what_arguments_are_worked_out_from_counts() {
+    const PARTS: &str = "con STEP: int = 4;
+        typ Job: rec = { n: int, m: int };
+        pro[] lower(j[mut, bor]: Job): non = { j.n = -4; return; };";
+    for (name, body, is_kept) in [
+        ("a_length", "return more(.len(\"abc\") - .len(\"abc\"));", false),
+        ("a_short_length", "if (.len(v) < 9) { return more(.len(v)); }; return 0;", false),
+        ("a_kept_length", "var k: int = .len(v); if (k < 9) { return more(k); }; return 0;", true),
+        ("a_sum", "if (0 <= n and n < 9) { return more(n + 1); }; return 0;", true),
+        ("a_kept_sum", "if (0 <= n and n < 9) { var k: int = n + 1; return more(k); }; return 0;", true),
+        ("a_low_sum", "if (0 <= n and n < 9) { return more(n - 1); }; return 0;", false),
+        ("a_product", "return more(3 * 3);", true),
+        ("a_constant", "return more(STEP);", true),
+        ("a_part_that_changed", "var[mut] m: int = -5; var k: int = m + 1; m = 5; return more(k);", false),
+        ("a_part_that_changes_in_a_loop", "var[mut] m: int = 5; var[mut] i: int = 0; loop (i < 3) { i = i + more(m - 1); m = m - 3; }; return i;", false),
+        ("a_field", "if (0 <= j.n and j.n < 9) { return more(j.n); }; return 0;", true),
+        ("another_field", "if (0 <= j.n and j.n < 9) { return more(j.m); }; return 0;", false),
+        ("a_stored_field", "var[mut] k: Job = j; if (0 <= k.n and k.n < 9) { k.n = -4; return more(k.n); }; return 0;", false),
+        ("a_lent_field", "var[mut] k: Job = j; if (0 <= k.n and k.n < 9) { lower([mut, bor]k); return more(k.n); }; return 0;", false),
+        ("a_field_of_another_record", "var[mut] k: Job = j; if (0 <= k.n and k.n < 9) { k = { n = -4, m = 0 }; return more(k.n); }; return 0;", false),
+        ("a_field_or_a_number", "if (n == 3 or j.n == 5) { return more(j.n); }; return 0;", false),
+        ("a_sum_that_is_not_worked_out", "if (n > 0 or n + 1 < 5) { return more(n); }; return 0;", false),
+        ("a_field_read_in_an_earlier_turn", "var[mut] k: Job = j; var[mut] i: int = 0; loop (i < 3) { if (i == 1 or (0 <= k.n and k.n < 9)) { i = i + more(k.n); }; k.n = k.n - 9; i = i + 1; }; return i;", false),
+    ] {
+        let source = format!("{MORE}{PARTS}\npro[] use(n: int, j: Job, v: vec[int]): int = {{ {body} }};\npro[] main(): int = {{ return 0; }};\n");
+        let (outcome, _) = outcome_of(name, &source);
+        assert_eq!(outcome.is_ok(), is_kept, "{name}");
+    }
+}
