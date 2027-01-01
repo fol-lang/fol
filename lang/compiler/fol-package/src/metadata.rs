@@ -1,3 +1,6 @@
+use crate::compiler_version::{
+    check_compiler_version, required_versions, FolVersions, COMPILER_VERSION,
+};
 use crate::{PackageError, PackageErrorKind};
 use fol_build::DependencyBuildEvaluationMode;
 use fol_lexer::lexer::stage3::Elements;
@@ -190,7 +193,25 @@ fn extract_package_dependency_overrides_from_parsed(
     Ok(overrides)
 }
 
+/// Parses a build file that accepts this compiler.
 fn parse_build_package_for_metadata(path: &Path) -> Result<ParsedPackage, PackageError> {
+    let parsed = parse_build_file(path)?;
+    let name = || {
+        let fields = extract_package_metadata_fields_from_parsed(path, &parsed).ok()?;
+        let name = fields.into_iter().find(|field| field.name == "name")?;
+        Some(name.value)
+    };
+    check_compiler_version(&parsed, COMPILER_VERSION, name)?;
+    Ok(parsed)
+}
+
+/// The versions of FOL that the build file at `path` asks for.
+pub fn read_required_fol(path: &Path) -> Result<Option<FolVersions>, PackageError> {
+    let required = required_versions(&parse_build_file(path)?)?;
+    Ok(required.map(|(versions, _)| versions))
+}
+
+pub(crate) fn parse_build_file(path: &Path) -> Result<ParsedPackage, PackageError> {
     let path_str = path.to_str().ok_or_else(|| {
         PackageError::new(
             PackageErrorKind::InvalidInput,
@@ -208,7 +229,7 @@ fn parse_build_package_for_metadata(path: &Path) -> Result<ParsedPackage, Packag
         .map_err(PackageError::from_syntax)
 }
 
-fn canonical_build_body(parsed: &ParsedPackage) -> Option<&[AstNode]> {
+pub(crate) fn canonical_build_body(parsed: &ParsedPackage) -> Option<&[AstNode]> {
     let mut found = None;
     for unit in &parsed.source_units {
         for item in &unit.items {
@@ -1057,7 +1078,7 @@ fn materialize_package_metadata_from_build(
     })
 }
 
-fn is_ambient_build(node: &AstNode) -> bool {
+pub(crate) fn is_ambient_build(node: &AstNode) -> bool {
     matches!(
         node,
         AstNode::FunctionCall {
@@ -1069,7 +1090,7 @@ fn is_ambient_build(node: &AstNode) -> bool {
     )
 }
 
-fn is_build_receiver(node: &AstNode, build_aliases: &BTreeSet<String>) -> bool {
+pub(crate) fn is_build_receiver(node: &AstNode, build_aliases: &BTreeSet<String>) -> bool {
     is_ambient_build(node)
         || matches!(
             node,
@@ -1077,7 +1098,7 @@ fn is_build_receiver(node: &AstNode, build_aliases: &BTreeSet<String>) -> bool {
         )
 }
 
-fn resolve_string_value(
+pub(crate) fn resolve_string_value(
     node: &AstNode,
     string_bindings: &BTreeMap<String, String>,
 ) -> Option<String> {

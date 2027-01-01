@@ -5055,6 +5055,7 @@ impl SemanticSnapshot {
 const CONFIG_METHOD_SHAPES: &[(&str, &str)] = &[
     ("add_dep", "BuildDependencyConfig"),
     ("meta", "BuildMetaConfig"),
+    ("require_fol", "BuildRequireFolConfig"),
     ("add_exe", "ExeConfig"),
     ("add_static_lib", "StaticLibConfig"),
     ("add_shared_lib", "SharedLibConfig"),

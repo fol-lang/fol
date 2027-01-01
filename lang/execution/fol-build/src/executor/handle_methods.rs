@@ -986,6 +986,23 @@ impl BuildBodyExecutor {
                     })?;
                 Ok(Some(receiver))
             }
+            ExecValue::Build if method == "require_fol" => {
+                let [AstNode::RecordInit { fields, .. }] = args else {
+                    return Err(self.unsupported(method));
+                };
+                self.reject_unknown_config_fields(method, fields)?;
+                let given = ["minimum", "exact"]
+                    .iter()
+                    .filter(|field| self.resolve_field_string(fields, field).is_some())
+                    .count();
+                if given != 1 {
+                    return Err(self.invalid_config(
+                        method,
+                        "build.require_fol takes one field, 'minimum' or 'exact'",
+                    ));
+                }
+                Ok(Some(receiver))
+            }
             ExecValue::Build if method == "add_dep" => {
                 let [AstNode::RecordInit { fields, .. }] = args else {
                     return Err(self.unsupported(method));
