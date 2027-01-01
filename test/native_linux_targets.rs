@@ -30,10 +30,10 @@ pro[] main(): int = {
 };
 "#;
 
-fn build(package: &Path, target: &str) -> PathBuf {
+fn build(package: &Path, target: &str, program: &str) -> PathBuf {
     std::fs::create_dir_all(package.join("src")).unwrap();
     std::fs::write(package.join("build.fol"), BUILD).unwrap();
-    std::fs::write(package.join("src/main.fol"), PROGRAM).unwrap();
+    std::fs::write(package.join("src/main.fol"), program).unwrap();
     let nothing = package.join("nothing");
     std::fs::create_dir_all(&nothing).unwrap();
     let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("lang/library");
@@ -77,9 +77,9 @@ fn system_of(compiler: &str) -> Option<PathBuf> {
     Some(file.parent()?.parent()?.to_path_buf())
 }
 
-#[test]
-fn programs_for_other_processors_need_no_compiler_of_c() {
-    let targets = [
+/// Each processor with its emulator and the compiler that knows its C library.
+fn targets() -> [(&'static str, &'static str, Option<String>); 2] {
+    [
         (
             "aarch64-linux-gnu",
             "qemu-aarch64",
@@ -90,10 +90,57 @@ fn programs_for_other_processors_need_no_compiler_of_c() {
             "qemu-riscv64",
             fol_testkit::riscv64_c_compiler(),
         ),
-    ];
+    ]
+}
+
+/// Loops over rows of numbers give what they give on this processor, and end
+/// at the same number when one does not fit.
+#[test]
+fn rows_of_numbers_do_the_same() {
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("test");
+    let read = |name: &str| std::fs::read_to_string(sources.join(name)).unwrap();
+    let (rows, faults) = (read("std/lanes.fol"), read("optimizer/lane_faults.fol"));
+    let fixture = TempFixture::new("native_linux_rows");
+    let here = build(&fixture.path().join("here"), "x86_64-linux-gnu", &faults);
+    let finish = |command: &mut Command| {
+        let output = command.output().unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        let code = output.status.code();
+        (code, text(&output.stdout), text(&output.stderr))
+    };
+    for (target, emulator, compiler) in targets() {
+        let package = |name: &str| fixture.path().join(format!("{target}_{name}"));
+        let rows = build(&package("rows"), target, &rows);
+        let program = build(&package("faults"), target, &faults);
+        let Some(system) = compiler.as_deref().and_then(system_of) else {
+            fol_testkit::skip(&format!("no system for {target} to run on"));
+            continue;
+        };
+        let found = finish(Command::new(emulator).arg("-L").arg(&system).arg(rows));
+        assert_eq!(found.1, read("std/lanes.txt"), "{target}: {}", found.2);
+        assert_eq!(found.0, Some(0), "{target}");
+        for which in 0..18 {
+            for place in (0..37).step_by(3) {
+                let other = (place * 7 + 3) % 37;
+                let arguments = [which, 37, place, other].map(|number: i32| number.to_string());
+                let expected = finish(Command::new(&here).args(&arguments));
+                let mut command = Command::new(emulator);
+                command
+                    .arg("-L")
+                    .arg(&system)
+                    .arg(&program)
+                    .args(&arguments);
+                assert_eq!(finish(&mut command), expected, "{target}: {arguments:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn programs_for_other_processors_need_no_compiler_of_c() {
     let fixture = TempFixture::new("native_linux_targets");
-    for (target, emulator, compiler) in targets {
-        let program = build(&fixture.path().join(target), target);
+    for (target, emulator, compiler) in targets() {
+        let program = build(&fixture.path().join(target), target, PROGRAM);
         let Some(system) = compiler.as_deref().and_then(system_of) else {
             fol_testkit::skip(&format!("no system for {target} to run on"));
             continue;
