@@ -119,7 +119,7 @@ fn rows_of_numbers_do_the_same() {
         let found = finish(Command::new(emulator).arg("-L").arg(&system).arg(rows));
         assert_eq!(found.1, read("std/lanes.txt"), "{target}: {}", found.2);
         assert_eq!(found.0, Some(0), "{target}");
-        for which in 0..18 {
+        for which in 0..24 {
             for place in (0..37).step_by(3) {
                 let other = (place * 7 + 3) % 37;
                 let arguments = [which, 37, place, other].map(|number: i32| number.to_string());

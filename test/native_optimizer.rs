@@ -238,7 +238,7 @@ fn random_programs_do_the_same() {
 /// A number that ends the program ends it in the same way at every place of a row.
 #[test]
 fn rows_end_at_the_same_number() {
-    const LOOPS: usize = 18;
+    const LOOPS: usize = 24;
     let source = repository().join("test/optimizer/lane_faults.fol");
     let [one, two] = [(), ()].map(|()| TempFixture::new("native_optimizer"));
     let plain = build(&one, &source, &[]);

@@ -73,6 +73,30 @@ fun[] least_or_end(xs[bor]: vec[i32], size: int): i32 = {
     return best;
 };
 
+// Loops whose counter may start next to the largest number.
+fun[] sum_up(xs[bor]: vec[int], first: int): int = {
+    var[mut] sum: int = 0;
+    var[mut] i: int = first;
+    loop (i <= 9223372036854775807) { sum = sum + xs[i]; i = i + 1; };
+    return sum;
+};
+fun[] find_up(xs[bor]: vec[i32], by: i32, first: int): int = {
+    var[mut] i: int = first;
+    loop (true) { if (xs[i] == by) { return i; }; i = i + 1; };
+    return i;
+};
+pro[] fill_up(out[mut, bor]: vec[u8], by: u8, first: int): non = {
+    var[mut] i: int = first;
+    loop (i != 9223372036854775807) { out[i] = by; i = i + 1; };
+    return;
+};
+fun[] count_ahead(xs[bor]: vec[i32], by: i32, first: int): int = {
+    var[mut] found: int = 0;
+    var[mut] i: int = first;
+    loop (true) { i = i + 1; if (xs[i] == by) { found = found + 1; }; };
+    return found;
+};
+
 fun[] wholes(size: int, place: int, value: int, other: int): vec[int] = {
     var[mut] made: vec[int] = {};
     var[mut] k: int = 0;
@@ -144,6 +168,20 @@ pro[] maps(which: int, size: int, place: int, other: int): non = {
     return;
 };
 
+pro[] starts(which: int, size: int, place: int): non = {
+    var far: int = 9223372036854775807 - place;
+    var[mut] bytes_out: vec[u8] = bytes(size, -1, 0);
+    if (which == 18) { .echo(sum_up([bor]wholes(size, -1, 0, -1), far)); };
+    if (which == 19) { .echo(find_up([bor]words(size, place, -7), -7, place / 2)); };
+    if (which == 19) { .echo(find_up([bor]words(size, place, -7), -7, far)); };
+    if (which == 20) { fill_up([mut, bor]bytes_out, 3, far); };
+    if (which == 21) { .echo(count_ahead([bor]words(size, place, -7), -7, far)); };
+    if (which == 22) { .echo(sum_up([bor]wholes(size, place, 5, -1), place)); };
+    if (which == 23) { fill_up([mut, bor]bytes_out, 3, place); };
+    .echo(.len(bytes_out));
+    return;
+};
+
 pro[] main(): int = {
     var which: int = .parse_int(.arg_at(0), 0);
     var size: int = .parse_int(.arg_at(1), 0);
@@ -151,6 +189,7 @@ pro[] main(): int = {
     var other: int = .parse_int(.arg_at(3), 0);
     sums(which, size, place);
     maps(which, size, place, other);
+    starts(which, size, place);
     if (which == 12) { .echo(count_past([bor]words(size, place, 7), 7, size + place)); };
     if (which == 13) { .echo(least_or_end([bor]words(size, place, -7), size + place)); };
     return 0;

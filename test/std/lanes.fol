@@ -389,6 +389,7 @@ pro[] zeros(): non = {
                 k = k + 1;
             };
             made = mix(made, bits_of(most_real([bor]xs, -5.0, 0)));
+            made = mix(made, bits_of(most_real([bor]xs, 0.0, 0)));
             made = mix(made, bits_of(most_real([bor]xs, 0.0 * -1.0, 0)));
             place = place + 1;
         };
