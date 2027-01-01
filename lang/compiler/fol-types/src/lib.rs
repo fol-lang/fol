@@ -2,6 +2,7 @@
 
 #[macro_use]
 pub mod r#mod;
+pub mod bytes;
 pub mod scalar;
 pub mod tables;
 pub mod target;
