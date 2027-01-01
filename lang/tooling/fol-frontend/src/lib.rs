@@ -32,6 +32,7 @@ mod proof_audit;
 mod result;
 mod roots;
 mod scaffold;
+mod standing;
 #[cfg(test)]
 mod test_env;
 mod ui;

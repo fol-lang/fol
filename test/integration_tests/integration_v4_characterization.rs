@@ -230,14 +230,11 @@ fn two_artifacts_may_not_share_one_public_name() {
     );
 }
 
-/// Workspace identity is a hash of the rendered lowered source and nothing
-/// else, so a debug build and a release build of the same package produce the
-/// same crate directory name. Only the output path keeps them apart, which
-/// makes profile a naming convention rather than part of identity. M1 folds
-/// kind, target, model, and profile into deterministic plan identity.
+/// A product that no build plan names is named by its code: two builds of one
+/// profile give the same name, and a debug and a release build different ones.
 #[test]
-fn workspace_identity_ignores_the_build_profile() {
-    let fixture = unique_temp_root("v4_identity_ignores_profile");
+fn product_names_follow_the_code() {
+    let fixture = unique_temp_root("v4_product_names");
     let root = fixture.path().join("profiled");
     std::fs::create_dir_all(root.join("src")).expect("package tree should be creatable");
     std::fs::write(
@@ -272,11 +269,18 @@ fn workspace_identity_ignores_the_build_profile() {
 
     let store = store_root();
     let store = store.to_str().expect("store root should be utf-8");
-    let mut identities = Vec::new();
-    for profile in ["--debug", "--release"] {
+    let mut names = Vec::new();
+    for profile in ["--debug", "--release", "--debug"] {
         let output = run_fol_in_dir(
             &root,
-            &["code", "build", profile, "--package-store-root", store],
+            &[
+                "code",
+                "build",
+                profile,
+                "--recheck",
+                "--package-store-root",
+                store,
+            ],
         );
         let text = strip_ansi(&format!(
             "{}{}",
@@ -296,16 +300,12 @@ fn workspace_identity_ignores_the_build_profile() {
                     .filter(|candidate| candidate.starts_with("fol-build-profiled-"))
                     .map(str::to_string)
             })
-            .unwrap_or_else(|| {
-                panic!("no crate identity appeared in the {profile} output:\n{text}")
-            });
-        identities.push(name);
+            .unwrap_or_else(|| panic!("no product name appeared in the {profile} output:\n{text}"));
+        names.push(name);
     }
 
-    assert_eq!(
-        identities[0], identities[1],
-        "profile has become part of workspace identity; convert this test at M1"
-    );
+    assert_ne!(names[0], names[1], "two profiles with one name");
+    assert_eq!(names[0], names[2], "the same code with two names");
 }
 
 /// The ABI export spelling frozen in section 4.15, now implemented.

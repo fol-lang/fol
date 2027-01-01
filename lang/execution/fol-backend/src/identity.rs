@@ -1,30 +1,13 @@
-use fol_lower::{render_lowered_workspace, LoweredWorkspace};
+//! Names of the products that no build plan names.
 
-/// A hash of the lowered program, and the name its product takes when no build
-/// plan names it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BackendWorkspaceIdentity {
-    pub hash: String,
-    pub artifact_name: String,
-}
+use fol_lower::LoweredWorkspace;
 
-impl BackendWorkspaceIdentity {
-    pub fn for_workspace(workspace: &LoweredWorkspace) -> Self {
-        let hash = stable_workspace_hash(workspace);
-        let short_entry = truncate_component(&sanitize_component(
-            &workspace.entry_identity().display_name,
-        ));
-        let artifact_name = format!("fol-build-{}-{}", short_entry, &hash[..12]);
-        Self {
-            hash,
-            artifact_name,
-        }
-    }
-}
-
-pub fn stable_workspace_hash(workspace: &LoweredWorkspace) -> String {
-    let rendered = render_lowered_workspace(workspace);
-    format!("{:016x}", fnv1a64(rendered.as_bytes()))
+/// A name from the entry package and a hash of the code of the product.
+pub fn product_name(workspace: &LoweredWorkspace, code: &[u8]) -> String {
+    let package = &workspace.entry_identity().display_name;
+    let package = truncate_component(&sanitize_component(package));
+    let hash = format!("{:016x}", hash(code));
+    format!("fol-build-{package}-{}", &hash[..12])
 }
 
 fn sanitize_component(raw: &str) -> String {
@@ -50,48 +33,46 @@ fn truncate_component(raw: &str) -> String {
     raw[..MAX_LEN].trim_matches('_').to_string()
 }
 
-fn fnv1a64(bytes: &[u8]) -> u64 {
-    const OFFSET: u64 = 0xcbf29ce484222325;
-    const PRIME: u64 = 0x00000100000001b3;
-    let mut hash = OFFSET;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(PRIME);
-    }
-    hash
+/// A hash that takes eight bytes at a time.
+fn hash(bytes: &[u8]) -> u64 {
+    const PRIME: u64 = 0x9e37_79b9_7f4a_7c15;
+    let words = bytes.chunks(8).map(|chunk| {
+        let mut word = [0; 8];
+        word[..chunk.len()].copy_from_slice(chunk);
+        u64::from_le_bytes(word)
+    });
+    words.fold(bytes.len() as u64, |hash, word| {
+        let mixed = (hash ^ word).wrapping_mul(PRIME);
+        mixed ^ (mixed >> 32)
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{stable_workspace_hash, BackendWorkspaceIdentity};
+    use super::product_name;
     use crate::testing::{sample_lowered_workspace, sample_lowered_workspace_named};
 
     #[test]
-    fn backend_workspace_identity_is_deterministic_for_same_input() {
-        let workspace = sample_lowered_workspace();
+    fn names_depend_on_the_package_and_the_code() {
+        let app = sample_lowered_workspace();
+        let name = product_name(&app, b"some code");
+        assert_eq!(name, product_name(&app, b"some code"));
+        assert!(name.starts_with("fol-build-app-"));
+        assert_eq!(name.len(), "fol-build-app-".len() + 12);
 
-        let first = stable_workspace_hash(&workspace);
-        let second = stable_workspace_hash(&workspace);
-        let identity = BackendWorkspaceIdentity::for_workspace(&workspace);
-
-        assert_eq!(first, second);
-        assert_eq!(identity.hash, first);
-        assert!(identity.artifact_name.starts_with("fol-build-app-"));
-        assert_eq!(identity.artifact_name.len(), "fol-build-app-".len() + 12);
-    }
-
-    #[test]
-    fn backend_workspace_identity_changes_when_workspace_shape_changes() {
-        let first = sample_lowered_workspace();
-        let second = sample_lowered_workspace_named("demo");
-
-        assert_ne!(
-            stable_workspace_hash(&first),
-            stable_workspace_hash(&second)
-        );
-        assert_ne!(
-            BackendWorkspaceIdentity::for_workspace(&first).artifact_name,
-            BackendWorkspaceIdentity::for_workspace(&second).artifact_name
-        );
+        let demo = sample_lowered_workspace_named("demo");
+        assert!(product_name(&demo, b"some code").starts_with("fol-build-demo-"));
+        let codes: [&[u8]; 6] = [
+            b"",
+            b"\0",
+            b"some",
+            b"some code",
+            b"some codf",
+            b"tome code",
+        ];
+        let names = codes.map(|code| product_name(&app, code));
+        for (place, name) in names.iter().enumerate() {
+            assert!(!names[..place].contains(name), "{names:?}");
+        }
     }
 }

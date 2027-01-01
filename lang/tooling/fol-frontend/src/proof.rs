@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// What the proof pass of one or more source scopes found.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ProofSummary {
     pub theorems: usize,
     pub cached: usize,

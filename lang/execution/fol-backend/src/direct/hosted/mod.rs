@@ -59,6 +59,11 @@ impl<'a> Program<'a> {
     }
 }
 
+/// The C library of this computer that programs are linked with.
+pub fn system() -> Option<String> {
+    Host::find().map(|host| host.name())
+}
+
 /// Links objects and the members of an archive that they need into a program for
 /// Linux.
 pub fn link(

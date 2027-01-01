@@ -178,21 +178,25 @@ impl Verdicts {
         let Some(text) = render(&known, &found.imports) else {
             return;
         };
-        let fresh = self.file.with_extension(format!("{}", std::process::id()));
-        let kept = self
-            .file
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&fresh, text))
-            .and_then(|()| std::fs::rename(&fresh, &self.file));
-        if kept.is_err() {
-            let _ = std::fs::remove_file(&fresh);
-        }
+        publish(&self.file, &text);
+    }
+}
+
+/// Writes a file at once, or leaves it as it was.
+pub(crate) fn publish(file: &Path, text: &str) {
+    let fresh = file.with_extension(format!("{}", std::process::id()));
+    let kept = file
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&fresh, text))
+        .and_then(|()| std::fs::rename(&fresh, file));
+    if kept.is_err() {
+        let _ = std::fs::remove_file(&fresh);
     }
 }
 
 /// What tells this compiler from others.
-fn compiler_id() -> String {
+pub(crate) fn compiler_id() -> String {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ID.get_or_init(|| {
         let program = std::env::current_exe().and_then(std::fs::metadata);

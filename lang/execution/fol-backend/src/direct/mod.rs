@@ -32,6 +32,7 @@ pub use eligibility::{
     check_direct_eligibility, check_riscv64_object_entry_eligibility, is_supported_runtime_hook,
     DirectEligibilityPlan, DirectIneligibleReason, SUPPORTED_RUNTIME_HOOKS,
 };
+pub use hosted::system;
 pub use layout::{
     align_up, checked_align_up, EntryLayout, EntryVariantLayout, FieldOffset, FrameLayout,
     LayoutCache, ParamAbi, ParamLoc, RecordLayout, RecoverLayout, ReturnLoc, RoutineAbi,

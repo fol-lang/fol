@@ -59,6 +59,11 @@ impl Host {
         is_whole.then_some(Self { loader, directory })
     }
 
+    /// Tells this C library from others.
+    pub fn name(&self) -> String {
+        format!("{} {}", self.loader, self.directory.display())
+    }
+
     /// Finds the library and the version of each function.
     pub fn imports<'a>(
         &self,

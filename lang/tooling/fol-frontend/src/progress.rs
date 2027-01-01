@@ -490,6 +490,16 @@ pub fn report_stage(
     });
 }
 
+/// Reports a stage whose result from before still stands.
+pub fn report_unchanged(stage: StageKind) {
+    report_stage(stage, "unchanged", None, true);
+    ACTIVE_PROGRESS.with(|slot| {
+        if let Some(handle) = slot.borrow().as_ref() {
+            handle.mark_cached();
+        }
+    });
+}
+
 pub fn emit_above(line: &str) {
     ACTIVE_PROGRESS.with(|slot| {
         if let Some(handle) = slot.borrow().as_ref() {
