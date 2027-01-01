@@ -1860,28 +1860,24 @@ fn simplify_cfg(routine: &mut LoweredRoutine) -> bool {
     let mut changed = false;
 
     // Merge A -> Jump(B) when B has exactly one predecessor (A) and B != entry_block.
-    loop {
-        let mut pred_count = vec![0usize; routine.blocks.len()];
-        for blk in routine.blocks.iter() {
-            if let Some(term) = &blk.terminator {
-                for_each_term_target(term, |t| {
-                    if t.0 < pred_count.len() {
-                        pred_count[t.0] += 1;
-                    }
-                });
-            }
+    let mut pred_count = vec![0usize; routine.blocks.len()];
+    for blk in routine.blocks.iter() {
+        if let Some(term) = &blk.terminator {
+            for_each_term_target(term, |t| {
+                if t.0 < pred_count.len() {
+                    pred_count[t.0] += 1;
+                }
+            });
         }
-        let mut merged_one = false;
-        for b_idx in 0..routine.blocks.len() {
-            let bid = LoweredBlockId(b_idx);
-            let Some(LoweredTerminator::Jump { target }) =
-                routine.blocks.get(bid).and_then(|b| b.terminator.as_ref())
-            else {
-                continue;
-            };
-            let target = *target;
+    }
+    for b_idx in 0..routine.blocks.len() {
+        let bid = LoweredBlockId(b_idx);
+        // A merge gives the block another end and leaves every other count as it is.
+        while let Some(&LoweredTerminator::Jump { target }) =
+            routine.blocks.get(bid).and_then(|b| b.terminator.as_ref())
+        {
             if target == bid || target == routine.entry_block || pred_count[target.0] != 1 {
-                continue;
+                break;
             }
             let (target_instrs, target_term) = {
                 let tb = routine.blocks.get_mut(target).expect("target block");
@@ -1890,12 +1886,7 @@ fn simplify_cfg(routine: &mut LoweredRoutine) -> bool {
             let src_blk = routine.blocks.get_mut(bid).expect("source block");
             src_blk.instructions.extend(target_instrs);
             src_blk.terminator = target_term;
-            merged_one = true;
             changed = true;
-            break;
-        }
-        if !merged_one {
-            break;
         }
     }
 
@@ -1944,87 +1935,67 @@ fn compact_blocks_and_instrs(routine: &mut LoweredRoutine) -> bool {
         return false;
     }
 
-    let mut block_map: HashMap<LoweredBlockId, LoweredBlockId> = HashMap::default();
+    let mut block_map: Vec<Option<LoweredBlockId>> = vec![None; n_blocks];
     let mut new_blocks = IdTable::new();
-    let mut instr_map: HashMap<LoweredInstrId, LoweredInstrId> = HashMap::default();
+    let mut instr_map: Vec<Option<LoweredInstrId>> = vec![None; routine.instructions.len()];
     let mut new_instrs = IdTable::new();
     let mut new_proven_safe = BTreeMap::new();
     let mut new_places = Vec::new();
 
-    for blk in routine.blocks.iter() {
-        if reachable[blk.id.0] {
-            let new_bid = LoweredBlockId(block_map.len());
-            block_map.insert(blk.id, new_bid);
-        }
+    let live = (0..n_blocks).filter(|&b| reachable[b]);
+    for (new, old) in live.enumerate() {
+        block_map[old] = Some(LoweredBlockId(new));
     }
+    let mapped = |old: LoweredBlockId| block_map[old.0].expect("live block");
 
-    for blk in routine.blocks.iter() {
+    for mut blk in std::mem::take(&mut routine.blocks).into_entries() {
         if !reachable[blk.id.0] {
             continue;
         }
-        let new_bid = block_map[&blk.id];
-        let mut remapped_instrs = Vec::with_capacity(blk.instructions.len());
-        for &old_iid in &blk.instructions {
-            let new_iid = if let Some(&mapped) = instr_map.get(&old_iid) {
-                mapped
-            } else {
-                let old_instr = routine.instructions.get(old_iid).expect("live instr");
+        for iid in &mut blk.instructions {
+            let old_iid = *iid;
+            *iid = instr_map[old_iid.0].unwrap_or_else(|| {
                 let nid = LoweredInstrId(new_instrs.len());
+                let old_instr = routine.instructions.get_mut(old_iid).expect("live instr");
+                let nothing = LoweredInstrKind::Const(LoweredOperand::Nil);
                 new_instrs.push(LoweredInstr {
                     id: nid,
                     result: old_instr.result,
-                    kind: old_instr.kind.clone(),
+                    kind: std::mem::replace(&mut old_instr.kind, nothing),
                 });
                 if let Some(witness) = routine.proven_safe_instrs.get(&old_iid) {
                     new_proven_safe.insert(nid, witness.clone());
                 }
                 new_places.push(routine.place(old_iid).cloned());
-                instr_map.insert(old_iid, nid);
+                instr_map[old_iid.0] = Some(nid);
                 nid
-            };
-            remapped_instrs.push(new_iid);
+            });
         }
-
-        let new_term = blk.terminator.as_ref().map(|term| match term {
-            LoweredTerminator::Jump { target } => LoweredTerminator::Jump {
-                target: block_map[target],
-            },
-            LoweredTerminator::Branch {
-                condition,
+        match &mut blk.terminator {
+            Some(LoweredTerminator::Jump { target }) => *target = mapped(*target),
+            Some(LoweredTerminator::Branch {
                 then_block,
                 else_block,
-            } => LoweredTerminator::Branch {
-                condition: *condition,
-                then_block: block_map[then_block],
-                else_block: block_map[else_block],
-            },
-            LoweredTerminator::Switch {
-                scrutinee,
-                cases,
-                default,
-            } => LoweredTerminator::Switch {
-                scrutinee: *scrutinee,
-                cases: cases
-                    .iter()
-                    .map(|(c, t)| (c.clone(), block_map[t]))
-                    .collect(),
-                default: default.map(|d| block_map[&d]),
-            },
-            other => other.clone(),
-        });
-
-        new_blocks.push(LoweredBlock {
-            id: new_bid,
-            instructions: remapped_instrs,
-            terminator: new_term,
-        });
+                ..
+            }) => {
+                *then_block = mapped(*then_block);
+                *else_block = mapped(*else_block);
+            }
+            Some(LoweredTerminator::Switch { cases, default, .. }) => {
+                let targets = cases.iter_mut().map(|(_, target)| target).chain(default);
+                targets.for_each(|target| *target = mapped(*target));
+            }
+            _ => {}
+        }
+        blk.id = mapped(blk.id);
+        new_blocks.push(blk);
     }
 
-    routine.entry_block = block_map[&routine.entry_block];
+    routine.entry_block = mapped(routine.entry_block);
     routine.loop_headers = routine
         .loop_headers
         .iter()
-        .filter_map(|&(node, bid)| block_map.get(&bid).map(|&nb| (node, nb)))
+        .filter_map(|&(node, bid)| Some((node, block_map.get(bid.0).copied()??)))
         .collect();
     routine.blocks = new_blocks;
     routine.instructions = new_instrs;

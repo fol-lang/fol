@@ -76,6 +76,11 @@ impl<I: LoweringId, T> IdTable<I, T> {
         self.entries.iter()
     }
 
+    /// The entries themselves, in order.
+    pub fn into_entries(self) -> Vec<T> {
+        self.entries
+    }
+
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
         self.entries.iter_mut()
     }
