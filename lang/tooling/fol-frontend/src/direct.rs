@@ -608,6 +608,15 @@ fn compile_file_with_axioms(
                                         &proof_options,
                                     );
                                     if outcome.is_ok() {
+                                        let proven = outcome.proven_routines(&proofs);
+                                        if let Err(errors) =
+                                            fol_lower::check_promises(&lowered, &proven)
+                                        {
+                                            for error in &errors {
+                                                diagnostics.add_from(error);
+                                            }
+                                            return Err(());
+                                        }
                                         if frontend_config.proof_opt {
                                             if let Err(error) = outcome.remove_checks(&mut lowered)
                                             {

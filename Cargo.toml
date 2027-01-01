@@ -355,6 +355,11 @@ path = "test/v6_asm.rs"
 name = "asm_verify"
 path = "test/asm_verify.rs"
 
+# What routines promise never to do, in every command.
+[[test]]
+name = "routine_promises"
+path = "test/routine_promises.rs"
+
 # What a contract may be stated with.
 [[test]]
 name = "contract_isolation"

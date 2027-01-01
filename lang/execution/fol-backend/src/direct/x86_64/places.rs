@@ -8,7 +8,6 @@ use asma::ir::{
 };
 use fol_lower::{LoweredWorkspace, SourcePlace};
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::Arc;
 
 /// The table and the start of the code that its offsets count from.
@@ -53,27 +52,10 @@ impl Files {
         part.names.iter().map(|name| self.number(name)).collect()
     }
 
-    /// The names that messages show: paths from the root of the package, after
-    /// the name of a package that is not the program's own.
+    /// The names that messages show.
     pub fn shown(&self, workspace: &LoweredWorkspace) -> Vec<String> {
-        let own = &workspace.entry_package().identity;
-        let show = |name: &Arc<str>| {
-            let path = Path::new(name.as_ref());
-            let inside = workspace.packages().filter_map(|package| {
-                let root = &package.identity.canonical_root;
-                let rest = path.strip_prefix(root).ok()?;
-                Some((root.len(), &package.identity, rest.display().to_string()))
-            });
-            match inside.max_by_key(|(length, _, _)| *length) {
-                Some((_, package, rest)) if package == own => rest,
-                Some((_, package, rest)) => format!("{}/{rest}", package.display_name),
-                None => path.file_name().map_or_else(
-                    || name.to_string(),
-                    |name| name.to_string_lossy().into_owned(),
-                ),
-            }
-        };
-        self.names.iter().map(show).collect()
+        let names = self.names.iter();
+        names.map(|name| workspace.shown_file(name)).collect()
     }
 }
 

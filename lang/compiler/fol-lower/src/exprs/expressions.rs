@@ -21,7 +21,7 @@ use crate::{
 use fol_intrinsics::{select_intrinsic, IntrinsicSurface};
 use fol_parser::ast::{AstNode, CallSurface, ChannelEndpoint, FolType, Literal};
 use fol_resolver::{PackageIdentity, ReferenceKind, ScopeId, SourceUnitId, SymbolKind};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn channel_binding_local(
     typed_package: &fol_typecheck::TypedPackage,
@@ -2052,6 +2052,7 @@ fn lower_expression_observed_inner(
             source_unit_id,
             scope_id,
             *syntax_id,
+            node.promises(),
             captures,
             params,
             return_type.as_ref(),
@@ -3409,6 +3410,7 @@ pub(crate) fn lower_anonymous_routine(
     source_unit_id: SourceUnitId,
     enclosing_scope_id: ScopeId,
     syntax_id: Option<fol_parser::ast::SyntaxNodeId>,
+    promises: BTreeSet<fol_parser::ast::Promise>,
     captures: &[fol_parser::ast::RoutineCapture],
     params: &[fol_parser::ast::Parameter],
     return_type: Option<&FolType>,
@@ -3505,6 +3507,10 @@ pub(crate) fn lower_anonymous_routine(
     let mut anon_routine = LoweredRoutine::new(routine_id, &anon_name, crate::LoweredBlockId(0));
     anon_routine.source_unit_id = Some(source_unit_id);
     anon_routine.signature = Some(signature_type_id);
+    anon_routine.promises = promises;
+    anon_routine.declared_at = syntax_id
+        .and_then(|id| typed_package.program.resolved().syntax_index().origin(id))
+        .cloned();
     let entry_block = anon_routine.blocks.push(LoweredBlock {
         id: crate::LoweredBlockId(0),
         instructions: Vec::new(),

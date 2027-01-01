@@ -20,6 +20,8 @@ pub enum TrustKind {
     AsmContract,
     /// The code of an `asm` routine without a contract.
     Asm,
+    /// What an `asm` routine promises never to do.
+    AsmPromise,
     /// The declared signature and effects of a C function.
     CFunction,
 }
@@ -31,6 +33,7 @@ impl TrustKind {
             Self::Theorem => "assumed-theorem",
             Self::AsmContract => "asm-contract",
             Self::Asm => "asm",
+            Self::AsmPromise => "asm-promise",
             Self::CFunction => "c-function",
         }
     }
@@ -133,6 +136,13 @@ impl Audit {
             for routine in routines.filter(|one| one.asm_spec.is_some()) {
                 let path = crate::reflect::full_routine_path(lowered, package, routine);
                 let path = path.unwrap_or_else(|| routine.name.clone());
+                for promise in &routine.promises {
+                    let origin = routine.declared_at.as_ref();
+                    let file = origin.and_then(|one| one.file.as_deref()).unwrap_or("");
+                    let line = origin.map_or(0, |one| one.line);
+                    let name = format!("{path} {}", promise.word());
+                    self.add(TrustKind::AsmPromise, &name, file, line);
+                }
                 if known.insert(path.clone()) {
                     self.add(TrustKind::Asm, &path, "", 0);
                 }

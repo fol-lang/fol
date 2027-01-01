@@ -615,7 +615,7 @@ impl LoweredTypeTable {
     }
 
     /// The types that the type `id` is made of.
-    fn parts(&self, id: LoweredTypeId) -> Vec<LoweredTypeId> {
+    pub(crate) fn parts(&self, id: LoweredTypeId) -> Vec<LoweredTypeId> {
         let Some(ty) = self.get(id) else {
             return Vec::new();
         };

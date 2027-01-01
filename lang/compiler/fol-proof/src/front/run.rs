@@ -8,7 +8,7 @@ use std::path::{Path as FsPath, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use fol_lower::{LoweredInstrId, LoweredWorkspace};
+use fol_lower::{LoweredInstrId, LoweredWorkspace, ProvenRoutines};
 
 use super::collect::{ProofDecl, ProofInput};
 use crate::cache::VerdictCache;
@@ -100,6 +100,30 @@ impl ProofOutcome {
 
     pub fn theorems(&self) -> impl Iterator<Item = &Verdict> {
         self.verdicts.iter().filter(|v| v.theorem)
+    }
+
+    /// What the proofs without an axiom show about the faults of routines. A
+    /// `req` counts when the contract with it is proved.
+    pub fn proven_routines(&self, input: &ProofInput) -> ProvenRoutines {
+        let is_kept = |routine: &str| {
+            let spec = format!("{routine}::spec");
+            let mut specs = self.theorems().filter(|v| v.path == spec);
+            specs.any(|v| v.accepted && !v.assumed && v.axioms.is_empty())
+        };
+        let guarded = input.contracts.iter().filter(|c| !c.requires.is_empty());
+        // The calls of a routine with a premise are proved only under it.
+        let calls = self.verified_call_sites.iter();
+        let calls = calls.filter(|(path, _)| !self.verified_guarded_routines.contains_key(*path));
+        ProvenRoutines {
+            total: self.verified_total_routines.keys().cloned().collect(),
+            guarded: guarded
+                .map(|contract| contract.routine.clone())
+                .filter(|routine| is_kept(routine))
+                .collect(),
+            calls: calls
+                .map(|(path, ids)| (path.clone(), ids.clone()))
+                .collect(),
+        }
     }
 
     /// Takes the checks out of a program that proofs make needless. Every one of

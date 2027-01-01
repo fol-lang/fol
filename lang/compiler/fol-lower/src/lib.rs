@@ -13,6 +13,7 @@ pub mod model;
 mod mono;
 pub mod opt;
 mod payloads;
+mod promises;
 pub mod render;
 pub mod session;
 mod type_facts;
@@ -40,6 +41,7 @@ pub use model::{
     LoweredStandardRoutine, LoweredSymbolOwnership, LoweredTypeDecl, LoweredTypeDeclKind,
     LoweredVariantLayout, LoweredWorkspace,
 };
+pub use promises::{check_promises, ProvenRoutines};
 pub use render::render_lowered_workspace;
 pub use session::LoweringSession;
 pub use types::{

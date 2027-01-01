@@ -526,6 +526,30 @@ impl LoweredWorkspace {
         &self.recoverable_abi
     }
 
+    /// The name of a source that messages show: its path from the root of the
+    /// package, after the name of a package that is not the program's own.
+    pub fn shown_file(&self, file: &str) -> String {
+        let path = std::path::Path::new(file);
+        let inside = self.packages().filter_map(|package| {
+            let root = &package.identity.canonical_root;
+            let rest = path.strip_prefix(root).ok()?;
+            Some((root.len(), &package.identity, rest.display().to_string()))
+        });
+        match inside.max_by_key(|(length, _, _)| *length) {
+            Some((_, package, rest)) if *package == self.entry_package().identity => rest,
+            Some((_, package, rest)) => format!("{}/{rest}", package.display_name),
+            None => path.file_name().map_or_else(
+                || file.to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            ),
+        }
+    }
+
+    /// What the types mean that stand only for a declaration.
+    pub(crate) fn named_targets(&self) -> BTreeMap<LoweredTypeId, LoweredTypeId> {
+        crate::finalize::named_targets(&self.packages, &self.type_table)
+    }
+
     /// Monomorphizes every remaining generic routine into concrete clones and
     /// moves uninstantiated generic templates into `package.generic_routines`.
     pub fn monomorphize_all_generics(&self) -> crate::LoweringResult<Self> {
