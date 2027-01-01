@@ -217,7 +217,8 @@ pub fn lower_routine_declarations(
                             params,
                             next_routine_index,
                         ) {
-                            Ok(routine) => {
+                            Ok(mut routine) => {
+                                routine.promises = member.promises();
                                 lowered_package.routines.push(routine.id);
                                 lowered_package.routine_decls.insert(routine.id, routine);
                             }
@@ -246,6 +247,9 @@ pub fn lower_routine_declarations(
                     next_routine_index,
                 ) {
                     Ok(mut routine) => {
+                        routine.promises = item.node.promises();
+                        let index = typed_package.program.resolved().syntax_index();
+                        routine.body_left_out = index.left_out(item.node_id).is_some();
                         if let Some((options, arms, has_fallback, external_file, external_symbol)) =
                             asm_info
                         {

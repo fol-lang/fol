@@ -161,6 +161,33 @@ the same way, as long as the arm is not feature-gated. There is no arm for the
 Cortex-M processors, so on `mps2-an386` and in the Cortex-M static library an
 `asm` routine needs a FOL `fallback`.
 
+## Promises of `asm` routines
+
+An `asm` routine can promise `no_panic`, `no_alloc` and `no_io` like any other
+[routine](../500_items/200_routines/_index.md):
+
+```fol
+asm[no_panic, no_alloc, no_io] same64(x: int[64]): int[64] = {
+    x86_64 = {
+        mov $ret, $x
+        ret
+    };
+    aarch64 = {
+        mov $ret, $x
+        ret
+    };
+    riscv64 = {
+        mv $ret, $x
+        ret
+    };
+};
+```
+
+The compiler does not check what the instructions do. It believes the promise,
+and `fol tool proof audit` lists it as `asm-promise`. A `fallback` block is FOL
+code and is checked. An `asm` routine without the promise breaks the promise of
+every routine that calls it.
+
 ## Standalone `.asm` modules
 
 Larger kernels with `.rodata` constant tables, `.data`/`.bss` globals, or

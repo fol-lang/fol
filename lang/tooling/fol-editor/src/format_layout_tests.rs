@@ -515,3 +515,26 @@ fn aligned_text_is_stable_when_it_meets_a_tab_stop() {
     );
     assert_eq!(format_document_with_options(&once, options), once);
 }
+
+#[test]
+fn the_promises_of_a_routine_are_kept() {
+    assert_unchanged(concat!(
+        "fun[no_panic, no_alloc, no_io] half(x: int): int = {\n",
+        "    return x / 2;\n",
+        "};\n",
+        "\n",
+        "pro[exp; no_alloc] (Box[mut, bor])clear(): non = {\n",
+        "    self.value = 0;\n",
+        "};\n",
+        "\n",
+        "asm[x86_64, no_io] nop(): non = {\n",
+        "    ret\n",
+        "};\n",
+    ));
+    assert_unchanged(concat!(
+        "fun[no_panic, req = by > 0, ens = true]\n",
+        "half(x, by: int): int = {\n",
+        "    return x / by;\n",
+        "};\n",
+    ));
+}

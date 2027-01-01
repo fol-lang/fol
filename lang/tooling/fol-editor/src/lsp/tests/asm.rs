@@ -952,3 +952,37 @@ fn an_inline_clobber_error_has_a_quick_fix_and_keeps_the_hints() {
     assert_eq!(left, 0, "{fixed}");
     fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn a_promise_is_explained_where_it_is_an_option() {
+    let (root, uri_str) = sample_package_root("asm-lsp-promises");
+    let text = concat!(
+        "asm[x86_64, no_io] nop(): non = {\n",
+        "    ret\n",
+        "};\n",
+        "pro[exp, req = n > 0,\n",
+        "    no_alloc] step(n: int): int = { return n; };\n",
+        "fun[no_panic] no_panic(no_io: int): int = { return no_io; };\n",
+        "fun[] main(): int = { return 0; };\n",
+    );
+    fs::write(root.join("src/main.fol"), text).unwrap();
+    let uri = EditorDocumentUri::parse(&uri_str).unwrap();
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    open_document(&mut server, uri_str, text);
+
+    let mut shown = |word: &str, ordinal: usize| {
+        let hover = server
+            .hover(&uri, position_in(text, word, ordinal))
+            .unwrap();
+        hover.map(|hover| hover.contents).unwrap_or_default()
+    };
+    for promise in fol_parser::ast::Promise::ALL {
+        let expected = format!("`{}` — {}", promise.word(), promise.meaning());
+        assert_eq!(shown(promise.word(), 0), expected);
+    }
+    for (word, ordinal) in [("no_panic", 1), ("no_io", 1), ("no_io", 2)] {
+        let text = shown(word, ordinal);
+        assert!(!text.contains("nothing it reaches"), "{word}: {text}");
+    }
+    fs::remove_dir_all(root).ok();
+}

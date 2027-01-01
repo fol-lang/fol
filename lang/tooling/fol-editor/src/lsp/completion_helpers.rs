@@ -1,6 +1,7 @@
 use crate::{EditorDocument, LspCompletionContext, LspPosition};
 
 use super::types::EditorCompletionItem;
+use fol_parser::ast::Promise;
 
 pub(super) const FALLBACK_ROUTINE_PREFIXES: &[&str] = &[
     "fun[] ", "fun[", "fun ", "log[] ", "log[", "log ", "pro[] ", "pro[", "pro ",
@@ -16,6 +17,10 @@ pub(crate) enum CompletionContext {
     ParameterOption {
         allow_borrow: bool,
         allow_mut: bool,
+    },
+    /// Between the option brackets of a routine, with the words that fit there.
+    RoutineOption {
+        words: Vec<&'static str>,
     },
     PointerTypePosition {
         allow_shared: bool,
@@ -112,6 +117,10 @@ pub(crate) fn completion_context(
                 return CompletionContext::QualifiedPath { qualifier };
             }
         }
+    }
+
+    if let Some(words) = open_routine_options(prefix) {
+        return CompletionContext::RoutineOption { words };
     }
 
     if let Some((receiver, receiver_start, open, type_ancestor_forbids_channel)) =
@@ -363,6 +372,74 @@ fn is_inside_log_clause_body(prefix: &str) -> bool {
         }
     }
     stack.last().copied().unwrap_or(false)
+}
+
+/// The words that the option brackets of a `fun`, `pro` or `asm` still take,
+/// when `prefix` ends inside of them at the start of an option.
+pub(super) fn open_routine_options(prefix: &str) -> Option<Vec<&'static str>> {
+    let mut opens = Vec::new();
+    for (index, ch) in prefix.char_indices() {
+        match ch {
+            '[' | '(' | '{' => opens.push(index),
+            ']' | ')' | '}' => {
+                let _ = opens.pop();
+            }
+            _ => {}
+        }
+    }
+    let open = *opens.last()?;
+    let head = prefix[..open].trim_end();
+    let is_name = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let words: &[&str] = match head.rsplit(|ch| !is_name(ch)).next()? {
+        _ if !prefix[open..].starts_with('[') => return None,
+        "fun" => &["exp", "hid", "mut", "itr", "gho", "dec", "req", "ens"],
+        "pro" => &["exp", "hid", "mut", "itr", "req", "ens"],
+        "asm" => &[
+            "exp",
+            "hid",
+            "inline",
+            "allow_unsaved",
+            "abi",
+            "req",
+            "ens",
+            "x86_64",
+            "aarch64",
+            "riscv64",
+        ],
+        _ => return None,
+    };
+
+    // The options before this one, without what is nested in their values.
+    let mut depth = 0i32;
+    let options: Vec<&str> = prefix[open + 1..]
+        .split(|ch: char| {
+            depth += i32::from(matches!(ch, '[' | '(' | '{'));
+            depth -= i32::from(matches!(ch, ']' | ')' | '}'));
+            depth == 0 && matches!(ch, ',' | ';')
+        })
+        .map(str::trim)
+        .collect();
+    let (current, before) = options.split_last()?;
+    if !current.chars().all(is_name) {
+        return None;
+    }
+    let taken: Vec<&str> = before
+        .iter()
+        .filter_map(|option| option.split('=').next())
+        .map(str::trim)
+        .collect();
+    let is_promise = |word: &str| Promise::of_word(word).is_some();
+    let is_ghost = taken.contains(&"gho");
+    let promises = taken.iter().any(|word| is_promise(word));
+    Some(
+        words
+            .iter()
+            .copied()
+            .chain(Promise::ALL.map(Promise::word))
+            .filter(|word| !taken.contains(word))
+            .filter(|word| !(is_ghost && is_promise(word) || promises && *word == "gho"))
+            .collect(),
+    )
 }
 
 fn trailing_bracket_receiver(prefix: &str) -> Option<(String, usize, usize, bool)> {

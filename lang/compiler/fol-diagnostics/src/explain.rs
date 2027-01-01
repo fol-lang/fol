@@ -1044,6 +1044,28 @@ static REGISTRY: &[Explanation] = &[
          - if none exist, please report it with a minimal reproduction"
     ),
     explanation!(
+        "L1003",
+        "broken promise",
+        "A routine does something that its options promise never to do.\n\n\
+         The promises hold for the routine and for everything it calls:\n\
+         - `no_panic`: no fault, so no overflow, no division by zero, no index out of\n\
+           range, no empty shell that is unwrapped, and no `panic`\n\
+         - `no_alloc`: no heap memory, also not for text that is joined or for a copy\n\
+         - `no_io`: no files, terminal, clock, randomness, network, or C functions\n\n\
+         The message names the way to the instruction that breaks the promise. A call\n\
+         that cannot be followed, such as one of a routine value, breaks it too.\n\n\
+         Failing:\n\
+         \x20   fun[no_panic] next(x: int): int = { return x + 1; };\n\
+         \n\
+         Fixed:\n\
+         \x20   fun[no_panic, req = x < 100, ens = res == x + 1] next(x: int): int = { return x + 1; };\n\
+         \n\
+         How to fix:\n\
+         - leave out the instruction or the call that the message names\n\
+         - prove with `req` and `ens` that an operation cannot fault\n\
+         - take the promise away from the routine"
+    ),
+    explanation!(
         "L1099",
         "internal lowering error",
         "Lowering hit an internal invariant it did not expect. This indicates a\n\

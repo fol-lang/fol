@@ -202,6 +202,38 @@ fn a_body_that_begins_to_keep_a_loan_is_told_to_its_callers() {
 }
 
 #[test]
+fn a_callee_that_breaks_a_promise_is_noticed() {
+    let package = Package::new("fol_frontend_verdict_promises");
+    let helper = |body: &str| format!("fun[] low(x: int): int = {{ {body} }};\n");
+    let guard = |body: &str| {
+        format!(
+            "typ Guard()(fin): rec = {{ value: int }};\n\
+             fun[] make(): Guard = {{ return {{ value = 1 }}; }};\n\
+             pro (Guard)finalize(): non = {{ {body} }};\n"
+        )
+    };
+    package.write(
+        "main.fol",
+        "fun[] between(x: int): int = { return low(x); };\n\
+         pro[no_panic] step(x: int): int = { var it = make(); return between(x); };\n\
+         pro[] main(): int = { return step(1); };\n",
+    );
+    package.write("low.fol", &helper("return x;"));
+    package.write("guard.fol", &guard("var seen: int = self.value;"));
+    package.check().expect("the promise is kept");
+
+    package.write("low.fol", &helper("return x + 1;"));
+    let error = package.check().expect_err("a callee can overflow");
+    assert!(error.contains("no_panic"), "{error}");
+    package.write("low.fol", &helper("return x;"));
+    package.check().expect("the promise is kept again");
+
+    package.write("guard.fol", &guard("var seen: int = self.value + 1;"));
+    let error = package.check().expect_err("a finalizer can overflow");
+    assert!(error.contains("no_panic"), "{error}");
+}
+
+#[test]
 fn sources_that_come_and_go_are_noticed() {
     let package = Package::new("fol_frontend_verdict_sources");
     package.write("main.fol", "fun[] main(): int = { return size(); };\n");

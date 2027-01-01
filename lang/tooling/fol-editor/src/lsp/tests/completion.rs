@@ -6,7 +6,7 @@ use super::helpers::{
     copied_example_package_root, hosted_sample_package_root, open_document,
     sample_loc_workspace_root, sample_package_root,
 };
-use crate::EditorConfig;
+use crate::{EditorConfig, EditorDocumentUri};
 use std::fs;
 
 #[test]
@@ -2449,5 +2449,80 @@ fn phase7_ci_gate_builtin_dot_methods_and_code_actions_compile_cleanly() {
         "when codeAction output must compile cleanly:\n{patched}\nerrors: {patched_errors:?}"
     );
 
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn the_options_of_a_routine_are_completed() {
+    let promises = ["no_panic", "no_alloc", "no_io"];
+    for (source, offered, missing) in [
+        ("fun[<|>", &["exp", "gho", "req"][..], &["abi", "main"][..]),
+        ("pro[no_<|>", &["exp"], &["gho", "dec"]),
+        ("asm[x86_64, <|>", &["inline", "abi"], &["x86_64", "gho"]),
+        (
+            "fun[exp, req = at(1, 2) > [1, 2][0], n<|>",
+            &["ens"],
+            &["exp", "req"],
+        ),
+        (
+            "fun[] main(): int = {\n    var f = fun[<|>",
+            &["mut"],
+            &["main"],
+        ),
+    ] {
+        let (root, uri) = sample_package_root("completion_routine_options");
+        let labels = completion_labels_at_marker(&root, &uri, source);
+        for label in promises.iter().chain(offered) {
+            assert!(
+                labels.iter().any(|one| one == label),
+                "{source}: {labels:?}"
+            );
+        }
+        for label in missing {
+            assert!(
+                !labels.iter().any(|one| one == label),
+                "{source}: {labels:?}"
+            );
+        }
+        fs::remove_dir_all(root).ok();
+    }
+
+    for (source, missing) in [
+        ("fun[gho, <|>", &promises[..]),
+        ("fun[no_io, <|>", &["no_io", "gho"]),
+        ("log[<|>", &promises),
+        ("fun[] main(): int = { var xs = list[<|>", &promises),
+        ("fun[req = <|>", &promises),
+    ] {
+        let (root, uri) = sample_package_root("completion_no_promises");
+        let labels = completion_labels_at_marker(&root, &uri, source);
+        for label in missing {
+            assert!(
+                !labels.iter().any(|one| one == label),
+                "{source}: {labels:?}"
+            );
+        }
+        fs::remove_dir_all(root).ok();
+    }
+}
+
+#[test]
+fn a_promise_is_completed_with_its_meaning() {
+    let (root, uri) = sample_package_root("completion_promise_detail");
+    let text = "fun[no_ ] main(): int = { return 0; };\n";
+    fs::write(root.join("src/main.fol"), text).unwrap();
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    open_document(&mut server, uri.clone(), text);
+    let at = LspPosition {
+        line: 0,
+        character: 7,
+    };
+    let uri = EditorDocumentUri::parse(&uri).unwrap();
+    let items = server.completion(&uri, at, None).unwrap().items;
+    for promise in fol_parser::ast::Promise::ALL {
+        let item = items.iter().find(|item| item.label == promise.word());
+        let detail = item.and_then(|item| item.detail.as_deref());
+        assert_eq!(detail, Some(promise.meaning()), "{items:?}");
+    }
     fs::remove_dir_all(root).ok();
 }

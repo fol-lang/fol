@@ -391,6 +391,20 @@ pub(crate) fn lower_loop_statement(
                         };
                         !ast_may_mutate_name(body, condition.as_deref(), iter_name)
                     });
+            // A loan that the routine got shows the same value until the body
+            // names it, and one to read only until the body assigns to it.
+            let keeps_iterable = direct_read_only_iterable.as_ref().is_some_and(|value| {
+                let reads = matches!(
+                    type_table.get(value.type_id),
+                    Some(crate::LoweredType::Borrowed { mutable: false, .. })
+                );
+                let name = direct_identifier_name(iterable).unwrap_or_default();
+                let is_changed = match reads {
+                    true => body.iter().any(|node| ast_assigns_name(node, name)),
+                    false => ast_may_mutate_name(body, condition.as_deref(), name),
+                };
+                cursor.routine.params.contains(&value.local_id) && !is_changed
+            });
             let lowered_iterable = if let Some(direct) = direct_read_only_iterable {
                 direct
             } else {
@@ -524,14 +538,21 @@ pub(crate) fn lower_loop_statement(
             )?;
             let unwrapped_iterable_ty =
                 strip_borrow_and_owned_type(type_table, decl_index, lowered_iterable.type_id);
-            if matches!(
-                type_table.get(unwrapped_iterable_ty),
-                Some(
-                    crate::LoweredType::Array { .. }
-                        | crate::LoweredType::Vector { .. }
-                        | crate::LoweredType::Sequence { .. }
+            let is_loan = matches!(
+                type_table.get(lowered_iterable.type_id),
+                Some(crate::LoweredType::Borrowed { .. })
+            );
+            let is_kept = keeps_iterable || !is_loan;
+            if is_kept
+                && matches!(
+                    type_table.get(unwrapped_iterable_ty),
+                    Some(
+                        crate::LoweredType::Array { .. }
+                            | crate::LoweredType::Vector { .. }
+                            | crate::LoweredType::Sequence { .. }
+                    )
                 )
-            ) {
+            {
                 cursor
                     .routine
                     .proven_safe_instrs
@@ -2474,12 +2495,30 @@ fn direct_identifier_name(node: &AstNode) -> Option<&str> {
     }
 }
 
+/// Whether `name` is a spelling of the canonical name `target`.
+fn is_named(name: &str, target: &str) -> bool {
+    fol_types::canonical_identifier_key(name) == target
+}
+
+/// Whether an assignment in `node` gives the whole variable `name` a value.
+fn ast_assigns_name(node: &AstNode, name: &str) -> bool {
+    let mut found = matches!(node, AstNode::Assignment { target, .. }
+        if direct_identifier_name(target)
+            .is_some_and(|one| is_named(one, &fol_types::canonical_identifier_key(name))));
+    node.for_each_child(&mut |child| found = found || ast_assigns_name(child, name));
+    found
+}
+
 fn ast_may_mutate_name(body: &[AstNode], condition: Option<&AstNode>, target: &str) -> bool {
     fn mentions_name(node: &AstNode, target: &str) -> bool {
         match node {
-            AstNode::Identifier { name, .. } => return name == target,
+            AstNode::Identifier { name, .. } => return is_named(name, target),
             AstNode::QualifiedIdentifier { path } => {
-                if path.segments.first().is_some_and(|seg| seg == target) {
+                if path
+                    .segments
+                    .first()
+                    .is_some_and(|seg| is_named(seg, target))
+                {
                     return true;
                 }
             }
@@ -2487,7 +2526,7 @@ fn ast_may_mutate_name(body: &[AstNode], condition: Option<&AstNode>, target: &s
             | AstNode::AnonymousPro { captures, .. }
             | AstNode::Dfr { captures, .. }
             | AstNode::Edf { captures, .. } => {
-                if captures.iter().any(|cap| cap.name == target) {
+                if captures.iter().any(|cap| is_named(&cap.name, target)) {
                     return true;
                 }
             }
@@ -2502,6 +2541,7 @@ fn ast_may_mutate_name(body: &[AstNode], condition: Option<&AstNode>, target: &s
         found
     }
 
+    let target = &fol_types::canonical_identifier_key(target);
     condition.is_some_and(|cond| mentions_name(cond, target))
         || body.iter().any(|stmt| mentions_name(stmt, target))
 }

@@ -371,6 +371,35 @@ hit_all(c[mut, bor]: Counter, n: int): non = {
 };
 ```
 
+### What a contract may use
+
+A contract says what a program does, so no edit of a proof may change what it
+says. `req`, `ens`, `inv`, and `dec` may use executable routines and ghost
+definitions (`fun[gho]`, `typ[gho]`, `log[gho]`), which are nothing but names for
+what they say. A theorem is refused there with V1007, and so is a ghost
+definition that rests on one, at any depth and across packages. Names from
+inside a `prf { ... }` are not known outside of it. The invariant of a type is
+known before every ghost definition, so it has to be written out.
+
+The automatic proof of a contract does not look into a ghost definition. When a
+part rests on what one says, prove the contract with a theorem that unfolds it:
+
+```fol
+fun[gho] is_small(x: big): prp = 0 <= x and x <= 1000;
+
+fun[req = is_small(x), ens = res == x + 1] next_small(x: int): int = {
+    return x + 1;
+};
+
+thm (next_small)spec(x: int):
+    is_small(x) -> out::holds(next_small(x), fun(res: int) => res == x + 1) = prf {
+    unf is_small, next_small;
+    lia;
+};
+```
+
+### Functions as arguments
+
 A function that is written where it is passed on needs no contract: what its
 body does is its contract, and the values it captures are known. The routine it
 is passed to is opened as well, unless it has a contract of its own. A function
@@ -387,6 +416,8 @@ add_twice(x: int, by: int): int = {
     return apply_two(fun(value: int)[by[mov]]: int = { return value + by; }, x);
 };
 ```
+
+### When a contract is not proved
 
 When a contract is not proved, the message names the part that is missing by its
 role and what it is about, and shows the goal of that part alone. The name stays
@@ -746,6 +777,7 @@ the file and the line:
 | `assumed-theorem` | a theorem that `thm[axm]` assumes |
 | `asm-contract` | the `req` and `ens` of an `asm` routine |
 | `asm` | the code of an `asm` routine without a contract |
+| `asm-promise` | a [promise](../500_items/200_routines/_index.md#promises) that an `asm` routine makes |
 | `c-function` | a C function that the program calls, with its declared signature |
 
 Imported packages are listed with the program that imports them. After the list

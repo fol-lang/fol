@@ -555,3 +555,23 @@ fn inline_assembly_has_the_tokens_of_an_assembly_file() {
         "a comment has no tokens"
     );
 }
+
+#[test]
+fn a_promise_has_the_tokens_of_any_other_option() {
+    for (option, name) in [("exp", "step"), ("no_panic", "step"), ("no_io", "no_io")] {
+        let text = format!(
+            "fun[{option}] {name}(x: int): int = {{ return x; }};\n\
+             fun[] main(): int = {{ return {name}(0); }};\n"
+        );
+        let tokens = tokens_for("tokens_promises", &text);
+        assert!(
+            !tokens.iter().any(|token| (token.0, token.1) == (0, 4)),
+            "{option}: {tokens:?}"
+        );
+        let declared = if option == name { 2 } else { 1 };
+        for ordinal in [declared, declared + 1] {
+            let token = token_of(&tokens, &text, name, ordinal);
+            assert_eq!(token, Some((2, 0)), "{option}: {tokens:?}");
+        }
+    }
+}

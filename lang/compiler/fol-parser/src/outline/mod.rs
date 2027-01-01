@@ -39,8 +39,10 @@ pub struct DeclOutline {
     pub body_uses: Vec<NameKey>,
     /// A hash of a separate body.
     pub body_text: u64,
-    /// Whether the declaration states or proves something.
+    /// Whether the declaration states, promises or proves something.
     pub proves: bool,
+    /// Whether it names a promise such as `no_alloc`.
+    pub promises: bool,
     /// Whether callers owe the declaration a proof.
     pub requires: bool,
     /// Whether it is a standard, whose laws its types have to prove.
@@ -159,10 +161,14 @@ impl Outliner<'_> {
         false
     }
 
+    fn has_word(&self, words: &[&str]) -> bool {
+        (0..self.tokens.len()).any(|at| self.is_word(at, words))
+    }
+
     fn proves(&self) -> bool {
         let ghost = self.symbol(1) == Some('[')
             && (2..self.after_group(1)).any(|at| self.is_word(at, &["gho"]));
-        ghost || self.states(&STATED) || (0..self.tokens.len()).any(|at| self.is_word(at, &["thm"]))
+        ghost || self.states(&STATED) || self.has_word(&["thm"])
     }
 
     fn symbol(&self, at: usize) -> Option<char> {
@@ -206,7 +212,8 @@ impl Outliner<'_> {
     }
 
     fn outline(&self) -> DeclOutline {
-        let proves = self.proves();
+        let promises = self.has_word(&crate::ast::Promise::ALL.map(crate::ast::Promise::word));
+        let proves = promises || self.proves();
         let requires = self.states(&["req"]);
         if let Some(routine) = self.routine().filter(|_| !proves) {
             let (header, rest) = self.tokens.split_at(routine.body.start);
@@ -225,6 +232,7 @@ impl Outliner<'_> {
                 body_uses: self.uses(body),
                 body_text: self.hash(HASH_START, body),
                 proves,
+                promises,
                 requires,
                 standard: false,
             };
@@ -239,6 +247,7 @@ impl Outliner<'_> {
             body_uses: Vec::new(),
             body_text: 0,
             proves,
+            promises,
             requires,
             standard: self.is_word(0, &["std"]),
         }
@@ -388,6 +397,18 @@ mod tests {
         }
         let decl = &of("fun[exp, req = x > 0] h(x: int): int = { return x; };").decls[0];
         assert!(decl.proves && decl.requires);
+    }
+
+    #[test]
+    fn a_promise_covers_the_body() {
+        for text in [
+            "fun[no_panic] h(x: int): int = { return x; };",
+            "pro[exp, no_alloc] (Box)clear(): non = { return; };",
+            "fun h(): int = { var f = fun[no_io] (): int = { return 1; }; return f(); };",
+        ] {
+            let decl = &of(text).decls[0];
+            assert!(decl.proves && decl.body.is_none(), "{text}");
+        }
     }
 
     #[test]

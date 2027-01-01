@@ -338,7 +338,7 @@ fn fits_int(val: i128, ty: Option<&LoweredType>, pointer_width: u16) -> bool {
     int_bounds(*width, pointer_width).is_some_and(|(lo, hi)| val >= lo && val <= hi)
 }
 
-fn fold_unary(
+pub(crate) fn fold_unary(
     op: LoweredUnaryOp,
     operand: &LoweredOperand,
     res_type: Option<&LoweredType>,
@@ -354,7 +354,7 @@ fn fold_unary(
     }
 }
 
-fn fold_binary(
+pub(crate) fn fold_binary(
     op: LoweredBinaryOp,
     lhs: &LoweredOperand,
     rhs: &LoweredOperand,

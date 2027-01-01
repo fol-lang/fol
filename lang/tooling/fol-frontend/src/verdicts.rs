@@ -6,8 +6,8 @@
 //! inside of a body has only its own routine checked again.
 
 use fol_parser::outline::{
-    hash_bytes, hash_of, outline, BodyFacts, BodyPlan, DeclOutline, NameKey, SeenSource, SourceKey,
-    SourceOutline, SourcePlan,
+    hash_bytes, hash_of, name_key, outline, BodyFacts, BodyPlan, DeclOutline, NameKey, SeenSource,
+    SourceKey, SourceOutline, SourcePlan,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -311,6 +311,11 @@ impl<'a> Names<'a> {
             .all()
             .filter(|(_, decl)| decl.proves || decl.uses.iter().any(|name| lawful.contains(name)));
         let mut open: Vec<DeclAt> = proofs.map(|(at, _)| at).collect();
+        // A routine runs the finalizers of its values without naming them.
+        if self.all().any(|(_, decl)| decl.promises) {
+            let finalizers = self.declared.get(&name_key("finalize"));
+            open.extend(finalizers.into_iter().flatten().map(|&at| self.decls[at]));
+        }
         let mut proven = HashSet::new();
         while let Some(at) = open.pop() {
             if proven.insert(at) {

@@ -10,6 +10,8 @@ pub enum LoweringErrorKind {
     Internal,
     /// An instance of a generic routine that uses a value it does not own.
     Ownership,
+    /// A routine that does what its options promise never to do.
+    BrokenPromise,
 }
 
 impl LoweringErrorKind {
@@ -17,6 +19,7 @@ impl LoweringErrorKind {
         match self {
             Self::Unsupported => DiagnosticCode::new("L1001"),
             Self::InvalidInput => DiagnosticCode::new("L1002"),
+            Self::BrokenPromise => DiagnosticCode::new("L1003"),
             Self::Internal => DiagnosticCode::new("L1099"),
             Self::Ownership => DiagnosticCode::new("O1001"),
         }

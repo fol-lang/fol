@@ -2,7 +2,7 @@ use super::options::{
     asm_decl_visibility, decl_visibility, fun_decl_visibility, fun_options_are_ghost,
     type_decl_visibility, use_decl_visibility, var_decl_visibility, AsmOption, AsmTargetArm,
     BinaryOperator, CallSurface, CharEncoding, CommentKind, ContainerType, DeclOption, FunOption,
-    Literal, StandardKind, TypeOption, UnaryOperator, VarOption,
+    Literal, Promise, StandardKind, TypeOption, UnaryOperator, VarOption,
 };
 use super::syntax::{ParsedDeclScope, ParsedDeclVisibility, SyntaxNodeId};
 use super::types::{
@@ -550,6 +550,31 @@ impl AstNode {
                 .any(|option| matches!(option, TypeOption::Ghost)),
             AstNode::Commented { node, .. } => node.is_erased_declaration(),
             _ => false,
+        }
+    }
+
+    /// What a routine promises in its options.
+    pub fn promises(&self) -> std::collections::BTreeSet<Promise> {
+        match self {
+            AstNode::FunDecl { options, .. }
+            | AstNode::ProDecl { options, .. }
+            | AstNode::AnonymousFun { options, .. }
+            | AstNode::AnonymousPro { options, .. } => options
+                .iter()
+                .filter_map(|option| match option {
+                    FunOption::Promise(promise) => Some(*promise),
+                    _ => None,
+                })
+                .collect(),
+            AstNode::AsmDecl { options, .. } => options
+                .iter()
+                .filter_map(|option| match option {
+                    AsmOption::Promise(promise) => Some(*promise),
+                    _ => None,
+                })
+                .collect(),
+            AstNode::Commented { node, .. } => node.promises(),
+            _ => Default::default(),
         }
     }
 

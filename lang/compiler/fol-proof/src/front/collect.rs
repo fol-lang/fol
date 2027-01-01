@@ -104,6 +104,10 @@ pub struct ProofInput {
     pub exec_logic: BTreeSet<String>,
     /// Declarations that could not be converted, by file.
     pub errors: Vec<(String, String, ConvertError)>,
+    /// Clauses of contracts that rest on a proof.
+    pub refusals: Vec<super::Refusal>,
+    /// The ghost definitions that contracts are stated with, by full path.
+    pub definitions: BTreeSet<String>,
     pub entry_package: String,
     /// Standards that declare laws, and the types that claim them.
     pub standards: Vec<super::laws::LawfulStandard>,
@@ -114,6 +118,7 @@ impl ProofInput {
     pub fn is_empty(&self) -> bool {
         self.decls.is_empty()
             && self.errors.is_empty()
+            && self.refusals.is_empty()
             && self.conformances.is_empty()
             && self.contracts.is_empty()
             && self.trusted_asm_contracts.is_empty()
@@ -221,6 +226,7 @@ pub fn collect_with_reader(
                 })
         })
     });
+    let mut statements = super::isolation::Statements::default();
     for pkg in packages {
         let is_imported_std =
             pkg.identity != *ws.entry_identity() && pkg.identity.display_name == "std";
@@ -241,6 +247,7 @@ pub fn collect_with_reader(
                     || node_has_contract_or_inv(&i.node)
                     || is_exec_logic(&i.node)
                     || super::laws::wants(&i.node, &lawful)
+                    || super::isolation::has_clauses(&i.node)
             });
             if !wants {
                 continue;
@@ -273,6 +280,9 @@ pub fn collect_with_reader(
                     if let Some(d) = conv.decl(node) {
                         let owner = super::laws::owner_namespace(&conv, node, &ns);
                         let path = full_path(&owner, &d.name().text);
+                        if !matches!(d.kind, crate::pre::DeclKind::Thm(_)) {
+                            statements.add_definition(&conv, node, &path);
+                        }
                         decls.push(ProofDecl {
                             module: Module {
                                 namespace: owner,
@@ -285,6 +295,7 @@ pub fn collect_with_reader(
                     }
                     continue;
                 }
+                statements.add_clauses(&conv, node, &pkg.identity.display_name, &unit.path);
                 super::laws::collect_item(
                     &mut conv,
                     &mut input,
@@ -462,8 +473,9 @@ pub fn collect_with_reader(
         }
         input.decls.extend(order_by_dependency(decls));
     }
+    statements.judge(&mut input);
     if input.entry_package != "std" {
-        prune_unreachable_std(&mut input);
+        prune_unreachable_std(&mut input, statements.named_outside_std());
     }
     input
 }
@@ -509,9 +521,9 @@ fn node_contains_loop_inv(node: &AstNode) -> bool {
 }
 
 /// Drops imported `std` theorems/contracts that are not transitively referenced
-/// by any non-`std` proof, contract, invariant, or conformance in `input`.
-fn prune_unreachable_std(input: &mut ProofInput) {
-    let mut seeds: BTreeSet<String> = BTreeSet::new();
+/// by `seeds` or any non-`std` proof, contract, invariant, or conformance in
+/// `input`.
+fn prune_unreachable_std(input: &mut ProofInput, mut seeds: BTreeSet<String>) {
     let add_with_ns = |ns: &[String], raw: &str, out: &mut BTreeSet<String>| {
         let mut insert_chain = |path: &str| {
             out.insert(path.to_string());
