@@ -35,3 +35,20 @@ These keep their signature and behave differently:
 `fol code build` also builds the libraries that `build.fol` installs with
 `graph.install`. `fol tool format` indents continued lines, so its first run can
 change files that were formatted by 0.9.
+
+## From 0.10 to 0.11
+
+Only packages that offer a library to C have to change something. C programs
+compile with the new headers, and programs that are already built run with the
+new libraries.
+
+- **C++:** the headers are for C only. A C++ program puts the `#include` inside
+  `extern "C" { }`.
+- **Shared libraries on Linux:** with `set_abi_version`, the library is
+  `lib<name>.so.<major>.<minor>`, and `lib<name>.so` is a link to it. Programs
+  load `lib<name>.so.<major>`. Copy all three, as `cp -a` does.
+- **`fol tool abi check`:** a library that takes back handles counts as changed
+  against a manifest from 0.10. Save the manifest that 0.11 writes as the new
+  baseline.
+- **Names of parameters:** the headers show those of the routine in place of
+  `arg0` and `arg1`.
