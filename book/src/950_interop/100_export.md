@@ -252,7 +252,8 @@ The C side stays the same, and one source runs on both systems:
 x86_64-w64-mingw32-gcc main.c -I include lib/foo.lib -o bin/main.exe
 ```
 
-- Only shared libraries are built for Windows. A static one is refused.
+- Only shared libraries are built for Windows. A static one is refused. If a
+  package has both and installs neither, the shared one is built.
 - A program that has loaded the library keeps it until it ends.
 - The first call from a thread takes all the memory of its stack but the last
   64 KiB, since FOL routines may need any of it. That is 1 MiB by default.
