@@ -141,15 +141,19 @@ The package builds with `--features tree-sitter` and wraps the pinned
 `doCheck` is off: the suite drives a C toolchain, `tree-sitter`, and real
 filesystem fixtures. `make verify` inside `nix develop` is that gate.
 
-A project pins its language version on the first comment line of `build.fol`:
+A package names the versions of FOL that it works with in `build.fol`:
 
 ```fol
-//fol 0.2.1
+build.require_fol({ minimum = "0.11" });
 ```
 
-Selection order is `+<toolchain>` argument → `FOL_TOOLCHAIN` env → the
-`//fol` pin → the configured default → the only installed toolchain, if there
-is exactly one. A pinned version that is not installed
+That accepts 0.11 and everything newer; `exact = "0.11.2"` accepts one version
+only. The compiler stops with a clear error when a package in the build does not
+accept it.
+
+Selection order is `+<toolchain>` argument → `FOL_TOOLCHAIN` env →
+`build.require_fol` → the configured default → the only installed toolchain, if there
+is exactly one. A required version that is not installed
 is **fetched automatically** from the GitHub release
 (`fol-compiler-and-lib-v<version>-<target>.tar.gz`, containing exactly
 `folc` + `std/`; for Linux on x86-64 and ARM64).

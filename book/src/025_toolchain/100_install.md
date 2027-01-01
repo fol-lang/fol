@@ -13,7 +13,7 @@ $ chmod +x ~/.local/bin/fol
 $ export FOL_HOME="$HOME/.fol"        # add to your shell profile
 ```
 
-From that moment a plain `fol code run` inside any pinned project fetches the
+From that moment a plain `fol code run` inside any project with `build.require_fol` fetches the
 right toolchain automatically. To install one ahead of time:
 
 ```console

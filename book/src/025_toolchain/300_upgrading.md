@@ -38,7 +38,7 @@ change files that were formatted by 0.9.
 
 ## From 0.10 to 0.11
 
-Only packages that offer a library to C have to change something. C programs
+Packages that offer a library to C have to change something. C programs
 compile with the new headers, and programs that are already built run with the
 new libraries.
 
@@ -52,3 +52,8 @@ new libraries.
   baseline.
 - **Names of parameters:** the headers show those of the routine in place of
   `arg0` and `arg1`.
+
+Since 0.11.1, `build.require_fol` names the version of FOL that a package needs,
+in place of the comment `//fol 0.11.0`, which has no effect any more. Write
+`exact = "0.11.1"` for the same meaning. Older versions of FOL report the call as
+unsupported.

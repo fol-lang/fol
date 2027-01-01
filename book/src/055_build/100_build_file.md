@@ -111,6 +111,7 @@ The public layering is:
 
 - `.build()` for package-level build context
 - `build.meta({...})` for package metadata
+- `build.require_fol({...})` for the versions of FOL that the package accepts
 - `build.add_dep({...})` for one direct dependency
 - `build.export_module({...})`, `build.export_artifact({...})`,
   `build.export_step({...})`, and `build.export_output({...})` for the
@@ -196,6 +197,13 @@ Typical fields belong here:
 
 This is package identity and package description data.
 It is not graph mutation.
+
+### `build.require_fol({...})`
+
+`build.require_fol({...})` names the versions of FOL that the package works with:
+`minimum = "0.11"` for 0.11 and everything newer, or `exact = "0.11.2"` for that
+version only. See
+[Which versions a project needs](../025_toolchain/_index.md#which-versions-a-project-needs).
 
 ### `build.add_dep({...})`
 

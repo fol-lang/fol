@@ -5371,7 +5371,7 @@ fn test_book_documents_the_toolchain_manager_up_front() {
     for claim in [
         "FOL_HOME",
         ".fol/toolchain",
-        "//fol",
+        "build.require_fol",
         "fol self install",
         "fol-compiler-and-lib-v",
         "embedded",
@@ -5386,7 +5386,7 @@ fn test_book_documents_the_toolchain_manager_up_front() {
         std::fs::read_to_string(repo_root().join("README.md")).expect("README should exist");
     for claim in [
         "FOL_HOME",
-        "//fol 0.2.1",
+        "build.require_fol",
         "fol self install",
         "fol-compiler-and-lib-v",
     ] {

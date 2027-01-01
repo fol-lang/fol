@@ -204,6 +204,16 @@ fol pack update libcolr ftui
 An update never leaves the requirement: `^0.1.0` stays below `0.2.0`. To go
 further, change `build.fol`.
 
+## Packages and the version of FOL
+
+A package is compiled by the FOL of the project that uses it.
+`build.require_fol({ minimum = "0.11" })` names the oldest FOL that the package
+works with, and an older one stops with an error that says so. See
+[Which versions a project needs](../025_toolchain/_index.md#which-versions-a-project-needs).
+
+`fol pack update` stops in the same way when the newest version of a package needs
+a newer FOL. It then leaves `fol.lock` as it was.
+
 ## Where packages are on disk
 
 `.fol/pkg` is made by the tools and can be deleted at any time.
