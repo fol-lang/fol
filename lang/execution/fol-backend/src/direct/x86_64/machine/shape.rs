@@ -194,27 +194,52 @@ pub fn part_exits(code: &mut Code) -> Result<bool, String> {
             Term::Branch(_, then, other) => {
                 let end_of = |way: u32| {
                     let edge = &code.blocks[way as usize];
-                    let Term::Jump(end) = edge.term else {
+                    let Term::Jump(next) = edge.term else {
                         return None;
+                    };
+                    // Ways may meet in an empty block before the end.
+                    let (last, end) = match &code.blocks[next as usize] {
+                        meet if meet.ins.is_empty() => match meet.term {
+                            Term::Jump(end) => (next, end),
+                            _ => (way, next),
+                        },
+                        _ => (way, next),
                     };
                     let block = &code.blocks[end as usize];
                     let phis = block.ins.iter().take_while(|ins| ins.is_phi()).count();
                     let is_small = edge.ins.len() + block.ins.len() - phis <= LONGEST;
-                    let input = block.preds.iter().position(|&pred| pred == way)?;
-                    (is_small && block.term == Term::Return).then_some((end, phis, input))
+                    let input = block.preds.iter().position(|&pred| pred == last)?;
+                    (is_small && block.term == Term::Return).then_some((next, end, phis, input))
                 };
                 let (way, on) = match (end_of(then), end_of(other)) {
                     (Some(_), _) => (then, other),
                     (None, Some(_)) => (other, then),
-                    _ => break,
+                    // One of the ways may leave the routine a branch later.
+                    _ => {
+                        let leaves = |way: u32| {
+                            let block = &code.blocks[way as usize];
+                            let mut ends = block.term.targets().map(end_of);
+                            let is_branch = matches!(block.term, Term::Branch(..));
+                            is_branch && block.preds.len() == 1 && ends.any(|end| end.is_some())
+                        };
+                        at = match (leaves(then), leaves(other)) {
+                            (true, false) => then,
+                            (false, true) => other,
+                            _ => break,
+                        };
+                        continue;
+                    }
                 };
-                let Some((end, phis, input)) = end_of(way) else {
+                let Some((next, end, phis, input)) = end_of(way) else {
                     break;
                 };
                 let block = code.blocks[end as usize].clone();
-                if block.preds.len() > 1 {
+                if block.preds.len() > 1 || next != end {
                     copy_into(code, &block, phis, input, way, &mut changed);
-                    drop_inputs(&mut code.blocks[end as usize], &[input]);
+                    match next == end {
+                        true => drop_inputs(&mut code.blocks[end as usize], &[input]),
+                        false => code.blocks[next as usize].preds.retain(|&pred| pred != way),
+                    }
                     parted = true;
                 }
                 on
