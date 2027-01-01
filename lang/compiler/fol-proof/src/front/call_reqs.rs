@@ -25,7 +25,6 @@ struct CalleeReqInfo {
     path: String,
     spec_kname: NameId,
     is_verified_guarded: bool,
-    namespace: Vec<String>,
     file: String,
     span: Span,
 }
@@ -36,6 +35,12 @@ struct CallSite {
     instr: LoweredInstrId,
     callee: LoweredRoutineId,
     args: Vec<LoweredLocalId>,
+}
+
+impl CallSite {
+    fn place(&self) -> Place {
+        Place::new(self.block, self.instr)
+    }
 }
 
 /// Checks the calls of routines with a `req`, which has to hold under the
@@ -63,6 +68,8 @@ pub(super) fn verify_call_site_reqs(
         return;
     }
 
+    let proved = proved_specs(session, out);
+    let has_assumed = specs.values().any(|spec| !proved.contains(spec));
     let entry_pkg = ws.entry_package();
     for caller in entry_pkg.routine_decls.values() {
         let sites = call_sites(caller, &callees);
@@ -78,36 +85,41 @@ pub(super) fn verify_call_site_reqs(
         });
         let caller_file = unit.map(|unit| unit.path.clone()).unwrap_or_default();
         let premise = spec_of(session, &caller_path);
-        let proved = Proved {
-            premise,
-            specs: &specs,
-        };
         // Without a proof of its own contract, a caller has no copy whose calls
         // may rest on the `req` of it.
         let has_contract = contracts.contains_key(caller_path.as_str());
         let is_kept = !has_contract || out.verified_guarded_routines.contains_key(&caller_path);
-        let cfg = CallerCfgInfo::build(caller);
+        let caller = Caller {
+            ws,
+            cfg: CallerCfgInfo::build(caller),
+            premise,
+            specs: &specs,
+            proved: &proved,
+        };
         let mut open = Vec::new();
         for site in sites {
             let callee = &callees[&site.callee];
-            let engine = &mut session.engine;
-            match prove_call(engine, ws, &site, callee, &proved, &cfg, Wanted::Kept) {
+            let mut prove =
+                |wanted| prove_call(&mut session.engine, &site, callee, &caller, wanted);
+            match prove(Wanted::Proved) {
                 Ok(()) => keep_call(out, &caller_path, callee, &site, is_kept),
+                Err(_) if has_assumed && prove(Wanted::Kept).is_ok() => {}
                 Err(goal) => open.push((site, goal)),
             }
         }
         if open.is_empty() {
             continue;
         }
-        let names = names_of_proof(session, reflector, &caller_path, has_contract, out);
+        let proof = proof_of_caller(session, reflector, &caller_path, has_contract, out);
+        let proof = proof.unwrap_or_default();
         for (site, goal) in open {
             let callee = &callees[&site.callee];
-            // A proof that uses the contract of the callee shows its `req`.
-            let names = names.clone().unwrap_or_default();
-            let is_used = session.uses_contract(names, callee.spec_kname);
+            // A proof that applies the contract of the callee shows its `req`.
             let engine = &mut session.engine;
-            let wanted = Wanted::Broken;
-            if is_used && prove_call(engine, ws, &site, callee, &proved, &cfg, wanted).is_err() {
+            if proof.is_about(&site, callee, &caller.cfg)
+                && prove_call(engine, &site, callee, &caller, Wanted::Broken).is_err()
+            {
+                let is_kept = is_kept && !proof.is_assumed;
                 keep_call(out, &caller_path, callee, &site, is_kept);
                 continue;
             }
@@ -145,7 +157,6 @@ fn spec_of(session: &mut Session, path: &str) -> Option<NameId> {
     session.engine.globals.specs.get(&name).copied()
 }
 
-/// The routines whose calls are checked.
 /// The theorems with the contracts of routines.
 type Specs = BTreeMap<LoweredRoutineId, NameId>;
 
@@ -161,10 +172,23 @@ fn specs_of(session: &mut Session, ws: &LoweredWorkspace) -> Specs {
     specs
 }
 
-/// What is known from the contracts of a caller and of what it calls.
-struct Proved<'a> {
+/// The contracts that the kernel accepted without an axiom.
+fn proved_specs(session: &mut Session, out: &ProofOutcome) -> BTreeSet<NameId> {
+    let proved = out.verdicts.iter();
+    let proved = proved.filter(|v| v.accepted && !v.assumed && v.axioms.is_empty());
+    let routines = proved.filter_map(|v| v.path.strip_suffix("::spec"));
+    routines
+        .filter_map(|routine| spec_of(session, routine))
+        .collect()
+}
+
+/// A caller with what is known from its contract and those of what it calls.
+struct Caller<'a> {
+    ws: &'a LoweredWorkspace,
+    cfg: CallerCfgInfo<'a>,
     premise: Option<NameId>,
     specs: &'a Specs,
+    proved: &'a BTreeSet<NameId>,
 }
 
 fn callees_with_req(
@@ -190,15 +214,14 @@ fn callees_with_req(
             let Some(&spec_kname) = specs.get(&id) else {
                 continue;
             };
-            let (namespace, file, span) = match contract {
-                Some(c) => (c.namespace.clone(), c.file.clone(), c.span),
-                None => (Vec::new(), String::new(), Span::default()),
+            let (file, span) = match contract {
+                Some(c) => (c.file.clone(), c.span),
+                None => (String::new(), Span::default()),
             };
             let info = CalleeReqInfo {
                 path,
                 spec_kname,
                 is_verified_guarded,
-                namespace,
                 file,
                 span,
             };
@@ -252,22 +275,44 @@ fn unproved_call(caller: &str, callee: &CalleeReqInfo, goal: &str) -> ProofError
     }
 }
 
-/// What a proof names that the caller never fails, whatever its parameters are.
-fn names_of_total_proof(
+/// What the proof that a caller never fails rests on.
+#[derive(Default)]
+struct CallerProof {
+    /// The contracts it applies, with how many constants their arguments start
+    /// with.
+    applied: Vec<(NameId, usize)>,
+    is_assumed: bool,
+}
+
+impl CallerProof {
+    /// Whether it may have applied the contract of the callee to this call.
+    fn is_about(&self, site: &CallSite, callee: &CalleeReqInfo, cfg: &CallerCfgInfo) -> bool {
+        let mut builder = TermBuilder::new(cfg, site, true);
+        for &arg in &site.args {
+            builder.term_for_local(arg, site.place(), 0);
+        }
+        let is_constant = builder.free_locals.is_empty();
+        self.applied.iter().any(|&(spec, constants)| {
+            spec == callee.spec_kname && (is_constant || constants < site.args.len())
+        })
+    }
+}
+
+/// Proves that a caller never fails, whatever its parameters are.
+fn total_proof(
     session: &mut Session,
     rfn: &ReflectedFn,
     namespace: &[String],
-) -> Option<Vec<NameId>> {
+) -> Option<CallerProof> {
     let mark = session.engine.statement_checkpoint();
     session.engine.fuel = crate::engine::Fuel::new(DEFAULT_FUEL);
     let proof = prove_total(&mut session.engine, rfn, namespace);
-    let names = proof.map(|proof| {
-        let mut names = Vec::new();
-        session.names_in(proof, &mut names);
-        names
+    let proof = proof.map(|proof| CallerProof {
+        applied: session.applied_contracts(proof),
+        is_assumed: session.rests_on_axiom(proof),
     });
     session.engine.discard_statement(mark);
-    names
+    proof
 }
 
 fn prove_total(e: &mut Engine, rfn: &ReflectedFn, namespace: &[String]) -> Option<ExprId> {
@@ -299,19 +344,23 @@ fn prove_total(e: &mut Engine, rfn: &ReflectedFn, namespace: &[String]) -> Optio
     checker.is_def_eq(found, expected).ok()?.then_some(proof)
 }
 
-/// What the proof of a caller names that shows that it never fails.
-fn names_of_proof(
+/// The proof that a caller never fails, if there is one.
+fn proof_of_caller(
     session: &mut Session,
     reflector: &mut Reflector<'_>,
     caller: &str,
     has_contract: bool,
     out: &ProofOutcome,
-) -> Option<Vec<NameId>> {
+) -> Option<CallerProof> {
     let theorem = out.verified_total_routines.get(caller);
     let theorem = theorem.or_else(|| out.verified_guarded_routines.get(caller));
     if let Some(theorem) = theorem {
         let theorem = session.record(theorem)?.kernel;
-        return Some(session.names_of(theorem));
+        let proof = session.engine.k.env.find(theorem)?.value()?;
+        return Some(CallerProof {
+            applied: session.applied_contracts(proof),
+            is_assumed: false,
+        });
     }
     if has_contract {
         return None;
@@ -321,20 +370,33 @@ fn names_of_proof(
     let namespace = caller.rsplit_once("::").map(|(head, _)| head);
     let namespace = namespace.into_iter().flat_map(|head| head.split("::"));
     let namespace: Vec<String> = namespace.map(str::to_string).collect();
-    names_of_total_proof(session, &reflected, &namespace)
+    total_proof(session, &reflected, &namespace)
+}
+
+/// A place in a routine: an instruction, or the end of a block.
+#[derive(Clone, Copy)]
+struct Place {
+    block: LoweredBlockId,
+    instr: Option<LoweredInstrId>,
+}
+
+impl Place {
+    fn new(block: LoweredBlockId, instr: LoweredInstrId) -> Self {
+        let instr = Some(instr);
+        Self { block, instr }
+    }
 }
 
 struct ShortCircuitDef {
     is_and: bool,
-    left: LoweredLocalId,
-    right: LoweredLocalId,
-    left_block: LoweredBlockId,
+    /// The operands, with where each becomes the result.
+    left: (LoweredLocalId, Place),
+    right: (LoweredLocalId, Place),
 }
 
 /// Where the value of a local is read.
 struct Read {
-    block: LoweredBlockId,
-    instr: LoweredInstrId,
+    at: Place,
     local: LoweredLocalId,
 }
 
@@ -412,12 +474,12 @@ impl<'a> CallerCfgInfo<'a> {
             return None;
         };
         [(one, two), (two, one)].into_iter().find_map(
-            |((left_block, left), (right_block, right))| {
+            |((left_block, left_id), (right_block, right_id))| {
                 let value = |id| match self.instr(id) {
                     Some(LoweredInstrKind::StoreLocal { value, .. }) => Some(*value),
                     _ => None,
                 };
-                let (left, right) = (value(left)?, value(right)?);
+                let (left, right) = (value(left_id)?, value(right_id)?);
                 let Some(LoweredTerminator::Branch {
                     condition,
                     then_block,
@@ -435,9 +497,8 @@ impl<'a> CallerCfgInfo<'a> {
                 let is_or = (else_block, then_block) == (right_block, target);
                 (condition == left && (is_and || is_or)).then_some(ShortCircuitDef {
                     is_and,
-                    left,
-                    right,
-                    left_block,
+                    left: (left, Place::new(left_block, left_id)),
+                    right: (right, Place::new(right_block, right_id)),
                 })
             },
         )
@@ -453,36 +514,65 @@ impl<'a> CallerCfgInfo<'a> {
         true
     }
 
-    /// The one instruction that gives a local its value.
-    fn only_change(&self, local: LoweredLocalId) -> Option<(LoweredBlockId, LoweredInstrId)> {
-        let is_param = self.routine.params.contains(&local);
-        match self.changes.get(&local)?.as_slice() {
-            &[one] if !is_param => Some(one),
-            _ => None,
+    /// Whether one place is passed on every way to another.
+    fn precedes(&self, one: Place, two: Place) -> bool {
+        if one.block != two.block {
+            return self.dominates(one.block, two.block);
+        }
+        let position = |place: Place| {
+            let block = self.routine.blocks.get(place.block)?;
+            let mut instructions = block.instructions.iter();
+            instructions.position(|&one| Some(one) == place.instr)
+        };
+        match (position(one), position(two)) {
+            (Some(one), Some(two)) => one < two,
+            (one, _) => one.is_some(),
         }
     }
 
-    /// The instruction whose result a local is, also by way of a variable that
-    /// is stored to once.
-    fn value_of(&self, local: LoweredLocalId) -> Option<(LoweredBlockId, LoweredInstrId)> {
-        let (block, id) = self.only_change(local)?;
-        match self.instr(id)? {
-            LoweredInstrKind::StoreLocal { value, .. } => self.only_change(*value),
-            _ => Some((block, id)),
+    /// The one instruction that gives a local the value that it has at a place.
+    fn only_change(&self, local: LoweredLocalId, at: Place) -> Option<Place> {
+        let is_param = self.routine.params.contains(&local);
+        let &[change] = self.changes.get(&local)?.as_slice() else {
+            return None;
+        };
+        let change = Place::new(change.0, change.1);
+        (!is_param && self.precedes(change, at)).then_some(change)
+    }
+
+    fn instr_at(&self, place: Place) -> Option<&'a LoweredInstrKind> {
+        self.instr(place.instr?)
+    }
+
+    /// The operands that a local is the `and` or `or` of at a place.
+    fn operands_at(&self, local: LoweredLocalId, at: Place) -> Option<&ShortCircuitDef> {
+        let both = self.short_circuits.get(&local)?;
+        let (left, right) = (both.left.1.block, both.right.1.block);
+        let is_after = at.block != left && at.block != right && self.dominates(left, at.block);
+        is_after.then_some(both)
+    }
+
+    /// The instruction whose result a local is at a place, also by way of a
+    /// variable that is stored to once.
+    fn value_of(&self, local: LoweredLocalId, at: Place) -> Option<Place> {
+        let change = self.only_change(local, at)?;
+        match self.instr_at(change)? {
+            LoweredInstrKind::StoreLocal { value, .. } => self.only_change(*value, change),
+            _ => Some(change),
         }
     }
 
     /// Whether nothing between a read and the call changes what was read. What
     /// the call itself borrows still has its value.
     fn is_unchanged(&self, read: &Read, site: &CallSite) -> bool {
-        if self.only_change(read.local).is_some() {
+        if self.only_change(read.local, read.at).is_some() {
             return true;
         }
         let Some(changes) = self.changes.get(&read.local) else {
             return true;
         };
         // A read that not every way to the call passes counts from above it.
-        let (mut from, mut after) = (read.block, Some(read.instr));
+        let (mut from, mut after) = (read.at.block, read.at.instr);
         while !self.dominates(from, site.block) {
             let Some(&above) = self.idom.get(&from) else {
                 return false;
@@ -534,151 +624,121 @@ impl<'a> CallerCfgInfo<'a> {
 /// Turns the values that a caller works out into proof terms.
 struct TermBuilder<'a> {
     cfg: &'a CallerCfgInfo<'a>,
-    call_block: LoweredBlockId,
+    site: &'a CallSite,
     free_locals: BTreeSet<LoweredLocalId>,
     /// The reads that the term rests on.
     reads: Vec<Read>,
     expand_arith: bool,
 }
 
+fn term(kind: TermKind) -> Term {
+    Term::new(kind, Span::default())
+}
+
+fn binary(op: BinOp, lhs: Term, rhs: Term) -> Term {
+    let (lhs, rhs) = (Box::new(lhs), Box::new(rhs));
+    term(TermKind::Binary { op, lhs, rhs })
+}
+
+fn unary(op: UnOp, operand: Term) -> Term {
+    let operand = Box::new(operand);
+    term(TermKind::Unary { op, operand })
+}
+
+fn name(segments: &[&str]) -> Term {
+    let segments = segments.iter().map(|part| part.to_string()).collect();
+    let span = Span::default();
+    term(TermKind::Name(Path { segments, span }))
+}
+
+fn number(n: i128) -> Term {
+    let digits = term(TermKind::Num(n.unsigned_abs().to_string()));
+    match n < 0 {
+        true => unary(UnOp::Neg, digits),
+        false => digits,
+    }
+}
+
 impl<'a> TermBuilder<'a> {
-    fn new(cfg: &'a CallerCfgInfo<'a>, call_block: LoweredBlockId, expand_arith: bool) -> Self {
+    fn new(cfg: &'a CallerCfgInfo<'a>, site: &'a CallSite, expand_arith: bool) -> Self {
         Self {
             cfg,
-            call_block,
+            site,
             free_locals: BTreeSet::new(),
             reads: Vec::new(),
             expand_arith,
         }
     }
 
-    fn is_settled(&self, site: &CallSite) -> bool {
-        self.reads
-            .iter()
-            .all(|read| self.cfg.is_unchanged(read, site))
+    /// Whether what the term says still holds at the call, and the types of all
+    /// that it names are known.
+    fn is_settled(&self, types: &LocalTypes) -> bool {
+        let mut reads = self.reads.iter();
+        reads.all(|read| self.cfg.is_unchanged(read, self.site))
+            && self.free_locals.iter().all(|&l| types.of(l).is_some())
     }
 
-    fn term_for_local(&mut self, local: LoweredLocalId, depth: usize) -> Term {
+    /// The value that a local has at a place.
+    fn term_for_local(&mut self, local: LoweredLocalId, at: Place, depth: usize) -> Term {
         const DEEPEST: usize = 32;
+        self.reads.push(Read { at, local });
         if depth > DEEPEST {
             return self.sym_var(local);
         }
-        if let Some(both) = self.cfg.short_circuits.get(&local) {
-            if self.cfg.dominates(both.left_block, self.call_block) {
-                let lhs = Box::new(self.term_for_local(both.left, depth + 1));
-                let rhs = Box::new(self.term_for_local(both.right, depth + 1));
-                let op = if both.is_and { BinOp::And } else { BinOp::Or };
-                return Term::new(TermKind::Binary { op, lhs, rhs }, Span::default());
-            }
+        let cfg = self.cfg;
+        if let Some(both) = cfg.operands_at(local, at) {
+            let lhs = self.term_for_local(both.left.0, both.left.1, depth + 1);
+            let rhs = self.term_for_local(both.right.0, both.right.1, depth + 1);
+            let op = if both.is_and { BinOp::And } else { BinOp::Or };
+            return binary(op, lhs, rhs);
         }
-        let Some((block, id)) = self.cfg.only_change(local) else {
+        let Some(change) = cfg.only_change(local, at) else {
             return self.sym_var(local);
         };
-        let Some(kind) = self.cfg.instr(id) else {
-            return self.sym_var(local);
-        };
-        let expand_arith = self.expand_arith;
-        let mut read = |local: LoweredLocalId| {
-            let instr = id;
-            self.reads.push(Read {
-                block,
-                instr,
-                local,
-            });
-            self.term_for_local(local, depth + 1)
-        };
-        match kind {
+        let mut read = |local| self.term_for_local(local, change, depth + 1);
+        match cfg.instr_at(change) {
             // A variable keeps its name unless it always holds one constant.
-            LoweredInstrKind::StoreLocal { value, .. } => {
-                let source = self.cfg.only_change(*value);
-                let source = source.and_then(|(_, id)| self.cfg.instr(id));
-                let is_constant = matches!(
-                    source,
+            Some(LoweredInstrKind::StoreLocal { value, .. }) => {
+                let source = cfg.only_change(*value, change);
+                let source = source.and_then(|source| cfg.instr_at(source));
+                match source {
                     Some(LoweredInstrKind::Const(
-                        LoweredOperand::Int(_) | LoweredOperand::Bool(_)
-                    ))
-                );
-                if is_constant && self.cfg.dominates(block, self.call_block) {
-                    self.term_for_local(*value, depth + 1)
-                } else {
-                    self.sym_var(local)
+                        LoweredOperand::Int(_) | LoweredOperand::Bool(_),
+                    )) => read(*value),
+                    _ => self.sym_var(local),
                 }
             }
-            LoweredInstrKind::Const(LoweredOperand::Int(n)) => {
-                if *n >= 0 {
-                    Term::new(TermKind::Num(n.to_string()), Span::default())
-                } else {
-                    Term::new(
-                        TermKind::Unary {
-                            op: UnOp::Neg,
-                            operand: Box::new(Term::new(
-                                TermKind::Num(n.unsigned_abs().to_string()),
-                                Span::default(),
-                            )),
-                        },
-                        Span::default(),
-                    )
-                }
-            }
-            LoweredInstrKind::Const(LoweredOperand::Bool(b)) => {
-                Term::new(TermKind::Bool(*b), Span::default())
-            }
-            LoweredInstrKind::LoadLocal { local: src }
-            | LoweredInstrKind::CloneLocal { local: src }
-            | LoweredInstrKind::ReadBorrow { borrow: src } => read(*src),
-            LoweredInstrKind::ConstructBorrow { owner, path, .. } if path.is_empty() => {
+            Some(LoweredInstrKind::Const(LoweredOperand::Int(n))) => number(*n),
+            Some(LoweredInstrKind::Const(LoweredOperand::Bool(b))) => term(TermKind::Bool(*b)),
+            Some(
+                LoweredInstrKind::LoadLocal { local: source }
+                | LoweredInstrKind::CloneLocal { local: source }
+                | LoweredInstrKind::ReadBorrow { borrow: source },
+            ) => read(*source),
+            Some(LoweredInstrKind::ConstructBorrow { owner, path, .. }) if path.is_empty() => {
                 read(*owner)
             }
-            LoweredInstrKind::BinaryOp { op, left, right } => {
+            Some(LoweredInstrKind::BinaryOp { op, left, right }) => {
                 let is_arith = matches!(
                     op,
                     LoweredBinaryOp::Add | LoweredBinaryOp::Sub | LoweredBinaryOp::Mul
                 );
-                if is_arith && !expand_arith {
-                    return self.sym_var(local);
+                match map_bin_op(*op).filter(|_| !is_arith || self.expand_arith) {
+                    Some(op) => {
+                        let left = self.term_for_local(*left, change, depth + 1);
+                        let right = self.term_for_local(*right, change, depth + 1);
+                        binary(op, left, right)
+                    }
+                    None => self.sym_var(local),
                 }
-                let Some(pop) = map_bin_op(*op) else {
-                    return self.sym_var(local);
-                };
-                let lt = read(*left);
-                let rt = read(*right);
-                Term::new(
-                    TermKind::Binary {
-                        op: pop,
-                        lhs: Box::new(lt),
-                        rhs: Box::new(rt),
-                    },
-                    Span::default(),
-                )
             }
-            LoweredInstrKind::UnaryOp { op, operand } => {
-                let Some(pop) = map_un_op(*op) else {
-                    return self.sym_var(local);
-                };
-                let ot = read(*operand);
-                Term::new(
-                    TermKind::Unary {
-                        op: pop,
-                        operand: Box::new(ot),
-                    },
-                    Span::default(),
-                )
+            Some(LoweredInstrKind::UnaryOp { op, operand }) => {
+                let operand = read(*operand);
+                unary(map_un_op(*op), operand)
             }
-            LoweredInstrKind::LengthOf { operand } => {
-                let ot = read(*operand);
-                Term::new(
-                    TermKind::App {
-                        func: Box::new(Term::new(
-                            TermKind::Name(Path {
-                                segments: vec!["lst".to_string(), "len".to_string()],
-                                span: Span::default(),
-                            }),
-                            Span::default(),
-                        )),
-                        args: vec![ot],
-                    },
-                    Span::default(),
-                )
+            Some(LoweredInstrKind::LengthOf { operand }) => {
+                let (func, args) = (Box::new(name(&["lst", "len"])), vec![read(*operand)]);
+                term(TermKind::App { func, args })
             }
             _ => self.sym_var(local),
         }
@@ -686,11 +746,69 @@ impl<'a> TermBuilder<'a> {
 
     fn sym_var(&mut self, local: LoweredLocalId) -> Term {
         self.free_locals.insert(local);
-        Term::new(
-            TermKind::Name(Path::single(&local_name(local), Span::default())),
-            Span::default(),
-        )
+        name(&[&local_name(local)])
     }
+}
+
+/// The proof types of the locals of a caller, where they have one.
+struct LocalTypes<'a> {
+    caller: &'a Caller<'a>,
+    int: ExprId,
+    boolean: ExprId,
+    /// Those that the callee gives to its arguments.
+    of_args: BTreeMap<LoweredLocalId, ExprId>,
+}
+
+impl<'a> LocalTypes<'a> {
+    fn new(e: &mut Engine, caller: &'a Caller<'a>) -> Self {
+        Self {
+            caller,
+            int: e.cnst(e.n.int, &[]),
+            boolean: e.cnst(e.n.bool_, &[]),
+            of_args: BTreeMap::new(),
+        }
+    }
+
+    fn of(&self, local: LoweredLocalId) -> Option<ExprId> {
+        if let Some(&ty) = self.of_args.get(&local) {
+            return Some(ty);
+        }
+        let ty = self.caller.cfg.routine.locals.get(local)?.type_id?;
+        match self.caller.ws.type_table().get(ty)? {
+            LoweredType::Builtin(LoweredBuiltinType::Int(_)) => Some(self.int),
+            LoweredType::Builtin(LoweredBuiltinType::Bool) => Some(self.boolean),
+            _ => None,
+        }
+    }
+}
+
+/// The arguments of a call as terms, whose types are those of the parameters.
+fn args_of(
+    site: &CallSite,
+    params: &[ExprId],
+    types: &mut LocalTypes,
+    free: &mut BTreeSet<LoweredLocalId>,
+) -> Vec<Term> {
+    let cfg = &types.caller.cfg;
+    let mut args = Vec::new();
+    for (&arg, &param) in site.args.iter().zip(params) {
+        let mut builder = TermBuilder::new(cfg, site, false);
+        let term = builder.term_for_local(arg, site.place(), 0);
+        types.of_args.entry(arg).or_insert(param);
+        if let (TermKind::Name(_), Some(&source)) = (&term.kind, builder.free_locals.first()) {
+            types.of_args.entry(source).or_insert(param);
+        }
+        args.push((arg, term, builder));
+    }
+    let args = args.into_iter().map(|(arg, mut term, mut builder)| {
+        if !builder.is_settled(types) {
+            builder = TermBuilder::new(cfg, site, false);
+            term = builder.sym_var(arg);
+        }
+        free.extend(builder.free_locals);
+        term
+    });
+    args.collect()
 }
 
 fn map_bin_op(op: LoweredBinaryOp) -> Option<BinOp> {
@@ -710,16 +828,19 @@ fn map_bin_op(op: LoweredBinaryOp) -> Option<BinOp> {
     })
 }
 
-fn map_un_op(op: LoweredUnaryOp) -> Option<UnOp> {
-    Some(match op {
+fn map_un_op(op: LoweredUnaryOp) -> UnOp {
+    match op {
         LoweredUnaryOp::Neg => UnOp::Neg,
         LoweredUnaryOp::Not => UnOp::Not,
-    })
+    }
 }
 
 /// What is to be shown about the `req` of a callee at a call.
 #[derive(Clone, Copy, PartialEq)]
 enum Wanted {
+    /// It holds, without an axiom.
+    Proved,
+    /// It holds if the axioms do.
     Kept,
     Broken,
 }
@@ -728,16 +849,14 @@ enum Wanted {
 /// and the `req` of the caller, or returns the goal that is left.
 fn prove_call(
     e: &mut Engine,
-    ws: &LoweredWorkspace,
     site: &CallSite,
     callee: &CalleeReqInfo,
-    proved: &Proved,
-    cfg: &CallerCfgInfo<'_>,
+    caller: &Caller<'_>,
     wanted: Wanted,
 ) -> Result<(), String> {
     let mark = e.statement_checkpoint();
     e.fuel = crate::engine::Fuel::new(DEFAULT_FUEL);
-    let result = prove_call_inner(e, ws, site, callee, proved, cfg, wanted);
+    let result = prove_call_inner(e, site, callee, caller, wanted);
     e.discard_statement(mark);
     result
 }
@@ -749,9 +868,10 @@ fn is_premise(e: &mut Engine, domain: ExprId, rest: ExprId) -> bool {
 /// The conditions that hold at a call, with whether they are true or false.
 fn guards_of(
     site: &CallSite,
-    cfg: &CallerCfgInfo<'_>,
+    types: &LocalTypes,
     free: &mut BTreeSet<LoweredLocalId>,
 ) -> Vec<(Term, bool)> {
+    let cfg = &types.caller.cfg;
     let mut guards = Vec::new();
     let mut block = site.block;
     while let Some(&above) = cfg.idom.get(&block) {
@@ -764,9 +884,13 @@ fn guards_of(
             ..
         }) = end.filter(|_| only_way)
         {
-            let mut builder = TermBuilder::new(cfg, site.block, true);
-            let term = builder.term_for_local(*condition, 0);
-            if builder.is_settled(site) {
+            let mut builder = TermBuilder::new(cfg, site, true);
+            let end = Place {
+                block: above,
+                instr: None,
+            };
+            let term = builder.term_for_local(*condition, end, 0);
+            if builder.is_settled(types) {
                 free.extend(builder.free_locals);
                 guards.push((term, *then_block == block));
             }
@@ -776,67 +900,52 @@ fn guards_of(
     guards
 }
 
+/// The types of the parameters that a contract is about.
+fn params_of(e: &mut Engine, mut spec: ExprId) -> Vec<ExprId> {
+    let mut params = Vec::new();
+    while let ExprKind::Pi(_, bi, d, b) = e.k.store.kind(spec) {
+        if is_premise(e, d, b) {
+            break;
+        }
+        if bi == BinderInfo::Default {
+            params.push(d);
+        }
+        let dummy = e.mk_local("_p", d, bi);
+        spec = e.k.store.instantiate1(b, dummy);
+    }
+    params
+}
+
 fn prove_call_inner(
     e: &mut Engine,
-    ws: &LoweredWorkspace,
     site: &CallSite,
     callee: &CalleeReqInfo,
-    proved: &Proved,
-    cfg: &CallerCfgInfo<'_>,
+    caller: &Caller<'_>,
     wanted: Wanted,
 ) -> Result<(), String> {
     let Some(mut spec_ty) = e.find(callee.spec_kname).map(|i| i.ty) else {
         return Err("missing callee spec".to_string());
     };
-    let args = &site.args;
-    let mut param_tys: Vec<ExprId> = Vec::new();
-    let mut probe_ty = spec_ty;
-    while let ExprKind::Pi(_, bi, d, b) = e.k.store.kind(probe_ty) {
-        if is_premise(e, d, b) {
-            break;
-        }
-        if bi == BinderInfo::Default {
-            param_tys.push(d);
-        }
-        let dummy = e.mk_local("_p", d, bi);
-        probe_ty = e.k.store.instantiate1(b, dummy);
-    }
-    if param_tys.len() != args.len() {
+    let params = params_of(e, spec_ty);
+    if params.len() != site.args.len() {
         return Err("call-site argument arity mismatch".to_string());
     }
 
     let mut free: BTreeSet<LoweredLocalId> = BTreeSet::new();
-    let mut arg_terms: Vec<Term> = Vec::new();
-    for &arg in args {
-        let mut builder = TermBuilder::new(cfg, site.block, false);
-        let mut term = builder.term_for_local(arg, 0);
-        if !builder.is_settled(site) {
-            builder = TermBuilder::new(cfg, site.block, false);
-            term = builder.sym_var(arg);
-        }
-        free.extend(builder.free_locals);
-        arg_terms.push(term);
-    }
-    let guards = guards_of(site, cfg, &mut free);
-    let promises = promises_of(site, cfg, proved.specs, &mut free);
+    let mut types = LocalTypes::new(e, caller);
+    let arg_terms = args_of(site, &params, &mut types, &mut free);
+    let guards = guards_of(site, &types, &mut free);
+    let promises = promises_of(site, &types, wanted, &mut free);
 
-    let mut sc = Scope::new(&callee.namespace);
+    // The terms name only locals and what the prelude has.
+    let mut sc = Scope::new(&[]);
     let mut binders: Vec<ExprId> = Vec::new();
-    let mut hints: BTreeMap<String, ExprId> = BTreeMap::new();
-    for ((arg, term), &ty) in args.iter().zip(&arg_terms).zip(&param_tys) {
-        hints.entry(local_name(*arg)).or_insert(ty);
-        if let TermKind::Name(path) = &term.kind {
-            if let [name] = path.segments.as_slice() {
-                hints.entry(name.clone()).or_insert(ty);
-            }
-        }
-    }
     let mut known: BTreeMap<LoweredLocalId, (ExprId, ExprId)> = BTreeMap::new();
     for &local in &free {
+        let Some(ty) = types.of(local) else {
+            continue;
+        };
         let name = local_name(local);
-        let ty = hints.get(&name).copied();
-        let ty = ty.or_else(|| kernel_ty_for_lowered_local(e, ws, cfg.routine, local));
-        let ty = ty.unwrap_or_else(|| e.cnst(e.n.int, &[]));
         let var = e.mk_local(&name, ty, BinderInfo::Default);
         sc.push(var, &name, ty, LocalKind::Param);
         binders.push(var);
@@ -882,9 +991,9 @@ fn prove_call_inner(
     for promise in &promises {
         hyps.extend(promised(e, &mut sc, promise, &known));
     }
-    let premises = proved
+    let premises = caller
         .premise
-        .and_then(|spec| premises_of(e, spec, cfg, &known));
+        .and_then(|spec| premises_of(e, spec, &caller.cfg, &known));
     if let Some((vars, premises)) = premises {
         binders.extend(vars);
         hyps.extend(premises);
@@ -899,7 +1008,7 @@ fn prove_call_inner(
     let mut left = Err(String::new());
     for req in req_props {
         let req = match wanted {
-            Wanted::Kept => req,
+            Wanted::Proved | Wanted::Kept => req,
             Wanted::Broken => e.mk_not(req),
         };
         let goal = e.new_goal(sc.clone(), req);
@@ -943,39 +1052,38 @@ struct Promise {
 /// The calls that gave the free locals their values, and those before them.
 fn promises_of(
     site: &CallSite,
-    cfg: &CallerCfgInfo<'_>,
-    specs: &Specs,
+    types: &LocalTypes,
+    wanted: Wanted,
     free: &mut BTreeSet<LoweredLocalId>,
 ) -> Vec<Promise> {
     const MOST: usize = 16;
+    let Caller {
+        cfg, specs, proved, ..
+    } = types.caller;
     let mut promises = Vec::new();
     let mut open: Vec<LoweredLocalId> = free.iter().copied().collect();
     while let Some(result) = open.pop().filter(|_| promises.len() < MOST) {
-        let Some((block, instr)) = cfg.value_of(result) else {
+        let Some(call) = cfg.value_of(result, site.place()) else {
             continue;
         };
         let Some(LoweredInstrKind::Call {
             callee,
             args,
             error_type: None,
-        }) = cfg.instr(instr)
+        }) = cfg.instr_at(call)
         else {
             continue;
         };
-        let Some(&spec) = specs.get(callee) else {
+        let spec = specs.get(callee);
+        let Some(&spec) = spec.filter(|spec| wanted != Wanted::Proved || proved.contains(spec))
+        else {
             continue;
         };
-        let mut builder = TermBuilder::new(cfg, site.block, false);
-        let args = args.iter().map(|&local| {
-            builder.reads.push(Read {
-                block,
-                instr,
-                local,
-            });
-            builder.term_for_local(local, 0)
-        });
+        let mut builder = TermBuilder::new(cfg, site, false);
+        let args = args.iter();
+        let args = args.map(|&arg| builder.term_for_local(arg, call, 0));
         let args = args.collect();
-        if builder.is_settled(site) {
+        if builder.is_settled(types) {
             let new = builder.free_locals.difference(free);
             open.extend(new.copied());
             free.extend(builder.free_locals);
@@ -1049,18 +1157,4 @@ fn premises_of(
 
 fn local_name(local: LoweredLocalId) -> String {
     format!("__l{}", local.0)
-}
-
-fn kernel_ty_for_lowered_local(
-    e: &mut Engine,
-    ws: &LoweredWorkspace,
-    routine: &LoweredRoutine,
-    local: LoweredLocalId,
-) -> Option<ExprId> {
-    let tid = routine.locals.get(local)?.type_id?;
-    match ws.type_table().get(tid)? {
-        LoweredType::Builtin(LoweredBuiltinType::Int(_)) => Some(e.cnst(e.n.int, &[])),
-        LoweredType::Builtin(LoweredBuiltinType::Bool) => Some(e.cnst(e.n.bool_, &[])),
-        _ => None,
-    }
 }

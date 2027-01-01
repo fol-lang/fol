@@ -536,7 +536,7 @@ impl Session {
     }
 
     pub fn axioms_of_kernel(&self, root: NameId) -> Vec<String> {
-        self.render_axioms(self.axiom_names(root, &FxMap::default()))
+        self.render_axioms(self.axiom_names(vec![root], &FxMap::default()))
     }
 
     pub(crate) fn axioms_of_memoized(
@@ -545,7 +545,7 @@ impl Session {
         memo: &mut FxMap<NameId, Vec<NameId>>,
     ) -> Option<Vec<String>> {
         let root = self.records.get(theorem)?.kernel;
-        let names = self.axiom_names(root, memo);
+        let names = self.axiom_names(vec![root], memo);
         let rendered = self.render_axioms(names.iter().copied());
         memo.insert(root, names);
         Some(rendered)
@@ -560,10 +560,10 @@ impl Session {
         out
     }
 
-    fn axiom_names(&self, root: NameId, memo: &FxMap<NameId, Vec<NameId>>) -> Vec<NameId> {
+    fn axiom_names(&self, roots: Vec<NameId>, memo: &FxMap<NameId, Vec<NameId>>) -> Vec<NameId> {
         let k = &self.engine.k;
         let mut seen = FxSet::default();
-        let mut stack = vec![root];
+        let mut stack = roots;
         let mut out = FxSet::default();
         while let Some(n) = stack.pop() {
             if !seen.insert(n) {
@@ -605,16 +605,14 @@ impl Session {
         }
     }
 
-    /// What the proof of a theorem names.
-    pub(crate) fn names_of(&self, theorem: NameId) -> Vec<NameId> {
+    /// Whether an expression rests on an axiom.
+    pub(crate) fn rests_on_axiom(&self, expr: ExprId) -> bool {
         let mut names = Vec::new();
-        if let Some(info) = self.engine.k.env.find(theorem) {
-            self.mentioned_by(info, &mut names);
-        }
-        names
+        self.names_in(expr, &mut names);
+        !self.axiom_names(names, &FxMap::default()).is_empty()
     }
 
-    pub(crate) fn names_in(&self, expr: ExprId, names: &mut Vec<NameId>) {
+    fn names_in(&self, expr: ExprId, names: &mut Vec<NameId>) {
         self.engine.k.store.find_expr(expr, &mut |store, part| {
             if let ExprKind::Const(name, _) = store.kind(part) {
                 names.push(name);
@@ -623,23 +621,40 @@ impl Session {
         });
     }
 
-    /// Whether a proof that names these declarations uses the contract `spec`
-    /// outside of the proofs of other contracts.
-    pub(crate) fn uses_contract(&self, mut names: Vec<NameId>, spec: NameId) -> bool {
+    /// The contracts that a proof applies in full, outside of the proofs of
+    /// other contracts, each with how many constants its arguments start with.
+    pub(crate) fn applied_contracts(&self, proof: ExprId) -> Vec<(NameId, usize)> {
+        let k = &self.engine.k;
         let contracts: FxSet<NameId> = self.engine.globals.specs.values().copied().collect();
-        let mut seen = FxSet::default();
-        while let Some(name) = names.pop() {
-            if name == spec {
-                return true;
-            }
-            if contracts.contains(&name) || !seen.insert(name) {
-                continue;
-            }
-            if let Some(info) = self.engine.k.env.find(name) {
-                self.mentioned_by(info, &mut names);
-            }
+        let (mut applied, mut seen) = (Vec::new(), FxSet::default());
+        let mut open = vec![proof];
+        while let Some(expr) = open.pop() {
+            k.store.find_expr(expr, &mut |store, part| {
+                let (head, args) = store.app_args(part);
+                let ExprKind::Const(name, _) = store.kind(head) else {
+                    return false;
+                };
+                let info = k.env.find(name);
+                if !contracts.contains(&name) {
+                    let value = info.filter(|_| seen.insert(name));
+                    open.extend(value.and_then(ConstantInfo::value));
+                } else if info.is_some_and(|info| args.len() >= self.binders_of(info.ty)) {
+                    let is_constant =
+                        |arg: &&ExprId| !store.has_loose_bvars(**arg) && !store.has_fvar(**arg);
+                    applied.push((name, args.iter().take_while(is_constant).count()));
+                }
+                false
+            });
         }
-        false
+        applied
+    }
+
+    fn binders_of(&self, mut ty: ExprId) -> usize {
+        let mut count = 0;
+        while let ExprKind::Pi(_, _, _, rest) = self.engine.k.store.kind(ty) {
+            (ty, count) = (rest, count + 1);
+        }
+        count
     }
 
     /// Every declaration this session sent to the kernel, as export text.

@@ -19,9 +19,10 @@ fn outcome_of(name: &str, source: &str) -> (ProofOutcome, LoweredWorkspace) {
 
 fn outcome_of_files(name: &str, files: &[(&str, &str)]) -> (ProofOutcome, LoweredWorkspace) {
     let temp = fol_testkit::TempFixture::new(name);
-    std::fs::create_dir_all(temp.path()).expect("directory");
     for (file, source) in files {
-        std::fs::write(temp.join(file), source).expect("program");
+        let file = temp.join(file);
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("directory");
+        std::fs::write(file, source).expect("program");
     }
     let place = match files {
         [(only, _)] => temp.join(only),
@@ -178,6 +179,129 @@ fn kept_contracts_are_accepted() {
         ),
     ] {
         expect_calls(name, routine, true);
+    }
+}
+
+#[test]
+fn guards_say_nothing_about_a_later_first_value() {
+    for (name, body) in [
+        (
+            "a_store_after_the_guard",
+            "if (x == 0) { x = s; return more(x); }; return 0;",
+        ),
+        (
+            "a_constant_after_the_guard",
+            "if (x == 0) { x = 900; return more(x); }; return 0;",
+        ),
+        (
+            "a_constant_after_a_guard_that_is_false_for_it",
+            "if (x == 0) { x = 5; return more(s); }; return 0;",
+        ),
+        (
+            "a_constant_after_the_call",
+            "var y: int = second(0, more(s)); x = 5; return y + x;",
+        ),
+        (
+            "a_store_in_a_later_round",
+            "loop[dec = 3 - x] (x < 3) { if (x == 0) { x = s; .echo(more(x)); }; }; return 0;",
+        ),
+    ] {
+        let routine = format!("pro[] use(s: int): int = {{ var x: int; {body} }};");
+        expect_calls(name, &routine, false);
+    }
+}
+
+#[test]
+fn guards_count_only_with_known_types() {
+    for (name, params, guard) in [
+        ("a_float_that_is_no_number", "a: flt", "not (a == a)"),
+        (
+            "floats_in_no_order",
+            "a, b: flt",
+            "not (a < b) and not (a >= b)",
+        ),
+        (
+            "text_put_together_both_ways",
+            "a, b, c: str",
+            "a + b == c and not (b + a == c)",
+        ),
+        ("letters", "a, b: chr", "a < b and b < a"),
+    ] {
+        let routine = format!(
+            "fun[] use({params}, n: int): int = {{ if ({guard}) {{ return more(n); }}; return 0; }};"
+        );
+        expect_calls(name, &routine, false);
+        let names = params.split(':').next().expect("names");
+        let routine = format!(
+            "fun[req = 0 <= n] every({params}, n: int): int = {{ return n; }};
+             fun[] use({params}, n: int): int = {{ if ({guard}) {{ return every({names}, n); }}; return 0; }};"
+        );
+        if !params.ends_with("flt") {
+            expect_calls(&format!("{name}_as_arguments"), &routine, false);
+        }
+    }
+}
+
+#[test]
+fn guards_mean_what_the_prelude_says() {
+    let own = "fun[exp, gho] len(x: lst[int]): nat = 5;\n";
+    let main = "
+fun[req = lst::len(v) <= 3, ens = res == n + 1] small(v[bor]: vec[int], n: int): int = { return n + 1; };
+thm (small)spec(v: lst[int]; n: int): lst::len(v) <= 3 -> out::holds(small(v, n), fun(res: int) => res == n + 1) = prf {
+    unf lst::len; fix h; exf; lia;
+};
+pro[] use(v[bor]: vec[int], n: int): int = { if (.len(v) <= 3) { return small(v, n); }; return 0; };
+pro[] main(): int = { return 0; };
+";
+    let (outcome, _) =
+        outcome_of_files("an_own_length", &[("main.fol", main), ("lst/len.fol", own)]);
+    let found = outcome.diagnostics.iter();
+    let found: Vec<&str> = found.map(|found| found.error.decl.as_str()).collect();
+    assert!(
+        matches!(found.as_slice(), [one] if one.contains("::use -> ")),
+        "{found:?}"
+    );
+}
+
+/// A program whose calls of `more` rest on what another contract assumes.
+const ASSUMED: &str = "
+thm[axm] liar(x: int): 0 <= x and x < 100;
+fun[ens = 0 <= res and res < 100] lie(x: int): int = { return x; };
+thm (lie)spec(x: int): out::holds(lie(x), fun(res: int) => 0 <= res and res < 100) = prf {
+    hav h: 0 <= x and x < 100 = liar(x); unf lie; lia;
+};
+fun[] use(n: int): int = { var got: int = lie(n); return more(got); };
+";
+
+#[test]
+fn what_is_assumed_takes_no_checks_out() {
+    let source = format!("{MORE}{ASSUMED}pro[] main(): int = {{ return use(3); }};\n");
+    let (outcome, _) = outcome_of("an_assumed_promise", &source);
+    assert!(outcome.is_ok(), "{:?}", outcome.diagnostics);
+    let mut kept = outcome.verified_call_sites.keys();
+    assert!(!kept.any(|path| path.ends_with("::use")));
+}
+
+#[test]
+fn a_contract_that_a_proof_only_names_is_not_kept() {
+    for (name, step) in [
+        (
+            "the_contract_as_a_fact",
+            "hav h: all x: int, x > 10 -> out::holds(big_only(x), fun(res: int) => res == x) = big_only::spec;",
+        ),
+        (
+            "the_contract_of_another_call",
+            "hav h: out::holds(big_only(20), fun(res: int) => res == 20); app big_only::spec; lia;",
+        ),
+    ] {
+        let routine = format!(
+            "fun[req = x > 10, ens = res == x] big_only(x: int): int = {{ return x; }};
+             fun[exp] use(n: int): int = {{ return big_only(n); }};
+             thm total(n: int): out::holds(use(n), fun(res: int) => res == n) = prf {{
+                 {step} unf use, big_only; aut;
+             }};"
+        );
+        expect_calls(name, &routine, false);
     }
 }
 

@@ -718,12 +718,17 @@ committing verdicts in deterministic source order (`FOL_PROOF_JOBS=1` forces
 single-threaded checking).
 `--recheck` ignores the cache. `--deny-admit` rejects any theorem that relies on
 `Proof::admit` (also enforced automatically on `fol code build --release`).
-Every call of a `fun[req = ...]` routine has to keep that contract, and a call
-that is not shown to keep it is refused with `V1008`. The check uses the
+Every direct call of a `fun[req = ...]` routine has to keep that contract, and a
+call that is not shown to keep it is refused with `V1008`. The check uses the
 conditions on the way to the call, the caller's own `req`, what the `ens` of
-earlier calls says about their results, and the proof of the caller where there
-is one. A condition counts only while its value stays the same: a store to the
-variable, or a mutable loan of it, between the condition and the call ends it.
+earlier calls says about their results, and the proof of the caller where that
+proof applies the contract. A condition counts only while its value stays the
+same: a store to the variable, or a mutable loan of it, between the condition and
+the call ends it. It also counts only if it is about whole numbers, `bol` values
+or arguments of the call. A call that is shown only with the help of `thm[axm]`
+is accepted, but keeps its checks in a release build. Calls of a routine that is
+held in a variable, calls with `| async`, and calls in `log` clauses are not
+checked against the `req`.
 A proof names a routine by its path. Two files of a package may each have a hidden
 routine of the same name, but then neither can be proved or have a contract.
 On release builds (`--release` or `--optimize release-*`), `fol code build`
