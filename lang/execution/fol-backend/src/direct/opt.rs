@@ -19,6 +19,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 #[derive(Debug, Clone, Default)]
 pub struct DirectOptHints {
     pub routines: HashMap<LoweredRoutineId, RoutineOptHints>,
+    /// The routines whose bodies were written into each routine.
+    pub inlined: BTreeMap<LoweredRoutineId, BTreeSet<LoweredRoutineId>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -70,8 +72,8 @@ pub fn optimize_direct_workspace(
     if profile.is_release() {
         shorten_routines(workspace, plan, &type_info);
     }
-    let inlined_any = inline_small_routines(workspace, plan, &type_info, profile);
-    if inlined_any {
+    let inlined = inline_small_routines(workspace, plan, &type_info, profile);
+    if !inlined.is_empty() {
         recompute_reachable_routines(workspace, plan);
     }
     if profile.is_release() && !takes_backtraces(workspace, plan) {
@@ -112,6 +114,7 @@ pub fn optimize_direct_workspace(
     });
     DirectOptHints {
         routines: hints.into_iter().flatten().collect(),
+        inlined,
     }
 }
 
@@ -912,7 +915,7 @@ fn inline_small_routines(
     plan: &DirectEligibilityPlan,
     type_info: &TypeInfo,
     profile: BackendBuildProfile,
-) -> bool {
+) -> BTreeMap<LoweredRoutineId, BTreeSet<LoweredRoutineId>> {
     let (rounds, max_callee_instrs, max_caller_instrs, leaf_only) = if profile.is_release() {
         (4usize, 26usize, 4000usize, false)
     } else {
@@ -925,7 +928,7 @@ fn inline_small_routines(
     let sizes: HashMap<LoweredRoutineId, usize> = routines
         .map(|(&rid, routine)| (rid, live_instr_count(routine)))
         .collect();
-    let mut any_inlined = false;
+    let mut inlined: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
     for _ in 0..rounds {
         let once = match profile.is_release() {
             true => routines_called_once(workspace, plan),
@@ -961,28 +964,33 @@ fn inline_small_routines(
 
         let changed = each_routine(workspace, |package, caller_id, caller| {
             if !plan.reachable_routines.contains(&caller_id) {
-                return false;
+                return (caller_id, BTreeSet::new());
             }
             if classify_hosted_std_fast_path(package, caller, &type_info.table).is_some() {
-                return false;
+                return (caller_id, BTreeSet::new());
             }
             if caller
                 .asm_spec
                 .as_ref()
                 .is_some_and(|spec| !spec.has_fallback)
             {
-                return false;
+                return (caller_id, BTreeSet::new());
             }
             let most = max_caller_instrs.max(sizes[&caller_id] * MOST_GROWN);
             let limits = (max_caller_instrs, most);
-            inline_calls_in_routine(caller, &candidates, type_info, limits, 0)
+            let found = inline_calls_in_routine(caller, &candidates, type_info, limits, 0);
+            (caller_id, found)
         });
-        if !changed.contains(&true) {
+        if changed.iter().all(|(_, found)| found.is_empty()) {
             break;
         }
-        any_inlined = true;
+        for (caller, mut found) in changed {
+            if !found.is_empty() {
+                inlined.entry(caller).or_default().append(&mut found);
+            }
+        }
     }
-    any_inlined
+    inlined
 }
 
 fn is_backtrace(kind: &LoweredInstrKind) -> bool {
@@ -1045,11 +1053,11 @@ fn inline_calls_in_routine(
     type_info: &TypeInfo,
     (max_caller_instrs, max_with_small): (usize, usize),
     own_instrs: usize,
-) -> bool {
+) -> BTreeSet<LoweredRoutineId> {
     let mut caller_recoverable = compute_recoverable_locals(caller);
     // The candidates that hold no recoverable value themselves.
     let mut plain: HashMap<LoweredRoutineId, bool> = HashMap::default();
-    let mut changed = false;
+    let mut inlined = BTreeSet::new();
     let mut caller_size = live_instr_count(caller);
     let mut b_idx = 0usize;
 
@@ -1134,13 +1142,13 @@ fn inline_calls_in_routine(
                 caller_recoverable = compute_recoverable_locals(caller);
             }
             caller_size = live_instr_count(caller);
-            changed = true;
+            inlined.insert(site.callee);
             // Re-scan newly created after_call block in subsequent iterations.
         }
         b_idx += 1;
     }
 
-    changed
+    inlined
 }
 
 fn call_site_compatible(
@@ -1763,6 +1771,11 @@ fn recompute_reachable_routines(workspace: &LoweredWorkspace, plan: &mut DirectE
         }
     }
 
+    for &id in &plan.changed_routines {
+        if visited.insert(id) {
+            queue.push_back(id);
+        }
+    }
     while let Some(rid) = queue.pop_front() {
         let Some(&(pkg_identity, routine)) = by_id.get(&rid) else {
             continue;
@@ -1824,6 +1837,11 @@ fn recompute_reachable_routines(workspace: &LoweredWorkspace, plan: &mut DirectE
         }
     }
 
+    visited.retain(|id| {
+        by_id
+            .get(id)
+            .is_none_or(|(_, routine)| !routine.body_left_out)
+    });
     plan.reachable_routines = visited;
 }
 

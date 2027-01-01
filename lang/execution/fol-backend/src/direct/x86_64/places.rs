@@ -22,6 +22,25 @@ const ALONE: u32 = 1 << 31;
 const LINE_BITS: u32 = 20;
 const FILE_BITS: u32 = 11;
 
+/// A source file, and its name in messages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceFile {
+    pub path: Arc<str>,
+    pub shown: String,
+}
+
+/// Adds the files of `more`, and returns the number of each.
+pub fn join(files: &mut Vec<SourceFile>, more: &[SourceFile]) -> Vec<usize> {
+    let numbers = more.iter().map(|one| {
+        let known = files.iter().position(|file| file.path == one.path);
+        known.unwrap_or_else(|| {
+            files.push(one.clone());
+            files.len() - 1
+        })
+    });
+    numbers.collect()
+}
+
 /// The files that calls come from, numbered as they are met.
 #[derive(Clone, Default)]
 pub struct Files {
@@ -52,10 +71,13 @@ impl Files {
         part.names.iter().map(|name| self.number(name)).collect()
     }
 
-    /// The names that messages show.
-    pub fn shown(&self, workspace: &LoweredWorkspace) -> Vec<String> {
-        let names = self.names.iter();
-        names.map(|name| workspace.shown_file(name)).collect()
+    /// The files with the names that messages show.
+    pub fn sources(&self, workspace: &LoweredWorkspace) -> Vec<SourceFile> {
+        let names = self.names.iter().map(|path| SourceFile {
+            path: path.clone(),
+            shown: workspace.shown_file(path),
+        });
+        names.collect()
     }
 }
 
@@ -93,9 +115,23 @@ pub fn packed(line: u32, file: usize) -> u32 {
 }
 
 /// A call to a symbol, or to an address, with its place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Call {
-    direct: bool,
-    place: u32,
+    pub(super) direct: bool,
+    pub(super) place: u32,
+}
+
+impl Call {
+    /// The call with its place where `find` has the file and the line now.
+    pub fn moved(self, find: impl FnOnce(usize, u32) -> Option<(usize, u32)>) -> Option<Self> {
+        if self.place == 0 {
+            return Some(self);
+        }
+        let (file, line) = (self.place >> LINE_BITS, self.place & ((1 << LINE_BITS) - 1));
+        let (file, line) = find(file as usize, line)?;
+        let place = packed(line, file);
+        Some(Self { place, ..self })
+    }
 }
 
 pub fn calls(items: &[FunctionItem]) -> Vec<Call> {

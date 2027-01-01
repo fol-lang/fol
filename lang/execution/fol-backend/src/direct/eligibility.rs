@@ -918,6 +918,8 @@ pub struct DirectEligibilityPlan {
     pub arch: TargetArch,
     pub entry_routine: Option<LoweredRoutineId>,
     pub abi_exported_routines: BTreeSet<LoweredRoutineId>,
+    /// The routines to emit again in a program that is otherwise kept.
+    pub changed_routines: BTreeSet<LoweredRoutineId>,
     pub reachable_routines: BTreeSet<LoweredRoutineId>,
     pub reachable_globals: BTreeSet<LoweredGlobalId>,
     pub reachable_logic_facts: BTreeSet<(PackageIdentity, fol_logic::RelId)>,
@@ -982,10 +984,18 @@ fn locate_asm_reason(
 }
 
 pub fn has_remaining_generics(workspace: &LoweredWorkspace) -> bool {
-    has_remaining_generics_for_mode(workspace, !workspace.entry_candidates().is_empty())
+    has_remaining_generics_for_mode(
+        workspace,
+        !workspace.entry_candidates().is_empty(),
+        &BTreeSet::new(),
+    )
 }
 
-fn has_remaining_generics_for_mode(workspace: &LoweredWorkspace, has_entry_point: bool) -> bool {
+fn has_remaining_generics_for_mode(
+    workspace: &LoweredWorkspace,
+    has_entry_point: bool,
+    changed: &BTreeSet<LoweredRoutineId>,
+) -> bool {
     let type_table = workspace.type_table();
     let mut table_has_generic = false;
     for i in 0..type_table.len() {
@@ -1030,6 +1040,12 @@ fn has_remaining_generics_for_mode(workspace: &LoweredWorkspace, has_entry_point
             if visited.insert(entry.routine_id) {
                 queue.push_back(entry.routine_id);
             }
+        }
+    }
+
+    for &rid in changed {
+        if visited.insert(rid) {
+            queue.push_back(rid);
         }
     }
 
@@ -1264,10 +1280,24 @@ pub fn check_direct_eligibility(
     session: &BackendSession,
     config: &BackendConfig,
 ) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
+    check_changed_routines(session, config, &BTreeSet::new())
+}
+
+/// Validates routines of a program of which all others are known to be right, with
+/// what they reach.
+pub fn check_changed_routines(
+    session: &BackendSession,
+    config: &BackendConfig,
+    changed: &BTreeSet<LoweredRoutineId>,
+) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
     check_config_preconditions(config)?;
 
     let raw_workspace = session.workspace();
-    if has_remaining_generics_for_mode(raw_workspace, config.product_kind().has_entry_point()) {
+    if has_remaining_generics_for_mode(
+        raw_workspace,
+        config.product_kind().has_entry_point(),
+        changed,
+    ) {
         let mono_ws = raw_workspace
             .monomorphize_all_generics()
             .map_err(|errors| {
@@ -1278,12 +1308,12 @@ pub fn check_direct_eligibility(
                     .join("; ");
                 DirectIneligibleReason::new("monomorphize", msg)
             })?;
-        let mut plan = check_workspace_eligibility(session, &mono_ws, config, None)?;
+        let mut plan = check_workspace_eligibility(session, &mono_ws, config, None, changed)?;
         plan.monomorphized_workspace = Some(mono_ws);
         return Ok(plan);
     }
 
-    check_workspace_eligibility(session, raw_workspace, config, None)
+    check_workspace_eligibility(session, raw_workspace, config, None, changed)
 }
 
 /// Validates a pure-FOL entry workspace for standalone RISC-V 64 ELF object emission.
@@ -1301,7 +1331,7 @@ pub fn check_reference_eligibility(
     session: &BackendSession,
 ) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
     let raw = session.workspace();
-    let monomorphized = has_remaining_generics_for_mode(raw, true)
+    let monomorphized = has_remaining_generics_for_mode(raw, true, &BTreeSet::new())
         .then(|| raw.monomorphize_all_generics().expect("no generics"));
     let workspace = monomorphized.as_ref().unwrap_or(raw);
     let entry = workspace.entry_candidates()[0].routine_id;
@@ -1337,7 +1367,7 @@ pub(crate) fn check_c_archive_eligibility(
     surface: &fol_abi::ResolvedAbiSurface,
 ) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
     let raw_workspace = session.workspace();
-    let monomorphized = if has_remaining_generics_for_mode(raw_workspace, false) {
+    let monomorphized = if has_remaining_generics_for_mode(raw_workspace, false, &BTreeSet::new()) {
         Some(
             raw_workspace
                 .monomorphize_all_generics()
@@ -1377,7 +1407,7 @@ fn check_pure_fol_object_entry_eligibility(
     arch: TargetArch,
 ) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
     let raw_workspace = session.workspace();
-    if has_remaining_generics_for_mode(raw_workspace, true) {
+    if has_remaining_generics_for_mode(raw_workspace, true, &BTreeSet::new()) {
         let mono_ws = raw_workspace
             .monomorphize_all_generics()
             .map_err(|errors| {
@@ -1388,12 +1418,13 @@ fn check_pure_fol_object_entry_eligibility(
                     .join("; ");
                 DirectIneligibleReason::new("monomorphize", msg)
             })?;
-        let mut plan = check_workspace_eligibility(session, &mono_ws, config, Some(arch))?;
+        let mut plan =
+            check_workspace_eligibility(session, &mono_ws, config, Some(arch), &BTreeSet::new())?;
         plan.monomorphized_workspace = Some(mono_ws);
         return Ok(plan);
     }
 
-    check_workspace_eligibility(session, raw_workspace, config, Some(arch))
+    check_workspace_eligibility(session, raw_workspace, config, Some(arch), &BTreeSet::new())
 }
 
 fn check_workspace_eligibility(
@@ -1401,6 +1432,7 @@ fn check_workspace_eligibility(
     workspace: &LoweredWorkspace,
     config: &BackendConfig,
     forced_entry_arch: Option<TargetArch>,
+    changed: &BTreeSet<LoweredRoutineId>,
 ) -> Result<DirectEligibilityPlan, DirectIneligibleReason> {
     let product_kind = config.product_kind();
     let arch = forced_entry_arch.unwrap_or_else(|| config.machine_target.arch());
@@ -1425,7 +1457,8 @@ fn check_workspace_eligibility(
         let checker = EligibilityChecker::new(workspace, arch, false)
             .with_pure(is_pure)
             .with_linked_imports(config.linked_imports.as_deref())
-            .with_board(config.board().is_some());
+            .with_board(config.board().is_some())
+            .with_changed(changed);
         let exports = match arch {
             TargetArch::Wasm => super::wasm::exports::requested(workspace, config)
                 .map_err(|error| DirectIneligibleReason::new("script-exports", error))?,
@@ -1873,6 +1906,7 @@ struct EligibilityChecker<'a> {
     reachable_logic_facts: BTreeSet<(PackageIdentity, fol_logic::RelId)>,
     reachable_logic_components: BTreeSet<(PackageIdentity, usize)>,
     reachable_logic_relations: BTreeSet<(PackageIdentity, fol_logic::RelId)>,
+    changed_routines: BTreeSet<LoweredRoutineId>,
     pending_routines: VecDeque<LoweredRoutineId>,
     pending_globals: VecDeque<LoweredGlobalId>,
     pending_logic_relations: VecDeque<(PackageIdentity, fol_logic::RelId)>,
@@ -1920,6 +1954,7 @@ impl<'a> EligibilityChecker<'a> {
             reachable_logic_facts: BTreeSet::new(),
             reachable_logic_components: BTreeSet::new(),
             reachable_logic_relations: BTreeSet::new(),
+            changed_routines: BTreeSet::new(),
             pending_routines: VecDeque::new(),
             pending_globals: VecDeque::new(),
             pending_logic_relations: VecDeque::new(),
@@ -1931,6 +1966,11 @@ impl<'a> EligibilityChecker<'a> {
             is_pure: arch == TargetArch::Riscv64Gc,
             aarch64_asm_loans: false,
         }
+    }
+
+    fn with_changed(mut self, routines: &BTreeSet<LoweredRoutineId>) -> Self {
+        self.changed_routines.clone_from(routines);
+        self
     }
 
     fn with_pure(mut self, is_pure: bool) -> Self {
@@ -2028,6 +2068,9 @@ impl<'a> EligibilityChecker<'a> {
         }
 
         self.enqueue_routine(entry_routine_id);
+        for id in self.changed_routines.clone() {
+            self.enqueue_routine(id);
+        }
         for &id in &exports {
             self.needs_runtime_archive = true;
             self.enqueue_routine(id);
@@ -2038,6 +2081,7 @@ impl<'a> EligibilityChecker<'a> {
             arch: self.arch,
             entry_routine: Some(entry_routine_id),
             abi_exported_routines: exports,
+            changed_routines: self.changed_routines,
             reachable_routines: self.reachable_routines,
             reachable_globals: self.reachable_globals,
             reachable_logic_facts: self.reachable_logic_facts,
@@ -2071,6 +2115,7 @@ impl<'a> EligibilityChecker<'a> {
             arch: self.arch,
             entry_routine: None,
             abi_exported_routines: BTreeSet::new(),
+            changed_routines: self.changed_routines,
             reachable_routines: self.reachable_routines,
             reachable_globals: self.reachable_globals,
             reachable_logic_facts: self.reachable_logic_facts,
@@ -2101,6 +2146,7 @@ impl<'a> EligibilityChecker<'a> {
             arch: self.arch,
             entry_routine: None,
             abi_exported_routines: exported_routines,
+            changed_routines: self.changed_routines,
             reachable_routines: self.reachable_routines,
             reachable_globals: self.reachable_globals,
             reachable_logic_facts: self.reachable_logic_facts,
@@ -2335,7 +2381,12 @@ impl<'a> EligibilityChecker<'a> {
         Ok(())
     }
 
+    /// Adds a routine, unless the source has a body that is not known here.
     fn enqueue_routine(&mut self, id: LoweredRoutineId) {
+        let known = self.routines.get(&id);
+        if known.is_some_and(|(_, routine)| routine.body_left_out) {
+            return;
+        }
         if self.reachable_routines.insert(id) {
             self.pending_routines.push_back(id);
         }

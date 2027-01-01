@@ -43,6 +43,7 @@ pub use riscv64::emit_riscv64_object;
 pub use runtime_archive::{cached_runtime_archive, RUNTIME_ARCHIVE_NAME};
 
 pub use x86_64::emit_native_object;
+pub use x86_64::kept;
 
 use crate::{
     BackendArtifact, BackendConfig, BackendError, BackendErrorKind, BackendResult, BackendSession,
