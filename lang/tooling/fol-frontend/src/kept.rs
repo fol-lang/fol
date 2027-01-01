@@ -52,13 +52,28 @@ type Sources = BTreeMap<SourceKey, Vec<Decl>>;
 /// The hash of the text of each source.
 type Texts = BTreeMap<SourceKey, u64>;
 
-/// A program that was built, and the sources that it was built from.
+/// What a program was built from.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Program {
+struct Known {
     sources: Sources,
     texts: Texts,
     imports: Imports,
+}
+
+/// A program that was built, and the sources that it was built from.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Program {
+    known: Known,
     code: KeptCode,
+}
+
+/// What a build starts from.
+pub(crate) enum Start {
+    /// Only bodies changed since a program was built.
+    Edited(Box<Program>, Edit),
+    /// All has to be built. The plan leaves no body out, but has the outlines of
+    /// the sources that were read.
+    Whole(Arc<BodyPlan>),
 }
 
 /// What has to be compiled to bring a kept program up to date.
@@ -69,6 +84,80 @@ pub(crate) struct Edit {
     /// The routines to emit again.
     pub(crate) routines: BTreeSet<LoweredRoutineId>,
     pub(crate) lines: Lines,
+}
+
+impl Start {
+    /// Compares the program that `write` left in `file` with its sources.
+    pub(crate) fn find(file: &Path) -> Self {
+        Self::from_file(file).unwrap_or_else(|| Self::Whole(Arc::default()))
+    }
+
+    fn from_file(file: &Path) -> Option<Self> {
+        let bytes = std::fs::read(file).ok()?;
+        let mut from = undamaged(&bytes)?;
+        let known = Known::read(&mut from)?;
+        let sources = read_sources(known.sources.keys())?;
+        if !known.differs_in_bodies(&sources) {
+            let left_out = vec![HashMap::new(); sources.len()];
+            return Some(Self::Whole(Arc::new(plan_of(sources, left_out))));
+        }
+        let program = Program::read(known, from)?;
+        let edit = program.edit(sources)?;
+        Some(Self::Edited(Box::new(program), edit))
+    }
+}
+
+/// What is in a file behind the hash of it, or nothing if the two do not fit.
+fn undamaged(bytes: &[u8]) -> Option<Reader<'_>> {
+    let (sum, rest) = bytes.split_first_chunk()?;
+    (u64::from_le_bytes(*sum) == hash(rest)).then_some(Reader { rest })
+}
+
+impl Known {
+    /// Whether the sources changed and their declarations did not. Without any
+    /// change all is built, which gives the same bytes as the first time.
+    fn differs_in_bodies(&self, sources: &[SeenSource]) -> bool {
+        let same = sources.iter().zip(self.sources.values());
+        let mut same = same.map(|(source, before)| {
+            let decls = source.outline.iter().flat_map(|outline| &outline.decls);
+            let before = before.iter().map(|decl| decl.surface);
+            decls.map(|decl| decl.surface).eq(before)
+        });
+        texts_of(sources) != self.texts && same.all(|is_same| is_same)
+    }
+
+    fn read(from: &mut Reader<'_>) -> Option<Self> {
+        let sources: Vec<_> = from.list(|from| {
+            let key = SourceKey {
+                path: from.text()?,
+                package: from.text()?,
+                namespace: from.text()?,
+            };
+            Some((key, from.list(read_decl)?))
+        })?;
+        let texts: Vec<u64> = from.list(Reader::number)?;
+        let imports: Vec<_> = from.list(|from| Some((from.text()?, from.list(Reader::text)?)))?;
+        let keys = sources.iter().map(|(key, _)| key.clone());
+        Some(Self {
+            texts: keys.zip(texts).collect(),
+            sources: sources.into_iter().collect(),
+            imports: imports.into_iter().collect(),
+        })
+    }
+
+    fn write(&self, out: &mut Writer) {
+        out.list(&self.sources, |out, (key, decls)| {
+            out.data(&key.path);
+            out.data(&key.package);
+            out.data(&key.namespace);
+            out.list(decls, write_decl);
+        });
+        out.list(self.texts.values().copied(), Writer::number);
+        out.list(&self.imports, |out, (package, imported)| {
+            out.data(package);
+            out.list(imported, Writer::data);
+        });
+    }
 }
 
 impl Program {
@@ -100,9 +189,11 @@ impl Program {
             })
         })?;
         Some(Self {
-            sources,
-            texts: texts_of(&plan.seen()),
-            imports: found.imports.clone(),
+            known: Known {
+                sources,
+                texts: texts_of(&plan.seen()),
+                imports: found.imports.clone(),
+            },
             code,
         })
     }
@@ -114,7 +205,7 @@ impl Program {
     /// This program after `edit`, with the code that came of it.
     pub(crate) fn after(&self, edit: &Edit, found: &Findings, code: KeptCode) -> Option<Self> {
         let sources = sources_of(&edit.bodies, |source, at, decl| {
-            let known = self.sources.get(&source.key)?.get(at)?.body.clone()?;
+            let known = self.known.sources.get(&source.key)?.get(at)?.body.clone()?;
             let facts = found.bodies.get(&place_of(source, decl)).cloned();
             Some(Body {
                 facts: facts.unwrap_or(known.facts),
@@ -122,31 +213,22 @@ impl Program {
             })
         })?;
         Some(Self {
-            sources,
-            texts: edit.texts.clone(),
-            imports: self.imports.clone(),
+            known: Known {
+                sources,
+                texts: edit.texts.clone(),
+                imports: self.known.imports.clone(),
+            },
             code,
         })
     }
 
-    /// Finds what changed since the program was built, or nothing if more than
-    /// bodies did. Without any change all of it is built, which gives the same bytes
-    /// as the first time.
-    pub(crate) fn edit(&self) -> Option<Edit> {
-        let sources = read_sources(self.sources.keys())?;
+    /// Finds what has to be compiled for `sources`, in which other bodies may stand,
+    /// or nothing if that is not certain.
+    fn edit(&self, sources: Vec<SeenSource>) -> Option<Edit> {
         let texts = texts_of(&sources);
-        if texts == self.texts {
-            return None;
-        }
-        let names = Names::new(&sources, &self.imports)?;
-        let before: Vec<&Vec<Decl>> = self.sources.values().collect();
+        let names = Names::new(&sources, &self.known.imports)?;
+        let before: Vec<&Vec<Decl>> = self.known.sources.values().collect();
         let known = |at: DeclAt| &before[at.0][at.1];
-        for (source, before) in sources.iter().zip(&before) {
-            let now = &source.outline.as_ref()?.decls;
-            if !(now.iter().map(|decl| decl.surface)).eq(before.iter().map(|decl| decl.surface)) {
-                return None;
-            }
-        }
 
         let mut changed = BTreeSet::new();
         let mut declared = HashMap::new();
@@ -178,7 +260,7 @@ impl Program {
         }
         Some(Edit {
             texts,
-            lines: Lines::new(&self.sources, &sources),
+            lines: Lines::new(&self.known.sources, &sources),
             bodies: Arc::new(plan_of(sources, left_out)),
             routines,
         })
@@ -236,13 +318,13 @@ impl Program {
     pub(crate) fn fits(&self, edit: &Edit, found: &Findings) -> bool {
         let seen = edit.bodies.seen();
         let texts = seen.iter().map(|source| (&source.key, &source.text));
-        if !texts.eq(&edit.texts) || found.imports != self.imports {
+        if !texts.eq(&edit.texts) || found.imports != self.known.imports {
             return false;
         }
         seen.iter().all(|source| {
             let outline = source.outline.as_ref().map(|outline| &outline.decls);
             let decls = outline.into_iter().flatten();
-            let mut decls = decls.zip(&self.sources[&source.key]);
+            let mut decls = decls.zip(&self.known.sources[&source.key]);
             decls.all(|(decl, before)| {
                 let now = found.bodies.get(&place_of(source, decl));
                 let facts = before.body.as_ref().map(|body| &body.facts);
@@ -251,50 +333,16 @@ impl Program {
         })
     }
 
-    /// Reads the program that `write` left in `file`, or nothing if the file is
-    /// damaged.
-    pub(crate) fn read(file: &Path) -> Option<Self> {
-        let bytes = std::fs::read(file).ok()?;
-        let (sum, rest) = bytes.split_first_chunk()?;
-        if u64::from_le_bytes(*sum) != hash(rest) {
-            return None;
-        }
-        let mut from = Reader { rest };
-        let sources: Vec<_> = from.list(|from| {
-            let key = SourceKey {
-                path: from.text()?,
-                package: from.text()?,
-                namespace: from.text()?,
-            };
-            Some((key, from.list(read_decl)?))
-        })?;
-        let texts: Vec<u64> = from.list(Reader::number)?;
-        let imports: Vec<_> = from.list(|from| Some((from.text()?, from.list(Reader::text)?)))?;
+    /// Reads the code of a program behind what it was built from.
+    fn read(known: Known, mut from: Reader<'_>) -> Option<Self> {
         let code = KeptCode::read(&mut from)?;
-        let keys = sources.iter().map(|(key, _)| key.clone());
-        let texts = keys.zip(texts).collect();
-        from.rest.is_empty().then(|| Self {
-            texts,
-            sources: sources.into_iter().collect(),
-            imports: imports.into_iter().collect(),
-            code,
-        })
+        from.rest.is_empty().then_some(Self { known, code })
     }
 
     pub(crate) fn write(&self, file: &Path) {
         let mut out = Writer::default();
         out.bytes.extend([0; 8]);
-        out.list(&self.sources, |out, (key, decls)| {
-            out.data(&key.path);
-            out.data(&key.package);
-            out.data(&key.namespace);
-            out.list(decls, write_decl);
-        });
-        out.list(self.texts.values().copied(), Writer::number);
-        out.list(&self.imports, |out, (package, imported)| {
-            out.data(package);
-            out.list(imported, Writer::data);
-        });
+        self.known.write(&mut out);
         self.code.write(&mut out);
         let sum = hash(&out.bytes[8..]);
         out.bytes[..8].copy_from_slice(&sum.to_le_bytes());

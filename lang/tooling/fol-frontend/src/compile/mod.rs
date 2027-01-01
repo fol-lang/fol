@@ -1,3 +1,4 @@
+use crate::kept::Start;
 use crate::standing::Standing;
 use crate::verdicts::{Findings, Purpose, Verdicts, Work};
 use crate::{
@@ -1095,16 +1096,23 @@ fn build_selected_artifacts_inner(
                 standing_product(workspace, config, selection, &plain_config, &output_root);
             let kept = standing.as_ref().and_then(Standing::read);
             let kept_file = changed::kept_file(config, &plain_config, standing.as_ref());
-            let changed = match &kept_file {
-                Some(file) if kept.is_none() => changed::build_changed(
-                    workspace,
-                    config,
-                    selection,
-                    &plain_config,
-                    &output_root,
-                    file,
-                )?,
-                _ => None,
+            let before = kept_file.as_ref().filter(|_| kept.is_none());
+            let before = before.map(|file| (file, Start::find(file)));
+            let (changed, outlines) = match before {
+                Some((file, Start::Edited(program, edit))) => {
+                    let changed = changed::build_changed(
+                        workspace,
+                        config,
+                        selection,
+                        &plain_config,
+                        &output_root,
+                        file,
+                        (program, edit),
+                    )?;
+                    (changed, std::sync::Arc::default())
+                }
+                Some((_, Start::Whole(outlines))) => (None, outlines),
+                None => (None, std::sync::Arc::default()),
             };
             let (binary_path, build_dir, compiled, interop_reports) = if let Some(kept) = kept {
                 announce_selected_artifact(config, selection, plain_config.artifact_plan.as_ref());
@@ -1127,7 +1135,10 @@ fn build_selected_artifacts_inner(
                 proofs.absorb(changed.proofs);
                 (binary_path, build_dir, None, Vec::new())
             } else {
-                let work = kept_file.as_ref().map(|_| Work::default());
+                let work = kept_file.as_ref().map(|_| Work {
+                    plan: outlines,
+                    ..Work::default()
+                });
                 let (lowered, summary) = compile_member_workspace_targeted_with_proofs(
                     workspace,
                     config,

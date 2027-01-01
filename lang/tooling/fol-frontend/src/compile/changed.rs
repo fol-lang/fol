@@ -1,7 +1,7 @@
 //! Builds a debug program from the one before it after edits inside of bodies.
 
 use super::*;
-use crate::kept::Program;
+use crate::kept::{Edit, Program};
 use crate::proof::ProofSummary;
 use crate::verdicts::Work;
 use fol_backend::direct::kept;
@@ -25,8 +25,8 @@ pub(super) fn kept_file(
     Some(standing.beside("code"))
 }
 
-/// Brings the program kept in `file` up to date, or returns nothing if all of it
-/// has to be built.
+/// Brings the program kept in `file` up to date after `edit`, or returns nothing if
+/// all of it has to be built.
 pub(super) fn build_changed(
     workspace: &FrontendWorkspace,
     config: &FrontendConfig,
@@ -34,13 +34,8 @@ pub(super) fn build_changed(
     backend_config: &fol_backend::BackendConfig,
     output_root: &Path,
     file: &Path,
+    (program, edit): (Box<Program>, Edit),
 ) -> FrontendResult<Option<Changed>> {
-    let Some(program) = Program::read(file) else {
-        return Ok(None);
-    };
-    let Some(edit) = program.edit() else {
-        return Ok(None);
-    };
     let work = Work {
         plan: edit.bodies.clone(),
         ..Work::default()

@@ -5,7 +5,7 @@
 mod random;
 mod steps;
 
-use super::{Lines, Program};
+use super::{undamaged, Known, Lines, Program};
 use crate::run_command_from_args_in_dir;
 use crate::test_env::{EnvironmentGuard, FRONTEND_ENV_KEYS};
 use fol_testkit::TempFixture;
@@ -34,6 +34,14 @@ enum Way {
     Whole,
     /// Not at all, as the sources have an error.
     Fails,
+}
+
+/// The program in a file, unless the file is damaged.
+fn read(file: &Path) -> Option<Program> {
+    let bytes = fs::read(file).ok()?;
+    let mut from = undamaged(&bytes)?;
+    let known = Known::read(&mut from)?;
+    Program::read(known, from)
 }
 
 /// A package, and a copy of it that is always built from nothing.
@@ -122,10 +130,7 @@ impl Package {
     /// How the last build came to the program that is kept now.
     fn way(&mut self) -> Way {
         let file = self.kept_file().expect("the program is kept");
-        let edits = Program::read(&file)
-            .expect("the file is whole")
-            .code
-            .edits();
+        let edits = read(&file).expect("the file is whole").code.edits();
         let before = std::mem::replace(&mut self.edits, edits);
         match edits {
             0 => Way::Whole,
@@ -157,7 +162,7 @@ fn a_damaged_file_gives_no_program() {
     assert_eq!(package.compare("the first build"), Way::Whole);
     let file = package.kept_file().unwrap();
     let whole = fs::read(&file).unwrap();
-    let program = Program::read(&file).expect("the file is whole");
+    let program = read(&file).expect("the file is whole");
     program.write(&file);
     assert!(fs::read(&file).unwrap() == whole, "it is written as it was");
 
@@ -165,9 +170,9 @@ fn a_damaged_file_gives_no_program() {
         let mut bytes = whole.clone();
         bytes[at] ^= 1;
         fs::write(&file, &bytes).unwrap();
-        assert!(Program::read(&file).is_none(), "byte {at}");
+        assert!(read(&file).is_none(), "byte {at}");
         fs::write(&file, &whole[..at]).unwrap();
-        assert!(Program::read(&file).is_none(), "{at} bytes");
+        assert!(read(&file).is_none(), "{at} bytes");
     }
     package.replace("main.fol", "return 0;", "return 1;");
     assert_eq!(package.compare("a damaged file"), Way::Whole);
