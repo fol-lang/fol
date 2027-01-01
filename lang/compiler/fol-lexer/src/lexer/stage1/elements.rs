@@ -1,7 +1,7 @@
 use crate::lexer::stage0;
 use crate::lexer::stage1::Element;
 use crate::token::{help, KEYWORD::*, VOID};
-use crate::Con;
+use crate::{Con, LexerError};
 use fol_stream::FileStream;
 use fol_types::SLIDER;
 use std::collections::VecDeque;
@@ -15,7 +15,7 @@ pub struct Elements {
 }
 
 impl Elements {
-    fn shift_window(&mut self, incoming: Con<Element>) -> Con<Element> {
+    fn shift_window(&mut self, incoming: Con<Element>) {
         self.prev.pop_front();
         let next_curr = self
             .next
@@ -24,7 +24,6 @@ impl Elements {
         let old_curr = std::mem::replace(&mut self.curr, next_curr);
         self.prev.push_back(old_curr);
         self.next.push_back(incoming);
-        self.curr.clone()
     }
     pub fn init(file: &mut FileStream) -> Self {
         let mut prev = VecDeque::with_capacity(SLIDER);
@@ -44,36 +43,37 @@ impl Elements {
             _in_count: SLIDER,
         }
     }
-    pub fn curr(&self) -> Con<Element> {
-        self.curr.clone()
+    pub fn curr(&self) -> Result<&Element, LexerError> {
+        known(&self.curr)
     }
     pub fn next_vec(&self) -> Vec<Con<Element>> {
         self.next.iter().cloned().collect()
     }
-    pub fn peek(&self, indx: usize) -> Con<Element> {
+    pub fn peek(&self, indx: usize) -> Result<&Element, LexerError> {
         let u = indx.min(SLIDER - 1);
-        self.next[u].clone()
+        known(&self.next[u])
     }
     pub fn prev_vec(&self) -> Vec<Con<Element>> {
         self.prev.iter().rev().cloned().collect()
     }
-    pub fn seek(&self, indx: usize) -> Con<Element> {
+    pub fn seek(&self, indx: usize) -> Result<&Element, LexerError> {
         let u = indx.min(SLIDER - 1);
-        self.prev[SLIDER - 1 - u].clone()
+        known(&self.prev[SLIDER - 1 - u])
+    }
+    /// Moves to the next token and returns whether there is one.
+    pub fn advance(&mut self) -> bool {
+        match self.elem.next() {
+            Some(next) => self.shift_window(next),
+            None if self._in_count > 0 => {
+                self.shift_window(Ok(Element::default()));
+                self._in_count -= 1;
+            }
+            None => return false,
+        }
+        true
     }
     pub fn bump(&mut self) -> Option<Con<Element>> {
-        match self.elem.next() {
-            Some(v) => Some(self.shift_window(v)),
-            None => {
-                if self._in_count > 0 {
-                    let current = self.shift_window(Ok(Element::default()));
-                    self._in_count -= 1;
-                    Some(current)
-                } else {
-                    None
-                }
-            }
-        }
+        self.advance().then(|| self.curr.clone())
     }
 }
 
@@ -84,6 +84,11 @@ impl Iterator for Elements {
     }
 }
 
+/// A token of the window, or the error in its place.
+fn known(token: &Con<Element>) -> Result<&Element, LexerError> {
+    token.as_ref().map_err(Clone::clone)
+}
+
 /// Creates a iterator that produces tokens from the input string.
 pub fn elements(file: &mut FileStream) -> impl Iterator<Item = Con<Element>> {
     let mut txt = Box::new(stage0::Elements::init(file));
@@ -91,11 +96,10 @@ pub fn elements(file: &mut FileStream) -> impl Iterator<Item = Con<Element>> {
     std::iter::from_fn(move || {
         if let Some(v) = txt.bump() {
             match v {
-                Ok(i) => {
-                    let mut loc = i.1.clone();
-                    if help::is_open_bracket(&i.0) {
+                Ok((first, mut loc)) => {
+                    if help::is_open_bracket(&first) {
                         deep += 1;
-                    } else if help::is_close_bracket(&i.0) {
+                    } else if help::is_close_bracket(&first) {
                         deep -= 1;
                     }
 
